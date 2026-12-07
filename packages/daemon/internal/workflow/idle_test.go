@@ -495,9 +495,9 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceUnread,
 		},
 		{
-			// No path of the pod can read its workspace (dispatch://INFRA-6764 R1): the same read of
-			// the same pod gets the same answer, so no time ends the decline, and the pod is held
-			// past the retry a failed read has, with no turn and no start.
+			// No path of the pod can read its workspace: the same read of the same pod gets the
+			// same answer, so no time ends the decline, and the pod is held past the retry a failed
+			// read has, with no turn and no start.
 			name: "a decline of a pod no path can read stands past the retry of a failed read",
 			view: func() pods.IdleView {
 				v := idleChild()

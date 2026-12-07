@@ -95,7 +95,7 @@ type launcherSession struct {
 	resumesBySession bool
 	// readsWorkspace is whether this launcher's hello said it answers the workspace read on its
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
-	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
+	// its connection on that frame, so the daemon asks only one that said so (podLaunchers).
 	readsWorkspace bool
 	// credentialWait is whether the hello said this launcher can wait for projected gh files.
 	credentialWait bool
@@ -271,21 +271,14 @@ func (d *launchers) resumesBySession(token claim.Token, podUID string) bool {
 	return !session.closed && session.resumesBySession
 }
 
-// workspaceReader is a connected, ready launcher session of issue's pod podUID whose hello said it
-// reads the issue workspace (launcherSession.readsWorkspace), and nil where there is none. Every
-// role of a pod has a launcher connection of its own, and each of them reads the one workspace the
-// pod's roles share, so any of them answers the same; the one whose token sorts first is asked, so
-// two reads of one pod go to the same launcher while it stays connected.
-func (d *launchers) workspaceReader(issue, podUID string) *launcherSession {
-	reader, _ := d.podLaunchers(issue, podUID)
-	return reader
-}
-
 // podLaunchers reads, in one pass, the connected, ready launcher sessions of issue's pod podUID
-// for a read of its workspace. reader is the one workspaceReader asks, nil where no such session
-// said it reads a workspace. silent is the token of each such session whose hello said nothing of
-// the read, in token order. A launcher of another pod, a closed one and one that has not sent its
-// first state are in neither.
+// for a read of its workspace. reader is the one to ask, nil where no such session said it reads
+// a workspace (launcherSession.readsWorkspace). Every role of a pod has a launcher connection of
+// its own, and each of them reads the one workspace the pod's roles share, so any of them answers
+// the same; the one whose token sorts first is asked, so two reads of one pod go to the same
+// launcher while it stays connected. silent is the token of each such session whose hello said
+// nothing of the read, in token order. A launcher of another pod, a closed one and one that has
+// not sent its first state are in neither.
 func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession, silent []claim.Token) {
 	d.mu.Lock()
 	candidates := make([]*launcherSession, 0, len(d.sessions))
@@ -369,7 +362,8 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, 
 //   - otherwise each connected, ready launcher of pod said nothing of reading a workspace, and
 //     either a shim of pod refused the read by its frame or no shim was left unasked. All roles of
 //     a pod run one image, so one shim's refusal speaks for each of them. The pod has no reader: a
-//     *runtime.NoWorkspaceReaderError whose evidence is shims and a sentence for each launcher.
+//     *runtime.NoWorkspaceReaderError whose evidence is shims and a sentence for each launcher, and
+//     which says whether a shim refused (ShimRefused) or none was asked.
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
 	switch {
 	case len(silent) == 0:
@@ -390,7 +384,7 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 	for _, token := range silent {
 		evidence = append(evidence, fmt.Sprintf("launcher %s of pod %s did not say in its hello that it reads a workspace", token, pod))
 	}
-	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence}
+	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
 }
 
 // launcherRead sends the read of issue's workspace to session, the reading launcher of pod

@@ -565,8 +565,9 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // NoReader is the record of a read of a pod that no path can read (runtime.ErrNoWorkspaceReader),
 // set exactly where Reason is pods.DeclineWorkspaceNoReader: the act, the evidence and the two
 // notices that tell the architect and the controller, which recordNoReader writes with the
-// observation once for each pod. Such a decline names its pod, found no work, and carries no
-// Message: its notices belong to the observation, not to the decline row.
+// observation once for each pod. Such a decline names its pod, found no work of its own, and
+// carries no Message: its notices belong to the observation, not to the decline row. The row keeps
+// the work an earlier read of the same pod found (recordDecline).
 type IdleReleaseDecline struct {
 	At       time.Time
 	Role     claim.Role
@@ -612,11 +613,11 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 
 // DeclinePodReplacement records an update round's keep of issue's pod, whose read of the workspace
 // before the round's replacement found work that origin does not hold, could not be made, or found
-// no path of the pod that can make it, in a round that does not break the pod (R7 of #5285,
-// internal/daemon's keepPodForRound). The round records this as a release's decline is recorded
-// (recordDecline), under the shared serializer: the pod (PodUID), the work, the moment, and the
-// role told. The idle rule reads the same row as its own decline (pods.IdleDecline). It answers
-// whether the decline's message, or the observation's two notices, were queued.
+// no path of the pod that can make it, in a round that does not break the pod (internal/daemon's
+// keepPodForRound). The round records this as a release's decline is recorded (recordDecline),
+// under the shared serializer: the pod (PodUID), the work, the moment, and the role told. The idle
+// rule reads the same row as its own decline (pods.IdleDecline). It answers whether the decline's
+// message, or the observation's two notices, were queued.
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	return s.declinePodDelete(ctx, project, issue, decline, "record the update round's keep of")
 }
@@ -781,8 +782,11 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // moment, and queues its message.
 //
 // A decline of a pod no path can read (pods.DeclineWorkspaceNoReader) found no work and tells no
-// role: it writes the row with no work, and keeps declined_at where the row already stands as such
-// a decline of the same pod, so that moment is when the daemon first found the pod unreadable. Its
+// role. It says nothing of the work, as a failed read says nothing: it keeps what the last read
+// that could read found, unless that read was made in another pod (otherPod), so a person's
+// confirmation cannot delete work an earlier read of the same pod found (Store.ConfirmPodRelease,
+// pods.IdleDecline.HoldsUnpushedWork). It keeps declined_at where the row already stands as such a
+// decline of the same pod, so that moment is when the daemon first found the pod unreadable. Its
 // notices are the observation's, written beside it once for each pod (recordNoReader), so a second
 // read of the same pod, after a turn, a start, a restart or the row's delete, tells nobody.
 //
@@ -851,15 +855,15 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 				declined_at = case when `+again+` then idle_release_declines.declined_at else excluded.declined_at end,
 				checked_at = case when `+again+` then greatest(idle_release_declines.declined_at, excluded.checked_at)
 					else excluded.checked_at end,
-				role = excluded.role, reason = excluded.reason, head = '', commits = 0, changed = false,
+				role = excluded.role, reason = excluded.reason,
+				head = case when `+otherPod+` then '' else idle_release_declines.head end,
+				commits = case when `+otherPod+` then 0 else idle_release_declines.commits end,
+				changed = case when `+otherPod+` then false else idle_release_declines.changed end,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	case unread:
-		// The row's pod and the failed read's are both named and differ: the pod was made again.
-		const otherPod = `idle_release_declines.pod_uid <> '' and excluded.pod_uid <> ''
-			and idle_release_declines.pod_uid <> excluded.pod_uid`
 		if _, err := tx.Exec(ctx, `insert into idle_release_declines
 			(project, issue, declined_at, checked_at, role, reason, started_row, pod_uid)
 			values ($1, $2, $3, $3, $4, $5, `+startedRow+`, $6)
@@ -914,6 +918,49 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		return false, err
 	}
 	return true, nil
+}
+
+// otherPod is, in an upsert of idle_release_declines, that the row's pod and the read's are both
+// named and differ: the pod was made again, so the work the row names was found on a disk that pod
+// replaced. A failed read and a read that found no reader keep the row's work unless otherPod holds
+// (recordDecline), and DeclinedWorkOf reads the work of a named pod by the same rule.
+const otherPod = `idle_release_declines.pod_uid <> '' and excluded.pod_uid <> ''
+	and idle_release_declines.pod_uid <> excluded.pod_uid`
+
+// DeclinedWork is the work the decline on record of an issue names (idle_release_declines): the
+// working-copy commit of the last read that could read the workspace (Head), how many commits on a
+// working copy or a local bookmark that read found no branch or tag on origin holds (Commits), and
+// whether the working copy held a change (Changed). The zero DeclinedWork names no work.
+type DeclinedWork struct {
+	Head    string
+	Commits int
+	Changed bool
+}
+
+// Holds is whether w names work that no branch or tag on origin holds.
+func (w DeclinedWork) Holds() bool { return w.Commits > 0 || w.Changed }
+
+// DeclinedWorkOf is the work the decline on record of issue names for pod, the pod a read that
+// found no reader names: the work that a later decline of pod that no path can read keeps
+// (recordDecline), so that read's notices can name it. A row that names another pod, where both
+// are named (otherPod), holds no work of pod, and neither does no row. It joins the caller's
+// transaction where one is open, so a check that holds the lifecycle serializer reads the row that
+// its decline then writes.
+func (s *Store) DeclinedWorkOf(ctx context.Context, project, issue, pod string) (DeclinedWork, error) {
+	var work DeclinedWork
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select head, commits, changed from idle_release_declines
+			where project = $1 and issue = $2 and (pod_uid = '' or $3 = '' or pod_uid = $3)`, project, issue, pod).
+			Scan(&work.Head, &work.Commits, &work.Changed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return DeclinedWork{}, fmt.Errorf("read the work the decline of %s's pod %s names: %w", issue, pod, err)
+	}
+	return work, nil
 }
 
 // ForgetIdleDecline deletes the decline of issue's release, if one stands: the issue is done or

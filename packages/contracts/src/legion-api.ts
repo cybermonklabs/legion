@@ -1026,7 +1026,8 @@ const legionNoReaderNotice = z.object({
  * confirmation that the pod's workspace may go, newest first, with who recorded it (`caller`, the
  * controller with its session or the operator), the person, the reference to that person's word,
  * why, when the daemon took it, the fence it was taken at (the newest start row and turn start of
- * the issue's claims) and the last act that went on under it. The records outlive the pod. Each
+ * the issue's claims) and the last act it let through (`usedAt`, `usedAct`), recorded at that act's
+ * decision: they do not say that the act took the pod. The records outlive the pod. Each
  * word is a string and not an enum, and the reader takes every member as optional, since no plugin
  * code reads them (LEGION_ANSWER_READS): the controller's confirm_pod_release and read_state hand
  * them to the agent whole. */
@@ -2715,10 +2716,12 @@ export const LegionPodUpdateResponse = z.object({
  * (`source`). It takes a controller grant alone (`CONTROLLER_REQUIRED`). The daemon refuses a
  * blank field (`MISSING_FIELD`), an issue of another project (`ISSUE_OF_ANOTHER_PROJECT`), a pod
  * that is not the issue's pod now or not the pod the decline on record names (`POD_UID_MISMATCH`),
- * a runtime that cannot say which pod the issue has (`POD_UNREAD`), and a pod it does not keep
+ * a runtime that cannot say which pod the issue has (`POD_UNREAD`), a pod it does not keep
  * because no path can read it (`POD_NOT_NO_READER`): a read that found work, or an ordinary failed
- * read, keeps its pod whatever a person says. Each refusal records nothing. A daemon before the
- * entry answers the route 404 `no route`. The confirmation stops no role and ends no turn. */
+ * read, keeps its pod whatever a person says, and so does work that an earlier read of the same pod
+ * found, until a role pushes it; and a request while a role of the issue is in a turn, whose work
+ * can write to the disk (`POD_IN_TURN`). Each refusal records nothing. A daemon before the entry
+ * answers the route 404 `no route`. The confirmation stops no role and ends no turn. */
 export const LegionPodReleaseConfirmationRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

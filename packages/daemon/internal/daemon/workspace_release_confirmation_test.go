@@ -2,11 +2,9 @@ package daemon
 
 // A person's confirmation that the workspace of a pod no path can read may go
 // (store.Store.ConfirmPodRelease) lets the act over that very pod go on, once, under the act's own
-// fences, and is recorded as used by that act (dispatch://INFRA-6764 R1; verification v1's "the pod
-// is kept until the confirmation operation runs, after which it is released and the confirmation's
-// actor and time are recorded"). A start or a turn after it, another pod, or a read that finds
-// work ends its authority. And whatever let an act through, a clean read or a confirmation, the
-// act takes the pod it read or nothing.
+// fences, and is recorded as used by that act. A start or a turn after it, another pod, or a read
+// that finds work ends its authority. And whatever let an act through, a clean read or a
+// confirmation, the act takes the pod it read or nothing.
 
 import (
 	"context"
@@ -476,7 +474,7 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		// The round's keep an hour ago, so the implementer's turn after it ended before the
 		// session's last report, which leaves the pod quiet for the idle release.
 		kept, err := noReaderDecline(rig.issue.Key, claim.RoleImplementer, store.PodReleaseUpdateRound, time.Now().UTC().Add(-time.Hour),
-			noReaderRead(rig.issue.Key, readerPod), roundNoReaderFacts(supervise.PodRound(readerPod), requestedPodUpdateReasons, workspaceRead{}, nil)...)
+			noReaderRead(rig.issue.Key, readerPod), store.DeclinedWork{}, roundNoReaderFacts(supervise.PodRound(readerPod), requestedPodUpdateReasons, workspaceRead{}, nil)...)
 		if err != nil {
 			t.Fatal(err)
 		}

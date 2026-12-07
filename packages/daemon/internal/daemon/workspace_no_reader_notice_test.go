@@ -14,9 +14,8 @@ import (
 )
 
 // The two notices of a pod no path can read each write how they ended on the store's record of
-// that read, since the outbox deletes a row it finishes and the record is what says who was told
-// (dispatch://INFRA-6764 R1: "tells the issue's architect and the project's controller once"). The
-// store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
+// that read, since the outbox deletes a row it finishes and the record is what says who was told.
+// The store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
 // (store.IdleReleaseDecline.NoReader), and each row then runs through its own executor:
 //
 //   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and

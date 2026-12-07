@@ -612,9 +612,10 @@ type ReleaseConfirmation struct {
 // is a confirmation of that very pod, and no claim was started (a start row above StartedRow) or
 // started a turn (a turn start after TurnStart) since the person gave it. A start or a turn can
 // change the workspace, so a person who confirmed before it did not see what it left. It is the
-// one predicate of a confirmation's authority, read by the idle rules (IdleDecline.Confirmed) and
-// by the store at an act's decision (store.Store.PodReleaseConfirmationNow). The act's own fences
-// still apply beside it.
+// one predicate of a confirmation's fence, read by the idle rules (IdleDecline.Confirmed) and by
+// the store at an act's decision (store.Store.PodReleaseConfirmationNow). Beside it, a decline on
+// record that names work refuses every confirmation, since a person's word never deletes work a
+// read found, and the act's own fences still apply.
 func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 	if c.ID == 0 || c.PodUID == "" || c.PodUID != pod {
 		return false
@@ -634,7 +635,8 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 // is one of the three above. StartedRow is the newest start row of the issue's claims at the last
 // check, and PodUID the pod the last check read, "" where the runtime could not say. Work is
 // whether the last read that could read the workspace found work that origin does not hold: a read
-// that failed keeps what the read before it found (store's recordDecline). Confirmation is the
+// that failed, or that found no path of the same pod that can read it, keeps what the read before
+// it found (store's recordDecline). Confirmation is the
 // newest confirmation a person gave for the release of PodUID (store's
 // workspace_release_confirmations), the zero ReleaseConfirmation where none stands; it counts only
 // for a decline of a pod no path can read (Confirmed). The zero IdleDecline is no decline.
@@ -691,8 +693,10 @@ func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
 // turn since that read. The release of a pod no claim owns and the close of a left pod with no live
 // claim read it (workflow.UnownedPodRelease, LeftPodClose): such a pod runs no role to read
 // through, so the decline on record is the one word the daemon has of its disk. A read that failed
-// says nothing of the disk, so it ends nothing, and a decline of a pod no path can read holds no
-// work of its own: that read found nothing, and its decline keeps none (store's recordDecline).
+// says nothing of the disk, so it ends nothing, and neither does a read that found no path of the
+// pod that can read it: its decline keeps the work an earlier read of the same pod found (store's
+// recordDecline), and holds the pod for that work as unowned_unpushed_work, so no person's
+// confirmation deletes it (Confirmed).
 //
 // A start of a claim's process after the last read (a start row above StartedRow), or a turn of a
 // claim that started after it, ends the hold, in whichever pod it ran: the process can have pushed
@@ -701,7 +705,7 @@ func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
 // delete (workflow.IdleDecision.Read), and a read that finds the same work writes the decline again
 // at its own moment, so each start or turn costs one read.
 func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
-	if d.At.IsZero() || d.Reason == DeclineWorkspaceNoReader || !(d.Work || d.Reason == DeclineUnpushedWork) || d.podMoved(v) {
+	if d.At.IsZero() || !(d.Work || d.Reason == DeclineUnpushedWork) || d.podMoved(v) {
 		return false
 	}
 	for _, c := range v.Claims {
@@ -734,14 +738,16 @@ func (d IdleDecline) RetryDue(now time.Time) bool {
 	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
 }
 
-// Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader) and a
-// person's confirmation that its workspace may go holds over the pod the view stands on: the
-// confirmation is of the pod the decline's read named, which is the pod the runtime holds now, and
-// no claim of the issue was started or started a turn since it was given
-// (ReleaseConfirmation.Holds). A view whose pod the runtime could not name confirms nothing: an
+// Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader), names
+// no work an earlier read of the pod found (Work), and a person's confirmation that its workspace
+// may go holds over the pod the view stands on: the confirmation is of the pod the decline's read
+// named, which is the pod the runtime holds now, and no claim of the issue was started or started a
+// turn since it was given (ReleaseConfirmation.Holds). A decline that names work is held for that
+// work (HoldsUnpushedWork) whatever a person said, and the store refuses a confirmation of it
+// (store.Store.ConfirmPodRelease). A view whose pod the runtime could not name confirms nothing: an
 // act over a pod it cannot name may delete another pod's disk.
 func (d IdleDecline) Confirmed(v IdleView) bool {
-	return d.Reason == DeclineWorkspaceNoReader && d.PodUID != "" && v.PodUID == d.PodUID &&
+	return d.Reason == DeclineWorkspaceNoReader && !d.Work && d.PodUID != "" && v.PodUID == d.PodUID &&
 		d.Confirmation.Holds(d.PodUID, v.Claims)
 }
 

@@ -69,16 +69,15 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 	}
 }
 
-// The operator's half of R1 of dispatch://INFRA-6764: `legion issue confirm-pod-release` drives the
-// daemon's confirmation of an issue pod that no path can read, and `legion issue
-// pod-release-records` reads what the daemon holds of it. Before any read of the pod found it
-// unreadable, the confirmation is refused POD_NOT_NO_READER; once one did, a confirmation of another
-// pod than the issue's pod now is refused POD_UID_MISMATCH. Neither records anything. The
-// confirmation of the exact uid is recorded as the operator's, with the person, the reference and
-// the reason, and printed; the same request again prints the first record unchanged. The records
-// print the observation, its evidence, the delivery record of the architect's notice and of the
-// controller's, and the confirmation with who recorded it and when. A call with no --pod-uid is a
-// usage error that reaches nothing.
+// The operator's half: `legion issue confirm-pod-release` drives the daemon's confirmation of an
+// issue pod that no path can read, and `legion issue pod-release-records` reads what the daemon
+// holds of it. Before any read of the pod found it unreadable, the confirmation is refused
+// POD_NOT_NO_READER; once one did, a confirmation of another pod than the issue's pod now is
+// refused POD_UID_MISMATCH. Neither records anything. The confirmation of the exact uid is recorded
+// as the operator's, with the person, the reference and the reason, and printed; the same request
+// again prints the first record unchanged. The records print the observation, its evidence, the
+// delivery record of the architect's notice and of the controller's, and the confirmation with who
+// recorded it and when. A call with no --pod-uid is a usage error that reaches nothing.
 func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	t.Parallel()
 	d := newPodReleaseCommandDaemon(t)

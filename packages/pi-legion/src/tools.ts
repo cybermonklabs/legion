@@ -1174,10 +1174,13 @@ export function createLegionTool(deps: {
         "lose work that nobody can find again. The daemon records the confirmation with your session and its own " +
         "time, and the next release of that pod goes on under it while no role of the issue starts or starts a turn. " +
         "The confirmation does not stop a role and does not end a turn. The answer is the issue's records: each read " +
-        "of a pod that no path could read, with the record of its two notices, and each confirmation. The same " +
-        "request again answers the first record. The daemon refuses a pod that is not the issue's pod now " +
-        "(POD_UID_MISMATCH), a pod that it does not keep for this cause (POD_NOT_NO_READER: a read that found work, " +
-        "or a read that failed for another cause, keeps the pod), an empty field (MISSING_FIELD), an issue of " +
+        "of a pod that no path could read, with the record of its two notices, and each confirmation. usedAt and " +
+        "usedAct of a confirmation name the last act it let through, at that act's decision: they do not show that the " +
+        "act took the pod. The same request again answers the first record. The daemon refuses a pod that is not the " +
+        "issue's pod now (POD_UID_MISMATCH), a pod that it does not keep for this cause (POD_NOT_NO_READER: a read " +
+        "that found work, or a read that failed for another cause, keeps the pod, and so does work that an earlier read " +
+        "of the same pod found, until a role pushes it), a request while a role of the issue is in a turn, whose work " +
+        "can write to the disk (POD_IN_TURN: confirm once the pod is idle), an empty field (MISSING_FIELD), an issue of " +
         "another project (ISSUE_OF_ANOTHER_PROJECT), and a request while the runtime cannot say which pod the issue " +
         "has (POD_UNREAD). A daemon older than this operation has no route for it. Each refusal records nothing. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +

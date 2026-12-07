@@ -769,10 +769,17 @@ var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its
 // runtime cannot tell yet, and the read is an ordinary error. So is a read in which no shim
 // refused by its frame while a role's process in the pod has a shim the runtime cannot ask, for
 // example one with no connection yet.
+//
+// ShimRefused is whether a role's shim of the pod refused the read by its frame, so that Evidence
+// holds that shim's refusal: the shims of the pod are older than the read. Where it is false, no
+// shim was asked: no role process runs in the pod, or the read went through the reviewer and no
+// other role's process runs in the pod. A start of a role of the issue in that pod then reads the
+// workspace through that role's shim, where that shim knows the read.
 type NoWorkspaceReaderError struct {
-	Issue    string
-	PodUID   string
-	Evidence []string
+	Issue       string
+	PodUID      string
+	Evidence    []string
+	ShimRefused bool
 }
 
 // Error names the issue, the pod and each sentence of the evidence.
@@ -804,7 +811,7 @@ type WorkspaceWork struct {
 	// names it (PodWorkspaceReader), with its error too once it has chosen the pod, and so does a
 	// read through a role (WorkspaceWorkReader), the role's recorded pod; "" where the runtime
 	// cannot say. A read is evidence of that pod alone: a pod that took its place since holds
-	// another disk (R6 of #5285, Sol's point 2).
+	// another disk.
 	PodUID string
 	// MergedHeads are the merged heads the read was sent (shimwire.WorkspaceWork.MergedHeads), nil
 	// for a read sent none; a shim or launcher built before the field ignores them. The daemon sets

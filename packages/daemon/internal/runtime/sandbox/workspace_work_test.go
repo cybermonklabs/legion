@@ -171,9 +171,9 @@ func launcherReads(g *rig, token claim.Token) []shimwire.WorkspaceWork {
 }
 
 // A shim built before the workspace read cannot make it (runtime.ErrShimCannotReadWorkspace), and
-// the read of its role goes to a launcher of the same pod whose hello said it reads a workspace
-// (INFRA-6764). The shim is asked once, the launcher once with the ordinary scope and the merged
-// heads the shim was sent, and the answer is the launcher's reading, which names the role's pod.
+// the read of its role goes to a launcher of the same pod whose hello said it reads a workspace.
+// The shim is asked once, the launcher once with the ordinary scope and the merged heads the shim
+// was sent, and the answer is the launcher's reading, which names the role's pod.
 func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("e", 40)
@@ -199,10 +199,11 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 
 // A pod whose role shims cannot read and whose connected launchers all said nothing of reading a
 // workspace has no reader: the read is a *runtime.NoWorkspaceReaderError, also through the wrap of
-// a caller, that names the issue, the pod and each reader the runtime could not use. The tester's
-// shim refuses by its frame. Every role of a pod runs one image, so the shim of the implementer,
-// the other role in the pod, refuses too, and the runtime does not ask it. The tester's shim is
-// asked once, the implementer's not at all, and no launcher is sent a read.
+// a caller, that names the issue, the pod and each reader the runtime could not use, and says that
+// a shim refused the read (ShimRefused). The tester's shim refuses by its frame. Every role of a
+// pod runs one image, so the shim of the implementer, the other role in the pod, refuses too, and
+// the runtime does not ask it. The tester's shim is asked once, the implementer's not at all, and
+// no launcher is sent a read.
 func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -230,8 +231,8 @@ func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 		if !errors.As(got, &noReader) || !errors.Is(got, runtime.ErrNoWorkspaceReader) {
 			t.Fatalf("%s = %v, want a NoWorkspaceReaderError", name, got)
 		}
-		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 3 {
-			t.Fatalf("%s = %+v, want issue %s, pod %s and three readers as evidence", name, noReader, testTree, pod)
+		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 3 || !noReader.ShimRefused {
+			t.Fatalf("%s = %+v, want issue %s, pod %s, three readers as evidence and a shim's refusal", name, noReader, testTree, pod)
 		}
 		evidence := strings.Join(noReader.Evidence, "\n")
 		for _, says := range []string{"shim of " + string(workerToken), unknownCommand,
@@ -383,8 +384,9 @@ func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 // connection, as after a reconnect that has not come yet), the runtime cannot tell yet: an
 // ordinary error that names that claim, never runtime.ErrNoWorkspaceReader, though every launcher
 // of the pod is silent. One shim's refusal by its frame speaks for the pod's one image, so with the
-// tester's refusal the pod has no reader, though the implementer is still unasked. So does a pod in
-// which no other role's claim records a process. The reviewer's own shim is asked nothing.
+// tester's refusal the pod has no reader, though the implementer is still unasked, and the error
+// says a shim refused (ShimRefused). So does a pod in which no other role's claim records a
+// process, whose error says no shim was asked. The reviewer's own shim is asked nothing.
 func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -416,14 +418,15 @@ func TestAReviewerReadWithAnUnaskableRoleIsNotANoReader(t *testing.T) {
 	g.conns.Register(workerToken, refusing)
 	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
 	var noReader *runtime.NoWorkspaceReaderError
-	if !errors.As(err, &noReader) || noReader.PodUID != pod || !strings.Contains(strings.Join(noReader.Evidence, "\n"), "shim of "+string(workerToken)) {
-		t.Fatalf("the read after the tester's shim refused by its frame = %v, want a NoWorkspaceReaderError of pod %s that names that shim", err, pod)
+	if !errors.As(err, &noReader) || noReader.PodUID != pod || !strings.Contains(strings.Join(noReader.Evidence, "\n"), "shim of "+string(workerToken)) ||
+		!noReader.ShimRefused {
+		t.Fatalf("the read after the tester's shim refused by its frame = %v (%+v), want a NoWorkspaceReaderError of pod %s that names that shim and its refusal", err, noReader, pod)
 	}
 
 	recordClaims(t, g, reviewer)
 	_, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer, nil)
-	if !errors.As(err, &noReader) || noReader.PodUID != pod || strings.Contains(strings.Join(noReader.Evidence, "\n"), "shim of") {
-		t.Fatalf("the read with no other role's process in the pod = %v, want a NoWorkspaceReaderError of pod %s whose evidence is its launchers", err, pod)
+	if !errors.As(err, &noReader) || noReader.PodUID != pod || strings.Contains(strings.Join(noReader.Evidence, "\n"), "shim of") || noReader.ShimRefused {
+		t.Fatalf("the read with no other role's process in the pod = %v (%+v), want a NoWorkspaceReaderError of pod %s whose evidence is its launchers and that asked no shim", err, noReader, pod)
 	}
 	if reads := clone.WorkspaceWorkReads(); len(reads) != 0 {
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)

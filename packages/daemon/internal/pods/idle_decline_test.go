@@ -34,13 +34,14 @@ func confirmedAtTheRead() ReleaseConfirmation {
 }
 
 // A decline of a pod no path can read (DeclineWorkspaceNoReader) is ended by no time: the same read
-// of the same pod gets the same answer, so a timer would read it again every hour for ever
-// (dispatch://INFRA-6764 R1, "makes no hourly repeat of the same read"). It ends as every decline
-// does, at a start, a live turn after its read or another pod, and at a person's confirmation that
-// holds: one of the pod the read named and the runtime holds, given with no start or turn of a claim
-// since. A confirmation of another pod, one a start or a turn has passed, and one over a pod the
-// runtime cannot name end nothing. The decline holds no work, whatever an earlier read found, and no
-// retry is due for it. The control is a decline of an ordinary failed read, which ends at its retry.
+// of the same pod gets the same answer, so a timer would read it again every hour for ever. It ends
+// as every decline does, at a start, a live turn after its read or another pod, and at a person's
+// confirmation that holds: one of the pod the read named and the runtime holds, given with no start
+// or turn of a claim since. A confirmation of another pod, one a start or a turn has passed, and
+// one over a pod the runtime cannot name end nothing, and neither does one of a decline that keeps
+// the work an earlier read of the same pod found: that decline holds the pod for that work until a
+// start or a turn, as a decline of unpushed work does. No retry is due for it. The control is a
+// decline of an ordinary failed read, which ends at its retry.
 func TestADeclineOfAPodNoPathCanReadEndsByNoTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -98,6 +99,12 @@ func TestADeclineOfAPodNoPathCanReadEndsByNoTime(t *testing.T) {
 			v.Declined.Confirmation = confirmedAtTheRead()
 			return v
 		}},
+		{name: "a confirmation of a decline that keeps an earlier read's work ends nothing", stands: true, view: func() IdleView {
+			v := noReaderView()
+			v.Declined.Work = true
+			v.Declined.Confirmation = confirmedAtTheRead()
+			return v
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := tc.view()
@@ -109,9 +116,16 @@ func TestADeclineOfAPodNoPathCanReadEndsByNoTime(t *testing.T) {
 
 	v := noReaderView()
 	v.Declined.Work = true
-	if v.Declined.HoldsUnpushedWork(v) {
-		t.Fatal("a decline of a pod no path can read holds unpushed work, want none: its read found nothing")
+	if !v.Declined.HoldsUnpushedWork(v) {
+		t.Fatal("a decline of a pod no path can read that keeps an earlier read's work holds no unpushed work, want it held: no read since showed the work gone")
 	}
+	turned := noReaderView()
+	turned.Declined.Work = true
+	turned.Claims[0].LastTurnStart = declineChecked.Add(time.Minute)
+	if turned.Declined.HoldsUnpushedWork(turned) {
+		t.Fatal("control: a decline that keeps an earlier read's work holds it past a turn since its read, want the turn to end the hold")
+	}
+	v.Declined.Work = false
 	if v.Declined.RetryDue(declineNow.Add(24 * time.Hour)) {
 		t.Fatal("a decline of a pod no path can read has its retry due, want none: the same read gets the same answer")
 	}

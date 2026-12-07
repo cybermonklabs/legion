@@ -9,10 +9,10 @@ import (
 )
 
 // The notice of a pod no path can read goes to two recipients, each in a row of its own: the
-// owning architect as a Notice and the project's controller as a ControllerNotice of the same kind
-// (dispatch://INFRA-6764 R1). So the kind is on the architect's own list and is no controller-only
-// kind, and each row decodes back as the payload the daemon wrote. A kind on the controller's list
-// alone would refuse the architect's row, and one on neither would refuse both.
+// owning architect as a Notice and the project's controller as a ControllerNotice of the same kind.
+// So the kind is on the architect's own list and is no controller-only kind, and each row decodes
+// back as the payload the daemon wrote. A kind on the controller's list alone would refuse the
+// architect's row, and one on neither would refuse both.
 func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers(t *testing.T) {
 	if !validNoticeKind(WorkspaceNoReaderNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the architect's row is refused", WorkspaceNoReaderNotice)

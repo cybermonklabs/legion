@@ -15,20 +15,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// This file is the record of an issue pod that no path can read (dispatch://INFRA-6764 R1): the
-// observation of that read and of its two notices, which the decline writes
-// (IdleReleaseDecline.NoReader, recordNoReader); the delivery record each notice writes when its row
-// ends (EndNoReaderNoticeTx); a person's confirmation that the pod's workspace may go
-// (ConfirmPodRelease); the read and the use of a confirmation at an act's decision
-// (PodReleaseConfirmationNow, UsePodReleaseConfirmation); and the read of an issue's records
-// (WorkspaceReleaseRecords) and of every issue's of a project (WorkspaceReleaseRecordsOfProjectTx).
-// Migration 20261207034849_workspace_no_reader made the two tables. Nothing deletes a row: the
-// records outlive the decline and the pod.
+// This file is the record of an issue pod that no path can read: the observation of that read and
+// of its two notices, which the decline writes (IdleReleaseDecline.NoReader, recordNoReader); the
+// delivery record each notice writes when its row ends (EndNoReaderNoticeTx); a person's
+// confirmation that the pod's workspace may go (ConfirmPodRelease); the read and the use of a
+// confirmation at an act's decision (PodReleaseConfirmationNow, UsePodReleaseConfirmation); and the
+// read of an issue's records (WorkspaceReleaseRecords) and of every issue's of a project
+// (WorkspaceReleaseRecordsOfProjectTx). Migration 20261207034849_workspace_no_reader made the two
+// tables. Nothing deletes a row: the records outlive the decline and the pod.
 
 // PodReleaseAct is an act that deletes an issue pod's disk after it reads the workspace: the idle
 // release, the close of a left pod, and an update round over a drift that does not break the pod.
-// It is what an observation says read the pod (workspace_no_reader_observations.operation) and what
-// a confirmation was last used by (workspace_release_confirmations.used_act).
+// It is what an observation says read the pod (workspace_no_reader_observations.operation) and the
+// act a confirmation last let through at that act's decision
+// (workspace_release_confirmations.used_act).
 type PodReleaseAct string
 
 // The three acts, as the two tables spell them.
@@ -204,11 +204,17 @@ var (
 	ErrPodReleaseOtherProject = errors.New("the issue is of another project")
 	// ErrPodReleaseNotNoReader is a request for a pod the daemon does not keep because no path can
 	// read its workspace: no read of that pod found no path, or the decline on record is another,
-	// a read that found work or an ordinary failed read, which a confirmation does not override.
+	// a read that found work or an ordinary failed read, or it keeps the work an earlier read of
+	// the same pod found (recordDecline). A confirmation does not override any of them.
 	ErrPodReleaseNotNoReader = errors.New("the daemon does not keep this pod because no path can read its workspace")
 	// ErrPodReleasePodMismatch is a request for a pod other than the one the decline on record
 	// names.
 	ErrPodReleasePodMismatch = errors.New("the decline on record names another pod of the issue")
+	// ErrPodReleaseInTurn is a request while a claim of the issue that records a process is in a
+	// turn (claimInTurn): that turn can write to the disk after the person's word, and a
+	// confirmation's fence ends its authority only at a turn that starts after it
+	// (pods.ReleaseConfirmation.Holds).
+	ErrPodReleaseInTurn = errors.New("a role of the issue is in a turn")
 )
 
 // PodReleaseRequest is a request to record that a person confirmed that the workspace of Issue's
@@ -229,7 +235,9 @@ type PodReleaseRequest struct {
 // request named (PodReleaseRequest), when the daemon took it (ConfirmedAt, the database's clock),
 // and the fence it was taken at, the newest start row of the issue's claims (StartedRow) and their
 // newest turn start (TurnStart, zero where no claim had a turn). UsedAt and UsedAct are the last act
-// that went on under it, zero and "" where none did.
+// the confirmation let through, recorded at that act's decision (UsePodReleaseConfirmation), zero
+// and "" where none was. They do not say that the act took the pod: its teardown, its suspension
+// or its replacement can still take nothing, as where the pod moved before it.
 type PodReleaseConfirmation struct {
 	ID          int64
 	Project     string
@@ -306,7 +314,11 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // one the decline on record does not hold as a pod no path can read (ErrPodReleaseNotNoReader),
 // and a pod other than the one that decline names (ErrPodReleasePodMismatch). A read that found
 // work, or an ordinary failed read, is never overridden by a person's word: its decline refuses
-// the confirmation.
+// the confirmation, and so does a decline of a pod no path can read that keeps the work an earlier
+// read of the same pod found (recordDecline), until a later read finds that work gone. It also
+// refuses a request while a claim of the issue that records a process is in a turn
+// (ErrPodReleaseInTurn, claimInTurn), since that turn can write to the disk after the person's
+// word, so a person confirms once the pod is idle.
 //
 // The record carries the fence it is taken at: the newest start row of the issue's claims and
 // their newest turn start. A claim that starts, or starts a turn, after it ends its authority
@@ -338,8 +350,9 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			return fmt.Errorf("%w: no read of %s's pod %s found that no path can read its workspace", ErrPodReleaseNotNoReader, request.Issue, request.PodUID)
 		}
 		var reason, pod string
-		err = tx.QueryRow(ctx, `select reason, pod_uid from idle_release_declines where project = $1 and issue = $2`,
-			project, request.Issue).Scan(&reason, &pod)
+		var work DeclinedWork
+		err = tx.QueryRow(ctx, `select reason, pod_uid, head, commits, changed from idle_release_declines where project = $1 and issue = $2`,
+			project, request.Issue).Scan(&reason, &pod, &work.Head, &work.Commits, &work.Changed)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("%w: no decline of %s's pod stands", ErrPodReleaseNotNoReader, request.Issue)
@@ -349,6 +362,22 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			return fmt.Errorf("%w: the decline of %s's pod on record is %s, not %s", ErrPodReleaseNotNoReader, request.Issue, reason, pods.DeclineWorkspaceNoReader)
 		case pod != request.PodUID:
 			return fmt.Errorf("%w: the decline of %s names the pod %q, and the confirmation the pod %s", ErrPodReleasePodMismatch, request.Issue, pod, request.PodUID)
+		case work.Holds():
+			return fmt.Errorf("%w: the decline of %s's pod %s keeps the work an earlier read of that pod found: %d commit(s) not on origin, working-copy change %t, head %s",
+				ErrPodReleaseNotNoReader, request.Issue, pod, work.Commits, work.Changed, work.Head)
+		}
+		// A claim in a turn counts only where its row records a process (locator): a claim with
+		// none, such as a launch that waits for the update round over this pod, cannot write to the
+		// disk now, and a launch that starts a process moves the claim's last_start_row past the
+		// confirmation's fence, which ends its authority (pods.ReleaseConfirmation.Holds), read
+		// again at the act's decision (PodReleaseConfirmationNow, UsePodReleaseConfirmation).
+		var inTurn string
+		if err := tx.QueryRow(ctx, `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token), '') from claims
+			where project = $1 and issue = $2 and locator is not null and `+claimInTurn, project, request.Issue).Scan(&inTurn); err != nil {
+			return err
+		}
+		if inTurn != "" {
+			return fmt.Errorf("%w: %s of %s", ErrPodReleaseInTurn, inTurn, request.Issue)
 		}
 		var started int64
 		var turn *time.Time
@@ -379,11 +408,12 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 
 // PodReleaseConfirmationNow is the confirmation an act over issue's pod pod may go on under now,
 // and whether one does: the newest confirmation of that pod, where it holds against the issue's
-// claims as they stand (pods.ReleaseConfirmation.Holds): no claim was started or started a turn
-// since it was given. It is read under the lifecycle serializer, in the caller's transaction where
-// one is open, so an act that reads it at its decision reads the claims its own fences read. A
-// confirmation that no longer holds is not answered, and its record stays. The act's own fences
-// still apply beside it, and its use is recorded with UsePodReleaseConfirmation.
+// claims and decline as they stand (confirmationHolds): no claim was started or started a turn
+// since it was given, and the decline on record keeps no work of the pod. It is read under the
+// lifecycle serializer, in the caller's transaction where one is open, so an act that reads it at
+// its decision reads the claims its own fences read. A confirmation that no longer holds is not
+// answered, and its record stays. The act's own fences still apply beside it, and the act records
+// that it went on under it with UsePodReleaseConfirmation.
 func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (PodReleaseConfirmation, bool, error) {
 	var found PodReleaseConfirmation
 	var holds bool
@@ -410,12 +440,14 @@ func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, p
 	return found, holds, nil
 }
 
-// UsePodReleaseConfirmation records that act went on at at under confirmation id of issue's pod pod
-// (used_at, used_act), and answers whether it did: only where the confirmation is that pod's and
-// still holds against the issue's claims (pods.ReleaseConfirmation.Holds), read under the
-// lifecycle serializer in the caller's transaction where one is open, which is the transaction the
-// act decides in. A confirmation that no longer holds records nothing, and the act does not go on
-// under it. A later use writes over the record of an earlier one.
+// UsePodReleaseConfirmation records that the confirmation id of issue's pod pod let act through at
+// at, the act's decision (used_at, used_act), and answers whether it did: only where the
+// confirmation is that pod's and still holds (confirmationHolds), read under the lifecycle
+// serializer in the caller's transaction where one is open, which is the transaction the act
+// decides in. A confirmation that no longer holds records nothing, and the act does not go on
+// under it. A later use writes over the record of an earlier one. The record says what the
+// confirmation let through, not that the act took the pod: a teardown, a suspension or a
+// replacement that comes after the decision can still take nothing, and the record stays.
 func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act PodReleaseAct, at time.Time) (bool, error) {
 	if !act.valid() || at.IsZero() {
 		return false, fmt.Errorf("the use of a confirmation of %s's pod needs an act the records know (%q) and its moment", issue, act)
@@ -445,9 +477,12 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 	return used, nil
 }
 
-// confirmationHolds is whether confirmed holds over pod against the claims of issue as tx reads
-// them (pods.ReleaseConfirmation.Holds): their newest start rows and turn starts, every claim of
-// the issue's whatever its state, since a start or a turn of any of them can change the workspace.
+// confirmationHolds is whether confirmed holds over pod against the claims and the decline of
+// issue as tx reads them: the fence (pods.ReleaseConfirmation.Holds) against the newest start rows
+// and turn starts of every claim of the issue's, whatever its state, since a start or a turn of
+// any of them can change the workspace; and no decline on record that keeps work of pod
+// (DeclinedWorkOf's rule), which a person's word never deletes, as pods.IdleDecline.Confirmed
+// reads it too.
 func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod string, confirmed PodReleaseConfirmation) (bool, error) {
 	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start from claims where project = $1 and issue = $2`, project, issue)
 	if err != nil {
@@ -463,7 +498,13 @@ func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod strin
 	if err != nil {
 		return false, err
 	}
-	return confirmed.Fence().Holds(pod, claims), nil
+	if !confirmed.Fence().Holds(pod, claims) {
+		return false, nil
+	}
+	var work bool
+	err = tx.QueryRow(ctx, `select exists (select 1 from idle_release_declines where project = $1 and issue = $2
+		and (pod_uid = '' or pod_uid = $3) and (commits > 0 or changed))`, project, issue, pod).Scan(&work)
+	return !work, err
 }
 
 // WorkspaceReleaseRecords is what the store holds of an issue's pods that no path could read: each

@@ -14,12 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// The operator's hand on an issue pod that no path can read (dispatch://INFRA-6764 R1,
-// internal/api/pod_release.go): the daemon keeps such a pod, tells the issue's architect and the
-// project's controller once, and lets it go only once a person confirms that its workspace may go.
-// confirm-pod-release records that confirmation under the operator's bearer, and
-// pod-release-records reads what the daemon holds of the issue's pods: each observation with the
-// record of its two notices, and each confirmation.
+// The operator's hand on an issue pod that no path can read (internal/api/pod_release.go): the
+// daemon keeps such a pod, tells the issue's architect and the project's controller once, and lets
+// it go only once a person confirms that its workspace may go. confirm-pod-release records that
+// confirmation under the operator's bearer, and pod-release-records reads what the daemon holds of
+// the issue's pods: each observation with the record of its two notices, and each confirmation.
 
 // podReleaseConfirmationRoute and podReleaseRecordsRoute are the daemon's operator routes of the
 // two commands.

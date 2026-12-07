@@ -2,13 +2,13 @@ package daemon
 
 // The three acts that delete an issue pod's disk after they read its workspace — the idle release,
 // the close of a left pod and an update round over a drift that does not break the pod — each end
-// by one rule for a pod whose role shims cannot answer the read (dispatch://INFRA-6764 R1): a
-// clean read, through the shim or the fallback reader the runtime chose in the same pod, lets the
-// act go on; a read that finds work keeps the pod; and a read that finds no path of the pod that
-// can read it (runtime.ErrNoWorkspaceReader) keeps the pod, records the read and its two notices
-// once, and waits for a person's confirmation. A round over a drift that breaks the pod is the
-// control: it replaces the pod whatever the read found. Each act here is driven through its own
-// rig, and the fake runtime is scripted with the outcome of the read (fake.Runtime.ScriptWorkspaceWork,
+// by one rule for a pod whose role shims cannot answer the read: a clean read, through the shim or
+// the fallback reader the runtime chose in the same pod, lets the act go on; a read that finds work
+// keeps the pod; and a read that finds no path of the pod that can read it
+// (runtime.ErrNoWorkspaceReader) keeps the pod, records the read and its two notices once, and
+// waits for a person's confirmation. A round over a drift that breaks the pod is the control: it
+// replaces the pod whatever the read found. Each act here is driven through its own rig, and the
+// fake runtime is scripted with the outcome of the read (fake.Runtime.ScriptWorkspaceWork,
 // FailWorkspaceWork): the fallback itself is internal/runtime/sandbox's, and is not copied here.
 
 import (
@@ -38,13 +38,22 @@ const (
 )
 
 // noReaderRead is the runtime's answer to a read of issue's workspace in pod where no reader of
-// the pod can read it: the shim of a role refused the read by its frame, and the pod's launcher
-// said nothing of reading a workspace.
+// the pod can read it: the shim of a role refused the read by its frame (ShimRefused), and the
+// pod's launcher said nothing of reading a workspace.
 func noReaderRead(issue, pod string) *runtime.NoWorkspaceReaderError {
-	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: []string{
+	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, ShimRefused: true, Evidence: []string{
 		fmt.Sprintf("the shim of legion-legion-%s-planner sent the read on to Oh My Pi, which refused it: %q",
 			strings.ToLower(issue), "Unknown command: workspace-work"),
 		"the launcher legion-launcher-" + pod + " of the pod said nothing of reading a workspace",
+	}}
+}
+
+// launcherNoReaderRead is the runtime's answer to a read of issue's workspace in pod through the
+// pod's launchers alone, where no role process runs: no shim was asked, and the pod's launcher
+// said nothing of reading a workspace (sandbox's noLauncherRead with no shim evidence).
+func launcherNoReaderRead(issue, pod string) *runtime.NoWorkspaceReaderError {
+	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: []string{
+		"launcher legion-launcher-" + pod + " of pod " + pod + " did not say in its hello that it reads a workspace",
 	}}
 }
 
@@ -313,7 +322,7 @@ func wantNoReaderKept(t *testing.T, out readerOutcome, pod string, act store.Pod
 }
 
 // The inventory of every path that reads an issue pod's workspace before it deletes or replaces
-// the pod's disk (dispatch://INFRA-6764 R1), each row a path and each case one read of it:
+// the pod's disk, each row a path and each case one read of it:
 //
 //   - clean: the read, through the role's shim or the reader the runtime fell back to, names the
 //     pod and finds nothing origin lacks: the act deletes or replaces the pod, and nothing is

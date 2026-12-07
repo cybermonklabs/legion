@@ -1,6 +1,6 @@
 -- 20261207034849_workspace_no_reader.up.sql — the decline of a pod that no path can read, the record
 -- of that read and of its two notices, and the record of a person's confirmation that the pod's
--- workspace may go (dispatch://INFRA-6764 R1).
+-- workspace may go.
 --
 -- idle_release_declines.reason takes workspace_no_reader (pods.DeclineWorkspaceNoReader): an idle
 -- release, the close of a left pod or an update round over a drift that does not break the pod read

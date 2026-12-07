@@ -1863,8 +1863,8 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	read.origin = roundRepository(told, round)
 	// A read that found no path of the pod that can read it keeps the pod as any read that is
 	// not clean does, unless a person's confirmation of that pod holds now (roundConfirmed): the
-	// replacement then goes on, and its last word marks the confirmation used under the pod's
-	// launch turn, where it must still hold (useRoundConfirmation).
+	// replacement then goes on, and its last word records, under the pod's launch turn, that the
+	// confirmation let it through, where it must still hold (useRoundConfirmation).
 	if roundKeeps(reasons, read) && !s.roundConfirmed(ctx, issue, pod, &read) {
 		s.keepPodForRound(ctx, issue, round, pod, reasons, read, told)
 		return
@@ -2534,10 +2534,11 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 // roundConfirmed is whether a person's confirmation lets a round's replacement of issue's pod pod
 // go on over read, a read that keeps the pod (roundKeeps): read found no path of the round's own
 // pod that can read the workspace (noReaderOf, noReaderOfPod), and the newest confirmation of that
-// pod holds against the issue's claims now (store.Store.PodReleaseConfirmationNow, read under the
-// lifecycle serializer). It sets that confirmation on read (workspaceRead.confirmed), which the
-// replacement's record and the architect's notice carry; the last word under the pod's launch
-// turn marks its use, where it must still hold (useRoundConfirmation). Any other read, and a store
+// pod holds against the issue's claims and decline now (store.Store.PodReleaseConfirmationNow, read
+// under the lifecycle serializer). It sets that confirmation on read (workspaceRead.confirmed),
+// which the replacement's record and the architect's notice carry; the last word under the pod's
+// launch turn records that it let the replacement through, where it must still hold
+// (useRoundConfirmation). Any other read, and a store
 // that cannot answer, confirms nothing, and the round keeps the pod. A confirmation does not move
 // the pause's fences: a hold that keeps the pod still refuses the replacement (roundClock.held),
 // and an unused post-pause disk still needs the read of every head of it (unusedDiskRefusal).
@@ -2561,15 +2562,16 @@ func (s *supervision) roundConfirmed(ctx context.Context, issue, pod string, rea
 	return true
 }
 
-// useRoundConfirmation records that a round's replacement of issue's pod, round's own, goes on
-// under the person's confirmation read carries (workspaceRead.confirmed, roundConfirmed), as the
-// confirmation's use by the update round at the clock's now
+// useRoundConfirmation records that the person's confirmation read carries (workspaceRead.confirmed,
+// roundConfirmed) let a round's replacement of issue's pod, round's own, through, as the act the
+// confirmation let through, the update round, at the clock's now
 // (store.Store.UsePodReleaseConfirmation), and is nil for a read that carries none. The last words
 // call it under the pod's launch turn after every other reading let the replacement through
 // (replacementDue, issueReplacementDue), and the launch's own replacement calls it before it
-// answers (roundPodEndsAtLaunch). A confirmation that no longer holds, since a claim of the issue
-// started or started a turn after the person gave it, refuses the replacement, and so does a store
-// that cannot record the use (errReplacementNotDue).
+// answers (roundPodEndsAtLaunch). The record is of that decision: the replacement after it can
+// still take nothing. A confirmation that no longer holds, since a claim of the issue started or
+// started a turn after the person gave it, refuses the replacement, and so does a store that cannot
+// record it (errReplacementNotDue).
 func (s *supervision) useRoundConfirmation(ctx context.Context, issue, round string, read workspaceRead) error {
 	if read.confirmed == nil {
 		return nil
@@ -2580,7 +2582,7 @@ func (s *supervision) useRoundConfirmation(ctx context.Context, issue, round str
 	case err != nil:
 		return fmt.Errorf("%w: the use of the confirmation %d of the release of pod %s of %s cannot be recorded: %w", errReplacementNotDue, read.confirmed.ID, pod, issue, err)
 	case !used:
-		return fmt.Errorf("%w: the confirmation %d of the release of pod %s of %s no longer holds: a claim of the issue started or started a turn after it",
+		return fmt.Errorf("%w: the confirmation %d of the release of pod %s of %s no longer holds: a claim of the issue started or started a turn after it, or the decline on record names work",
 			errReplacementNotDue, read.confirmed.ID, pod, issue)
 	}
 	return nil
@@ -3047,9 +3049,9 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if !ok {
 		return s.keepAtLaunch(issue, round, token, "the record of the replacement cannot be written")
 	}
-	// A person's confirmation the read carries records its use now, under the launch turn the
-	// launch holds, as a last word does; one that no longer holds keeps the pod, and the record that
-	// would have told of the replacement goes.
+	// A person's confirmation the read carries records now, under the launch turn the launch
+	// holds, as a last word does, that it let the replacement through; one that no longer holds
+	// keeps the pod, and the record that would have told of the replacement goes.
 	if err := s.useRoundConfirmation(ctx, issue, round, read); err != nil {
 		s.forgetReplacement(ctx, recorded)
 		return s.keepAtLaunch(issue, round, token, err.Error())

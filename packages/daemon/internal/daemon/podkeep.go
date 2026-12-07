@@ -26,11 +26,9 @@ import (
 )
 
 // roundKeeps is whether read, the read of the workspace before one of a round's replacements,
-// keeps the pod: it found work that no branch or tag on origin holds, it could not be made, or it
-// found no path of the pod that can make it with no person's confirmation of the pod
-// (workspaceRead.authorized, roundConfirmed), and the round is over a drift the pod's roles can
-// keep working under, or the read protects an unused post-pause disk even over breaking drift
-// (read.allHeads).
+// keeps the pod: it found work that no branch or tag on origin holds, or it could not be made, and
+// the round is over a drift the pod's roles can keep working under, or the read
+// protects an unused post-pause disk even over breaking drift (read.allHeads).
 // The roles can keep working under the drift of a round the project's controller asked for, and
 // of a round the walk opened only for a start or a claim of a role the pod was built without, or
 // for a start on a task's own branch where the pod lacks task-branch adoption (runtime.DriftRoles,
@@ -39,13 +37,12 @@ import (
 // A kept volume that the next pod mounts is no exception: R7 keeps the pod since a replacement
 // would stop the turn that runs at the bound and its subagents although the volume keeps the files.
 // Except for an unused post-pause disk, a round over breaking drift replaces
-// whatever the ordinary read found, a read that found no reader included, with no confirmation,
-// since no role can keep working in that pod;
+// whatever the ordinary read found, since no role can keep working in that pod;
 // the architect is told what it took. The unused disk's all-head proof still
 // keeps unpushed or unreadable work. The round uses the reasons it recorded at
 // its open, not drift that arrived later.
 func roundKeeps(reasons string, read workspaceRead) bool {
-	return !read.authorized() && (read.allHeads || !runtime.Breaks(reasons))
+	return !read.clean() && (read.allHeads || !runtime.Breaks(reasons))
 }
 
 // keepPodForRound records why the disk stays and then ends the round with no
@@ -161,10 +158,11 @@ func declineView(issue, pod string, group []supervise.Claim) pods.IdleView {
 // message above: the record of that read and its two notices, to the issue's architect and the
 // project's controller, queued once for the pod (store's recordNoReader), which say what the round
 // was opened for, that a project's pause held the pod where the read covered every head of an
-// unused disk, and which launches wait on the round (roundNoReaderFacts). No role is told: it can
-// push nothing on the word of a read that could not be made. The idle release and the sweep read
-// the same row: no timer reads the pod again (pods.IdleDecline.RetryDue), and a person's
-// confirmation of the pod ends the keep (pods.IdleDecline.Confirmed).
+// unused disk, which launches wait on the round (roundNoReaderFacts), and the work the decline on
+// record keeps for the pod (store.Store.DeclinedWorkOf). No role is told: it can push nothing on
+// the word of a read that could not be made. The idle release and the sweep read the same row: no
+// timer reads the pod again (pods.IdleDecline.RetryDue), and a person's confirmation of the pod
+// ends the keep where the row keeps no work (pods.IdleDecline.Confirmed).
 func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reasons string, read workspaceRead, group []supervise.Claim, keep pods.StepStanding) (bool, error) {
 	after, err := s.supervisor.Claims(ctx)
 	if err != nil {
@@ -172,7 +170,11 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 	}
 	at := keptMoment(read.at, append(slices.Clone(group), s.noticeGroup(claimsOf(after, issue))...))
 	if noReader := noReaderOf(read.err); noReader != nil {
-		decline, err := noReaderDecline(issue, cmp.Or(read.role, claim.RoleArchitect), store.PodReleaseUpdateRound, at, noReader,
+		kept, err := s.supervisor.store.DeclinedWorkOf(ctx, s.plan.project, issue, noReader.PodUID)
+		if err != nil {
+			return false, err
+		}
+		decline, err := noReaderDecline(issue, cmp.Or(read.role, claim.RoleArchitect), store.PodReleaseUpdateRound, at, noReader, kept,
 			roundNoReaderFacts(round, reasons, read, group)...)
 		if err != nil {
 			return false, err
@@ -365,11 +367,10 @@ func keptEnded(stays, reasons string) string {
 // on origin holds (told.work, told.err nil), or failed (told.err): why the round replaced the pod,
 // the roles of named with their states, what the read found, and whether the work is gone or on a
 // kept volume (kept, read once the replacement is made; a kept volume the replacement found failed
-// and marked for a reset is not kept, the Legion reviewer's point 9). A round over a drift its
-// roles can keep working under replaces the pod only over its own clean read (roundKeeps), whatever
-// the disk, so where such a round's notice tells of work or of a failed read, that read is another
-// act's on the same pod, which the round's finish took with its own (tellingRecord), and the notice
-// says so.
+// and marked for a reset is not kept). A round over a drift its roles can keep working under
+// replaces the pod only over its own clean read (roundKeeps), whatever the disk, so where such a
+// round's notice tells of work or of a failed read, that read is another act's on the same pod,
+// which the round's finish took with its own (tellingRecord), and the notice says so.
 //
 // moved is the repository the round's pod was built from against the one the issue's record holds
 // when the notice is queued (roundMove). Where it is a move, or the record could not be read

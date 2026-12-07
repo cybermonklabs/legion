@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The confirmation routes of an issue pod that no path can read (dispatch://INFRA-6764 R1, the
-// workspace-release-confirmation entry): the controller's under a controller grant, and the
-// operator's under the operator's bearer, each over the harness's store, whose runtime names the
-// pod of each issue a test scripts (fake.Runtime.ScriptIssuePod).
+// The confirmation routes of an issue pod that no path can read (the workspace-release-confirmation
+// entry): the controller's under a controller grant, and the operator's under the operator's
+// bearer, each over the harness's store, whose runtime names the pod of each issue a test scripts
+// (fake.Runtime.ScriptIssuePod).
 
 // podReleaseConfirmationRoute and operatorPodReleaseConfirmationRoute are the two confirmation
 // routes, and podReleaseRecordsRoute the read of an issue's records.
@@ -86,17 +87,19 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 }
 
 // The controller and the operator each record a person's confirmation of the release of an issue
-// pod that no path can read, and no other caller does (R1 of dispatch://INFRA-6764: "an operator
-// or a person confirms the workspace may go ... records who confirmed and when"). A phase worker's
-// grant and an architect's are refused CONTROLLER_REQUIRED. The controller's request with no person
-// or no reference is refused MISSING_FIELD. Each of these is refused and records nothing: a pod no
-// read found unreadable; a pod that is not the issue's pod in the runtime now; a request the runtime
-// cannot answer; a pod whose decline on record is a read that found work, or an ordinary failed
-// read. The controller's confirmation of the issue's current pod is recorded with its session, the
-// person and the reference, at the daemon's clock, and the log names them. The same request again,
-// and the operator's at the same fence, answer that first record, its actor and moment kept. After
-// a turn of the issue's claims, the operator's confirmation is a record of its own, which names
-// `operator` as the person. None stops a role.
+// pod that no path can read, and no other caller does. A phase worker's grant and an architect's
+// are refused CONTROLLER_REQUIRED. The controller's request with no person or no reference is
+// refused MISSING_FIELD. Each of these is refused and records nothing: a pod no read found
+// unreadable; a pod that is not the issue's pod in the runtime now; a request the runtime cannot
+// answer; a pod whose decline on record is a read that found work, or an ordinary failed read; a
+// pod whose read found no reader after those, whose decline keeps the work the earlier read found
+// (POD_NOT_NO_READER); and, once a read found that work gone and the next found no reader, a
+// request while a role of the issue is in a turn (POD_IN_TURN). The controller's confirmation of
+// the issue's current pod is recorded with its session, the person and the reference, at the
+// daemon's clock, and the log names them. The same request again, and the operator's at the same
+// fence, answer that first record, its actor and moment kept. After a turn of the issue's claims,
+// the operator's confirmation is a record of its own, which names `operator` as the person. None
+// stops a role.
 func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *testing.T) {
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
@@ -129,7 +132,9 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	if !supervised {
 		t.Fatalf("no machine for %s", architect.token)
 	}
-	stateBefore := machine.Claim().State
+	if state := machine.Claim().State; state != supervise.StateWorking {
+		t.Fatalf("the architect is %s, want it in the turn of its task (newLiveClaim)", state)
+	}
 
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
@@ -155,11 +160,29 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceUnread, at.Add(2*time.Minute))
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
+	// The read that finds no reader keeps the work the read before the failed one found, so a
+	// person's word cannot delete it.
+	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
+	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
+
+	// A read finds the work gone, and the next one finds no reader.
+	if err := h.store.ForgetIdleDecline(context.Background(), testProject, issue); err != nil {
+		t.Fatalf("forget the decline of %s: %v", issue, err)
+	}
+	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(4*time.Minute))
+	// The architect is in the turn of its task, which can write to the disk after the person's
+	// word: the confirmation is refused until that turn ends.
+	if text := refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podInTurn); !strings.Contains(text, "in a turn") {
+		t.Errorf("the refusal while the architect is in a turn says %q, want it to say a role is in a turn", text)
+	}
 	if got := confirmations(); got != 0 {
 		t.Fatalf("the confirmations after the refusals = %d, want none", got)
 	}
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: architect.token}); err != nil {
+		t.Fatalf("end the architect's turn: %v", err)
+	}
+	stateBefore := machine.Claim().State
 
-	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
 	first := confirmed(t, post(ask(controllerGrant, "pod-a")))
 	if len(first.Observations) != 1 || first.Observations[0].PodUID != "pod-a" || len(first.Confirmations) != 1 {
 		t.Fatalf("the controller's confirmation answered %+v, want the one observation of pod-a and the one confirmation", first)

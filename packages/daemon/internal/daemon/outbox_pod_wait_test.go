@@ -717,7 +717,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
 	}
 	noReader := func(at time.Time) store.IdleReleaseDecline {
-		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"))
+		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -747,10 +747,17 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
 			keptVolume: true},
 		// A pod no path can read is held whatever time passed, and the wait is told in words of
-		// its own: a person's confirmation ends it, not a turn of a role that cannot read it either.
+		// its own: a person's confirmation ends it, and so does a start of a role, whose own shim
+		// reads the workspace where it knows the read.
 		{name: "a read that found no path of the pod over an hour ago", declines: []store.IdleReleaseDecline{noReader(now.Add(-2 * time.Hour))},
-			says:  []string{"No path in the pod can read its workspace", "confirms that the workspace of pod pod-1 can go", "workspace-no-reader"},
+			says: []string{"No path in the pod can read its workspace", "confirms that the workspace of pod pod-1 can go", "workspace-no-reader",
+				"starts or runs a turn", "legion claims resume"},
 			never: "found work that no branch or tag on origin holds"},
+		// The work a read found survives a later read of the same pod that found no reader: the
+		// pod is held for that work, and no confirmation ends the wait.
+		{name: "a read that found work, then a read that found no path of the same pod",
+			declines: []store.IdleReleaseDecline{found(now.Add(-3 * time.Hour)), noReader(now.Add(-2 * time.Hour))},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: "confirms that the workspace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

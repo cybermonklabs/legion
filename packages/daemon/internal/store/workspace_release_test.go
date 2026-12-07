@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -75,8 +77,7 @@ func observedPods(records WorkspaceReleaseRecords) []string {
 }
 
 // A read of an issue's pod that no path can read writes its observation with the two notices that
-// tell of it in one transaction, once for each pod (dispatch://INFRA-6764 R1: "tells the issue's
-// architect and the project's controller once"). The first read queues one row for the architect
+// tell of it in one transaction, once for each pod. The first read queues one row for the architect
 // and one for the controller, and the observation names both. A second read of the same pod, made
 // by another act after the decline's delete, queues nothing, and the observation outlives that
 // delete. A caller's transaction that rolls back after the decline leaves neither the observation
@@ -184,17 +185,16 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 }
 
 // A person's confirmation that the workspace of a pod no path can read may go is recorded only for
-// such a pod, and holds only while nothing of the issue has moved since (dispatch://INFRA-6764 R1:
-// "keeps the pod only until an operator or a person confirms ... and it records who confirmed and
-// when"). It is refused for a pod no read found unreadable, for a pod whose decline on record is an
-// ordinary failed read or a read that found work, for another pod than the decline names, for a
-// controller's request with no person or no reference, for one with no reason or no pod, and for
-// an issue of another project, each by its own error, and none of them writes a record. The
-// operator's request that names no person records `operator`. The same request twice, and the
-// controller's at the same fence, answer the first record, its person and moment kept. The record
-// holds over the pod in the idle view and at an act's read; a later turn of a claim, and a later
-// start, end its authority and keep the record, and a confirmation given after the turn holds and
-// records its use. The records read answers them all after the decline is deleted.
+// such a pod, and holds only while nothing of the issue has moved since. It is refused for a pod no
+// read found unreadable, for a pod whose decline on record is an ordinary failed read or a read
+// that found work, for another pod than the decline names, for a controller's request with no
+// person or no reference, for one with no reason or no pod, and for an issue of another project,
+// each by its own error, and none of them writes a record. The operator's request that names no
+// person records `operator`. The same request twice, and the controller's at the same fence, answer
+// the first record, its person and moment kept. The record holds over the pod in the idle view and
+// at an act's read; a later turn of a claim, and a later start, end its authority and keep the
+// record, and a confirmation given after the turn holds and records its use. The records read
+// answers them all after the decline is deleted.
 func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -336,8 +336,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	}
 }
 
-// The read of the records of a whole project, which the state takes for every issue it shows
-// (dispatch://INFRA-6764: the issue in `GET /legion/v1/state` gains its podReleaseRecords), is
+// The read of the records of a whole project, which the state takes for every issue it shows, is
 // each issue's own: for each issue that holds a record it answers what the read of that issue alone
 // answers, its observations and its confirmations newest first, and it answers no entry for an
 // issue that holds none and none for a record of another project.
@@ -391,5 +390,204 @@ func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 		if !reflect.DeepEqual(alone, byIssue[issue]) {
 			t.Errorf("%s's records read alone = %+v, and read with the project's = %+v; want one record", issue, alone, byIssue[issue])
 		}
+	}
+}
+
+// declineRow is the reason, head and count of commits of rootIssue's decline row.
+func declineRow(t *testing.T, st *Store) (reason, head string, commits int) {
+	t.Helper()
+	if err := st.Pool().QueryRow(context.Background(), `select reason, head, commits from idle_release_declines where issue = $1`,
+		rootIssue).Scan(&reason, &head, &commits); err != nil {
+		t.Fatalf("read the decline of %s: %v", rootIssue, err)
+	}
+	return reason, head, commits
+}
+
+// Work that a read of a pod found survives a later read of the same pod that found no path that
+// can read it, so no person's word deletes it. The sequence: a role's shim reads pod-a and finds
+// commit C, so the decline is unpushed_work with one commit; a turn of the role, which pushes
+// nothing, ends that work hold; a read through the pod's launcher then finds no reader. That
+// decline keeps C, one commit, and holds the pod for it as a decline of unpushed work does
+// (pods.IdleDecline.HoldsUnpushedWork), whose next turn ends the hold again. The decline's own read
+// answers C for pod-a and nothing for another pod. A confirmation is refused
+// (ErrPodReleaseNotNoReader) and records nothing, and a confirmation already on file at the same
+// fence holds for no act and ends no decline. The control: once a read finds the work gone (the
+// decline's delete) and the next read finds no reader, the confirmation is recorded.
+func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	implementer := claim.Token("legion-legion-legion-208-implementer")
+	if err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateFailed}); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	const commitC = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b"
+	view := func() pods.IdleView {
+		t.Helper()
+		v := idleViewOf(t, st, rootIssue)
+		v.PodUID = "pod-a"
+		return v
+	}
+	turn := func(start time.Time) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2 where token = $1`, string(implementer), start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	operator := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a", By: PauseActor{Kind: PauseByOperator},
+		Reason: "The person read the reader evidence and lets the workspace go."}
+
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
+		Reason: pods.DeclineUnpushedWork, Head: commitC, Commits: 1, PodUID: "pod-a"}); err != nil {
+		t.Fatalf("the shim's read that found C: %v", err)
+	}
+	if reason, _, commits := declineRow(t, st); reason != pods.DeclineUnpushedWork || commits != 1 {
+		t.Fatalf("the decline after the shim's read = %s with %d commits, want %s with one", reason, commits, pods.DeclineUnpushedWork)
+	}
+	turn(at.Add(time.Minute))
+	if v := view(); v.Declined.HoldsUnpushedWork(v) {
+		t.Fatal("the work hold stands after a turn since the read, want the turn to end it")
+	}
+
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(2*time.Minute), PodReleaseIdleRelease)); err != nil {
+		t.Fatalf("the launcher's read that found no reader: %v", err)
+	}
+	if reason, head, commits := declineRow(t, st); reason != pods.DeclineWorkspaceNoReader || head != commitC || commits != 1 {
+		t.Fatalf("the decline after the read that found no reader = %s, head %q, %d commits; want %s keeping C and one commit",
+			reason, head, commits, pods.DeclineWorkspaceNoReader)
+	}
+	if v := view(); !v.Declined.Work || !v.Declined.HoldsUnpushedWork(v) {
+		t.Fatalf("the idle view's decline = %+v, want it to hold the pod for C", v.Declined)
+	}
+	if work, err := st.DeclinedWorkOf(ctx, "legion", rootIssue, "pod-a"); err != nil || work != (DeclinedWork{Head: commitC, Commits: 1}) {
+		t.Fatalf("the work the decline names for pod-a = %+v, %v; want C and one commit", work, err)
+	}
+	if work, err := st.DeclinedWorkOf(ctx, "legion", rootIssue, "pod-b"); err != nil || work.Holds() {
+		t.Fatalf("the work the decline names for pod-b = %+v, %v; want none: C was found on pod-a", work, err)
+	}
+	if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator); !errors.Is(err, ErrPodReleaseNotNoReader) {
+		t.Fatalf("the confirmation of pod-a = %+v, %v; want it refused with %v while the decline keeps C", confirmed, err, ErrPodReleaseNotNoReader)
+	}
+	if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
+		t.Fatalf("the confirmations after the refusal = %+v, want none", got)
+	}
+
+	// A confirmation on file at the fence the claims stand on now, as one taken before C was found.
+	var onFile int64
+	if err := st.Pool().QueryRow(ctx, `insert into workspace_release_confirmations
+		(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
+		select 'legion', $1, 'pod-a', 'operator', '', 'operator', '', 'on file', now(), coalesce(max(last_start_row), 0), max(last_turn_start)
+		from claims where issue = $1 returning id`, rootIssue).Scan(&onFile); err != nil {
+		t.Fatalf("record a confirmation on file: %v", err)
+	}
+	if _, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || holds {
+		t.Fatalf("the confirmation an act over pod-a reads holds = %t, %v; want none while the decline keeps C", holds, err)
+	}
+	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-a", onFile, PodReleaseIdleRelease, at.Add(time.Hour)); err != nil || used {
+		t.Fatalf("the use of the confirmation on file = %t, %v; want none while the decline keeps C", used, err)
+	}
+	if v := view(); v.Declined.Confirmed(v) || !v.Declined.Stands(v, at.Add(time.Hour)) {
+		t.Fatalf("the idle view's decline = %+v, want no confirmation to end it while it keeps C", v.Declined)
+	}
+	turn(at.Add(3 * time.Minute))
+	if v := view(); v.Declined.HoldsUnpushedWork(v) {
+		t.Fatal("the hold of C stands after a turn since the read that found no reader, want the turn to end it until the next read")
+	}
+
+	if err := st.ForgetIdleDecline(ctx, "legion", rootIssue); err != nil {
+		t.Fatalf("a read that finds C gone forgets the decline: %v", err)
+	}
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(4*time.Minute), PodReleaseIdleRelease)); err != nil {
+		t.Fatalf("the next read that found no reader: %v", err)
+	}
+	if _, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator); err != nil || !recorded {
+		t.Fatalf("control: the confirmation once no decline keeps work recorded %t, %v; want it recorded", recorded, err)
+	}
+}
+
+// A confirmation is refused while a claim of the issue that records a process is in a turn, by the
+// idle rule's own test of a claim (claimInTurn: a live claim in no state the idle rule releases a
+// pod in), since that turn can write to the disk after the person's word and a turn that started
+// before the confirmation does not end it. A working architect with a process in pod-a and one
+// whose launch is not yet known are each refused ErrPodReleaseInTurn, and nothing is recorded. A
+// claim that records no process blocks nothing, since it cannot write to the disk now: here an
+// implementer whose launch waits for the update round over pod-a, and a retired and a failed
+// claim whose last turns started and never recorded their ends. Once the architect is idle, the
+// confirmation is recorded beside the launching implementer, and the implementer's start of a
+// process after it moves its start row past the confirmation's fence, so the confirmation no
+// longer holds for an act (pods.ReleaseConfirmation.Holds).
+func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	architect := claim.Token("legion-legion-legion-208-architect")
+	implementer := claim.Token("legion-legion-legion-208-implementer")
+	inPod := &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: architect, Incarnation: "pod-a/1",
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-208", PodUID: "pod-a", Container: "roles", Generation: 1}}
+	for _, c := range []supervise.Claim{
+		{Token: architect, Role: claim.RoleArchitect, State: supervise.StateIdle, Locator: inPod},
+		{Token: implementer, Role: claim.RoleImplementer, State: supervise.StateLaunching},
+		{Token: "legion-legion-legion-208-tester", Role: claim.RoleTester, State: supervise.StateRetired},
+		{Token: "legion-legion-legion-208-planner", Role: claim.RolePlanner, State: supervise.StateFailed},
+	} {
+		c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, rootIssue, 1, 1
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state in ('retired', 'failed')`,
+		rootIssue, at.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+		t.Fatal(err)
+	}
+	operator := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a", By: PauseActor{Kind: PauseByOperator},
+		Reason: "The person read the reader evidence and lets the workspace go."}
+	state := func(s supervise.ClaimState) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, `update claims set state = $2 where token = $1`, string(architect), string(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunchUncertain} {
+		state(inTurn)
+		confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator)
+		if !errors.Is(err, ErrPodReleaseInTurn) {
+			t.Fatalf("the confirmation while the architect is %s = %+v, %v; want it refused with %v", inTurn, confirmed, err, ErrPodReleaseInTurn)
+		}
+		if want := string(architect) + " (" + string(inTurn) + ")"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal while the architect is %s says %q, want it to name %s", inTurn, err, want)
+		}
+		if strings.Contains(err.Error(), string(implementer)) {
+			t.Errorf("the refusal while the architect is %s says %q, which names the implementer that records no process", inTurn, err)
+		}
+	}
+	if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
+		t.Fatalf("the confirmations after the refusals = %+v, want none", got)
+	}
+	state(supervise.StateIdle)
+	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator)
+	if err != nil || !recorded {
+		t.Fatalf("the confirmation once the architect is idle recorded %t, %v; want it recorded beside the launching implementer with no process and the retired and failed claims' open turns", recorded, err)
+	}
+	if _, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || !holds {
+		t.Fatalf("the confirmation an act reads holds = %t, %v; want it to hold", holds, err)
+	}
+
+	// The implementer's launch starts its process in pod-a after the confirmation.
+	if _, err := st.Pool().Exec(ctx, `update claims set state = 'ready', locator = (select locator from claims where token = $2),
+		last_start_row = (select max(last_start_row) from claims where issue = $3) + 1 where token = $1`,
+		string(implementer), string(architect), rootIssue); err != nil {
+		t.Fatal(err)
+	}
+	if _, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || holds {
+		t.Fatalf("the confirmation %d after the implementer's start holds = %t, %v; want it ended by the start", confirmed.ID, holds, err)
 	}
 }

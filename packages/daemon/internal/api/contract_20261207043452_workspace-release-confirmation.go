@@ -18,24 +18,28 @@ package api
 // `INVALID_ISSUE`, an issue of another project 403 `ISSUE_OF_ANOTHER_PROJECT`; a pod that is not
 // the issue's pod in the runtime now, or not the pod the decline on record names, 409
 // `POD_UID_MISMATCH`; a runtime that cannot say which pod the issue has 503 `POD_UNREAD`; a pod
-// the daemon does not keep because no path can read it, where no read found that or the decline on
-// record is a read that found work or an ordinary failed read, 409 `POD_NOT_NO_READER`; a daemon
-// with no store of the records 503 `POD_RELEASE_UNAVAILABLE`, and a store that fails 500
-// `POD_RELEASE_FAILED`. Each refusal is a Failure and records nothing. The daemon takes the moment
-// from its own clock and records the fence: the newest start row and turn start of the issue's
-// claims, after which a start or a turn ends the confirmation's authority and keeps its record. The
-// same request for the same pod and fence answers the record on file, its first person and moment
-// kept. A confirmation records consent: it stops no role and ends no turn. Both answer the issue's
+// the daemon does not keep because no path can read it, where no read found that, the decline on
+// record is a read that found work or an ordinary failed read, or that decline keeps the work an
+// earlier read of the same pod found, 409 `POD_NOT_NO_READER`; a request while a role of the issue
+// is in a turn, whose work can write to the disk, 409 `POD_IN_TURN`; a daemon with no store of the
+// records 503 `POD_RELEASE_UNAVAILABLE`, and a store that fails 500 `POD_RELEASE_FAILED`. Each
+// refusal is a Failure and records nothing. The daemon takes the moment from its own clock and
+// records the fence: the newest start row and turn start of the issue's claims, after which a
+// start or a turn ends the confirmation's authority and keeps its record. The same request for
+// the same pod and fence answers the record on file, its first person and moment kept. A
+// confirmation records consent: it stops no role and ends no turn. Both answer the issue's
 // records, `{observations, confirmations}` (`api.PodReleaseRecordsView`, AnswerPodReleaseRecords on
 // the controller's route, which arrives with the answer, so no contract below this entry records
 // either): each observation with `podUid`, `operation`, `evidence`, `observedAt` and the record of
 // each notice, `architectNotice` and `controllerNotice` (`outboxId`, `queued`, `attempts`,
 // `lastError`, `nextAt`, `outcome`, `deliveredAt`), and each confirmation with `id`, `podUid`,
 // `caller` (a pause's actor view), `confirmedBy`, `source`, `reason`, `confirmedAt`, `startedRow`,
-// `turnStart`, `usedAt` and `usedAct`, newest first. No word of them is an enumerated field: no
-// plugin code reads them (`LEGION_ANSWER_READS`), so a reader takes each member as optional and a
-// word a later daemon adds is read rather than refused. The operator's route answers the same body
-// to the `legion` command, which no plugin parses. `GET /legion/v1/issues/pod-release-records?issue=`
+// `turnStart`, `usedAt` and `usedAct`, newest first. `usedAt` and `usedAct` are the last act the
+// confirmation let through, recorded at that act's decision: they do not say that the act took the
+// pod. No word of them is an enumerated field: no plugin code reads them (`LEGION_ANSWER_READS`),
+// so a reader takes each member as optional and a word a later daemon adds is read rather than
+// refused. The operator's route answers the same body to the `legion` command, which no plugin
+// parses. `GET /legion/v1/issues/pod-release-records?issue=`
 // (the read policy of `GET /legion/v1/state`: it authenticates nobody) and `GET
 // /legion/v1/operator/issues/pod-release-records?issue=` (the operator's bearer, `legion issue
 // pod-release-records`) answer the same records, a body no plugin parses, and refuse what a

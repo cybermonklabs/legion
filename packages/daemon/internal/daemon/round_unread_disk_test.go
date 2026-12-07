@@ -456,12 +456,11 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 	})
 }
 
-// A round over a drift that breaks the pod keeps roundKeeps's rule (dispatch://INFRA-6764 R1,
-// verification v1's "A round over breaking drift keeps replacing as roundKeeps decides today"): a
-// read that finds no path of the pod that can read it is replaced over as any read that could not
-// be made is, with no person's confirmation, and the architect is told what the replacement took.
-// No decline is recorded, no record of a pod no path can read is written and no notice of one is
-// queued: no role could keep working in that pod.
+// A round over a drift that breaks the pod keeps roundKeeps's rule: a read that finds no path of
+// the pod that can read it is replaced over as any read that could not be made is, with no person's
+// confirmation, and the architect is told what the replacement took. No decline is recorded, no
+// record of a pod no path can read is written and no notice of one is queued: no role could keep
+// working in that pod.
 func TestBreakingDriftStillReplacesAnOrdinaryNoReaderPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

@@ -363,8 +363,8 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, kept: true, want: IdleHoldNone,
 		},
 		{
-			// No path of the pod can read its disk (dispatch://INFRA-6764 R1): no time ends the
-			// decline, so the pod is held past the retry of a failed read.
+			// No path of the pod can read its disk: no time ends the decline, so the pod is held
+			// past the retry of a failed read.
 			name: "a decline of a pod no path can read, past the retry of a failed read",
 			view: func() pods.IdleView {
 				v := unownedIssue()
