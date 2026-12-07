@@ -1846,6 +1846,72 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## build-dispatch-supersede-fixture.sh
+
+Builds the source-identified bundles for a migration-supersede proof.
+Run the full bundle build in CI, not an issue pod.
+The base supplies its own code and real migrations.
+The head supplies the preparation command, case data and superseding migration N.
+An omitted `--supersedes-version` selects the synthetic pair.
+A supplied version selects only that real N and refuses an invalid selection before any application build.
+
+From the repository root on a CI runner:
+
+```bash
+: "${BASE_COMMIT:?Set the full base commit}"
+: "${RUNNER_TEMP:?Set the runner's scratch directory}"
+fixture=$(mktemp -d "$RUNNER_TEMP/dispatch-supersede.XXXXXX")
+packages/envoy/scripts/build-dispatch-supersede-fixture.sh \
+  --base "$BASE_COMMIT" \
+  --assets "$RUNNER_TEMP/dispatch-previous" \
+  --out "$fixture"
+```
+
+For a real pair, add `--supersedes-version "$N_VERSION"`, with `N_VERSION` set to N's version.
+The base must hold L's exact identity and not N.
+The script reuses an unchanged complete ordinary base bundle from `--assets`, or builds it with `build-dispatch-build.sh`.
+It does not change that builder or its hash-based cache keys.
+
+The output directory holds `supersede-fixture`, `manifest.json` and one directory per variant.
+`old-driver` and `head-driver` contain their source's migration-only `supersede-migrate` program.
+`landed` contains the L-only base application and matching web, CLI, manifest and corpus assets.
+The synthetic pair also has `plain`, whose application holds neither L nor N.
+Each variant ends with `SUPERSEDE_FIXTURE.json`, which binds its files to its source and fixture identity.
+An ordinary directory with only a matching `COMMIT` is not a fixture bundle.
+
+Stage a synthetic head's files before compiling the Go test binary or browser server:
+
+```bash
+"$fixture/supersede-fixture" stage \
+  --manifest "$fixture/manifest.json" --variant head \
+  --into packages/envoy/internal/dispatch/store/migrations
+```
+
+A real pair stages no synthetic file.
+Do not run `stage` for it.
+Use an owned checkout for staging.
+The command only adds files or accepts identical files, and never replaces a real migration.
+
+The callers share these command operations:
+
+- `prepare --manifest M --history before-l|from-empty --builds D --witness W` prepares a database and writes its witness.
+
+- `probe --manifest M --witness W --release landed|plain|head --url U` checks a running application and adds its observation.
+
+- `finalize --manifest M --witness W` checks the final migration snapshot and all recorded failures.
+
+Set `SUPERSEDE_FIXTURE_DATABASE_URL` to the caller's isolated test database.
+Set `SUPERSEDE_FIXTURE_TOKEN` when the application requires a test bearer token.
+Neither value is a command-line argument.
+The command writes one JSON value to stdout and logs to stderr.
+
+For `prepare` and `probe`, exit 3 records failed evidence without stopping the later application boots.
+The caller must continue those boots and call `finalize`, which fails while any recorded check failed.
+Other nonzero exits stop the operation.
+
+Capture the witness before browser scenario resets.
+Those resets must retain `schema_migrations` and the fixture's marker evidence.
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other

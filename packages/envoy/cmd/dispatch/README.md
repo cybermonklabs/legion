@@ -3131,6 +3131,50 @@ Preserve existing data in both cases, including rows still in the schema from be
 Where L already ran, move its data into the new schema rather than replacing it with an empty table.
 Both paths must produce the same schema and seeded rows as a database migrated from empty with the head set.
 
+For each real N, register `internal/pgmigrate/pgmigratetest/supersede_cases/<N-version>.json`.
+Share its three seed forms and new-form assertions with the three-way migration proof and both rollback histories.
+List every effect of L: each schema object it creates or changes and each data write.
+For each effect, state whether the L-only release reads it and cite that release's reading code.
+N keeps every effect that code reads until a later contract step no longer needs those reads.
+
+Probe each such effect through the actual L-only application's API with named expected data.
+An effect no old code reads, such as an index, needs no retention.
+Its probe still reads named rows of the affected table through that application's API, never a health endpoint.
+Several effects may share one named probe.
+
+Run migration-data assertions before consumer setup.
+Consumer setup must create no object and repair no missing migrated row.
+
+A temporary N that omits a read effect must fail its probe.
+For an unread effect, a temporary N that drops a column the probe reads must fail that probe.
+In each proof, prepare the pending-L prefix with the base's migration-only driver.
+Do not start a proof application until the head's migration-only driver has installed N.
+
+The pull request that adds N dispatches both real-pair histories, `before-l` and `from-empty`, at its head.
+Select N's version and a base that holds L's exact identity but not N.
+Record both complete Go/browser CI passes.
+A synthetic pair's pass does not prove that real pair.
+
+From the repository root, dispatch both histories at the candidate branch or tag:
+
+```bash
+: "${CANDIDATE_REF:?Set the candidate branch or tag}"
+: "${BASE_COMMIT:?Set the full base commit holding L but not N}"
+: "${N_VERSION:?Set N's version}"
+for history in before-l from-empty; do
+  gh workflow run ci.yaml --ref "$CANDIDATE_REF" \
+    -f two-builds-previous="$BASE_COMMIT" \
+    -f two-builds-supersede-history="$history" \
+    -f two-builds-supersedes-version="$N_VERSION"
+done
+```
+
+Each real-pair job is named `dispatch-two-builds / dispatch-two-builds-supersede-real-<N-version>-<history>`.
+Record both run links and conclusions.
+Each run executes the complete tagged Go step and both cross-build browser steps.
+The independently pinned first-rollout cases keep their own build and normal preparation.
+`../../scripts/README.md` ("build-dispatch-supersede-fixture.sh") describes the shared preparation command and its evidence files.
+
 A rollback reads the skip's row through `pgmigrate.Reconcile`:
 
 - A build holding L but not N accepts L's skipped row as recorded and runs none of L's text.

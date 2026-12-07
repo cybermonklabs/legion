@@ -106,6 +106,30 @@ Where L already ran, move its data into the new schema rather than replacing it 
 Both paths must produce the same schema and seeded rows as a database migrated from empty with the head set.
 The expand-then-contract requirement below still applies.
 
+For each real N, register `internal/pgmigrate/pgmigratetest/supersede_cases/<N-version>.json`.
+Use its three seed forms and new-form assertions in the applied-L, pending-L and empty-database proofs.
+List every effect of L: each schema object it creates or changes and each data write.
+For each effect, state whether the L-only release reads it and cite that release's reading code.
+N keeps every effect that code reads until a later contract step no longer needs those reads.
+
+Probe each such effect through the actual L-only application's API with named expected data.
+An effect no old code reads, such as an index, needs no retention.
+Its probe still reads named rows of the affected table through that application's API, never a health endpoint.
+Several effects may share one named probe.
+
+Run migration-data assertions before consumer setup.
+Consumer setup must create no object and repair no missing migrated row.
+
+For a read effect, a temporary N that omits it must fail its probe.
+For an unread effect, a temporary N that drops a column the probe reads must fail that probe.
+In each proof, prepare the pending-L prefix with the base's migration-only driver.
+Do not start a proof application until the head's migration-only driver has installed N.
+
+The pull request that adds N dispatches both real-pair histories, `before-l` and `from-empty`, at its head.
+Select N's version and a base that holds L's exact identity but not N.
+Record both complete Go/browser CI passes.
+The synthetic pair's pass does not prove that real pair.
+
 A rollback build holding L but not N accepts L's skipped row as recorded and runs none of L's text (`pgmigrate.Reconcile`).
 A build holding neither file leaves both rows unchanged.
 Both builds must still read and write the schema N leaves.

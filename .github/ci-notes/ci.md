@@ -4354,7 +4354,7 @@ so a browser-only run fetches no migration base.
 The same-build job fetches it whenever that job runs; its job condition is unchanged.
 This base is independent of the previous release or same-build pairing and changes neither
 the tagged test selection nor either browser invocation.
-`two_builds_go_reads` in `.github/scripts/ci_job_reads.py` declares the selector and its
+`.github/scripts/ci_job_reads.py#two_builds_go_reads` declares the selector and its
 `fetch-depth-if-shallow.sh` helper for both existing two-build filters.
 
 The selector keeps its existing event rules: the checked commit's first parent on a pull
