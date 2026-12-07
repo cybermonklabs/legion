@@ -16,9 +16,8 @@ import (
 )
 
 // TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting: the P3 issue sits above the P1 issue
-// on the board, and the project's stored setting is priority_first. The decision is board rank
-// alone, in the one band all: the returned keys in the order sent, then the starting keys in board
-// order.
+// on the board. The decision is board rank alone, in the one band all: the returned keys in the
+// order sent, then the starting keys in board order.
 func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -29,7 +28,6 @@ func TestDeliveryRankRouteOrdersTheLineInOneBandWithoutWriting(t *testing.T) {
 	newer := rig.issue(t, key, "Newer returned issue", map[string]any{"priority": 1})
 	setBoardRank(t, rig.database, p3, "a")
 	setBoardRank(t, rig.database, p1, "b")
-	seedExec(t, rig.database, "a stored priority-first setting", `update projects set rank_order = 'priority_first' where key = $1`, key)
 	request := deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p1, p3}}
 	beforeSeq := func() deliveryrank.ReadSet {
 		issues := map[string]int64{}

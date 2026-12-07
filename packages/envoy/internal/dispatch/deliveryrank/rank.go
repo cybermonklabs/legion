@@ -15,11 +15,6 @@ type Setting string
 // BoardRankAlone is the one rule of delivery rank: board rank, then creation time, then key.
 const BoardRankAlone Setting = "board_rank_alone"
 
-// SettingColumn is the SQL of a project's stored rank_order with its default, for a query that
-// reads the projects table as p: a project with no stored value reads priority_first. Only the
-// project reads use it now; no rank reads it.
-const SettingColumn = "coalesce(p.rank_order, 'priority_first')"
-
 // Base is one issue's own rank: its place in the one board order across all projects.
 type Base struct {
 	Issue, Project string

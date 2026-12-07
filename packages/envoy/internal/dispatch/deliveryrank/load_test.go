@@ -19,14 +19,14 @@ import (
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 // TestLoad reads a chain of CORE whose link to the done CORE-4 ends it, and two CORE issues that
-// an issue of another project, public and private, is blocked by. The priorities and the stored
-// rank_order setting would order the line the other way round; neither orders it.
+// an issue of another project, public and private, is blocked by. The priorities would order the
+// line the other way round; they do not order it.
 func TestLoad(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
-		insert into projects (key, name, default_assignee, visibility, last_seq, rank_order) values
-		  ('CORE', 'Core', 'alice', 'public', 50, 'priority_first'), ('PUB', 'Public', 'alice', 'public', 60, null),
-		  ('PRIV', 'Private', 'alice', 'private', 70, null);
+		insert into projects (key, name, default_assignee, visibility, last_seq) values
+		  ('CORE', 'Core', 'alice', 'public', 50), ('PUB', 'Public', 'alice', 'public', 60),
+		  ('PRIV', 'Private', 'alice', 'private', 70);
 		insert into issues (key, project_key, number, title, created_by, rank, priority, status, closed_at, last_seq) values
 		  ('CORE-1', 'CORE', 1, 'prerequisite', '{"kind":"user","id":"alice"}', 'k', 0, 'todo', null, 11),
 		  ('CORE-2', 'CORE', 2, 'middle', '{"kind":"user","id":"alice"}', 'j', null, 'todo', null, 12),
@@ -75,9 +75,9 @@ func TestLoad(t *testing.T) {
 			}
 		})
 	}
-	t.Run("neither priority nor the stored setting orders the line", func(t *testing.T) {
-		// CORE-7 is P0 and CORE-6 P3, and CORE's stored setting is priority_first. CORE-6 inherits
-		// PUB-1's place d, above the place e that CORE-7 inherits from PRIV-1.
+	t.Run("priority does not order the line", func(t *testing.T) {
+		// CORE-7 is P0 and CORE-6 P3. CORE-6 inherits PUB-1's place d, above the place e that
+		// CORE-7 inherits from PRIV-1.
 		starting, holding := []string{"CORE-7", "CORE-6"}, []string{"CORE-7"}
 		loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, holding, nil)
 		if err != nil || loaded.Unread != nil {
