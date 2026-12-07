@@ -383,8 +383,8 @@ func TestAOneWordEditWritesOnlyTheNodesOfTheBlocksItMoved(t *testing.T) {
 	// every block keeps its id.
 	var paragraph string
 	pmdoc.Walk(first.tree, func(node *pmdoc.Node) bool {
-		if node.Type == "decision" && node.Attrs[pmdoc.BlockIDAttr] == "d2" {
-			paragraph, _ = node.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+		if node.Type == "decision" && node.ID() == "d2" {
+			paragraph = node.Children[0].ID()
 			node.Children[0].Children[0].Text = "We chose SQLite."
 		}
 		return true
