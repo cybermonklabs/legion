@@ -385,13 +385,17 @@ SCRIPT_TABLE = {
 }
 
 # The rows of rig.test.ts that run batch-scored, each with the helper whose body holds its calls
-# (or None where the test's own body does), how many calls that body holds, and the batches it
-# starts in order, each with how its label is told: the control batch's label holds "control"
-# (rig.test.ts names it notice-control-<suffix>), the positive one's does not.
+# (or None where the test's own body does), the counts of calls that body may hold, and the labels
+# its calls run in order, each with how its label is told: the control's label holds "control"
+# (rig.test.ts names it notice-control-<suffix>), the positive one's does not. The reader reads the
+# rig.test.ts of the run's own tree. Up to main's #7114, keptNotice ran each label in a batch of
+# its own (2 calls); from it on, it runs both labels in one batch (1 call), one cell each
+# (rig.sh's batch_scored_cell). Either way each cell's go test events are named for its own label
+# (label_texts' LABEL_TEXTS_BATCH), so the labels below are what the reader matches.
 RIG_BATCHES = (
     {"test": "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, "
              "and one kept for another role does not",
-     "helper": "keptNotice", "calls": 2,
+     "helper": "keptNotice", "calls": (1, 2),
      "batches": (("positive", r"^(?!.*control)"), ("control", r"control"))},
 )
 
@@ -1000,9 +1004,9 @@ def rig_problems(repo: Repo) -> list[str]:
                                 f"RIG_BATCHES does not name it")
     for row in RIG_BATCHES:
         key = row["helper"] or row["test"]
-        if calls.get(key, 0) != row["calls"]:
+        if calls.get(key, 0) not in row["calls"]:
             problems.append(f"{RIG_TEST}: {key} holds {calls.get(key, 0)} batch-scored calls and the reader's "
-                            f"RIG_BATCHES counts {row['calls']}")
+                            f"RIG_BATCHES allows {' or '.join(map(str, row['calls']))}")
         if row["test"] not in text:
             problems.append(f"{RIG_TEST} holds no test \"{row['test']}\", which RIG_BATCHES names")
     return problems
