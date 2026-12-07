@@ -22,16 +22,34 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// openBackstopTokens is the claim each open backstop of issue wakes, sorted: the claim its row
+// names, and the role's own token where it names none, as the store reads the row
+// (store.Store's due read of pod_wake_backstops, and armPodBackstop, which writes a role's own
+// token as no claim, claim.Token.NamedForRole).
 func openBackstopTokens(t *testing.T, pool *store.Pool, issue string) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select claim from pod_wake_backstops where issue = $1 and not fired order by claim`, issue)
+	rows, err := pool.Query(t.Context(), `select project, role, claim from pod_wake_backstops where issue = $1 and not fired`, issue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type backstop struct {
+		Project, Role, Claim string
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[backstop])
 	if err != nil {
 		t.Fatal(err)
 	}
+	got := make([]string, 0, len(read))
+	for _, b := range read {
+		token := claim.Token(b.Claim)
+		if token == "" {
+			if token, err = claim.NewToken(b.Project, issue, claim.Role(b.Role)); err != nil {
+				t.Fatalf("the role's own token of the open backstop of %s's %s: %v", issue, b.Role, err)
+			}
+		}
+		got = append(got, string(token))
+	}
+	slices.Sort(got)
 	return got
 }
 
