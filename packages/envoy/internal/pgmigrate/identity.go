@@ -723,7 +723,12 @@ func (c *VersionCheck) OK() bool {
 // Write prints the check, one fact to a line, ending with its verdict.
 func (c *VersionCheck) Write(w io.Writer) {
 	if c.Recorded == 0 {
-		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration\n", c.Table)
+		next := "the next boot would apply every migration"
+		if len(c.ToSkip) > 0 {
+			next = "the next boot would apply every migration that no other supersedes, and skip each one another supersedes"
+		}
+		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; %s\n", c.Table, next)
+		c.writeToSkip(w)
 		fmt.Fprintln(w, "versions: NOT OK")
 		return
 	}
@@ -744,18 +749,25 @@ func (c *VersionCheck) Write(w io.Writer) {
 	if len(c.Pending) > 0 {
 		fmt.Fprintf(w, "versions: pending, applied at the next boot: %s\n", strings.Join(c.Pending, ", "))
 	}
-	if len(c.ToSkip) > 0 {
-		pairs := make([]string, len(c.ToSkip))
-		for i, skip := range c.ToSkip {
-			pairs[i] = skip.Migration.Name + " by " + skip.By.Name
-		}
-		fmt.Fprintf(w, "versions: skipped at the next boot, superseded: %s\n", strings.Join(pairs, ", "))
-	}
+	c.writeToSkip(w)
 	if c.OK() {
 		fmt.Fprintln(w, "versions: ok")
 		return
 	}
 	fmt.Fprintln(w, "versions: NOT OK")
+}
+
+// writeToSkip prints, on one line, each file the next boot skips (ToSkip) with the file that
+// supersedes it, and nothing where the next boot skips none.
+func (c *VersionCheck) writeToSkip(w io.Writer) {
+	if len(c.ToSkip) == 0 {
+		return
+	}
+	pairs := make([]string, len(c.ToSkip))
+	for i, skip := range c.ToSkip {
+		pairs[i] = skip.Migration.Name + " by " + skip.By.Name
+	}
+	fmt.Fprintf(w, "versions: skipped at the next boot, superseded: %s\n", strings.Join(pairs, ", "))
 }
 
 // CheckVersions reads the version table table on conn's database, in a read-only transaction of

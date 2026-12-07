@@ -197,7 +197,10 @@ func skipLines(records *logtest.Recorder) []map[string]string {
 // version; the set holding L and not N, the release before N, reads L's row as its file's
 // (matching), prints the same skip line, and names N's version as having no file, as it names
 // any version a later release applied. A table from before the column reads every row as
-// recording no skip, so the check reads it without one.
+// recording no skip, so the check reads it without one. An empty table under the set holding L and
+// N reads as nothing checked, says the next boot would skip each migration another supersedes
+// rather than apply every one, and names L's skip; the control, the set with N's supersedes line
+// taken out, keeps the line that says the next boot would apply every migration.
 func TestCheckVersionsNamesEachSkipAndEachFileTheNextBootSkips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -238,6 +241,15 @@ func TestCheckVersionsNamesEachSkipAndEachFileTheNextBootSkips(t *testing.T) {
 			matching: 2, noFile: []int{3}, skipped: []int{2}, lines: []string{skipLine, "versions: NO FILE version 3: "}, absent: []string{"versions: pending", "versions: skipped at the next boot"}},
 		{name: "a table from before the column, under the set holding L and N", setup: []string{before, appliedFirst, "insert into " + table + " (version, name, checksum) values (2, '" + skipLName + "', '" + sha256Hex(skipLFirst) + "')"},
 			files: skipFiles(skipFirstName, skipLName, skipNName), ok: true, matching: 2, pending: []string{skipNName}, absent: []string{"skipped"}},
+		{name: "an empty table, under the set holding L and N", setup: []string{create}, files: skipFiles(skipFirstName, skipLName, skipNName),
+			pending: []string{skipFirstName, skipNName}, toSkip: []string{skipLName + " by " + skipNName},
+			lines:  []string{"versions: NOTHING CHECKED: " + table + " records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration that no other supersedes, and skip each one another supersedes\n", nextBoot, "versions: NOT OK\n"},
+			absent: []string{"the next boot would apply every migration\n"}},
+		{name: "control: an empty table, under the set with N's supersedes line taken out", setup: []string{create},
+			files:   map[string]string{skipFirstName: skipFirst, skipLName: skipL, skipNName: skipNUnlined},
+			pending: []string{skipFirstName, skipLName, skipNName},
+			lines:   []string{"versions: NOTHING CHECKED: " + table + " records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration\n", "versions: NOT OK\n"},
+			absent:  []string{"skipped", "supersedes"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn := connect(t, ctx, testpg.URL(t))
