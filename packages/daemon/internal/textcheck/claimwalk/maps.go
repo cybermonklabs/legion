@@ -36,14 +36,7 @@ func (r *ssaValueReader) mapValue(value *ssa.MakeMap, frame *ssaReadFrame) ([]ss
 					return oneSSAData(unknownSSAData(value, "a map with an unread key")), nil
 				}
 				for _, element := range values {
-					withKey, ok := combineSSA(before, key)
-					if !ok {
-						continue
-					}
-					combined, ok := combineSSA(withKey, element)
-					if !ok {
-						continue
-					}
+					combined := combineSSA(combineSSA(before, key), element)
 					combined.data = before.data
 					combined.data.keys = append(append([]ssaData(nil), before.data.keys...), key.data)
 					combined.data.elements = append(append([]ssaData(nil), before.data.elements...), element.data)
@@ -74,10 +67,7 @@ func (r *ssaValueReader) lookup(value *ssa.Lookup, index int, frame *ssaReadFram
 			return oneSSAData(unknownSSAData(value, entries.data.reason)), nil
 		}
 		for _, key := range keys {
-			combined, ok := combineSSA(entries, key)
-			if !ok {
-				continue
-			}
+			combined := combineSSA(entries, key)
 			matched := false
 			for i, candidate := range entries.data.keys {
 				if key.data.constant != nil && candidate.constant.ExactString() != key.data.constant.ExactString() {
@@ -118,10 +108,7 @@ func (r *ssaValueReader) mapNext(next *ssa.Next, index int, frame *ssaReadFrame)
 			return oneSSAData(unknownSSAData(next, entries.data.reason)), nil
 		}
 		for i, element := range entries.data.elements {
-			selected, ok := chooseSSA(entries, ssaChoice{value: next, frame: frame}, i)
-			if !ok {
-				continue
-			}
+			selected := entries
 			switch index {
 			case 0:
 				selected.data = constantSSAData(constant.MakeBool(true), types.Typ[types.Bool])

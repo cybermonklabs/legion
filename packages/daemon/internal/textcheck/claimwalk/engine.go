@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -21,7 +20,7 @@ type ssaStatement struct {
 }
 
 func walkSSA(root, table string, methods ...string) (Result, error) {
-	relation := regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+` + regexp.QuoteMeta(table) + `\b`)
+	relation := newTableRelation(table)
 	var output Result
 	var found []ssaStatement
 	var unreadUses []string
@@ -43,12 +42,6 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 		for _, send := range program.sends() {
 			if send.reason != "" {
 				return program.sendError(send.call, send.reason)
-			}
-			if name, ok := reader.migration(send.argument, map[ssa.Value]bool{}); ok {
-				statement := program.statementAt(send.call)
-				statement.Text = "{" + name + ".SQL}"
-				found = append(found, ssaStatement{statement, program.program.Fset.Position(send.syntax.Pos()), true})
-				continue
 			}
 			alternatives, err := reader.read(send.argument, reader.root(send.function))
 			if errors.Is(err, needSSAExecution) {
@@ -77,7 +70,11 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				if !known {
 					return program.sendError(call, "a text that reads {"+alternative.data.label+"}: "+alternative.data.reason)
 				}
-				if !relation.MatchString(text) {
+				reads, err := relation.readsTable(text)
+				if err != nil {
+					return program.sendError(call, fmt.Sprintf("a text the PostgreSQL scanner refuses (%v): %q", err, text))
+				}
+				if !reads {
 					continue
 				}
 				uses.calls[send.call] = true
@@ -89,6 +86,18 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				position := program.callPosition(call)
 				found = append(found, ssaStatement{statement, program.program.Fset.Position(position), false})
 			}
+		}
+		for _, write := range program.driverWrites() {
+			reason := write.reason
+			if reason == "" {
+				reason = reader.driverText(write, table)
+			}
+			if reason != "" {
+				return program.refusalAt(write.function, instructionPosition(write.instruction), reason)
+			}
+		}
+		if err := program.queryRewriterConversions(); err != nil {
+			return err
 		}
 		unreadUses = append(unreadUses, uses.unread(relation, reader)...)
 		return nil
@@ -159,7 +168,7 @@ func (p *sourceProgram) sourceOwner(function *ssa.Function, position token.Pos) 
 	name = owner.Name()
 	if declaration, ok := owner.Syntax().(*ast.FuncDecl); ok {
 		name = declaration.Name.Name
-		if receiverType, _ := receiver(declaration); receiverType != "" {
+		if receiverType := receiver(declaration); receiverType != "" {
 			name = receiverType + "." + name
 		}
 		return pkg, name
@@ -207,8 +216,48 @@ func (p *sourceProgram) statementAt(call ssa.CallInstruction) Statement {
 }
 
 func (p *sourceProgram) sendError(call ssa.CallInstruction, reason string) error {
-	statement := p.statementAt(call)
-	return fmt.Errorf("%s %s sends at %s:%d %s", statement.Package, statement.Function, statement.File, statement.Line, reason)
+	return p.refusalAt(call.Parent(), p.callPosition(call), reason)
+}
+
+// refusalAt refuses the source text at position, in function.
+func (p *sourceProgram) refusalAt(function *ssa.Function, position token.Pos, reason string) error {
+	pkg, name := p.sourceOwner(function, position)
+	at := p.program.Fset.Position(position)
+	return fmt.Errorf("%s %s sends at %s:%d %s", pkg, name, at.Filename, at.Line, reason)
+}
+
+// instructionPosition is the source position of instruction: its own, a
+// store's address's, or else its function's.
+func instructionPosition(instruction ssa.Instruction) token.Pos {
+	if position := instruction.Pos(); position.IsValid() {
+		return position
+	}
+	if store, ok := instruction.(*ssa.Store); ok && store.Addr.Pos().IsValid() {
+		return store.Addr.Pos()
+	}
+	return instruction.Parent().Pos()
+}
+
+// driverText says why the text a store of a driver text field gives it can
+// be SQL that reads table, which pgx sends where the walk lists no
+// statement: a text the walk does not read, or one that holds table's name
+// in any case. It is "" where each text the store can give is read and
+// holds no such name.
+func (r *ssaValueReader) driverText(write driverWrite, table string) string {
+	alternatives, err := r.read(write.value, r.root(write.function))
+	if err != nil {
+		return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text the walk cannot read: " + err.Error()
+	}
+	for _, alternative := range alternatives {
+		text, known := alternative.data.string()
+		if !known {
+			return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text that reads {" + alternative.data.label + "}: " + alternative.data.reason
+		}
+		if strings.Contains(strings.ToLower(text), strings.ToLower(table)) {
+			return fmt.Sprintf("a write of the driver field %s, whose text pgx can send as SQL, of a text that holds the name %s: %q", write.field, table, text)
+		}
+	}
+	return ""
 }
 
 func (p *sourceProgram) methodDeclarations() []Declaration {
@@ -220,7 +269,7 @@ func (p *sourceProgram) methodDeclarations() []Declaration {
 				if !ok || method.Recv == nil {
 					continue
 				}
-				receiverType, _ := receiver(method)
+				receiverType := receiver(method)
 				directory, err := filepath.Rel(p.root, filepath.Dir(p.program.Fset.Position(method.Pos()).Filename))
 				if err == nil {
 					declarations = append(declarations, Declaration{filepath.ToSlash(directory), receiverType, method.Name.Name})
@@ -349,6 +398,13 @@ func (r *ssaValueReader) migration(value ssa.Value, open map[ssa.Value]bool) (st
 	return r.migrationParameter(object, open)
 }
 
+// migrationParameter names the migrations.Migration parameter that value,
+// the object of a send's SQL field, holds unchanged, where every value that
+// reaches that parameter is an element of the embedded list (embeddedMigration).
+// value is the parameter, a load of the memory that holds it, or that memory:
+// a local variable whose one store gives it the parameter and whose other
+// uses, closures' included, only read it (storedOnce), or the capture of such
+// a variable by the one closure that makes its function.
 func (r *ssaValueReader) migrationParameter(value ssa.Value, open map[ssa.Value]bool) (string, bool) {
 	if open[value] {
 		return "", false
@@ -358,7 +414,8 @@ func (r *ssaValueReader) migrationParameter(value ssa.Value, open map[ssa.Value]
 	switch value := value.(type) {
 	case *ssa.Parameter:
 		named, ok := types.Unalias(value.Type()).(*types.Named)
-		if ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == r.program.module+"/"+migrationPackage && named.Obj().Name() == migrationType {
+		if ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == r.program.module+"/"+migrationPackage && named.Obj().Name() == migrationType &&
+			r.embeddedMigration(value, map[ssa.Value]bool{}) {
 			return value.Name(), true
 		}
 	case *ssa.UnOp:
@@ -366,31 +423,7 @@ func (r *ssaValueReader) migrationParameter(value ssa.Value, open map[ssa.Value]
 			return r.migrationParameter(value.X, open)
 		}
 	case *ssa.Alloc:
-		var initial ssa.Value
-		for _, reference := range r.program.references(value) {
-			switch reference := reference.(type) {
-			case *ssa.Store:
-				if reference.Addr != value || initial != nil {
-					return "", false
-				}
-				initial = reference.Val
-			case *ssa.FieldAddr:
-				typ := value.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
-				if typ.Field(reference.Field).Name() == migrationField && !r.readOnlyAddress(reference, map[ssa.Value]bool{}) {
-					return "", false
-				}
-			case *ssa.UnOp, *ssa.DebugRef:
-			case *ssa.MakeClosure:
-				for i, binding := range reference.Bindings {
-					if binding == value && !r.readOnlyAddress(reference.Fn.(*ssa.Function).FreeVars[i], map[ssa.Value]bool{}) {
-						return "", false
-					}
-				}
-			default:
-				return "", false
-			}
-		}
-		if initial != nil {
+		if initial := r.program.storedOnce(value); initial != nil {
 			return r.migrationParameter(initial, open)
 		}
 	case *ssa.FreeVar:
@@ -401,4 +434,141 @@ func (r *ssaValueReader) migrationParameter(value ssa.Value, open map[ssa.Value]
 		}
 	}
 	return "", false
+}
+
+// embeddedMigration says whether every value that reaches value, a
+// migrations.Migration, is an element of the embedded migration list: the
+// list a static call of migrations.All gives (embeddedMigrationList), traced
+// back through the static callers of parameters, through phis and through the
+// loads of a local variable whose one store gives it such a value and whose
+// other uses only read it (storedOnce), a loop's variable for one.
+func (r *ssaValueReader) embeddedMigration(value ssa.Value, open map[ssa.Value]bool) bool {
+	if open[value] {
+		return true
+	}
+	open[value] = true
+	switch value := value.(type) {
+	case *ssa.Parameter:
+		function := value.Parent()
+		callers, reason := r.program.staticCallers(function)
+		if reason != "" {
+			return false
+		}
+		index := slices.Index(function.Params, value)
+		for _, caller := range callers {
+			if !r.embeddedMigration(sourceCallArgument(caller, function, index), open) {
+				return false
+			}
+		}
+		return true
+	case *ssa.Phi:
+		for _, edge := range value.Edges {
+			if !r.embeddedMigration(edge, open) {
+				return false
+			}
+		}
+		return true
+	case *ssa.UnOp:
+		if value.Op != token.MUL {
+			return false
+		}
+		switch address := value.X.(type) {
+		case *ssa.IndexAddr:
+			return r.embeddedMigrationList(address.X, open)
+		case *ssa.Alloc:
+			stored := r.program.storedOnce(address)
+			return stored != nil && r.embeddedMigration(stored, open)
+		}
+	}
+	return false
+}
+
+// embeddedMigrationList says whether value, a slice of migrations, is the
+// result of a static call of migrations.All that no input code can write
+// (writingListUse), a part of it, or a parameter every static caller gives
+// such a list.
+func (r *ssaValueReader) embeddedMigrationList(value ssa.Value, open map[ssa.Value]bool) bool {
+	if open[value] {
+		return true
+	}
+	open[value] = true
+	switch value := value.(type) {
+	case *ssa.Extract:
+		call, ok := value.Tuple.(*ssa.Call)
+		if !ok || value.Index != 0 {
+			return false
+		}
+		all := call.Call.StaticCallee()
+		if all == nil || all.Parent() != nil || all.Signature.Recv() != nil || all.Name() != "All" {
+			return false
+		}
+		pkg := functionPackage(all)
+		return pkg != nil && pkg.Path() == r.program.module+"/"+migrationPackage && r.program.writingListUse(value, map[ssa.Value]bool{}) == nil
+	case *ssa.Slice:
+		return r.embeddedMigrationList(value.X, open)
+	case *ssa.Parameter:
+		function := value.Parent()
+		callers, reason := r.program.staticCallers(function)
+		if reason != "" {
+			return false
+		}
+		index := slices.Index(function.Params, value)
+		for _, caller := range callers {
+			if !r.embeddedMigrationList(sourceCallArgument(caller, function, index), open) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// writingListUse is a use of the slice value that can write its elements or
+// lets code the walk does not follow hold it, or nil where every use reads
+// it: an element read, len and cap, slicing, phis, conversions, and the
+// parameters of the static input calls it is given.
+func (p *sourceProgram) writingListUse(value ssa.Value, seen map[ssa.Value]bool) ssa.Instruction {
+	if seen[value] {
+		return nil
+	}
+	seen[value] = true
+	for _, use := range p.references(value) {
+		switch use := use.(type) {
+		case *ssa.DebugRef:
+			continue
+		case *ssa.IndexAddr:
+			if writing := p.writingUse(use, map[ssa.Value]bool{}); writing != nil {
+				return writing
+			}
+			continue
+		case *ssa.Slice, *ssa.Phi, *ssa.ChangeType:
+			if writing := p.writingListUse(use.(ssa.Value), seen); writing != nil {
+				return writing
+			}
+			continue
+		case ssa.CallInstruction:
+			common := use.Common()
+			if builtin, ok := common.Value.(*ssa.Builtin); ok && (builtin.Name() == "len" || builtin.Name() == "cap") {
+				continue
+			}
+			callee := common.StaticCallee()
+			if callee == nil || len(callee.Blocks) == 0 || !p.flow.input[functionPackage(callee)] {
+				return use
+			}
+			for i, argument := range common.Args {
+				if argument != value {
+					continue
+				}
+				if i >= len(callee.Params) {
+					return use
+				}
+				if writing := p.writingListUse(callee.Params[i], seen); writing != nil {
+					return writing
+				}
+			}
+			continue
+		}
+		return use
+	}
+	return nil
 }

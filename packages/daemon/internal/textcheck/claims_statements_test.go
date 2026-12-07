@@ -396,13 +396,16 @@ func boundedPage(ctx any, tx querier) {
 }
 
 // The send of the SQL field of a migrations.Migration (internal/store/migrations) that its function
-// is given and gives no other value is a migration, by that type and field alone (claimwalk's
-// package doc): the walk lists it in Result.Migrations and among no statements, and the inventory
-// holds it as one line of the kind migration, so a missing line, a line of another kind, a
-// statement read at run time that a line calls a migration, and a migration line that names no send
-// each fail. A field SQL of another type or package is not a migration and is refused at its send.
-// A reassigned migration parameter is not exempt either. When an unconditional
-// replacement proves its exact SQL, that text is a runtime statement instead.
+// is given unchanged, where each caller gives an element of the list migrations.All gives, is a
+// migration (claimwalk's package doc): the walk lists it in Result.Migrations and among no
+// statements, and the inventory holds it as one line of the kind migration, so a missing line, a
+// line of another kind, a statement read at run time that a line calls a migration, and a
+// migration line that names no send each fail. A field SQL of another type or package is not a
+// migration and is refused at its send. A migration parameter that its function gives another
+// value is no migration either: a load of it reads each value stored to it, the incoming
+// {migration.SQL} among them, so the walk either refuses the send at its line naming
+// {migration.SQL}, since the planted function has no static caller, or lists the replacement's
+// text among the send's texts; either way Result.Migrations does not list the send.
 func TestTheWalkListsAMigrationByItsTypeAlone(t *testing.T) {
 	t.Parallel()
 	const head = "package store\n\nimport \"example/%s\"\n\nvar _ migrations.Migration\n\ntype querier interface{ Exec(any, string, ...any) (any, error) }\n\ntype Store struct{}\n\n"
@@ -411,7 +414,7 @@ func TestTheWalkListsAMigrationByItsTypeAlone(t *testing.T) {
 		source := fmt.Sprintf(head, imported) + body
 		root, path := plantStore(t, source)
 		plantFile(t, root, filepath.Join("internal", "store", "migrations", "migrations.go"),
-			"package migrations\n\ntype Migration struct {\n\tVersion int\n\tName, SQL string\n}\n\ntype Other struct{ SQL string }\n")
+			"package migrations\n\ntype Migration struct {\n\tVersion int\n\tName, SQL string\n}\n\ntype Other struct{ SQL string }\n\nfunc All() ([]Migration, error) { return nil, nil }\n")
 		plantFile(t, root, filepath.Join("internal", "other", "migrations", "migrations.go"), "package migrations\n\ntype Migration struct{ SQL string }\n")
 		return root, source, path
 	}
@@ -420,6 +423,13 @@ func TestTheWalkListsAMigrationByItsTypeAlone(t *testing.T) {
 		root, _, _ := plant(t, "internal/store/migrations", `func (s *Store) apply(ctx any, tx querier, migration migrations.Migration) {
 	tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migration.Version)
 	tx.Exec(ctx, migration.SQL)
+}
+
+func (s *Store) Migrate(ctx any, tx querier) {
+	all, _ := migrations.All()
+	for _, migration := range all {
+		s.apply(ctx, tx, migration)
+	}
 }
 
 func reads(ctx any, tx querier) {
@@ -531,18 +541,23 @@ func (s *Store) apply(ctx any, tx querier, migration job) {
 `)
 		result, err := claimwalk.Walk(root, "claims")
 		at := plantedAt(t, source, path, "tx.Exec(ctx, migration.SQL)")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(result.Statements) != 1 {
-			t.Fatalf("the overwritten parameter must yield one runtime statement, not its incoming field: %v", result.Statements)
-		}
-		statement := result.Statements[0]
-		if statement.Key() != "internal/store Store.apply 1" || statement.Text != "update claims set state = 'x' where token = $1" || fmt.Sprintf("%s:%d", statement.File, statement.Line) != at {
-			t.Fatalf("the replacement must be listed exactly at %s: %v", at, statement)
-		}
 		if len(result.Migrations) != 0 {
-			t.Errorf("a reassigned runtime value was classified as a migration: %v", result.Migrations)
+			t.Errorf("the walk listed the migrations %v, want none: the function sends the value it gives the parameter", result.Migrations)
+		}
+		if err != nil {
+			if !strings.Contains(err.Error(), "internal/store Store.apply sends at "+at+" ") || !strings.Contains(err.Error(), "{migration.SQL}") {
+				t.Fatalf("the walk failed with %v, want it to refuse the send at %s naming {migration.SQL}", err, at)
+			}
+			return
+		}
+		var texts []string
+		for _, statement := range result.Statements {
+			if statement.Key() == "internal/store Store.apply 1" && fmt.Sprintf("%s:%d", statement.File, statement.Line) == at {
+				texts = append(texts, statement.Text)
+			}
+		}
+		if !slices.Contains(texts, "update claims set state = 'x' where token = $1") {
+			t.Errorf("the walk listed %v, want the texts of internal/store Store.apply 1 at %s to hold the replacement", result.Statements, at)
 		}
 	})
 }

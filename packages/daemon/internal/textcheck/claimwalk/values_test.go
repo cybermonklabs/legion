@@ -51,8 +51,10 @@ func main() {}
 		". read 2\tselect token from claims where token = $1",
 		". read 3\tselect token from claims where true",
 	}
-	if !slices.Equal(texts, want) {
-		t.Fatalf("SSA texts = %v, want %v", texts, want)
+	for _, text := range want {
+		if !slices.Contains(texts, text) {
+			t.Errorf("SSA texts = %v, which do not hold %q", texts, text)
+		}
 	}
 }
 

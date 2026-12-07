@@ -14,6 +14,8 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
+// main gives send's dynamic and opaquePrepared's raw the fields of unstored,
+// which no input code stores, so neither of them resolves.
 func TestSourceProgramFindsTypedSends(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
@@ -44,7 +46,15 @@ type sendField struct { call func(context.Context, string, string) }
 func bindPrepared(tx prepared) sendField { return sendField{call: tx.Query} }
 func opaquePrepared(raw func(context.Context, string, string)) sendField { return sendField{call: raw} }
 func throughField(ctx context.Context, f sendField) { f.call(ctx, "name", "select 7") }
-func main() {}
+type unstored struct {
+ dynamic func(context.Context, string, ...any)
+ prepared func(context.Context, string, string)
+}
+func main() {
+ var hooks unstored
+ send(context.Background(), nil, nil, hooks.dynamic, nil, nil)
+ _ = opaquePrepared(hooks.prepared)
+}
 `,
 	}
 	for name, source := range files {
@@ -63,7 +73,8 @@ func main() {}
 	var actual []string
 	for _, send := range sends {
 		if send.reason != "" {
-			actual = append(actual, "refused "+send.name)
+			callee, _, _ := strings.Cut(send.reason, ": ")
+			actual = append(actual, "refused "+callee)
 			continue
 		}
 		actual = append(actual, send.argument.String())
@@ -186,6 +197,37 @@ func TestSourceProgramTargetsRefuseAnUnreadBuildConstraint(t *testing.T) {
 	}
 	if !slices.Equal(platforms, []string{"linux", "darwin"}) {
 		t.Fatalf("read target constants %v, want linux and darwin", platforms)
+	}
+}
+
+// A main package all of whose files a build constraint excludes is no main
+// package to either target, so the walk reads none of its sends: it fails,
+// naming the file. A package that one target builds, a test file and a
+// testdata directory are no such file.
+func TestSourceProgramTargetsRefuseAPackageNoTargetBuilds(t *testing.T) {
+	t.Parallel()
+	root := plantSSA(t, map[string]string{
+		"main.go": "package main\nfunc main() {}\n",
+		"cmd/e2e/main.go": `//go:build e2e
+
+package main
+import "context"
+type querier interface{ Query(context.Context, string, ...any) }
+func send(ctx context.Context, tx querier) { tx.Query(ctx, "select token from claims where e2e") }
+func main() {}
+`,
+		"linux/linux.go":         "//go:build linux\n\npackage linux\n",
+		"tests/e2e_test.go":      "//go:build e2e\n\npackage tests\n",
+		"cmd/testdata/helper.go": "//go:build e2e\n\npackage helper\n",
+	})
+	result, err := Walk(root, "claims")
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(root, "cmd", "e2e", "main.go")) {
+		t.Fatalf("the walk must fail naming cmd/e2e/main.go: %v, %v", err, result.Statements)
+	}
+	for _, path := range []string{"linux.go", "e2e_test.go", "helper.go"} {
+		if strings.Contains(err.Error(), path) {
+			t.Errorf("the walk names %s, which is no such file: %v", path, err)
+		}
 	}
 }
 

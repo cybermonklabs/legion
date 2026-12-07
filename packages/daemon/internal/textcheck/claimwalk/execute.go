@@ -15,8 +15,7 @@ import (
 // Go functions from the analyzed program. Heap maps are persistent across
 // branches; stores copy the changed aggregate path before replacing its root.
 type ssaRuntimeObject struct {
-	typ    types.Type
-	source *ssa.Alloc
+	typ types.Type
 	// unread is set when the collection proof of the memory's root refuses it.
 	// Execution still runs its writes, but every read of it is unread.
 	unread *ssaData
@@ -39,7 +38,6 @@ type ssaRuntimeValue struct {
 	sequence *ssaRuntimeSlice
 	function *ssa.Function
 	captures []ssaRuntimeValue
-	source   ssaOperand
 }
 
 type ssaDeferredCall struct {
@@ -143,6 +141,52 @@ func unreadRuntimeValue(value ssaRuntimeValue, unread ssaData) ssaRuntimeValue {
 	return out
 }
 
+// unreadReachable makes unread, on this path, each memory cell that values
+// reach through addresses, slices, aggregates and closure captures, and the
+// memory those cells reach in turn: a call that execution does not run can
+// write any of them. A later store writes over the unread value as over any.
+func (state *ssaExecution) unreadReachable(values []ssaRuntimeValue, unread ssaData) {
+	seen := map[*ssaRuntimeObject]bool{}
+	var visit func(ssaRuntimeValue)
+	visit = func(value ssaRuntimeValue) {
+		var objects []*ssaRuntimeObject
+		if value.address != nil {
+			objects = append(objects, value.address.object)
+		}
+		if value.sequence != nil && value.sequence.address != nil {
+			objects = append(objects, value.sequence.address.object)
+		}
+		for _, field := range value.fields {
+			visit(field)
+		}
+		for _, capture := range value.captures {
+			visit(capture)
+		}
+		for _, object := range objects {
+			if seen[object] {
+				continue
+			}
+			seen[object] = true
+			contents := state.heap[object]
+			visit(contents)
+			state.heap[object] = unreadRuntimeValue(contents, unread)
+		}
+	}
+	for _, value := range values {
+		visit(value)
+	}
+}
+
+// unrunCallSSA is the unread value of memory that call, named name, can
+// write where execution does not run it.
+func unrunCallSSA(call ssa.CallInstruction, name string) ssaData {
+	reason := fmt.Sprintf("memory that a call finite execution does not run (%s) can write", name)
+	if value := call.Value(); value != nil {
+		return unknownSSAData(value, reason)
+	}
+	return ssaData{label: name + "()", reason: reason}
+}
+
 // markUnprovedMemory runs the collection proof of the root that created or
 // appended to object. Execution does not stop where the proof refuses: memory
 // that no text reads refuses nothing, and memory a text reads is unread there.
@@ -218,7 +262,7 @@ func (r *ssaValueReader) runtimeOperand(value ssa.Value, state *ssaExecution) (s
 		state.registers[value] = result
 		return result, nil
 	}
-	return ssaRuntimeValue{data: unknownSSAData(value, "an SSA operand not produced on this path"), source: ssaOperand{value, state.frame}}, nil
+	return ssaRuntimeValue{data: unknownSSAData(value, "an SSA operand not produced on this path")}, nil
 }
 
 func (r *ssaValueReader) executeReturn(function *ssa.Function, frame *ssaReadFrame, index int) ([]ssaAlternative, error) {
@@ -243,12 +287,8 @@ func (r *ssaValueReader) executeValue(function *ssa.Function, frame *ssaReadFram
 		var next []*ssaExecution
 		for _, state := range states {
 			for _, alternative := range alternatives {
-				combined, ok := combineSSA(state.alternative, alternative)
-				if !ok {
-					continue
-				}
 				copy := state.fork()
-				copy.alternative = combined
+				copy.alternative = combineSSA(state.alternative, alternative)
 				value := copy.fromData(alternative.data)
 				if _, capture := parameter.(*ssa.FreeVar); capture {
 					if pointer, ok := parameter.Type().Underlying().(*types.Pointer); ok {
@@ -257,7 +297,6 @@ func (r *ssaValueReader) executeValue(function *ssa.Function, frame *ssaReadFram
 						value = ssaRuntimeValue{address: &ssaRuntimeAddress{object: object}, data: ssaData{typ: parameter.Type()}}
 					}
 				}
-				value.source = ssaOperand{parameter, frame}
 				copy.registers[parameter] = value
 				next = append(next, copy)
 			}
@@ -323,6 +362,15 @@ func (r *ssaValueReader) runSSAFunction(function *ssa.Function, initial *ssaExec
 					}
 					state.registers[call] = result
 				}
+				// Execution does not run the send, which can write memory
+				// that its operands reach.
+				var operands []ssaRuntimeValue
+				for _, operand := range append([]ssa.Value{target.Common().Value}, target.Common().Args...) {
+					if read, err := r.runtimeOperand(operand, state); err == nil {
+						operands = append(operands, read)
+					}
+				}
+				state.unreadReachable(operands, unrunCallSSA(target, "the send"))
 				state.instruction++
 				continue
 			}
@@ -370,24 +418,16 @@ func (r *ssaValueReader) runSSAFunction(function *ssa.Function, initial *ssaExec
 					state.instruction = 0
 					continue
 				}
-				choice := ssaChoice{value: instruction.Cond, frame: state.frame}
-				if condition.source.value != nil {
-					choice.value, choice.frame = condition.source.value, condition.source.frame
-				}
-				for side, successor := range state.block.Succs {
-					truth := 1 - side
-					combined, ok := chooseSSA(state.alternative, choice, truth)
-					if !ok {
-						continue
-					}
+				// An unread condition takes each branch, with no tie to
+				// another condition.
+				for _, successor := range state.block.Succs {
 					copy := state.fork()
-					copy.alternative = combined
 					copy.predecessor, copy.block, copy.instruction = state.block, successor, 0
 					queue = append(queue, copy)
 				}
 				budget.branches++
-				if budget.branches > maxCombinations*maxCombinations {
-					return nil, fmt.Errorf("finite SSA execution exceeds its branch bound")
+				if budget.branches > maxBranches {
+					return nil, fmt.Errorf("finite SSA execution exceeds its branch bound, maxBranches (%d)", maxBranches)
 				}
 				state = nil
 			case *ssa.Return:
@@ -420,7 +460,7 @@ func (r *ssaValueReader) runSSAFunction(function *ssa.Function, initial *ssaExec
 					return nil, fmt.Errorf("%s in %s: %s: %w", instruction, function, address.data.reason, err)
 				}
 			case *ssa.Call:
-				outcomes, err := r.runtimeCall(instruction.Common(), state, budget)
+				outcomes, err := r.runtimeCall(instruction, state, budget)
 				if err != nil {
 					return nil, err
 				}
@@ -496,7 +536,7 @@ func (r *ssaValueReader) runSSAFunction(function *ssa.Function, initial *ssaExec
 func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution) (ssaRuntimeValue, error) {
 	read := func(value ssa.Value) (ssaRuntimeValue, error) { return r.runtimeOperand(value, state) }
 	unknown := func(reason string) (ssaRuntimeValue, error) {
-		return ssaRuntimeValue{data: unknownSSAData(value, reason), source: ssaOperand{value, state.frame}}, nil
+		return ssaRuntimeValue{data: unknownSSAData(value, reason)}, nil
 	}
 	switch value := value.(type) {
 	case *ssa.Alloc:
@@ -505,7 +545,7 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		if zero.reason != "" {
 			return unknown(zero.reason)
 		}
-		object := &ssaRuntimeObject{typ: typ, source: value}
+		object := &ssaRuntimeObject{typ: typ}
 		if collectionTypeSSA(typ) {
 			r.markUnprovedMemory(object, value, state)
 		}
@@ -601,7 +641,7 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		if err != nil {
 			return ssaRuntimeValue{}, err
 		}
-		return ssaRuntimeValue{data: binarySSAData(value, a.data, b.data), source: ssaOperand{value, state.frame}}, nil
+		return ssaRuntimeValue{data: binarySSAData(value, a.data, b.data)}, nil
 	case *ssa.ChangeType:
 		operand, err := read(value.X)
 		// An interface keeps the dynamic type of the value it holds.
@@ -742,7 +782,11 @@ func (r *ssaValueReader) runtimeInputCall(function ssaRuntimeValue, args []ssaRu
 	return r.runSSAFunction(function.function, child, budget, nil, nil)
 }
 
-func (r *ssaValueReader) runtimeCall(common *ssa.CallCommon, state *ssaExecution, budget *ssaExecutionBudget) ([]ssaExecutionResult, error) {
+// runtimeCall runs call where it is a builtin execution computes, a call of
+// an input function or an outside reader; any other call it does not run,
+// and the memory the call's operands reach is unread after it.
+func (r *ssaValueReader) runtimeCall(call *ssa.Call, state *ssaExecution, budget *ssaExecutionBudget) ([]ssaExecutionResult, error) {
+	common := call.Common()
 	function, args, err := r.runtimeCallArguments(common, state)
 	if err != nil {
 		return nil, err
@@ -751,6 +795,11 @@ func (r *ssaValueReader) runtimeCall(common *ssa.CallCommon, state *ssaExecution
 		return []ssaExecutionResult{{state, []ssaRuntimeValue{value}}}
 	}
 	if builtin, ok := common.Value.(*ssa.Builtin); ok {
+		switch builtin.Name() {
+		case "len", "cap", "append":
+		default:
+			state.unreadReachable(args, unrunCallSSA(call, builtin.Name()))
+		}
 		value, err := r.runtimeBuiltin(builtin.Name(), args, common.Signature().Results(), state)
 		return result(value), err
 	}
@@ -762,23 +811,20 @@ func (r *ssaValueReader) runtimeCall(common *ssa.CallCommon, state *ssaExecution
 	if function.function != nil {
 		name = functionKeySSA(function.function)
 	}
-	if name == "strconv.Itoa" || name == "strconv.FormatInt" {
-		if name == "strconv.FormatInt" {
-			base, known := args[1].data.integer()
-			if !known || base < 2 || base > 10 {
-				return result(ssaRuntimeValue{data: ssaData{typ: types.Typ[types.String], reason: "FormatInt with an unread or non-decimal-letter-free base"}}), nil
-			}
-		}
-		return result(state.fromData(stringSSAData("{" + name + "()}"))), nil
-	}
-	switch name {
-	case "strings.Join", "strings.ReplaceAll", "strings.ToLower", "strings.ToUpper", "strings.TrimSpace", "fmt.Sprintf":
+	if outsideReaders[name] {
 		data := make([]ssaData, len(args))
 		for i, argument := range args {
 			data[i] = state.dataOf(argument)
 		}
-		return result(state.fromData(computeOutsideSSA(name, data, typ.At(0).Type()))), nil
+		value := computeOutsideSSA(name, data, typ.At(0).Type())
+		if name == "fmt.Sprintf" && value.reason != "" {
+			// Where the walk does not compute the text, fmt can run a
+			// method of an argument it does not format.
+			state.unreadReachable(args, unrunCallSSA(call, name))
+		}
+		return result(state.fromData(value)), nil
 	}
+	state.unreadReachable(append([]ssaRuntimeValue{function}, args...), unrunCallSSA(call, name))
 	values := make([]ssaRuntimeValue, typ.Len())
 	for i := range values {
 		values[i].data = ssaData{typ: typ.At(i).Type(), label: name + "()", reason: "a call outside the input and outside the closed list: " + name}

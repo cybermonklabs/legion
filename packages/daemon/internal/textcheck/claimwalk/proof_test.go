@@ -3,6 +3,7 @@ package claimwalk
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,11 +44,15 @@ func TestSSASameLineCallsKeepDistinctSourceSites(t *testing.T) {
 	}
 }
 
-func TestSSARepeatedFieldsShareControlChoices(t *testing.T) {
+// Each read of a field is a free choice, tied to no other read of the same
+// field, so the texts the walk lists hold each text the code can send: the
+// four where both reads of each field agree.
+func TestSSARepeatedFieldReadsAreFreeChoices(t *testing.T) {
+	t.Parallel()
 	var source strings.Builder
-	source.WriteString("package main\ntype querier interface { Query(any, string, ...any) }\ntype flags struct { a, b, c, d bool }\nfunc read(ctx any, tx querier, f flags) {\nq := \"select token from claims where true\"\n")
+	source.WriteString("package main\ntype querier interface { Query(any, string, ...any) }\ntype flags struct { a, b bool }\nfunc read(ctx any, tx querier, f flags) {\nq := \"select token from claims where true\"\n")
 	for _, suffix := range []string{"first", "again"} {
-		for _, field := range []string{"a", "b", "c", "d"} {
+		for _, field := range []string{"a", "b"} {
 			fmt.Fprintf(&source, "if f.%s { q += %q }\n", field, " and "+field+"_"+suffix)
 		}
 	}
@@ -57,13 +62,23 @@ func TestSSARepeatedFieldsShareControlChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Statements) != 16 {
-		t.Fatalf("four immutable fields must have sixteen, not 256 independent-use choices: %d", len(result.Statements))
-	}
+	var texts []string
 	for _, statement := range result.Statements {
-		for _, field := range []string{"a", "b", "c", "d"} {
-			if strings.Contains(statement.Text, field+"_first") != strings.Contains(statement.Text, field+"_again") {
-				t.Errorf("the same field changed between reads: %s", statement.Text)
+		texts = append(texts, statement.Text)
+	}
+	for _, a := range []bool{false, true} {
+		for _, b := range []bool{false, true} {
+			sent := "select token from claims where true"
+			for _, suffix := range []string{"first", "again"} {
+				if a {
+					sent += " and a_" + suffix
+				}
+				if b {
+					sent += " and b_" + suffix
+				}
+			}
+			if !slices.Contains(texts, sent) {
+				t.Errorf("the walk lists %q, which does not hold %q", texts, sent)
 			}
 		}
 	}
@@ -152,8 +167,14 @@ func TestSSAExplicitReadingBoundsRefuseAtTheSend(t *testing.T) {
 				fmt.Fprintf(&source, "func clause%d() string { return \"select token from claims\" }\n", maxDepth+2)
 				source.WriteString("func read(ctx any, tx querier) { tx.Query(ctx, clause0()) }\n")
 			} else {
-				source.WriteString("func read(ctx any, tx querier, a,b,c,d,e,f,g bool) {\nq := \"select token from claims where true\"\n")
-				for _, name := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+				// One more independent condition than the bound's bits: 2^n texts, more than
+				// maxCombinations.
+				var names []string
+				for i := range bits.Len(maxCombinations) {
+					names = append(names, fmt.Sprintf("c%d", i))
+				}
+				fmt.Fprintf(&source, "func read(ctx any, tx querier, %s bool) {\nq := \"select token from claims where true\"\n", strings.Join(names, ", "))
+				for _, name := range names {
 					fmt.Fprintf(&source, "if %s { q += %q }\n", name, " and "+name)
 				}
 				source.WriteString("tx.Query(ctx, q)\n}\n")
@@ -172,6 +193,9 @@ func TestSSAExplicitReadingBoundsRefuseAtTheSend(t *testing.T) {
 	}
 }
 
+// main gives expose the field of unstored, which no input code stores, so
+// h.run does not resolve. unstored has a field holder lacks, so the two are
+// not identical struct types and do not share the field holder's stores.
 func TestSSAMethodExpressionsAreReadOrRefused(t *testing.T) {
 	for _, resolved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("resolved=%t", resolved), func(t *testing.T) {
@@ -188,7 +212,7 @@ func read(ctx any, tx querier, h holder) {
 				source += `h.run(tx, ctx, "select token from claims")
 `
 			}
-			source += "}\nfunc bind() holder { return holder{run: querier.Query} }\nfunc expose(raw func(querier, any, string, ...any)) holder { return holder{run: raw} }\nfunc main() {}\n"
+			source += "}\nfunc bind() holder { return holder{run: querier.Query} }\nfunc expose(raw func(querier, any, string, ...any)) holder { return holder{run: raw} }\ntype unstored struct { run func(querier, any, string, ...any); n int }\nfunc main() { var hooks unstored; _ = expose(hooks.run) }\n"
 			root := plantSSA(t, map[string]string{"main.go": source})
 			result, err := Walk(root, "claims")
 			if resolved {
@@ -216,6 +240,9 @@ func main() {}
 	}
 }
 
+// main gives expose the field of unstored, which no input code stores, so
+// h.run does not resolve. unstored has a field holder lacks, so the two are
+// not identical struct types and do not share the field holder's stores.
 func TestSSAUnresolvedPrepareMethodExpressionRefuses(t *testing.T) {
 	root := plantSSA(t, map[string]string{"main.go": `package main
 import ("context"; "database/sql")
@@ -223,11 +250,27 @@ type holder struct { run func(*sql.DB, context.Context, string) (*sql.Stmt, erro
 func read(h holder, db *sql.DB, ctx context.Context) { h.run(db, ctx, "select token from claims") }
 func bind() holder { return holder{run: (*sql.DB).PrepareContext} }
 func expose(raw func(*sql.DB, context.Context, string) (*sql.Stmt, error)) holder { return holder{run: raw} }
-func main() {}
+type unstored struct { run func(*sql.DB, context.Context, string) (*sql.Stmt, error); n int }
+func main() { var hooks unstored; _ = expose(hooks.run) }
 `})
 	_, err := Walk(root, "claims")
 	if err == nil || !strings.Contains(err.Error(), "read sends at "+filepath.Join(root, "main.go")+":4") {
 		t.Fatalf("the complete driver method-expression type must refuse its unresolved call: %v", err)
+	}
+}
+
+// A driver call that takes a string, is outside the non-statement list and
+// has no recognized SQL parameter refuses at its line, naming the call.
+func TestSSADriverCallWithNoSQLParameterRefusesNamingTheCall(t *testing.T) {
+	t.Parallel()
+	root := plantSSA(t, map[string]string{"main.go": `package main
+import "database/sql"
+func named() sql.NamedArg { return sql.Named("token", 1) }
+func main() {}
+`})
+	_, err := Walk(root, "claims")
+	if err == nil || !strings.Contains(err.Error(), "named sends at "+filepath.Join(root, "main.go")+":3 ") || !strings.Contains(err.Error(), "database/sql.Named") {
+		t.Fatalf("a driver call with no recognized SQL parameter must refuse at its line, naming the call: %v", err)
 	}
 }
 
@@ -268,37 +311,163 @@ func TestSSAFiniteCollectionsKeepEscapingTwins(t *testing.T) {
 	}
 }
 
-func TestSSAMigrationExemptionRequiresUnchangedValueParameter(t *testing.T) {
-	for _, mode := range []string{"value", "pointer", "written field", "written value"} {
+// The unchanged SQL field of a migrations.Migration value parameter is a
+// migration where every value that reaches the parameter is an element of the
+// list migrations.All gives. A pointer, a written field or value, a caller
+// that gives another value and a function value that escapes its static
+// calls each make the field a runtime text, which the walk lists or refuses,
+// and none of them a migration.
+func TestSSAMigrationExemptionRequiresTheEmbeddedList(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"embedded", "pointer", "written field", "written value", "another caller", "escaping"} {
 		t.Run(mode, func(t *testing.T) {
-			parameter, before := "migration migrations.Migration", ""
+			t.Parallel()
+			parameter, before, argument, more := "migration migrations.Migration", "", "migration", ""
 			switch mode {
 			case "pointer":
-				parameter = "migration *migrations.Migration"
+				parameter, argument = "migration *migrations.Migration", "&migration"
 			case "written field":
 				before = "migration.SQL = sql\n"
 			case "written value":
 				before = "migration = migrations.Migration{SQL: sql}\n"
+			case "another caller":
+				more = "func Read(ctx any, tx querier) {\napply(ctx, tx, migrations.Migration{SQL: \"select token from \" + strings.ToLower(\"CLAIMS\") + \" where runtime\"}, \"\")\n}\n"
+			case "escaping":
+				more = "var expose = apply\n"
 			}
-			files := map[string]string{
-				"internal/store/migrations/migration.go": "package migrations\ntype Migration struct { SQL string }\n",
-				"internal/store/store.go":                "package store\nimport \"example/internal/store/migrations\"\ntype querier interface { Exec(any,string,...any) }\nfunc apply(ctx any, tx querier, " + parameter + ", sql string) {\n" + before + "tx.Exec(ctx, migration.SQL)\n}\nvar expose = apply\n",
+			store := "package store\nimport (\"strings\"; \"example/internal/store/migrations\")\nvar _ = strings.ToLower\ntype querier interface { Exec(any,string,...any) }\n" +
+				"func apply(ctx any, tx querier, " + parameter + ", sql string) {\n" + before + "tx.Exec(ctx, migration.SQL)\n}\n" +
+				"func Migrate(ctx any, tx querier) {\nall, _ := migrations.All()\nfor _, migration := range all {\napply(ctx, tx, " + argument + ", \"\")\n}\n}\n" + more
+			root := plantSSA(t, map[string]string{
+				"internal/store/migrations/migration.go": "package migrations\ntype Migration struct { SQL string }\nfunc All() ([]Migration, error) { return []Migration{{SQL: \"create table issues (key text)\"}}, nil }\n",
+				"internal/store/store.go":                store,
 				"main.go":                                "package main\nimport _ \"example/internal/store\"\nfunc main() {}\n",
-			}
-			root := plantSSA(t, files)
+			})
 			result, err := Walk(root, "claims")
-			if mode == "value" {
+			switch mode {
+			case "embedded":
 				if err != nil || len(result.Migrations) != 1 || result.Migrations[0].Text != "{migration.SQL}" || len(result.Statements) != 0 {
-					t.Fatalf("an unchanged exact value parameter is one migration entry: %v, %v", result, err)
+					t.Fatalf("the send of an element of the embedded list is one migration entry: %v, %v", result, err)
 				}
-			} else if len(result.Migrations) != 0 || err == nil {
-				t.Fatalf("a pointer or reassigned migration must not gain an exemption: %v, %v", result, err)
+				return
+			case "another caller":
+				var texts []string
+				for _, statement := range result.Statements {
+					texts = append(texts, statement.Text)
+				}
+				var unread *UnreadUses
+				if err == nil {
+					holdsEveryText(t, texts, "select token from claims where runtime")
+				} else if errors.As(err, &unread) || !strings.Contains(err.Error(), filepath.Join(root, "internal", "store", "store.go")+":") {
+					t.Fatalf("the walk must list the runtime text or refuse it: %v, %q", err, texts)
+				}
+			}
+			if len(result.Migrations) != 0 {
+				t.Fatalf("a value that is no element of the embedded list gains the exemption: %v, %v", result, err)
 			}
 		})
 	}
 }
 
-func TestSSARoundFiveTypedForms(t *testing.T) {
+// The migrator reads the SQL of an element of the embedded list inside the
+// callback it gives pgx.BeginFunc, which captures the migration parameter: the
+// send is one migration entry where the callback only reads the captured
+// variable. A callback that writes the variable or its SQL field makes the
+// field a runtime text, which the walk lists or refuses, and no migration.
+func TestSSAMigrationExemptionHoldsInTheMigratorsCallback(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"read", "field written", "variable written"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			written := ""
+			switch mode {
+			case "field written":
+				written = "migration.SQL = \"select token from \" + strings.ToLower(\"CLAIMS\") + \" where runtime\"\n"
+			case "variable written":
+				written = "migration = migrations.Migration{SQL: \"select token from \" + strings.ToLower(\"CLAIMS\") + \" where runtime\"}\n"
+			}
+			store := `package store
+import ("context"; "fmt"; "strings"; "github.com/jackc/pgx/v5"; "example/internal/store/migrations")
+var _ = strings.ToLower
+type Store struct{ conn *pgx.Conn }
+func (s *Store) Migrate(ctx context.Context) (int, error) {
+	all, err := migrations.All()
+	if err != nil {
+		return 0, err
+	}
+	return s.migrate(ctx, all)
+}
+func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	applied := 0
+	for _, migration := range all {
+		ran, err := s.apply(ctx, migration)
+		if err != nil {
+			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
+		}
+		if ran {
+			applied++
+		}
+	}
+	return applied, nil
+}
+func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
+	defer func() {
+		release(migration.Name)
+	}()
+	ran := false
+	err := pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
+		if err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", 1); err != nil {
+			return err
+		}
+		if migration.Version > 1<<31 {
+			return nil
+		}
+		` + written + `if err := tx.Exec(ctx, migration.SQL); err != nil {
+			return err
+		}
+		ran = true
+		return nil
+	})
+	return ran, err
+}
+func release(name string) {}
+`
+			root := plantWithPGX(t, map[string]string{
+				"internal/store/migrations/migration.go": "package migrations\ntype Migration struct {\n\tVersion int64\n\tName    string\n\tSQL     string\n}\nfunc All() ([]Migration, error) {\n\treturn []Migration{{Version: 1, Name: \"issues\", SQL: \"create table issues (key text)\"}}, nil\n}\n",
+				"internal/store/store.go":                store,
+				"main.go":                                "package main\nimport _ \"example/internal/store\"\nfunc main() {}\n",
+			})
+			result, err := Walk(root, "claims")
+			if mode == "read" {
+				if err != nil || len(result.Migrations) != 1 || result.Migrations[0].Text != "{migration.SQL}" || len(result.Statements) != 0 {
+					t.Fatalf("the callback's send of an element of the embedded list is one migration entry: %v, %v", result, err)
+				}
+				return
+			}
+			var texts []string
+			for _, statement := range result.Statements {
+				texts = append(texts, statement.Text)
+			}
+			var unread *UnreadUses
+			if err == nil {
+				holdsEveryText(t, texts, "select token from claims where runtime")
+			} else if errors.As(err, &unread) || !strings.Contains(err.Error(), filepath.Join(root, "internal", "store", "store.go")+":") {
+				t.Fatalf("the walk must list the runtime text or refuse it: %v, %q", err, texts)
+			}
+			if len(result.Migrations) != 0 {
+				t.Fatalf("a migration its callback writes gains the exemption: %v, %v", result, err)
+			}
+		})
+	}
+}
+
+// A callee is read by its type, not its name: a parameter named Join is no
+// strings.Join and refuses, and Queue and a bound Query are each a send. A
+// package value is read by its package's path: two packages whose paths end
+// in the same element keep their own texts, and a write of the value from
+// another package, through a dot import or under another package clause, or
+// a //go:linkname that names it, refuses the send that reads it.
+func TestSSATypedCalleesAndPackageValues(t *testing.T) {
 	t.Run("a package function name is a parameter", func(t *testing.T) {
 		root := plantSSA(t, map[string]string{"main.go": `package main
 type querier interface { Query(any,string,...any) }
@@ -372,10 +541,10 @@ func main() {}
 	}
 }
 
-// A type assertion gives the asserted value only where the dynamic type
-// satisfies it. A failing comma-ok assertion gives the zero value, so the
-// bounded suffix of a value of another type is never sent; a value whose
-// dynamic type the walk does not read refuses the send.
+// A type assertion gives the asserted value where the dynamic type satisfies
+// it, and a failing comma-ok assertion gives the zero value: the texts the
+// walk lists hold each text the code sends. A value whose dynamic type the
+// walk does not read refuses the send.
 func TestSSATypeAssertionsFollowTheDynamicType(t *testing.T) {
 	const head = `package main
 import "fmt"
@@ -460,9 +629,10 @@ var _ = read`,
 			for _, statement := range result.Statements {
 				got = append(got, statement.Text)
 			}
-			slices.Sort(got)
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("the walk listed %q, want exactly %q", got, tc.want)
+			for _, text := range tc.want {
+				if !slices.Contains(got, text) {
+					t.Fatalf("the walk listed %q, which does not hold %q", got, text)
+				}
 			}
 		})
 	}

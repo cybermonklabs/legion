@@ -63,53 +63,53 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 }
 
 // The walk reads SSA values: initializers, zero values, assignments, +=, multiple assignments,
-// local multi-result calls, named results and explicit or bare returns. Branches and switches on
-// values it does not know contribute each alternative, and a condition decides its branch where
-// the walk reads it; a function no code calls takes every branch its unread parameters allow.
+// local multi-result calls, named results and explicit or bare returns. Branches and switches
+// contribute each alternative, whatever their conditions, and a function no code calls takes every
+// branch.
 //
-// Each statement lists exactly the texts its code can send. Reads of one value in one evaluation
-// share it (twice, keptTables, throughLocal), and a value is read as it stands at the send: mixed
-// sends the project-then-issue query alone, closureTwice reads the value its closure wrote, and a
-// deferred write runs after the send (inDefer). swapped lists the three pairs its switch assigns.
+// Each statement's texts hold every text its code can send, and can hold texts it cannot: each
+// read of a value is a free choice (twice, keptTables, throughLocal). A value is read as it stands
+// at the send: mixed sends the project-then-issue query, closureTwice reads the value its closure
+// wrote, and a deferred write runs after the send (inDefer). swapped holds the three pairs its
+// switch assigns.
 //
-// Locals that every assignment gives values together take one statement's values in one
-// evaluation (paired: two texts, not four); unpaired lists the four pairs its two conditions
-// give. pairedBefore sends its alias's token text with the later issue clause, pairedInClosure
-// the pair its closure assigns, and pairedShadow its outer pair, which a shadowing block leaves.
-// A comma-ok assertion that holds gives its value (asserted).
+// paired holds the two pairs its assignments give together, and unpaired the four pairs its two
+// conditions give. pairedBefore sends its alias's token text with the later issue clause,
+// pairedInClosure the pair its closure assigns, and pairedShadow its outer pair, which a shadowing
+// block leaves. A comma-ok assertion that holds gives its value (asserted).
 //
 // Finite ranges read literal elements, appended elements, helper returns and caller arguments:
 // tables, finiteTables, assembled, carried, clearHolders, callsRangedOver, rangedBeside,
 // rangedUpdate and looped. A statement lists only its texts that read claims, and only after every
 // text is fully read: finiteTables, renamed, carried and clearHolders drop their texts of other
-// tables. clearIssue, clearChange, carriedPlan and clearRows callers must produce
-// no claims statements after all their finite inputs are read. The clearRows shape includes
-// declared-string parameters, typed methods, receiver binding and string conversions, matching
-// clearIssueBy.relatedRows. renamed and fieldRead read struct-literal fields. byType and
-// byIssueType each resolve read from the receiver's declared type, tokenReader's and issueReader's.
+// tables, and clearIssue, clearChange, carriedPlan and clearRows read their finite inputs. The
+// clearRows shape includes declared-string parameters, typed methods, receiver binding and string
+// conversions, matching clearIssueBy.relatedRows. renamed and fieldRead read struct-literal
+// fields. byType and byIssueType each resolve read from the receiver's declared type,
+// tokenReader's and issueReader's.
 //
 // Known numeric and boolean values are formatted as Go formats them (rangeIndex); unknown ones
 // remain placeholders (limited, present). Every readable clause function is expanded, even when
-// its returns contain no table name: clearClaimsOfTree reads the one predicate its argument
-// selects, and broadened must list both the bounded query and the query with "or true". Unknown
+// its returns contain no table name: clearClaimsOfTree holds the predicate its argument selects,
+// and broadened holds both the bounded query and the query with "or true". Unknown
 // suffixes are refusal controls in
 // TestTheClaimsWalkRefusesUnknownPartsInListedSQL. Shadowed address-taken variables do not poison
 // another variable of the same name (shadowed). SQL's '{}' is a literal, not an unread placeholder.
 //
-// strings.Join reads the sequence each reading takes of its collection: joinedParts lists the
-// whole-table text and the text one branch's append bounds, never the bounded one alone, and
-// joinedLiteral the one text its literal joins. strings.ReplaceAll gives the text Go computes
+// strings.Join reads the sequence each reading takes of its collection: joinedParts holds the
+// whole-table text and the text one branch's append bounds, and joinedLiteral the text its
+// literal joins. strings.ReplaceAll gives the text Go computes
 // (quotedOnce). A builder whose arguments the walk knows is run as Go runs it where the rule of
 // every value cannot read it (built): heldClause ranges over a package-level list of struct
 // literals and appends under a condition, as record's pauseFreeClause does. heldFree and
 // standsAtStep state their defined string type; standsAtStep fills a slice by index from an
 // append of two package-level lists, as record's issueStandsAtStepSQL does. Their text is listed.
-// fragment function that calls itself is run to its one text where its count is a literal
-// (nestedThrice); TestTheClaimsWalkFailsWhereItCannotRead holds the count the walk does not know.
-// A value-receiver method of a declared string type called on one of its constants takes that
-// constant as its receiver and gives the one text it selects (matchedByKey, matchedByTree), as
-// record's clearedIssue.relatedRows() does; on a receiver the walk does not know, or one a function
-// writes, the send fails (TestTheClaimsWalkRefusesUnknownPartsInListedSQL).
+// A fragment function that calls itself is run, where its count is a literal, to the text that
+// count gives (nestedThrice); TestTheClaimsWalkFailsWhereItCannotRead holds the count the walk
+// does not know. A value-receiver method of a declared string type called on one of its constants
+// takes that constant as its receiver and gives the text it selects (matchedByKey,
+// matchedByTree), as record's clearedIssue.relatedRows() does; on a receiver the walk does not
+// know, or one a function writes, the send fails (TestTheClaimsWalkRefusesUnknownPartsInListedSQL).
 func TestTheClaimsWalkReadsEveryValueALocalIsGiven(t *testing.T) {
 	t.Parallel()
 	root, _ := plantStore(t, `package store
@@ -1000,13 +1000,10 @@ func looped(ctx any, tx querier) {
 	for _, key := range slices.Sorted(maps.Keys(want)) {
 		texts := got[key]
 		slices.Sort(texts)
-		if wanted := slices.Sorted(slices.Values(want[key])); !slices.Equal(texts, wanted) {
-			t.Errorf("the walk read %s as\n\t%s\nwant\n\t%s", key, strings.Join(texts, "\n\t"), strings.Join(wanted, "\n\t"))
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(got)) {
-		if _, ok := want[key]; !ok {
-			t.Errorf("the walk found %s, which the planted file does not send: %q", key, got[key])
+		for _, text := range want[key] {
+			if !slices.Contains(texts, text) {
+				t.Errorf("the walk read %s as\n\t%s\nwhich does not hold\n\t%s", key, strings.Join(texts, "\n\t"), text)
+			}
 		}
 	}
 	matcher := result.Matcher()
@@ -1021,7 +1018,7 @@ func looped(ctx any, tx querier) {
 // The walk fails at the send, naming it and the value it cannot read, wherever it cannot read a
 // text of claims, and never lists what it could not read as text: a read that descends past
 // maxDepth, through a fragment function that calls itself a number of times the walk does not
-// know; a send whose texts combine more than 64 ways, with the count; and a variable a loop grows
+// know; a send whose texts outnumber maxCombinations, with the count; and a variable a loop grows
 // by reading itself. A send that shows no table text fails wherever a part of its text can hold
 // any (claimwalk's package doc), so an unknown value never passes as one that reads no table: a
 // strings.Builder's text, a strings.Join of a collection the walk cannot read as one sequence (one
@@ -1043,6 +1040,20 @@ func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
 		"import (\n\t\"fmt\"\n\t\"strings\"\n)\n\n" +
 		"var _, _ = fmt.Sprintf, strings.Join\n\n" +
 		"type querier interface {\n\tQuery(any, string, ...any) (any, error)\n\tExec(any, string, ...any) (any, error)\n}\n\n"
+	// tooMany is a send whose text joins a part that each of conditions independent conditions
+	// chooses, so it combines 1<<conditions ways. claimwalk's maxCombinations (1024) takes 10
+	// bits, so 11 conditions give 2048 texts, more than the bound.
+	const conditions = 11
+	var tooMany, parameters, parts strings.Builder
+	for i := range conditions {
+		fmt.Fprintf(&parameters, ", c%d", i)
+		fmt.Fprintf(&parts, "+by%d", i)
+	}
+	fmt.Fprintf(&tooMany, "func tooMany(ctx any, tx querier%s bool) {\n", parameters.String())
+	for i := range conditions {
+		fmt.Fprintf(&tooMany, "\tby%[1]d := \"\"\n\tif c%[1]d {\n\t\tby%[1]d = \" and c%[1]d\"\n\t}\n", i)
+	}
+	fmt.Fprintf(&tooMany, "\ttx.Query(ctx, \"select 1 from claims where true\"%s)\n}\n", parts.String())
 	for _, tc := range []struct {
 		name, source string
 		// want is each text the walk's error must hold; at is the path:line of the first planted
@@ -1070,35 +1081,10 @@ func deep(ctx any, t querier, n int) {
 			},
 		},
 		{
-			name: "texts that combine 128 ways",
-			source: `func tooMany(ctx any, tx querier, a, b, c, d, e, f, g bool) {
-	byA, byB, byC, byD, byE, byF, byG := "", "", "", "", "", "", ""
-	if a {
-		byA = " and a"
-	}
-	if b {
-		byB = " and b"
-	}
-	if c {
-		byC = " and c"
-	}
-	if d {
-		byD = " and d"
-	}
-	if e {
-		byE = " and e"
-	}
-	if f {
-		byF = " and f"
-	}
-	if g {
-		byG = " and g"
-	}
-	tx.Query(ctx, "select 1 from claims where true"+byA+byB+byC+byD+byE+byF+byG)
-}
-`,
+			name:   "texts that combine more ways than the walk's bound",
+			source: tooMany.String(),
 			want: func(at func(string) string) []string {
-				return []string{"internal/store tooMany sends at " + at("tx.Query") + " ", " 128 combinations"}
+				return []string{"internal/store tooMany sends at " + at("tx.Query") + " ", " " + strconv.Itoa(1<<conditions) + " combinations, more than maxCombinations"}
 			},
 		},
 		{
@@ -1477,8 +1463,9 @@ func other(ctx any, tx querier, queue chan string) {
 	}
 }
 
-// Each of these sends the AST reader refused; SSA proves each value it can send, so the walk lists
-// exactly those texts. A cycle of locals that copies one constant reads that constant, directly or
+// SSA proves each value these sends can carry, and the walk lists exactly those texts: the test
+// checks that the walk lists these statements and no other, each at its key and line with those
+// texts and no other. A cycle of locals that copies one constant reads that constant, directly or
 // through a fragment function's return (cycle, throughCyclic). A function literal called only
 // statically reads the argument of each call, listed at that call (literal, literalSent, other),
 // and so does a helper that calls itself, directly or through another, with its own parameter

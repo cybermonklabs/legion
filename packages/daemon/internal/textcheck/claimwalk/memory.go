@@ -10,8 +10,9 @@ import (
 )
 
 // A read-only closure may take the memory value at its creation when its
-// enclosing function can make no later store to that cell. This constructs the
-// memory phi choices that SSA cannot lift while the address is captured.
+// enclosing function can make no later store to that cell. This reads the
+// value each path to the creation stores last, which SSA cannot lift while the
+// address is captured.
 func (r *ssaValueReader) capturedSnapshot(allocation *ssa.Alloc, closure *ssa.MakeClosure, frame *ssaReadFrame) ([]ssaAlternative, bool, error) {
 	typ := allocation.Type().Underlying().(*types.Pointer).Elem()
 	if !isStringTypeSSA(typ) {
@@ -67,21 +68,12 @@ func (r *ssaValueReader) capturedSnapshot(allocation *ssa.Alloc, closure *ssa.Ma
 		open[block] = true
 		defer delete(open, block)
 		var out []ssaAlternative
-		for i, predecessor := range block.Preds {
+		for _, predecessor := range block.Preds {
 			values, err := before(predecessor, len(predecessor.Instrs))
 			if err != nil {
 				return nil, err
 			}
-			for _, value := range values {
-				if len(block.Preds) > 1 {
-					chosen, ok := chooseSSA(value, ssaChoice{block: block, frame: frame}, i)
-					if !ok {
-						continue
-					}
-					value = chosen
-				}
-				out = append(out, value)
-			}
+			out = append(out, values...)
 		}
 		return boundedSSAAlternatives(out)
 	}

@@ -35,6 +35,9 @@ type sourceProgram struct {
 	instances       map[*ssa.Function][]*ssa.Function
 	// unordered caches unorderedRead.
 	unordered map[*ssa.UnOp]string
+	// builtDirectories holds the directory of each package of root's module
+	// that this target builds a Go file of, reached by a main package or not.
+	builtDirectories map[string]bool
 }
 
 func loadSourceProgram(root, target string) (*sourceProgram, error) {
@@ -57,10 +60,17 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 		return nil, fmt.Errorf("list %s: %w", root, err)
 	}
 	byID := make(map[string]*packages.Package, len(listed))
+	built := map[string]bool{}
 	var mains []*packages.Package
 	for _, pkg := range listed {
 		byID[pkg.ID] = pkg
-		if pkg.Name == "main" && pkg.Module != nil && filepath.Clean(pkg.Module.Dir) == root {
+		if pkg.Module == nil || filepath.Clean(pkg.Module.Dir) != root {
+			continue
+		}
+		if len(pkg.GoFiles) > 0 {
+			built[filepath.Clean(pkg.Dir)] = true
+		}
+		if pkg.Name == "main" {
 			mains = append(mains, pkg)
 		}
 	}
@@ -106,7 +116,7 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	out := &sourceProgram{
 		root: root, module: mains[0].Module.Path, packages: loaded, program: program,
 		files: map[*token.File]sourceFile{}, calls: map[token.Pos]*ast.CallExpr{},
-		instances: map[*ssa.Function][]*ssa.Function{}, unordered: map[*ssa.UnOp]string{},
+		instances: map[*ssa.Function][]*ssa.Function{}, unordered: map[*ssa.UnOp]string{}, builtDirectories: built,
 	}
 	seen := map[*ssa.Function]bool{}
 	var add func(*ssa.Function)
@@ -202,13 +212,13 @@ func functionPackage(function *ssa.Function) *types.Package {
 }
 
 // sourceSend records the SQL value at a typed call, including interface invokes
-// and bound methods. A refused call still has its source site and callee name.
+// and bound methods. A refused call has its source site and a reason that
+// starts with the callee's name.
 type sourceSend struct {
 	function *ssa.Function
 	call     ssa.CallInstruction
 	syntax   *ast.CallExpr
 	argument ssa.Value
-	name     string
 	reason   string
 }
 
@@ -380,8 +390,7 @@ func (p *sourceProgram) sends() []sourceSend {
 					if entry < 0 {
 						continue
 					}
-					send.name = types.ExprString(send.syntax.Fun)
-					send.reason = "a dynamic SQL-shaped function call whose callee the walk cannot resolve: " + unresolved + "; its type matches " + p.entryOrigins[entry]
+					send.reason = types.ExprString(send.syntax.Fun) + ": a dynamic SQL-shaped function call whose callee the walk cannot resolve: " + unresolved + "; its type matches " + p.entryOrigins[entry]
 					sends = append(sends, send)
 				} else {
 					for _, method := range methods {
@@ -390,9 +399,8 @@ func (p *sourceProgram) sends() []sourceSend {
 							continue
 						}
 						send.reason, send.argument = "", nil
-						send.name = method.FullName()
 						if refused {
-							send.reason = "a driver call taking a string outside the non-statement list with no recognized SQL parameter"
+							send.reason = method.FullName() + ": a driver call taking a string outside the non-statement list with no recognized SQL parameter"
 						} else {
 							offset := len(common.Args) - method.Type().(*types.Signature).Params().Len()
 							send.argument = common.Args[index+offset]
@@ -405,4 +413,272 @@ func (p *sourceProgram) sends() []sourceSend {
 	}
 	slices.SortFunc(sends, func(a, b sourceSend) int { return int(a.syntax.Pos() - b.syntax.Pos()) })
 	return sends
+}
+
+// driverWrite is a write the input makes of a field of the closed driver list
+// (driverTextFields, driverQueueField), whose text pgx sends as SQL: a store
+// to a field of driverTextFields, which the walk reads as value, or a write it
+// refuses for reason: any other use of such a field's address, a write of
+// pgx.Batch.QueuedQueries, a use of its value other than len, cap and the
+// read of an element, and a conversion to a struct type with such a field from
+// a type whose fields the input declares, whose writes are no write of a
+// driver field.
+type driverWrite struct {
+	function    *ssa.Function
+	instruction ssa.Instruction
+	field       string
+	value       ssa.Value
+	reason      string
+}
+
+func (p *sourceProgram) driverWrites() []driverWrite {
+	var writes []driverWrite
+	for _, function := range p.functions {
+		if len(p.instances[function]) > 0 {
+			continue
+		}
+		for _, block := range function.Blocks {
+			for _, instruction := range block.Instrs {
+				switch instruction := instruction.(type) {
+				case *ssa.FieldAddr:
+					writes = append(writes, p.driverFieldWrites(function, instruction)...)
+				case *ssa.ChangeType:
+					if name := driverTextStruct(instruction.Type()); name != "" && driverTextStruct(instruction.X.Type()) == "" {
+						writes = append(writes, driverWrite{function: function, instruction: instruction, field: name,
+							reason: "a conversion to the driver struct " + name + ", whose fields pgx can send as SQL text, from a type whose fields are no driver's"})
+					}
+				}
+			}
+		}
+	}
+	return writes
+}
+
+// queryRewriterConversions refuses, at its line, a conversion in the input
+// to an interface type, a MakeInterface or a ChangeInterface, of a value
+// whose type is a pgx.QueryRewriter (queryRewriter): pgx sends the SQL that
+// the rewriter's RewriteQuery gives, which the walk does not read.
+func (p *sourceProgram) queryRewriterConversions() error {
+	for _, function := range p.functions {
+		if len(p.instances[function]) > 0 {
+			continue
+		}
+		for _, block := range function.Blocks {
+			for i, instruction := range block.Instrs {
+				var operand ssa.Value
+				switch conversion := instruction.(type) {
+				case *ssa.MakeInterface:
+					operand = conversion.X
+				case *ssa.ChangeInterface:
+					operand = conversion.X
+				default:
+					continue
+				}
+				if queryRewriter(operand.Type()) {
+					return p.refusalAt(function, conversionPosition(block.Instrs[:i], instruction, operand),
+						fmt.Sprintf("a conversion to %s of a %s, a pgx.QueryRewriter: pgx sends the SQL its RewriteQuery gives, which the walk does not read",
+							instruction.(ssa.Value).Type(), operand.Type()))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// queryRewriter says whether typ is a pgx.QueryRewriter: its method set holds
+// a RewriteQuery whose second parameter points to pgx.Conn, and typ
+// implements the QueryRewriter of that Conn's package. Where the type
+// information of that package holds no QueryRewriter, the method is enough.
+func queryRewriter(typ types.Type) bool {
+	selection := types.NewMethodSet(typ).Lookup(nil, "RewriteQuery")
+	if selection == nil {
+		return false
+	}
+	parameters := selection.Obj().Type().(*types.Signature).Params()
+	if parameters.Len() < 2 {
+		return false
+	}
+	pointer, ok := types.Unalias(parameters.At(1).Type()).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	conn, ok := types.Unalias(pointer.Elem()).(*types.Named)
+	if !ok || conn.Obj().Pkg() == nil || conn.Obj().Pkg().Path() != "github.com/jackc/pgx/v5" || conn.Obj().Name() != "Conn" {
+		return false
+	}
+	rewriter, ok := conn.Obj().Pkg().Scope().Lookup("QueryRewriter").(*types.TypeName)
+	if !ok {
+		return true
+	}
+	declared, ok := rewriter.Type().Underlying().(*types.Interface)
+	return !ok || types.Implements(typ, declared)
+}
+
+// conversionPosition is the source position of conversion, an instruction
+// that converts operand and follows preceding in its block: its own, which an
+// explicit conversion has; else that of the expression it converts, which
+// the last DebugRef of operand among preceding names; else operand's; else
+// instructionPosition's.
+func conversionPosition(preceding []ssa.Instruction, conversion ssa.Instruction, operand ssa.Value) token.Pos {
+	if position := conversion.Pos(); position.IsValid() {
+		return position
+	}
+	for i := len(preceding) - 1; i >= 0; i-- {
+		if reference, ok := preceding[i].(*ssa.DebugRef); ok && reference.X == operand {
+			return reference.Expr.Pos()
+		}
+	}
+	if operand.Pos().IsValid() {
+		return operand.Pos()
+	}
+	return instructionPosition(conversion)
+}
+
+// driverFieldWrites lists the writes through address, a field address, of a
+// field of the closed driver list.
+func (p *sourceProgram) driverFieldWrites(function *ssa.Function, address *ssa.FieldAddr) []driverWrite {
+	structure := structOf(address.X.Type())
+	field := structure.Field(address.Field)
+	text, queue := driverTextField(address.X.Type(), address.Field)
+	if !text && !queue {
+		return nil
+	}
+	name := driverStructName(address.X.Type()) + "." + field.Name()
+	var writes []driverWrite
+	refuse := func(at ssa.Instruction, reason string) {
+		writes = append(writes, driverWrite{function: function, instruction: at, field: name, reason: reason})
+	}
+	for _, use := range *address.Referrers() {
+		switch use := use.(type) {
+		case *ssa.DebugRef:
+			continue
+		case *ssa.Store:
+			if use.Addr != address {
+				break
+			}
+			if text {
+				writes = append(writes, driverWrite{function: function, instruction: use, field: name, value: use.Val})
+			} else {
+				refuse(use, "a write of "+name+", whose queries' SQL SendBatch sends")
+			}
+			continue
+		case *ssa.UnOp:
+			if use.Op != token.MUL {
+				break
+			}
+			if queue {
+				if at := p.writingQueueUse(use); at != nil {
+					refuse(at, "a use of "+name+" that can write its queries, whose SQL SendBatch sends")
+				}
+			}
+			continue
+		}
+		refuse(use, "a use of the address of the driver field "+name+", which can write it")
+	}
+	return writes
+}
+
+// writingQueueUse is a use of queue, a loaded pgx.Batch.QueuedQueries, other
+// than len, cap and the read of an element, or nil.
+func (p *sourceProgram) writingQueueUse(queue ssa.Value) ssa.Instruction {
+	for _, use := range p.references(queue) {
+		switch use := use.(type) {
+		case *ssa.DebugRef:
+			continue
+		case *ssa.IndexAddr:
+			if writing := p.writingUse(use, map[ssa.Value]bool{}); writing != nil {
+				return writing
+			}
+			continue
+		case *ssa.Call:
+			if builtin, ok := use.Call.Value.(*ssa.Builtin); ok && (builtin.Name() == "len" || builtin.Name() == "cap") {
+				continue
+			}
+		}
+		return use
+	}
+	return nil
+}
+
+// driverTextFields is the closed list of the fields of struct types that a
+// driver package declares whose text pgx v5.13.0 sends as SQL, by package
+// path, type and field, each with where pgx sends it. pgx sends no other
+// driver struct field as SQL text: a write of one is no send. A pgx update
+// must recheck this list.
+var driverTextFields = map[string]string{
+	"github.com/jackc/pgx/v5.QueuedQuery.SQL":          "conn.go: Conn.SendBatch sends it as a batch query's text (sendBatchQueryExecModeSimpleProtocol, sendBatchQueryExecModeExec, sendBatchExtendedWithDescription)",
+	"github.com/jackc/pgx/v5.TxOptions.IsoLevel":       "tx.go: TxOptions.beginSQL writes it into the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
+	"github.com/jackc/pgx/v5.TxOptions.AccessMode":     "tx.go: TxOptions.beginSQL writes it into the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
+	"github.com/jackc/pgx/v5.TxOptions.DeferrableMode": "tx.go: TxOptions.beginSQL writes it into the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
+	"github.com/jackc/pgx/v5.TxOptions.BeginQuery":     "tx.go: TxOptions.beginSQL gives it as the BEGIN that Conn.BeginTx sends and Batch.BeginTx (batch.go) queues",
+	"github.com/jackc/pgx/v5.TxOptions.CommitQuery":    "tx.go: Conn.BeginTx, and conn.go's Conn.SendBatch for a batch Batch.BeginTx began, keep it as the transaction's commit, which dbTx.Commit sends",
+	"github.com/jackc/pgx/v5/pgproto3.Query.String":    "pgproto3/query.go: Query.Encode writes it as a simple query's text, which Frontend.Send and Frontend.SendQuery send",
+	"github.com/jackc/pgx/v5/pgproto3.Parse.Query":     "pgproto3/parse.go: Parse.Encode writes it as a prepared statement's text, which Frontend.Send and Frontend.SendParse send",
+}
+
+// driverQueueField is pgx.Batch.QueuedQueries, whose queries' SQL
+// Conn.SendBatch sends (driverTextFields).
+const driverQueueField = "github.com/jackc/pgx/v5.Batch.QueuedQueries"
+
+// driverTextField says whether the field at index of typ, a struct type or a
+// pointer to one, is a field of driverTextFields, or is driverQueueField.
+func driverTextField(typ types.Type, index int) (text, queue bool) {
+	structure := structOf(typ)
+	if structure == nil || index >= structure.NumFields() {
+		return false, false
+	}
+	field := structure.Field(index)
+	if field.Pkg() == nil || !DriverPackage(field.Pkg().Path()) {
+		return false, false
+	}
+	if listedDriverField(driverQueueField, field, structure) {
+		return false, true
+	}
+	for key := range driverTextFields {
+		if listedDriverField(key, field, structure) {
+			return true, false
+		}
+	}
+	return false, false
+}
+
+// listedDriverField says whether key, a package path, type and field joined
+// by dots, names field of structure: field has key's package and name, and
+// structure is the underlying struct of the type key names, under whatever
+// name the input gives it.
+func listedDriverField(key string, field *types.Var, structure *types.Struct) bool {
+	fieldDot := strings.LastIndexByte(key, '.')
+	typeDot := strings.LastIndexByte(key[:fieldDot], '.')
+	if key[:typeDot] != field.Pkg().Path() || key[fieldDot+1:] != field.Name() {
+		return false
+	}
+	declared, ok := field.Pkg().Scope().Lookup(key[typeDot+1 : fieldDot]).(*types.TypeName)
+	return ok && types.Identical(declared.Type().Underlying(), structure)
+}
+
+// driverTextStruct names typ, a struct type or a pointer to one, where a
+// field of it is a driver text field (driverTextField), or is "".
+func driverTextStruct(typ types.Type) string {
+	structure := structOf(typ)
+	if structure == nil {
+		return ""
+	}
+	for i := range structure.NumFields() {
+		if text, queue := driverTextField(typ, i); text || queue {
+			return driverStructName(typ)
+		}
+	}
+	return ""
+}
+
+// driverStructName is typ, or the type typ points to, as its package name
+// and type name.
+func driverStructName(typ types.Type) string {
+	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+		typ = pointer.Elem()
+	}
+	if named, ok := types.Unalias(typ).(*types.Named); ok && named.Obj().Pkg() != nil {
+		return named.Obj().Pkg().Name() + "." + named.Obj().Name()
+	}
+	return types.TypeString(typ, (*types.Package).Name)
 }

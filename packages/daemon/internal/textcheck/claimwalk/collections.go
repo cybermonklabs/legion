@@ -752,11 +752,11 @@ func (r *ssaValueReader) initializationReadRefusal(reader, declaring *types.Pack
 			var path []string
 			for function := effect.Parent(); function != nil; {
 				path = append(path, function.String())
-				call := reachable[function]
-				if call == nil {
+				at := reachable[function]
+				if at == nil {
 					break
 				}
-				function = call.Parent()
+				function = at.Parent()
 			}
 			return effect, fmt.Sprintf("reachable during %s initialization through %v", reader.Path(), path)
 		}
@@ -777,17 +777,21 @@ func packageImportsSSA(pkg, on *types.Package, seen map[*types.Package]bool) boo
 	return false
 }
 
-func (r *ssaValueReader) initializationReachable(reader, declaring *types.Package) map[*ssa.Function]ssa.CallInstruction {
+// initializationReachable maps each function that can run during the
+// initialization of reader or declaring to the instruction that reaches it
+// first: a call, or an instruction where a value reaches code outside the
+// input that can call it (indexOutsideCalls); an init function maps to nil.
+func (r *ssaValueReader) initializationReachable(reader, declaring *types.Package) map[*ssa.Function]ssa.Instruction {
 	packages := map[*types.Package]bool{}
 	var roots func(*types.Package)
 	var queue []*ssa.Function
-	incoming := map[*ssa.Function]ssa.CallInstruction{}
-	enqueue := func(function *ssa.Function, call ssa.CallInstruction) {
+	incoming := map[*ssa.Function]ssa.Instruction{}
+	enqueue := func(function *ssa.Function, at ssa.Instruction) {
 		if function == nil {
 			return
 		}
 		if _, known := incoming[function]; !known {
-			incoming[function] = call
+			incoming[function] = at
 			queue = append(queue, function)
 		}
 	}
@@ -812,6 +816,9 @@ func (r *ssaValueReader) initializationReachable(reader, declaring *types.Packag
 		queue = queue[:len(queue)-1]
 		for _, block := range function.Blocks {
 			for _, instruction := range block.Instrs {
+				for _, method := range r.program.flow.outside[instruction] {
+					enqueue(method, instruction)
+				}
 				call, ok := instruction.(ssa.CallInstruction)
 				if !ok {
 					continue
@@ -864,20 +871,38 @@ func aliasesMemorySSA(typ types.Type) bool {
 	return false
 }
 
+// aliasStaticCallers lists the calls of function, which a collection crosses:
+// each input call with function as its callee, and where an input call gives
+// function's value to a call whose callees all resolve to input bodies, the
+// calls made through the receiving parameters and their followed uses
+// (callUseCallers). An interface call of function, a method that code outside
+// the input can call, a closure of function itself and any other use refuse;
+// the reason names the use.
 func (p *sourceProgram) aliasStaticCallers(function *ssa.Function) ([]ssa.CallInstruction, string) {
 	if len(p.flow.invokes[function]) > 0 {
 		return nil, "an interface call of a collection-carrying function"
 	}
+	if at := p.outsideCaller(function); at != nil {
+		return nil, "a collection-carrying method that code outside the input can call, through a value that reaches that code at " + p.at(at)
+	}
+	nonStatic := func(use ssa.Instruction) string {
+		return fmt.Sprintf("a non-static use of a collection-carrying function, through %T at %s", use, p.at(use))
+	}
 	var callers []ssa.CallInstruction
+	visited := map[ssa.Value]bool{}
 	for _, reference := range p.references(function) {
 		if _, debug := reference.(*ssa.DebugRef); debug {
 			continue
 		}
 		call, ok := reference.(ssa.CallInstruction)
-		if !ok || call.Common().Value != function || call.Common().StaticCallee() != function || !p.flow.input[functionPackage(call.Parent())] {
-			return nil, "a non-static use of a collection-carrying function"
+		if !ok || !p.flow.input[functionPackage(call.Parent())] {
+			return nil, nonStatic(reference)
 		}
-		callers = append(callers, call)
+		incoming, escape := p.callUseCallers(function, call, visited)
+		if escape != nil {
+			return nil, nonStatic(escape)
+		}
+		callers = append(callers, incoming...)
 	}
 	return callers, ""
 }

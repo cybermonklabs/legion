@@ -7,7 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"regexp"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -29,10 +29,14 @@ type ssaData struct {
 	origins   []ssa.Value
 }
 
+// ssaReadFrame is the frame of a function the reader reads: a root, which
+// reads parameters from their callers, or the frame of the call, call, whose
+// arguments and closure bindings it binds.
 type ssaReadFrame struct {
 	function *ssa.Function
 	bindings map[ssa.Value]ssaOperand
 	init     *types.Package
+	call     *ssa.Call
 }
 
 type ssaOperand struct {
@@ -40,17 +44,14 @@ type ssaOperand struct {
 	frame *ssaReadFrame
 }
 
-type ssaChoice struct {
-	value ssa.Value
-	block *ssa.BasicBlock
-	frame *ssaReadFrame
-	path  string
-}
-
+// ssaAlternative is one value the reader reads. Values that the reader reads
+// together, as the operands of one expression, combine freely: no alternative
+// ties a choice to another.
 type ssaAlternative struct {
-	data    ssaData
-	choices map[ssaChoice]int
-	caller  ssa.CallInstruction
+	data ssaData
+	// caller is the call in the source where the walk lists the text of a
+	// helper's parameter: the outermost call that gives it.
+	caller ssa.CallInstruction
 	// passed is each call argument this alternative's value flowed through
 	// into an input function's parameter: the unread-use audit counts those
 	// arguments as reaching the statement the alternative becomes.
@@ -88,9 +89,11 @@ type ssaValueReader struct {
 	open         map[ssaOperand]bool
 	directives   map[*types.Var]string
 	depth        int
-	relation     *regexp.Regexp
+	relation     *tableRelation
 	observed     map[ssa.Value]bool
 	provedMemory map[ssaMemoryKey]ssaMemoryProof
+	// returning holds each function whose returns the reader is reading.
+	returning map[*ssa.Function]bool
 }
 
 func newSSAValueReader(program *sourceProgram) *ssaValueReader {
@@ -98,7 +101,7 @@ func newSSAValueReader(program *sourceProgram) *ssaValueReader {
 		program: program, roots: map[*ssa.Function]*ssaReadFrame{},
 		frames: map[ssaFrameKey]*ssaReadFrame{}, open: map[ssaOperand]bool{},
 		directives: map[*types.Var]string{}, observed: map[ssa.Value]bool{},
-		provedMemory: map[ssaMemoryKey]ssaMemoryProof{},
+		provedMemory: map[ssaMemoryKey]ssaMemoryProof{}, returning: map[*ssa.Function]bool{},
 	}
 }
 
@@ -119,7 +122,7 @@ func (r *ssaValueReader) callFrame(frame *ssaReadFrame, call *ssa.Call, function
 	if cached := r.frames[key]; cached != nil {
 		return cached
 	}
-	inner := &ssaReadFrame{function: function, bindings: map[ssa.Value]ssaOperand{}, init: frame.init}
+	inner := &ssaReadFrame{function: function, bindings: map[ssa.Value]ssaOperand{}, init: frame.init, call: call}
 	for i, parameter := range function.Params {
 		inner.bindings[parameter] = ssaOperand{call.Call.Args[i], frame}
 	}
@@ -192,40 +195,15 @@ func (data ssaData) boolean() (bool, bool) {
 	return false, false
 }
 
-// combineSSA keeps only compatible choices. Phi values of the same block, and
-// conditions supplied through the same caller, therefore cannot vary alone.
-func combineSSA(a, b ssaAlternative) (ssaAlternative, bool) {
+// combineSSA is the alternative of a value that reads a and b: the text is
+// listed at the first caller either names, and both passed arguments count.
+func combineSSA(a, b ssaAlternative) ssaAlternative {
 	out := a
 	if out.caller == nil {
 		out.caller = b.caller
-	} else if b.caller != nil && b.caller != out.caller {
-		return ssaAlternative{}, false
 	}
 	out.passed = mergePassedSSA(a.passed, b.passed)
-	if len(b.choices) == 0 {
-		return out, true
-	}
-	if len(a.choices) == 0 {
-		out.choices = b.choices
-		return out, true
-	}
-	for key, value := range b.choices {
-		if previous, ok := a.choices[key]; ok && previous != value {
-			return ssaAlternative{}, false
-		}
-	}
-	out.choices = make(map[ssaChoice]int, len(a.choices)+len(b.choices))
-	for key, value := range a.choices {
-		out.choices[key] = value
-	}
-	for key, value := range b.choices {
-		out.choices[key] = value
-	}
-	return out, true
-}
-
-func chooseSSA(alternative ssaAlternative, choice ssaChoice, value int) (ssaAlternative, bool) {
-	return combineSSA(alternative, ssaAlternative{choices: map[ssaChoice]int{choice: value}})
+	return out
 }
 
 var needSSAExecution = errors.New("the SSA value needs finite control-flow execution")
@@ -268,7 +246,9 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 	defer func() { r.depth-- }()
 	operand := ssaOperand{value, frame}
 	if bound, ok := frame.bindings[value]; ok {
-		return r.read(bound.value, bound.frame)
+		// A value the call binds holds, as memory, what the caller's memory
+		// holds when the call runs.
+		return r.contents(bound.value, bound.frame, frame.call)
 	}
 	if name, ok := r.migration(value, map[ssa.Value]bool{}); ok {
 		return oneSSAData(ssaData{typ: types.Typ[types.String], migration: name}), nil
@@ -312,7 +292,9 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 		var alternatives []ssaAlternative
 		index := slices.Index(value.Parent().FreeVars, value)
 		for _, closure := range r.program.flow.closures[value.Parent()] {
-			read, err := r.read(closure.Bindings[index], r.root(closure.Parent()))
+			// The closure runs after it is made, so its captured memory
+			// holds what it holds there or later.
+			read, err := r.contents(closure.Bindings[index], r.root(closure.Parent()), closure)
 			if err != nil {
 				return nil, err
 			}
@@ -327,7 +309,7 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 			if reason := r.program.unorderedRead(value); reason != "" {
 				return oneSSAData(unknownSSAData(value, reason)), nil
 			}
-			alternatives, err := r.load(value.X, frame)
+			alternatives, err := r.load(value.X, frame, value)
 			relabelUnreadSSA(alternatives, value)
 			return alternatives, err
 		}
@@ -353,15 +335,18 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 	case *ssa.Lookup:
 		return r.lookup(value, 0, frame)
 	case *ssa.Alloc:
-		return r.allocation(value, frame)
+		// The load of this memory is not known here, so the allocation
+		// itself stands for it: no store precedes it, and the zero value is
+		// among the memory's values.
+		return r.allocation(value, frame, value)
 	case *ssa.Global:
 		return r.global(value, frame)
 	case *ssa.Slice:
 		return r.slice(value, frame)
 	case *ssa.Index:
-		return r.index(value.X, value.Index, frame)
+		return r.index(value.X, value.Index, frame, value)
 	case *ssa.Field:
-		alternatives, err := r.field(value.X, value.Field, frame)
+		alternatives, err := r.field(value.X, value.Field, frame, value)
 		relabelUnreadSSA(alternatives, value)
 		return alternatives, err
 	case *ssa.Call:
@@ -465,10 +450,7 @@ func (r *ssaValueReader) binary(value *ssa.BinOp, frame *ssaReadFrame) ([]ssaAlt
 	var out []ssaAlternative
 	for _, a := range left {
 		for _, b := range right {
-			combined, ok := combineSSA(a, b)
-			if !ok {
-				continue
-			}
+			combined := combineSSA(a, b)
 			combined.data = binarySSAData(value, a.data, b.data)
 			out = append(out, combined)
 		}
@@ -505,10 +487,14 @@ func binarySSAData(value *ssa.BinOp, a, b ssaData) (out ssaData) {
 	return unknownSSAData(value, "an operator outside the closed set")
 }
 
+// boundedSSAAlternatives refuses more than maxCombinations alternatives of
+// one sending call. Over the limit, alternatives that read the same value at
+// the same caller are one: free choices can reach one text by several paths.
 func boundedSSAAlternatives(alternatives []ssaAlternative) ([]ssaAlternative, error) {
 	if len(alternatives) <= maxCombinations {
 		return alternatives, nil
 	}
+	alternatives = distinctSSAAlternatives(alternatives)
 	// A forwarding method can receive arbitrarily many distinct source sends.
 	// The limit bounds alternatives of one sending call, not its caller count.
 	counts := map[ssa.CallInstruction]int{}
@@ -521,6 +507,58 @@ func boundedSSAAlternatives(alternatives []ssaAlternative) ([]ssaAlternative, er
 		}
 	}
 	return alternatives, nil
+}
+
+// distinctSSAAlternatives keeps one alternative of each value and caller,
+// with the arguments and source uses of every alternative it stands for.
+func distinctSSAAlternatives(alternatives []ssaAlternative) []ssaAlternative {
+	type identity struct {
+		caller ssa.CallInstruction
+		value  string
+	}
+	at := map[identity]int{}
+	var out []ssaAlternative
+	for _, alternative := range alternatives {
+		var value strings.Builder
+		alternative.data.writeIdentity(&value)
+		key := identity{alternative.caller, value.String()}
+		if i, seen := at[key]; seen {
+			out[i].passed = mergePassedSSA(out[i].passed, alternative.passed)
+			out[i].data = out[i].data.withOrigins(dataOriginsSSA(alternative.data))
+			continue
+		}
+		at[key] = len(out)
+		out = append(out, alternative)
+	}
+	return out
+}
+
+// writeIdentity writes what distinguishes data from another value, every
+// field but its source uses.
+func (data ssaData) writeIdentity(out *strings.Builder) {
+	if data.constant != nil {
+		fmt.Fprintf(out, "%d:%s", data.constant.Kind(), data.constant.ExactString())
+	}
+	if data.typ != nil {
+		out.WriteString("|" + types.TypeString(data.typ, nil))
+	}
+	fmt.Fprintf(out, "|%q|%q|%q|%d[", data.label, data.reason, data.migration, len(data.elements))
+	for _, element := range data.elements {
+		element.writeIdentity(out)
+		out.WriteString(",")
+	}
+	fmt.Fprintf(out, "]%d[", len(data.keys))
+	for _, key := range data.keys {
+		key.writeIdentity(out)
+		out.WriteString(",")
+	}
+	out.WriteString("]")
+}
+
+// withOrigins is data whose source uses include origins.
+func (data ssaData) withOrigins(origins []ssa.Value) ssaData {
+	data.origins = mergeSSAOrigins(data.origins, origins)
+	return data
 }
 
 func (r *ssaValueReader) parameter(parameter *ssa.Parameter, frame *ssaReadFrame) ([]ssaAlternative, error) {
@@ -552,7 +590,7 @@ func (r *ssaValueReader) incomingParameter(parameter *ssa.Parameter, frame *ssaR
 	}
 	index := slices.Index(parameter.Parent().Params, parameter)
 	var out []ssaAlternative
-	for i, caller := range callers {
+	for _, caller := range callers {
 		argument := sourceCallArgument(caller, parameter.Parent(), index)
 		incoming := r.root(caller.Parent())
 		var alternatives []ssaAlternative
@@ -584,11 +622,7 @@ func (r *ssaValueReader) incomingParameter(parameter *ssa.Parameter, frame *ssaR
 		if position >= 0 {
 			passed = []ssaPassedArgument{{caller, position}}
 		}
-		for _, alternative := range alternatives {
-			chosen, ok := chooseSSA(alternative, ssaChoice{frame: frame}, i)
-			if !ok {
-				continue
-			}
+		for _, chosen := range alternatives {
 			chosen.passed = mergePassedSSA(chosen.passed, passed)
 			if isStringTypeSSA(parameter.Type()) || collectionTypeSSA(parameter.Type()) {
 				if chosen.caller == nil && caller.Pos().IsValid() && caller.Parent().Syntax() != nil {
@@ -610,182 +644,18 @@ func collectionTypeSSA(typ types.Type) bool {
 	return false
 }
 
-func (r *ssaValueReader) condition(value ssa.Value, frame *ssaReadFrame, truth bool) ([]ssaAlternative, error) {
-	if bound, ok := frame.bindings[value]; ok {
-		return r.condition(bound.value, bound.frame, truth)
-	}
-	if not, ok := value.(*ssa.UnOp); ok && not.Op == token.NOT {
-		return r.condition(not.X, frame, !truth)
-	}
-	alternatives, err := r.read(value, frame)
-	var refusal *ssaMemoryRefusal
-	if errors.Is(err, needSSAExecution) || errors.As(err, &refusal) || err == nil && len(alternatives) == 0 {
-		// An unread condition selects both phi choices. It contributes no SQL
-		// characters; a data read of the same value still must be readable.
-		// Memory a collection proof refuses is unread, and so is a condition
-		// with no incoming value, as a parameter of a function no code calls.
-		alternatives = oneSSAData(unknownSSAData(value, "an unknown control-flow condition"))
-	} else if err != nil {
-		return nil, err
-	}
-	var out []ssaAlternative
-	for _, alternative := range alternatives {
-		alternative.caller, alternative.passed = nil, nil
-		if boolean, known := alternative.data.boolean(); known {
-			if boolean == truth {
-				out = append(out, alternative)
-			}
-			continue
-		}
-		chosen := 0
-		if truth {
-			chosen = 1
-		}
-		if constrained, ok := chooseSSA(alternative, r.conditionChoice(value, frame), chosen); ok {
-			out = append(out, constrained)
-		}
-	}
-	return out, nil
-}
-
-// Repeated projections of one immutable SSA aggregate read the same field,
-// even though the builder emits a separate Field instruction for each use.
-func (r *ssaValueReader) conditionChoice(value ssa.Value, frame *ssaReadFrame) ssaChoice {
-	choice := ssaChoice{frame: frame}
-	for {
-		switch field := value.(type) {
-		case *ssa.Field:
-			choice.path = fmt.Sprintf(".%d%s", field.Field, choice.path)
-			value = field.X
-		case *ssa.UnOp:
-			if field.Op != token.MUL {
-				choice.value = value
-				return choice
-			}
-			address := field.X
-			path := choice.path
-			for {
-				projection, ok := address.(*ssa.FieldAddr)
-				if !ok {
-					break
-				}
-				path = fmt.Sprintf(".%d%s", projection.Field, path)
-				address = projection.X
-			}
-			if allocation, ok := address.(*ssa.Alloc); ok {
-				if initial := r.immutableAggregate(allocation, field); initial != nil {
-					value, choice.path = initial, path
-					continue
-				}
-			}
-			choice.value = value
-			return choice
-		default:
-			choice.value = value
-			return choice
-		}
-	}
-}
-
-func (r *ssaValueReader) immutableAggregate(allocation *ssa.Alloc, read ssa.Instruction) ssa.Value {
-	var initial *ssa.Store
-	for _, reference := range r.program.references(allocation) {
-		switch reference := reference.(type) {
-		case *ssa.Store:
-			if reference.Addr != allocation || initial != nil {
-				return nil
-			}
-			initial = reference
-		case *ssa.FieldAddr:
-			if !r.readOnlyAddress(reference, map[ssa.Value]bool{}) {
-				return nil
-			}
-		case *ssa.UnOp, *ssa.DebugRef:
-		default:
-			return nil
-		}
-	}
-	if initial == nil || !initial.Block().Dominates(read.Block()) {
-		return nil
-	}
-	if initial.Block() == read.Block() && slices.Index(initial.Block().Instrs, ssa.Instruction(initial)) >= slices.Index(read.Block().Instrs, read) {
-		return nil
-	}
-	return initial.Val
-}
-
+// phi reads each of its edges: any of them can give the value, whatever
+// branch leads to the phi's block.
 func (r *ssaValueReader) phi(phi *ssa.Phi, frame *ssaReadFrame) ([]ssaAlternative, error) {
 	var out []ssaAlternative
-	for i, edge := range phi.Edges {
+	for _, edge := range phi.Edges {
 		alternatives, err := r.read(edge, frame)
 		if err != nil {
 			return nil, err
 		}
-		conditions := []ssaAlternative{{}}
-		parent := phi.Block().Idom()
-		if parent != nil && len(parent.Instrs) > 0 {
-			if branch, ok := parent.Instrs[len(parent.Instrs)-1].(*ssa.If); ok {
-				predecessor := phi.Block().Preds[i]
-				for side, successor := range parent.Succs {
-					if successor.Dominates(predecessor) || predecessor == parent && successor == phi.Block() {
-						conditions, err = r.condition(branch.Cond, frame, side == 0)
-						if err != nil {
-							return nil, err
-						}
-						break
-					}
-				}
-			}
-		}
-		for _, alternative := range alternatives {
-			selected, ok := chooseSSA(alternative, ssaChoice{block: phi.Block(), frame: frame}, i)
-			if !ok {
-				continue
-			}
-			for _, condition := range conditions {
-				if combined, ok := combineSSA(selected, condition); ok {
-					out = append(out, combined)
-				}
-			}
-		}
+		out = append(out, alternatives...)
 	}
 	return boundedSSAAlternatives(out)
-}
-
-func (r *ssaValueReader) returnConditions(block *ssa.BasicBlock, frame *ssaReadFrame) ([]ssaAlternative, error) {
-	out := []ssaAlternative{{}}
-	for current := block; current.Idom() != nil; current = current.Idom() {
-		parent := current.Idom()
-		if len(parent.Instrs) == 0 {
-			continue
-		}
-		branch, ok := parent.Instrs[len(parent.Instrs)-1].(*ssa.If)
-		if !ok {
-			continue
-		}
-		for side, successor := range parent.Succs {
-			// Reaching a successor proves its edge was taken only where the
-			// branch is its one predecessor: an if with no else falls
-			// through to its join block on both sides.
-			if len(successor.Preds) != 1 || !successor.Dominates(current) {
-				continue
-			}
-			conditions, err := r.condition(branch.Cond, frame, side == 0)
-			if err != nil {
-				return nil, err
-			}
-			var next []ssaAlternative
-			for _, previous := range out {
-				for _, condition := range conditions {
-					if combined, ok := combineSSA(previous, condition); ok {
-						next = append(next, combined)
-					}
-				}
-			}
-			out = next
-		}
-	}
-	return out, nil
 }
 
 func (r *ssaValueReader) call(call *ssa.Call, index int, frame *ssaReadFrame) (out []ssaAlternative, err error) {
@@ -807,30 +677,26 @@ func (r *ssaValueReader) call(call *ssa.Call, index int, frame *ssaReadFrame) (o
 		// An unread return is the call's unread part where the text reads it.
 		relabelUnreadSSA(out, call)
 	}()
+	if r.returning[function] {
+		// The reader takes every return, so a recursive call has no end it
+		// can read; finite execution runs the call to the end its arguments
+		// select.
+		return nil, fmt.Errorf("%w: a recursive call of %s", needSSAExecution, function)
+	}
+	r.returning[function] = true
+	defer delete(r.returning, function)
+	// The call gives each value any of its function's returns can give.
 	for _, block := range function.Blocks {
 		for _, instruction := range block.Instrs {
 			returned, ok := instruction.(*ssa.Return)
 			if !ok || index >= len(returned.Results) {
 				continue
 			}
-			conditions, err := r.returnConditions(block, inner)
-			if err != nil {
-				return nil, err
-			}
-			if len(conditions) == 0 {
-				continue
-			}
 			alternatives, err := r.read(returned.Results[index], inner)
 			if err != nil {
 				return nil, err
 			}
-			for _, alternative := range alternatives {
-				for _, condition := range conditions {
-					if combined, ok := combineSSA(alternative, condition); ok {
-						out = append(out, combined)
-					}
-				}
-			}
+			out = append(out, alternatives...)
 		}
 	}
 	if len(out) == 0 {
@@ -851,61 +717,50 @@ func functionKeySSA(function *ssa.Function) string {
 	return function.String()
 }
 
+// outsideReaders are the calls outside the input whose results the reader and
+// finite execution both compute from the values of their arguments, by
+// computeOutsideSSA. Any other call outside the input gives an unread result.
+var outsideReaders = map[string]bool{
+	"strconv.Itoa": true, "strconv.FormatInt": true, "strings.Join": true, "strings.ReplaceAll": true,
+	"strings.ToLower": true, "strings.ToUpper": true, "strings.TrimSpace": true, "fmt.Sprintf": true,
+}
+
+// outsideCall reads a call outside the input as one result for each
+// combination of its arguments' values, so it gives a value wherever each
+// argument has one. An argument the walk refuses, such as a package variable
+// a directive or the linker can set, refuses the call.
 func (r *ssaValueReader) outsideCall(call *ssa.Call, function *ssa.Function, frame *ssaReadFrame) ([]ssaAlternative, error) {
 	name := functionKeySSA(function)
-	if name == "strconv.Itoa" || name == "strconv.FormatInt" {
-		// The digits cannot spell a table, so the text keeps a placeholder,
-		// but the argument is still read: a value the walk refuses, as a
-		// package variable a directive or the linker can set, refuses here too.
-		if _, err := r.read(call.Call.Args[0], frame); err != nil {
-			return nil, err
-		}
-		if name == "strconv.FormatInt" {
-			base, err := r.read(call.Call.Args[1], frame)
-			if err != nil || len(base) != 1 {
-				return nil, err
-			}
-			integer, known := base[0].data.integer()
-			if !known || integer < 2 || integer > 10 {
-				return oneSSAData(unknownSSAData(call, "FormatInt with an unread base or a base greater than ten")), nil
-			}
-		}
-		return oneSSAData(stringSSAData("{" + name + "()}")), nil
-	}
-	switch name {
-	case "strings.Join", "strings.ReplaceAll", "strings.ToLower", "strings.ToUpper", "strings.TrimSpace", "fmt.Sprintf":
-	default:
+	if !outsideReaders[name] {
 		return oneSSAData(unknownSSAData(call, "a call outside the input and outside the closed list: "+name)), nil
 	}
-	arguments := [][]ssaAlternative{nil}
-	arguments[0] = []ssaAlternative{{data: ssaData{}}}
+	combinations := []ssaAlternative{{}}
 	for _, argument := range call.Call.Args {
 		read, err := r.read(argument, frame)
 		if err != nil {
 			return nil, err
 		}
-		previous := arguments[len(arguments)-1]
 		var next []ssaAlternative
-		for _, before := range previous {
+		for _, before := range combinations {
 			for _, after := range read {
-				if combined, ok := combineSSA(before, after); ok {
-					combined.data = ssaData{elements: append(slices.Clone(before.data.elements), after.data)}
-					next = append(next, combined)
-				}
+				combined := combineSSA(before, after)
+				combined.data = ssaData{elements: append(slices.Clone(before.data.elements), after.data)}
+				next = append(next, combined)
 			}
 		}
-		if _, err := boundedSSAAlternatives(next); err != nil {
+		if combinations, err = boundedSSAAlternatives(next); err != nil {
 			return nil, err
 		}
-		arguments = append(arguments, next)
 	}
-	out := arguments[len(arguments)-1]
-	for i := range out {
-		out[i].data = computeOutsideSSA(name, out[i].data.elements, call.Type())
+	for i := range combinations {
+		combinations[i].data = computeOutsideSSA(name, combinations[i].data.elements, call.Type())
 	}
-	return out, nil
+	return distinctSSAAlternatives(combinations), nil
 }
 
+// computeOutsideSSA is the result of the outside reader name for the values
+// args, or an unread value of type typ that says why the walk cannot compute
+// it.
 func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData) {
 	defer func() {
 		for _, argument := range args {
@@ -913,6 +768,17 @@ func computeOutsideSSA(name string, args []ssaData, typ types.Type) (out ssaData
 		}
 	}()
 	unread := func(reason string) ssaData { return ssaData{typ: typ, label: name + "()", reason: reason} }
+	switch name {
+	case "strconv.Itoa", "strconv.FormatInt":
+		// The digits of an integer in a base of 2 through 10, and its sign,
+		// cannot spell a table, so the text keeps a placeholder.
+		if name == "strconv.FormatInt" {
+			if base, known := args[1].integer(); !known || base < 2 || base > 10 {
+				return unread("FormatInt with an unread base or a base outside 2 through 10")
+			}
+		}
+		return stringSSAData("{" + name + "()}")
+	}
 	texts := make([]string, len(args))
 	for i, argument := range args {
 		if name == "strings.Join" && i == 0 || name == "fmt.Sprintf" && i == 1 {
@@ -1195,16 +1061,15 @@ func (r *ssaValueReader) builtin(call *ssa.Call, name string, frame *ssaReadFram
 		var out []ssaAlternative
 		for _, before := range base {
 			for _, after := range more {
-				if combined, ok := combineSSA(before, after); ok {
-					if before.data.reason != "" {
-						combined.data = unknownSSAData(call, before.data.reason)
-					} else if after.data.reason != "" {
-						combined.data = unknownSSAData(call, after.data.reason)
-					} else {
-						combined.data = ssaData{typ: call.Type(), elements: append(slices.Clone(before.data.elements), after.data.elements...)}
-					}
-					out = append(out, combined)
+				combined := combineSSA(before, after)
+				if before.data.reason != "" {
+					combined.data = unknownSSAData(call, before.data.reason)
+				} else if after.data.reason != "" {
+					combined.data = unknownSSAData(call, after.data.reason)
+				} else {
+					combined.data = ssaData{typ: call.Type(), elements: append(slices.Clone(before.data.elements), after.data.elements...)}
 				}
+				out = append(out, combined)
 			}
 		}
 		return boundedSSAAlternatives(out)
@@ -1242,19 +1107,20 @@ func zeroSSAData(typ types.Type) ssaData {
 	return ssaData{typ: typ}
 }
 
-func (r *ssaValueReader) load(address ssa.Value, frame *ssaReadFrame) ([]ssaAlternative, error) {
+// load reads the memory at address as the load at at reads it.
+func (r *ssaValueReader) load(address ssa.Value, frame *ssaReadFrame, at ssa.Instruction) ([]ssaAlternative, error) {
 	if bound, ok := frame.bindings[address]; ok {
-		return r.load(bound.value, bound.frame)
+		return r.load(bound.value, bound.frame, frame.call)
 	}
 	switch address := address.(type) {
 	case *ssa.Global:
 		return r.global(address, frame)
 	case *ssa.Alloc:
-		return r.allocation(address, frame)
+		return r.allocation(address, frame, at)
 	case *ssa.IndexAddr:
-		return r.index(address.X, address.Index, frame)
+		return r.index(address.X, address.Index, frame, at)
 	case *ssa.FieldAddr:
-		return r.field(address.X, address.Field, frame)
+		return r.field(address.X, address.Field, frame, at)
 	case *ssa.FreeVar:
 		index := slices.Index(address.Parent().FreeVars, address)
 		var out []ssaAlternative
@@ -1269,7 +1135,7 @@ func (r *ssaValueReader) load(address ssa.Value, frame *ssaReadFrame) ([]ssaAlte
 					continue
 				}
 			}
-			values, err := r.load(closure.Bindings[index], r.root(closure.Parent()))
+			values, err := r.load(closure.Bindings[index], r.root(closure.Parent()), closure)
 			if err != nil {
 				return nil, err
 			}
@@ -1298,8 +1164,9 @@ func (r *ssaValueReader) global(global *ssa.Global, frame *ssaReadFrame) ([]ssaA
 		if err := r.checkCollection(global, frame); err != nil {
 			return nil, err
 		}
-		values, _, err := r.memoryCell(typ, []ssa.Value{global}, r.root(global.Pkg.Func("init")), global.Pkg.Func("init"))
-		return values, err
+		// Every store of its initializer has run before any other code reads
+		// it; the initialization proof orders a read during initialization.
+		return r.memoryCell(typ, []ssa.Value{global}, r.root(global.Pkg.Func("init")), global.Pkg.Func("init"), nil)
 	}
 	// A write names the code that changes the variable, whatever its type.
 	var stores []*ssa.Store
@@ -1339,24 +1206,63 @@ func (r *ssaValueReader) global(global *ssa.Global, frame *ssaReadFrame) ([]ssaA
 	return r.read(stores[0].Val, r.root(stores[0].Parent()))
 }
 
-func (r *ssaValueReader) allocation(allocation *ssa.Alloc, frame *ssaReadFrame) ([]ssaAlternative, error) {
+// allocation reads a local allocation's memory as the load at at reads it.
+func (r *ssaValueReader) allocation(allocation *ssa.Alloc, frame *ssaReadFrame, at ssa.Instruction) ([]ssaAlternative, error) {
 	typ := allocation.Type().Underlying().(*types.Pointer).Elem()
 	if collectionTypeSSA(typ) {
 		if err := r.checkLocalMemory(allocation, frame.init, false); err != nil {
 			return nil, err
 		}
 	}
-	values, _, err := r.memoryCell(typ, []ssa.Value{allocation}, frame, nil)
-	return values, err
+	return r.memoryCell(typ, []ssa.Value{allocation}, frame, nil, at)
 }
 
-func (r *ssaValueReader) memoryCell(typ types.Type, addresses []ssa.Value, frame *ssaReadFrame, initializer *ssa.Function) ([]ssaAlternative, bool, error) {
-	base := zeroSSAData(typ)
-	values := oneSSAData(base)
-	if base.reason != "" {
-		return values, false, nil
+// contents reads value, and where value is a local allocation, the memory it
+// holds as a load at at reads it.
+func (r *ssaValueReader) contents(value ssa.Value, frame *ssaReadFrame, at ssa.Instruction) ([]ssaAlternative, error) {
+	if allocation, ok := value.(*ssa.Alloc); ok {
+		return r.allocation(allocation, frame, at)
 	}
-	var store *ssa.Store
+	return r.read(value, frame)
+}
+
+// ssaMemoryNode is one location of a variable, the variable or a field or
+// element of it, with the stores the input makes to it and, as children, its
+// fields and elements that the input addresses. unread is set where a use of
+// the location's address can write it other than by such a store.
+type ssaMemoryNode struct {
+	stores   []*ssa.Store
+	children map[int]*ssaMemoryNode
+	unread   *ssaData
+}
+
+// memoryCell reads the variable of type typ at addresses as a load at at
+// reads it: each value a store gives a location of the variable, and the zero
+// value where no store to that location or one enclosing it precedes at on
+// every path of at's function, since the load can then run before any store.
+// A package variable's initializer is the function whose stores count; it
+// ends before any other code reads the variable, so each of its stores
+// precedes the load.
+func (r *ssaValueReader) memoryCell(typ types.Type, addresses []ssa.Value, frame *ssaReadFrame, initializer *ssa.Function, at ssa.Instruction) ([]ssaAlternative, error) {
+	base := zeroSSAData(typ)
+	if base.reason != "" {
+		return oneSSAData(base), nil
+	}
+	node, err := r.memoryNode(base, addresses, frame, initializer)
+	if err != nil {
+		return nil, err
+	}
+	return r.memoryValues(node, base, oneSSAData(base), false, frame, initializer, at)
+}
+
+// memoryNode lists the stores to the location at addresses, whose zero value
+// is base, and to its addressed fields and elements.
+func (r *ssaValueReader) memoryNode(base ssaData, addresses []ssa.Value, frame *ssaReadFrame, initializer *ssa.Function) (*ssaMemoryNode, error) {
+	node := &ssaMemoryNode{}
+	unread := func(address ssa.Value, reason string) (*ssaMemoryNode, error) {
+		data := unknownSSAData(address, reason)
+		return &ssaMemoryNode{unread: &data}, nil
+	}
 	children := map[int][]ssa.Value{}
 	for _, address := range addresses {
 		for _, reference := range r.program.references(address) {
@@ -1366,20 +1272,17 @@ func (r *ssaValueReader) memoryCell(typ types.Type, addresses []ssa.Value, frame
 			switch reference := reference.(type) {
 			case *ssa.Store:
 				if reference.Addr != address {
-					return oneSSAData(unknownSSAData(address, "a local allocation whose address is stored elsewhere at "+r.program.at(reference))), false, nil
+					return unread(address, "a local allocation whose address is stored elsewhere at "+r.program.at(reference))
 				}
-				if store != nil && store != reference {
-					return nil, false, fmt.Errorf("%w: multiple stores through %s in %s", needSSAExecution, address, frame.function)
-				}
-				store = reference
+				node.stores = append(node.stores, reference)
 			case *ssa.IndexAddr:
 				index, ok := reference.Index.(*ssa.Const)
 				if !ok || index.Value == nil {
-					return nil, false, fmt.Errorf("%w: non-constant element address %s in %s", needSSAExecution, reference, frame.function)
+					return nil, fmt.Errorf("%w: non-constant element address %s in %s", needSSAExecution, reference, frame.function)
 				}
 				integer, known := constant.Int64Val(index.Value)
 				if !known || integer < 0 || integer >= int64(len(base.elements)) {
-					return nil, false, fmt.Errorf("%w: unread element index %s in %s", needSSAExecution, reference, frame.function)
+					return nil, fmt.Errorf("%w: unread element index %s in %s", needSSAExecution, reference, frame.function)
 				}
 				children[int(integer)] = append(children[int(integer)], reference)
 			case *ssa.FieldAddr:
@@ -1387,69 +1290,104 @@ func (r *ssaValueReader) memoryCell(typ types.Type, addresses []ssa.Value, frame
 			case *ssa.DebugRef:
 				if unary, ok := reference.Expr.(*ast.UnaryExpr); ok && unary.Op == token.AND {
 					if _, literal := unary.X.(*ast.CompositeLit); !literal {
-						return oneSSAData(unknownSSAData(address, "a local whose address is taken at "+r.program.at(reference)+", which can write it")), false, nil
+						return unread(address, "a local whose address is taken at "+r.program.at(reference)+", which can write it")
 					}
 				}
 			case *ssa.UnOp, *ssa.Slice:
 			case *ssa.MakeClosure:
 				for i, binding := range reference.Bindings {
 					if binding == address && !r.readOnlyAddress(reference.Fn.(*ssa.Function).FreeVars[i], map[ssa.Value]bool{}) {
-						return nil, false, fmt.Errorf("%w: a closure writes captured %s in %s", needSSAExecution, address, frame.function)
+						return nil, fmt.Errorf("%w: a closure writes captured %s in %s", needSSAExecution, address, frame.function)
 					}
 				}
 			default:
-				return oneSSAData(unknownSSAData(address, "a local allocation whose address escapes at "+r.program.at(reference)+", which can write it")), false, nil
+				return unread(address, "a local allocation whose address escapes at "+r.program.at(reference)+", which can write it")
 			}
-		}
-	}
-	written := store != nil
-	if store != nil {
-		var err error
-		values, err = r.read(store.Val, frame)
-		if err != nil {
-			return nil, false, err
 		}
 	}
 	for index, childAddresses := range children {
-		childType := childAddresses[0].Type().Underlying().(*types.Pointer).Elem()
-		childValues, childWritten, err := r.memoryCell(childType, childAddresses, frame, initializer)
+		child, err := r.memoryNode(base.elements[index], childAddresses, frame, initializer)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		if !childWritten {
-			continue
+		if node.children == nil {
+			node.children = map[int]*ssaMemoryNode{}
 		}
-		written = true
-		var next []ssaAlternative
-		for _, before := range values {
-			for _, after := range childValues {
-				combined, ok := combineSSA(before, after)
-				if !ok {
-					continue
-				}
-				combined.data = before.data
-				combined.data.elements = slices.Clone(before.data.elements)
-				if len(combined.data.elements) != len(base.elements) {
-					combined.data = base
-					combined.data.elements = slices.Clone(base.elements)
-					for i, field := range base.elements {
-						combined.data.elements[i] = ssaData{typ: field.typ, label: before.data.label, reason: before.data.reason}
-					}
-				}
-				combined.data.elements[index] = after.data
-				next = append(next, combined)
-			}
-		}
-		values, err = boundedSSAAlternatives(next)
-		if err != nil {
-			return nil, false, err
-		}
+		node.children[index] = child
 	}
-	return values, written, nil
+	return node, nil
 }
 
-func (r *ssaValueReader) field(value ssa.Value, field int, frame *ssaReadFrame) ([]ssaAlternative, error) {
-	alternatives, err := r.read(value, frame)
+// memoryValues are the values a load at at reads from node, a location whose
+// zero value is base and whose value before its own stores is one of
+// inherited: its zero value, or what a store to an enclosing location gives.
+// Where an enclosing location has a store, that store can run after this
+// location's, so its value stays among them.
+func (r *ssaValueReader) memoryValues(node *ssaMemoryNode, base ssaData, inherited []ssaAlternative, enclosingStores bool, frame *ssaReadFrame, initializer *ssa.Function, at ssa.Instruction) ([]ssaAlternative, error) {
+	if node.unread != nil {
+		return oneSSAData(*node.unread), nil
+	}
+	var out []ssaAlternative
+	covered := false
+	for _, store := range node.stores {
+		values, err := r.read(store.Val, frame)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, values...)
+		covered = covered || initializer != nil || at != nil && store.Parent() == at.Parent() && precedesSSA(store, at)
+	}
+	if !covered || enclosingStores {
+		out = append(out, inherited...)
+	}
+	stored := enclosingStores || len(node.stores) > 0
+	for _, index := range slices.Sorted(maps.Keys(node.children)) {
+		var next []ssaAlternative
+		for _, whole := range out {
+			whole.data = shapedSSAData(whole.data, base)
+			part := whole
+			part.data = whole.data.elements[index]
+			parts, err := r.memoryValues(node.children[index], base.elements[index], []ssaAlternative{part}, stored, frame, initializer, at)
+			if err != nil {
+				return nil, err
+			}
+			for _, value := range parts {
+				spliced := combineSSA(whole, value)
+				spliced.data.elements = slices.Clone(whole.data.elements)
+				spliced.data.elements[index] = value.data
+				next = append(next, spliced)
+			}
+		}
+		var err error
+		if out, err = boundedSSAAlternatives(next); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// shapedSSAData is data as an aggregate of the shape of base, its zero value:
+// a value with no parts and no reason is that zero value, and an unread
+// value is unread in each part.
+func shapedSSAData(data, base ssaData) ssaData {
+	if len(data.elements) == len(base.elements) {
+		return data
+	}
+	if data.reason == "" && data.constant == nil && len(data.elements) == 0 {
+		return base.withOrigins(data.origins)
+	}
+	out := base
+	out.elements = make([]ssaData, len(base.elements))
+	for i, field := range base.elements {
+		out.elements[i] = ssaData{typ: field.typ, label: data.label, reason: data.reason}
+	}
+	return out
+}
+
+// field reads a field of value, a load at at reading it where value is a
+// local allocation.
+func (r *ssaValueReader) field(value ssa.Value, field int, frame *ssaReadFrame, at ssa.Instruction) ([]ssaAlternative, error) {
+	alternatives, err := r.contents(value, frame, at)
 	for i := range alternatives {
 		if field >= len(alternatives[i].data.elements) {
 			alternatives[i].data = unknownSSAData(value, "a field of an unread aggregate")
@@ -1460,30 +1398,34 @@ func (r *ssaValueReader) field(value ssa.Value, field int, frame *ssaReadFrame) 
 	return alternatives, err
 }
 
-func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame) ([]ssaAlternative, error) {
-	sequences, err := r.read(value, frame)
+// index reads the element of value that at selects, a load at load reading
+// it where value is a local allocation. Each index value selects its
+// element, out of range none, since the access panics; an unread index
+// selects every element.
+func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame, load ssa.Instruction) ([]ssaAlternative, error) {
+	sequences, err := r.contents(value, frame, load)
 	if err != nil {
 		return nil, err
 	}
 	indexes, indexError := r.read(at, frame)
+	every := indexError != nil || len(indexes) == 0
+	selected := map[int64]bool{}
+	for _, index := range indexes {
+		if integer, known := index.data.integer(); known {
+			selected[integer] = true
+		} else {
+			every = true
+		}
+	}
 	var out []ssaAlternative
 	for _, sequence := range sequences {
 		if sequence.data.reason != "" {
 			out = append(out, sequence)
 			continue
 		}
-		if indexError == nil && len(indexes) == 1 {
-			if index, known := indexes[0].data.integer(); known {
-				if index < 0 || index >= int64(len(sequence.data.elements)) {
-					continue
-				}
-				sequence.data = sequence.data.elements[index]
-				out = append(out, sequence)
-				continue
-			}
-		}
 		for i, element := range sequence.data.elements {
-			if chosen, ok := chooseSSA(sequence, ssaChoice{value: at, frame: frame}, i); ok {
+			if every || selected[int64(i)] {
+				chosen := sequence
 				chosen.data = element
 				out = append(out, chosen)
 			}
@@ -1493,7 +1435,7 @@ func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame) ([]ssaA
 }
 
 func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlternative, error) {
-	sequences, err := r.read(value.X, frame)
+	sequences, err := r.contents(value.X, frame, value)
 	if err != nil {
 		return nil, err
 	}
@@ -1536,40 +1478,67 @@ func (p *sourceProgram) writingUse(address ssa.Value, seen map[ssa.Value]bool) s
 	}
 	seen[address] = true
 	for _, reference := range p.references(address) {
-		switch reference := reference.(type) {
-		case *ssa.UnOp:
-			if reference.Op == token.MUL {
-				continue
-			}
-		case *ssa.DebugRef:
-			continue
-		case *ssa.FieldAddr, *ssa.IndexAddr:
-			if use := p.writingUse(reference.(ssa.Value), seen); use != nil {
-				return use
-			}
-			continue
-		case *ssa.MakeClosure:
-			for i, binding := range reference.Bindings {
-				if binding != address {
-					continue
-				}
-				if use := p.writingUse(reference.Fn.(*ssa.Function).FreeVars[i], seen); use != nil {
-					return use
-				}
-			}
-			continue
+		if use := p.writingReference(address, reference, seen); use != nil {
+			return use
 		}
-		return reference
 	}
 	return nil
 }
 
+// writingReference is reference, a use of the memory at address, or a use
+// under it, where that use can write the memory (writingUse), or nil where
+// reference only reads it.
+func (p *sourceProgram) writingReference(address ssa.Value, reference ssa.Instruction, seen map[ssa.Value]bool) ssa.Instruction {
+	switch reference := reference.(type) {
+	case *ssa.UnOp:
+		if reference.Op == token.MUL {
+			return nil
+		}
+	case *ssa.DebugRef:
+		return nil
+	case *ssa.FieldAddr, *ssa.IndexAddr:
+		return p.writingUse(reference.(ssa.Value), seen)
+	case *ssa.MakeClosure:
+		for i, binding := range reference.Bindings {
+			if binding != address {
+				continue
+			}
+			if use := p.writingUse(reference.Fn.(*ssa.Function).FreeVars[i], seen); use != nil {
+				return use
+			}
+		}
+		return nil
+	}
+	return reference
+}
+
+// storedOnce is the value of the one store to the memory of allocation where
+// every other use of that memory only reads it (writingUse), or nil where it
+// has no such store or another use can write it.
+func (p *sourceProgram) storedOnce(allocation *ssa.Alloc) ssa.Value {
+	var stored ssa.Value
+	seen := map[ssa.Value]bool{allocation: true}
+	for _, reference := range p.references(allocation) {
+		if store, ok := reference.(*ssa.Store); ok && store.Addr == allocation && stored == nil {
+			stored = store.Val
+			continue
+		}
+		if p.writingReference(allocation, reference, seen) != nil {
+			return nil
+		}
+	}
+	return stored
+}
+
+// observeText marks value, which the reader read as alternatives, where a
+// text of them names the table as a relation (tableRelation.namesRelation),
+// for the unread-use audit of unconsumed calls' arguments.
 func (r *ssaValueReader) observeText(value ssa.Value, alternatives []ssaAlternative) {
 	if r.relation == nil || r.observed[value] {
 		return
 	}
 	for _, alternative := range alternatives {
-		if text, known := alternative.data.string(); known && r.relation.MatchString(text) {
+		if text, known := alternative.data.string(); known && r.relation.namesRelation(text) {
 			r.observed[value] = true
 			return
 		}

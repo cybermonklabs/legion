@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
-	"regexp"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -325,10 +324,15 @@ func (u *ssaSourceUses) describe(expression ast.Expr) string {
 	return fmt.Sprintf("%s %s %s:%d: %s", pkg, name, position.Filename, position.Line, label)
 }
 
-func (u *ssaSourceUses) unread(relation *regexp.Regexp, reader *ssaValueReader) []string {
+// unread lists the source uses of table text that reached no listed
+// statement: each string constant expression that names the table as a
+// relation (tableRelation.namesRelation) and no listed text reads, the
+// arguments of unconsumed calls the reader read such a text for, and the
+// unconsumed calls of input functions whose result can be such a text.
+func (u *ssaSourceUses) unread(relation *tableRelation, reader *ssaValueReader) []string {
 	unread := map[ast.Expr]bool{}
 	for expression, value := range u.types {
-		if value.Value == nil || value.Value.Kind() != constant.String || !relation.MatchString(constant.StringVal(value.Value)) || u.read[expression] {
+		if value.Value == nil || value.Value.Kind() != constant.String || u.read[expression] || !relation.namesRelation(constant.StringVal(value.Value)) {
 			continue
 		}
 		covered := false
@@ -337,7 +341,7 @@ func (u *ssaSourceUses) unread(relation *regexp.Regexp, reader *ssaValueReader) 
 			if !ok {
 				break
 			}
-			if value := u.types[outer].Value; value != nil && value.Kind() == constant.String && relation.MatchString(constant.StringVal(value)) && !u.read[outer] {
+			if value := u.types[outer].Value; value != nil && value.Kind() == constant.String && !u.read[outer] && relation.namesRelation(constant.StringVal(value)) {
 				covered = true
 				break
 			}
@@ -374,7 +378,7 @@ func (u *ssaSourceUses) unread(relation *regexp.Regexp, reader *ssaValueReader) 
 					values, err := reader.read(value, reader.root(function))
 					if err == nil && slices.ContainsFunc(values, func(value ssaAlternative) bool {
 						text, known := value.data.string()
-						return known && relation.MatchString(text)
+						return known && relation.namesRelation(text)
 					}) {
 						unread[source] = true
 					}
@@ -393,13 +397,13 @@ func (u *ssaSourceUses) unread(relation *regexp.Regexp, reader *ssaValueReader) 
 // This is only a conservative prefilter for the unused-call audit. The value
 // reader still decides the text. It avoids evaluating unrelated command-line,
 // logging and configuration arguments throughout the input.
-func (u *ssaSourceUses) mayNameRelation(value ssa.Value, relation *regexp.Regexp, seen map[ssa.Value]bool) bool {
+func (u *ssaSourceUses) mayNameRelation(value ssa.Value, relation *tableRelation, seen map[ssa.Value]bool) bool {
 	if value == nil || seen[value] {
 		return false
 	}
 	seen[value] = true
 	if literal, ok := value.(*ssa.Const); ok {
-		return literal.Value != nil && literal.Value.Kind() == constant.String && relation.MatchString(constant.StringVal(literal.Value))
+		return literal.Value != nil && literal.Value.Kind() == constant.String && relation.namesRelation(constant.StringVal(literal.Value))
 	}
 	switch value := value.(type) {
 	case *ssa.Parameter:
