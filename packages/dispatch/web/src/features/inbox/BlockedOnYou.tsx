@@ -1,10 +1,15 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import type {
+  AuthenticatedUser,
+  CredentialPendingResponse,
+  CredentialPendingRow,
+  InboxRow,
+} from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { credentialPendingQuery, useCredentialRequests } from "../credentials/pending";
+import { credentialPendingQuery, credentialRequestsOf } from "../credentials/pending";
 import { formatAskAge } from "./ask-age";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -95,28 +100,56 @@ export function needsYou(
   return { count: since.length, oldest };
 }
 
-/** The rail's and the compact top bar's `Needs you N`: the reader's own, over the whole inbox.
- *  Undefined until each read it adds up has answered - the inbox, the sign-in that says whose
- *  asks are the reader's, and the credential requests - and while a first read of any of them
- *  has failed, so the rail draws no number rather than a sum that counts an unread list as
- *  empty. A read that answered once keeps its answer through a later refresh that fails. */
-export function useNeedsYouCount(): number | undefined {
-  const inbox = useQuery(inboxQuery());
-  const viewer = useQuery(whoAmIQuery()).data?.login;
-  const credentials = useCredentialRequests();
-  if (inbox.data === undefined || viewer === undefined || credentials.status !== "listed") {
-    return undefined;
-  }
-  return needsYou(inbox.data, credentials.requests, viewer).count;
+/** The three reads the reader's `Needs you N` adds up - the inbox, the sign-in that says whose
+ *  asks are the reader's, and the credential requests - as `useNeedsYouReads` opens them: the one
+ *  list of them, which the count (`needsYouCountOf`) and whether any of them is being fetched
+ *  (`needsYouFetching`) are both read from. */
+export interface NeedsYouReads {
+  readonly inbox: Pick<UseQueryResult<readonly InboxRow[]>, "data" | "isFetching">;
+  readonly viewer: Pick<UseQueryResult<AuthenticatedUser>, "data" | "isFetching">;
+  readonly credentials: Pick<
+    UseQueryResult<CredentialPendingResponse | null>,
+    "data" | "isFetching" | "isLoadingError" | "isPending"
+  >;
 }
 
-/** Whether a read `useNeedsYouCount` adds up is being fetched, its first read and every refetch
- *  alike: the same three reads - the inbox, the sign-in and the credential requests - with the
- *  same options, so the Inbox number's pending mark (`useInboxCountPending`) follows the reads
- *  the number is counted from. */
-export function useNeedsYouPending(): boolean {
-  const inbox = useQuery(inboxQuery()).isFetching;
-  const viewer = useQuery(whoAmIQuery()).isFetching;
-  const credentials = useQuery(credentialPendingQuery()).isFetching;
-  return inbox || viewer || credentials;
+/** Opens the reads `NeedsYouReads` lists. TanStack Query draws a caller again only for a property
+ *  of a read that the caller has read, so a caller of the count alone is not drawn again when a
+ *  read starts or ends a fetch. */
+export function useNeedsYouReads(): NeedsYouReads {
+  return {
+    inbox: useQuery(inboxQuery()),
+    viewer: useQuery(whoAmIQuery()),
+    credentials: useQuery(credentialPendingQuery()),
+  };
+}
+
+/** The rail's and the compact top bar's `Needs you N`, from the reads it adds up: the reader's
+ *  own, over the whole inbox. Undefined until each read it adds up has answered, and while a
+ *  first read of any of them has failed, so the rail draws no number rather than a sum that
+ *  counts an unread list as empty. A read that answered once keeps its answer through a later
+ *  refresh that fails. */
+export function needsYouCountOf({ credentials, inbox, viewer }: NeedsYouReads): number | undefined {
+  const login = viewer.data?.login;
+  const listed = credentialRequestsOf(credentials);
+  if (inbox.data === undefined || login === undefined || listed.status !== "listed") {
+    return undefined;
+  }
+  return needsYou(inbox.data, listed.requests, login).count;
+}
+
+/** Whether any of the reads `NeedsYouReads` lists is being fetched, its first read and every
+ *  refetch alike. */
+export function needsYouFetching({ credentials, inbox, viewer }: NeedsYouReads): boolean {
+  // Each read's own state first: an `||` over the reads would read a later read's `isFetching`
+  // only while every earlier one is idle, and TanStack Query tracks only what is read.
+  const asks = inbox.isFetching;
+  const signIn = viewer.isFetching;
+  const requests = credentials.isFetching;
+  return asks || signIn || requests;
+}
+
+/** `needsYouCountOf` over the reads it adds up, for a caller that needs the count alone. */
+export function useNeedsYouCount(): number | undefined {
+  return needsYouCountOf(useNeedsYouReads());
 }

@@ -320,7 +320,7 @@ async function loadSettled(
         .at(-1)
         ?.failure()?.errorText
   );
-  await waitForRouteSettled(page, route, requests, "layout");
+  await waitForRouteSettled(page, route, requests);
 }
 
 /** Reads the settled page: the pinned faces loaded in the document that is current now, then
@@ -357,9 +357,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   await route.prepare?.(page.context());
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
-  // them, from before the first load (`trackDocumentRequests` says why), and waits for the Inbox
-  // number with no quiet window (`waitForInboxCountUnmarked` says why): the row settles after
-  // every load and every state's act, at every width, so a window would be paid at each.
+  // them (`trackDocumentRequests` says why), from before the first load.
   const requests = await trackDocumentRequests(page);
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
   // ago") widens its column with the gap between the seed and the read, which moves with the
@@ -382,7 +380,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     for (const state of route.states ?? []) {
       await loadSettled(page, route, address, requests);
       await state.act(page, seed);
-      await waitForRouteSettled(page, route, requests, "layout");
+      await waitForRouteSettled(page, route, requests);
       const acted = { route: route.name, state: state.name, width };
       failures.push(
         ...judgeReading(acted, await measureSettledPage(page), {

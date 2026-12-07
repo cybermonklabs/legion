@@ -44,7 +44,7 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useInboxCount, useInboxCountPending } from "./features/inbox/useInboxCount";
+import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -502,22 +502,18 @@ function ShellProviders({
  *  threads they have not read, which the Inbox lists together now. On the Inbox page
  *  (`onInboxPage`) it stays plain text - the page is the Inbox already, so there is nowhere for
  *  it to go - and elsewhere it links there. The peek that opened the drawer from this bar stays
- *  beside it, without the count it used to carry. Until every read the count adds up has answered
- *  (`useInboxCount`) the control is drawn without a number, and while any of them is being
- *  fetched it is marked `data-inbox-count-pending` (`useInboxCountPending`), as the rail's Inbox
- *  link is. The badge reads both itself, so a fetch of those reads draws the badge again and not
- *  the shell. */
+ *  beside it, without the count it used to carry. The badge reads the number itself, so a fetch
+ *  of it draws the badge again and not the shell. */
 function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
-  const inboxCount = useInboxCount();
-  const inboxCountPending = useInboxCountPending();
-  const counted = inboxCount !== undefined && inboxCount !== 0;
-  const label = counted ? `Inbox ${inboxCount}` : "Inbox";
+  const { count, pending } = useDrawnInboxCount();
+  const counted = count !== undefined && count !== 0;
+  const label = counted ? `Inbox ${count}` : "Inbox";
   // Both forms' class and mark, the one on the element that draws the number.
   const badge = {
     className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
       counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
     }`,
-    "data-inbox-count-pending": inboxCountPending || undefined,
+    "data-inbox-count-pending": pending || undefined,
   };
   return onInboxPage ? (
     <span {...badge}>{label}</span>

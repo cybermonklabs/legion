@@ -660,7 +660,7 @@ const HOLD_MS = 1000;
 //
 // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
 // the mark go: a wait that reads it returns after that moment, and one that ignored it would
-// return in its first poll, about `HOLD_MS` before it.
+// return in its second poll, which reads the number final again, about `HOLD_MS` before it.
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
@@ -722,7 +722,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     answeredAt = Date.now();
     await shown.fulfill({ json: [] });
   })();
-  await waitForRouteSettled(page, drawn, requests, "layout");
+  await waitForRouteSettled(page, drawn, requests);
   const settledOnRead = Date.now();
   await answer;
   expect(settledOnRead).toBeGreaterThanOrEqual(answeredAt);
@@ -737,7 +737,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     unmarkedAt = Date.now();
     await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
   })();
-  await waitForRouteSettled(page, drawn, requests, "layout");
+  await waitForRouteSettled(page, drawn, requests);
   const settledOnMark = Date.now();
   await unmark;
   expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);

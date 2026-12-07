@@ -2,7 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 
 import { myRepliesCountQuery } from "../../api/queries";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { useNeedsYouCount, useNeedsYouPending } from "./BlockedOnYou";
+import {
+  needsYouCountOf,
+  needsYouFetching,
+  useNeedsYouCount,
+  useNeedsYouReads,
+} from "./BlockedOnYou";
 
 /** The read of the unread total below, with the one gate both of its readers share. */
 function useUnreadThreadRead() {
@@ -19,32 +24,50 @@ export function useUnreadThreadCount(): number | undefined {
   return useUnreadThreadRead().data;
 }
 
+/** The Inbox number from its two halves: undefined while either is, so a sum that counted an
+ *  unread list as empty is never drawn. */
+function inboxCountOf(waiting: number | undefined, unread: number | undefined): number | undefined {
+  return waiting === undefined || unread === undefined ? undefined : waiting + unread;
+}
+
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
  *  compact header's link: the work waiting on the reader (open asks whose turn is theirs and
  *  every pending credential request) plus the threads they have not read, both kinds of row
- *  being in the one list now. Each site draws its own badge; the number is this one. It is
+ *  being in the one list now. Each site draws its own badge; the number is this one. A site that
+ *  draws it reads it with its mark (`useDrawnInboxCount`); this hook is for a reader of the
+ *  number alone, as the shell is for its icon rail, whose Inbox name carries no mark. It is
  *  undefined while any read it adds up has not answered or has failed (`useNeedsYouCount`,
  *  `useUnreadThreadCount`), and a site then draws the entry without a number: a sum that
  *  counted an unread list as empty would be a number that is not the reader's. */
 export function useInboxCount(): number | undefined {
   const waiting = useNeedsYouCount();
   const unread = useUnreadThreadCount();
-  return waiting === undefined || unread === undefined ? undefined : waiting + unread;
+  return inboxCountOf(waiting, unread);
 }
 
-/** Whether the Inbox number is not final yet: true while any read it adds up is being fetched,
- *  its first read and every refetch alike - the reads of the work waiting on the reader
- *  (`useNeedsYouPending`) and the unread total's (`useUnreadThreadRead`). Every site that draws
- *  the number - the rail's Inbox link (`Sidebar.tsx`), the compact top bar's badge (`app.tsx`)
- *  and the Inbox's phone bar (`PhoneInboxBar.tsx`) - marks it `data-inbox-count-pending` while
- *  this holds, as a Markdown body is marked `data-markdown-pending` while its formatting is owed,
- *  so a reader of the page can tell a number that may still change from a settled one (the
- *  layout rows' settle wait, `e2e/review-routes.ts`). It is each read's own fetch state, read in
- *  the render that reads the number: the mark is on from the render in which a read will fetch,
- *  and goes in the commit that draws the number the reads answered, with no timer. A read that
- *  failed is not fetching, so it leaves no mark behind. */
-export function useInboxCountPending(): boolean {
-  const waiting = useNeedsYouPending();
-  const unread = useUnreadThreadRead().isFetching;
-  return waiting || unread;
+/** The Inbox number for an element that draws it: `count`, the number `useInboxCount` answers,
+ *  and `pending`, whether it is not final yet - true while any read it adds up is being fetched
+ *  (`needsYouFetching`, and the unread total's read), its first read and every refetch alike.
+ *  Both come from one set of the reads, in one render. Every element that draws the number -
+ *  the rail's Inbox link (`Sidebar.tsx`), the compact top bar's badge (`app.tsx`) and the Inbox's
+ *  phone bar (`PhoneInboxBar.tsx`) - marks it `data-inbox-count-pending` while `pending` holds,
+ *  as a Markdown body is marked `data-markdown-pending` while its formatting is owed, so a reader
+ *  of the page can tell a number that may still change from a settled one (the layout rows'
+ *  settle wait, `e2e/review-routes.ts`). Only those elements read the fetch state: TanStack
+ *  Query draws a caller again for every property of a read it has read, so the reads' fetches
+ *  draw again only what marks the number, never a caller of `useInboxCount`.
+ *
+ *  The mark is each read's own fetch state, with no timer. It is on from the render that starts
+ *  a read's fetch, as a mount does; a refetch started outside a render - an invalidation, the
+ *  credential list's poll, a refetch on focus - reaches the reads a scheduler tick after it
+ *  starts, so its mark is on from the render that follows. The mark goes in the commit that
+ *  draws the number the reads answered. A read that failed is not fetching, so it leaves no
+ *  mark behind. */
+export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
+  const reads = useNeedsYouReads();
+  const unread = useUnreadThreadRead();
+  const count = inboxCountOf(needsYouCountOf(reads), unread.data);
+  const waitingFetching = needsYouFetching(reads);
+  const unreadFetching = unread.isFetching;
+  return { count, pending: waitingFetching || unreadFetching };
 }
