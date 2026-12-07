@@ -37,7 +37,12 @@ from:
   step runs in the same build and environment (`BACKEND_COUNT_TESTS`, and
   [What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
-  (`UNIT_ALONE_TESTS`).
+  (`UNIT_ALONE_TESTS`);
+- the two tests of `cmd/cipherd` that run the actual previous release's scalar introspection
+  client against this checkout's broker (`RELEASED_CLIENT_TESTS`): each skips unless
+  `BROKER_TEST_RELEASED_CLIENT` names a built previous release, so here each would be a skip the
+  count fails on. No CI job runs them; dispatch://INFRA-8209's `c-old-client` check runs them
+  against the actual previous release on the build route.
 
 ## Why the unit leg samples its Postgres connections
 

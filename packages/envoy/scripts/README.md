@@ -743,7 +743,9 @@ over the packages `.github/go-legs.yaml` lists for that leg, with `--timeout 20m
 the web display fixture's two tests, which `envoy-go-build` runs, of the five that
 `envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
 and of the 45 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
-loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), `--count-table`, and a step
+loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), and of the two tests that run
+the actual previous release's scalar client, which no CI job runs (`RELEASED_CLIENT_TESTS`;
+INFRA-8209's `c-old-client` check runs them on the build route), `--count-table`, and a step
 limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
 broker's packages share its `-p` slots with the rest of the leg.
 `envoy-go-race-api` runs the Dispatch API through it in three legs, each piping its group's
