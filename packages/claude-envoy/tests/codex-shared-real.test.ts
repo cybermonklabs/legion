@@ -645,11 +645,11 @@ function exeVersion(path: string | null): string {
 }
 
 /** Prints one `CODEX_SHARED_SERVED_BY` line for each version of the process that served the case's
- *  plugin servers, and returns why the run counts for no version, if it does not. `another` is
- *  true when a version other than the binary's (in `own-process`, other than either binary's) is
- *  read: only that overrides a failure. An unreadable version, or no plugin server at all in a case
- *  other than `own-process`, leaves a passing run UNKNOWN and a failure standing. */
-function printServedBy(): { readonly why: string; readonly another: boolean } | undefined {
+ *  plugin servers, and returns why the run counts for no version, if it does not: a version other
+ *  than the binary's (in `own-process`, other than either binary's), a version that could not be
+ *  read, or no plugin server at all in a case other than `own-process`. Each reason makes a passing
+ *  and a failing run alike UNKNOWN. */
+function printServedBy(): string | undefined {
   const served = new Map<string, ServerStart[]>()
   for (const launch of launches()) {
     const version = exeVersion(launch.parentExe)
@@ -667,16 +667,10 @@ function printServedBy(): { readonly why: string; readonly another: boolean } | 
   if (activeCase === "own-process" && oldCodexVersion !== undefined) allowed.push(oldCodexVersion)
   const others = [...served.keys()].filter((version) => !allowed.includes(version))
   if (others.length > 0) {
-    return {
-      why: `plugin servers were served by ${others.join(" and ")}, not by ${allowed.join(" or ")}`,
-      another: others.some((version) => version !== "unreadable"),
-    }
+    return `plugin servers were served by ${others.join(" and ")}, not by ${allowed.join(" or ")}`
   }
   if (served.size === 0 && activeCase !== "own-process") {
-    return {
-      why: `no plugin server started, so no process of ${codexVersion} is known to have served the case`,
-      another: false,
-    }
+    return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
   }
   return undefined
 }
@@ -1386,9 +1380,10 @@ function hookCalls(): { event: string; at: number }[] {
     .map((line) => JSON.parse(line))
 }
 
-/** Why a run that passed every check counts for no result: it did not drive the path it exists
- *  for, or a Codex version other than the one under test served it. The check reads its marker as
- *  UNKNOWN, and attempts a `stopped` run again for the first reason, never for the second. */
+/** Why a run counts for no result: a run that passed every check did not drive the path it exists
+ *  for, or the Codex version under test is not known to have served a run, passed or failed. The
+ *  check reads its marker as UNKNOWN, and attempts a `stopped` run again for the first reason,
+ *  never for the second. */
 interface Unknown {
   readonly marker:
     | "CODEX_SHARED_ORDER_UNKNOWN"
@@ -2275,7 +2270,8 @@ async function composer(home: Home, target: string) {
     ["tmux", "-S", home.tmux, "capture-pane", "-p", "-t", target, "-S", row, "-E", row],
     home,
   )
-  const match = /^[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd())
+  // The split Command Center of 0.174.0 draws the composer right of a `│` divider.
+  const match = /^(?:.*│)?[ \t]*›(?:[ \t](.*))?$/.exec(line.trimEnd())
   return match === null ? undefined : (match[1] ?? "")
 }
 
@@ -2350,7 +2346,13 @@ async function terminal(home: Home, label: string, args: string[], prompt: strin
     ].find(([caption]) => caption !== undefined && screenText.includes(caption))
     if (menu?.[0] && menu[1]) {
       await choose(home, target, menu[0], menu[1], deadline)
-    } else if (agents && !pasted && /\bn\s+new\b/i.test(screenText)) {
+    } else if (
+      agents &&
+      !pasted &&
+      (/\bn\s+new\b/i.test(screenText) || (newAgentAt === 0 && /Command Center/.test(screenText)))
+    ) {
+      // Press `n` while the overview's footer shows `n new`, and once on the Command Center of
+      // 0.174.0, whose wide split view cuts its footer before that hint.
       if (Date.now() - newAgentAt > 750) {
         await keys(home, target, "n")
         newAgentAt = Date.now()
@@ -2451,6 +2453,7 @@ scenario("terminals", async () => {
     ids.add(opened.id)
     if (home === shared) sharedParents.add(opened.launched.parent)
     console.log(`${label} ran under "${commandLine}" as thread ${opened.id}`)
+    console.log(`${label} served by ${exeVersion(opened.launched.parentExe)}`)
   }
   expect(ids.size).toBe(rows.length - (legacyCli ? 1 : 0))
   expect(sharedParents.size).toBe(1)
@@ -2475,7 +2478,8 @@ scenario("own-process", async () => {
     },
     { label: "own-old", args: [], binary: oldCodex, version: oldCodexVersion },
   ]
-  // A row that a version other than its own binary's served counts for no version.
+  // A row that a version other than its own binary's served counts for no version. Its marker is
+  // printed as soon as the row finds its plugin server, so a later failure cannot lose it.
   const unknown: Unknown[] = []
   for (const { label, args, binary, version } of rows) {
     console.log(`${label} runs ${version}`)
@@ -2488,6 +2492,13 @@ scenario("own-process", async () => {
     const process = exec ? spawn([binary, ...args, prompt], home) : undefined
     const opened = process === undefined ? await terminal(home, label, args, prompt) : undefined
     const launched = await until(`MCP process for ${label}`, at + bound, () => launches()[before])
+    const served = exeVersion(launched.parentExe)
+    console.log(`${label} served by ${served}`)
+    if (served !== version) {
+      const reason = `row ${label} was served by ${served}, not by its own binary's ${version}`
+      console.error(`${VERSION_UNKNOWN}: ${reason}`)
+      unknown.push({ marker: VERSION_UNKNOWN, reason })
+    }
     const commandLine = processCommand(launched.parent)
     expect(commandLine).not.toContain("app-server")
     const record = await until(`SessionStart record for ${label}`, at + bound, () =>
@@ -2519,14 +2530,6 @@ scenario("own-process", async () => {
     }
     await absent(record.session_id, Date.now())
     console.log(`${label} ran under "${commandLine}" as thread ${record.session_id}`)
-    const served = exeVersion(launched.parentExe)
-    console.log(`${label} served by ${served}`)
-    if (served !== version) {
-      unknown.push({
-        marker: VERSION_UNKNOWN,
-        reason: `row ${label} was served by ${served}, not by its own binary's ${version}`,
-      })
-    }
   }
   return unknown
 })
@@ -2554,12 +2557,20 @@ describe("the Envoy plugin on the real Codex binary", () => {
           failures.push(error)
         }
         try {
-          // Native daemon stop leaves its updater running. Its PID record belongs to this home.
-          const record = JSON.parse(
-            readFileSync(join(home.codexHome, "app-server-daemon", "daemon-updater.pid"), "utf8"),
-          ) as { pid: number }
-          const updater = teardownProcess(record.pid)
-          if (updater !== undefined) {
+          // Native daemon stop leaves its updater running. Its PID record belongs to this home. A
+          // missing record, or one whose process has ended, reads `none`; a record that cannot be
+          // read or parsed fails cleanup.
+          const recordFile = join(home.codexHome, "app-server-daemon", "daemon-updater.pid")
+          let record: { pid: number } | undefined
+          try {
+            record = JSON.parse(readFileSync(recordFile, "utf8")) as { pid: number }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+          }
+          const updater = record === undefined ? undefined : teardownProcess(record.pid)
+          if (updater === undefined) {
+            console.log(`CODEX_SHARED_UPDATER none in CODEX_HOME ${home.codexHome}`)
+          } else {
             if (
               updater.codexHome !== home.codexHome ||
               basename(updater.argv[0] ?? "") !== "codex" ||
@@ -2567,12 +2578,13 @@ describe("the Envoy plugin on the real Codex binary", () => {
               updater.argv[2] !== "daemon" ||
               updater.argv[3] !== "pid-update-loop"
             ) {
-              throw new Error(`unrecognized native updater PID ${record.pid}`)
+              throw new Error(`unrecognized native updater PID ${updater.pid}`)
             }
             await stopTeardownProcess(updater)
+            console.log(`CODEX_SHARED_UPDATER ${updater.pid} in CODEX_HOME ${home.codexHome}`)
           }
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error)
+          failures.push(error)
         }
       }
       await Promise.all(
@@ -2609,8 +2621,8 @@ describe("the Envoy plugin on the real Codex binary", () => {
     test.skipIf(!enabled || activeCase !== name)(
       name,
       async () => {
-        // Set just before the run's served-by lines are printed, so its failure path never prints
-        // them a second time.
+        // Set once the run's served-by lines are printed, so its failure path never prints them a
+        // second time.
         let servedPrinted = false
         try {
           const unknown: Unknown[] = [...((await run()) ?? [])]
@@ -2622,13 +2634,11 @@ describe("the Envoy plugin on the real Codex binary", () => {
             await observeCaseThreads()
             await roster()
           }
+          const why = printServedBy()
           servedPrinted = true
-          const otherVersion = printServedBy()
-          if (otherVersion !== undefined) {
-            unknown.push({ marker: VERSION_UNKNOWN, reason: otherVersion.why })
-          }
-          // Only a run that passed every check reads UNKNOWN by these: a failure stands, unless a
-          // version other than the one under test served it (below).
+          if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
+          // Only a run that passed every check reads UNKNOWN by these: a failure stands, unless the
+          // version under test is not known to have served it (below).
           for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
           if (unknown.length > 0) {
             throw new Error(
@@ -2637,13 +2647,15 @@ describe("the Envoy plugin on the real Codex binary", () => {
           }
         } catch (error) {
           if (!servedPrinted) {
-            // A failure that another version served counts for no version: the check reads it as
-            // UNKNOWN. A failure with no version read stands.
+            // A failure that the version under test is not known to have served counts for no
+            // version, as a pass does: the check reads it as UNKNOWN.
             try {
-              const otherVersion = printServedBy()
-              if (otherVersion?.another) console.error(`${VERSION_UNKNOWN}: ${otherVersion.why}`)
+              const why = printServedBy()
+              if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)
             } catch (cause) {
-              console.error(`which versions served the plugin servers is unknown: ${String(cause)}`)
+              console.error(
+                `${VERSION_UNKNOWN}: which versions served the plugin servers is unknown: ${String(cause)}`,
+              )
             }
           }
           const rows = await roster().catch((cause: unknown) => ({ error: String(cause) }))
