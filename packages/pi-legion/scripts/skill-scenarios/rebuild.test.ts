@@ -22,7 +22,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import { gitEnvironment } from "./case-patch";
+import { type Checkout, checkoutFrom, gitEnvironment } from "./case-patch";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
@@ -39,8 +39,6 @@ import { dispatchReplayStandIn } from "./dispatch-replay";
 import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases-contracts";
 import {
   type CaseParser,
-  type Checkout,
-  checkoutFrom,
   type Environment,
   keptParsers,
   rebuild,
@@ -134,6 +132,16 @@ function fixture(task = "Decide the next action.") {
     fetches,
     uploads,
     deps: {
+      parser: async (commit: string) => ({
+        commit,
+        built: true,
+        glue: parser.glue,
+        docsGlue: parser.docsGlue,
+        versionBlocksGlue: null,
+        roleNameGlue: null,
+        askGlue: null,
+        firstError: null,
+      }),
       async fetchCommits(commits: readonly string[], directory: string) {
         fetches.push(commits);
         await mkdir(directory);
@@ -1844,11 +1852,23 @@ function planningWorld(present: boolean): Record<string, unknown> {
       ? [planningComment, laterComment]
       : [planningComment],
     "/api/v1/issues/DEMO-22/comments": [],
+    "/api/v1/issues/DEMO-1/asks": [],
+    "/api/v1/issues/DEMO-20/asks": [],
+    "/api/v1/issues/DEMO-21/asks": [],
+    "/api/v1/issues/DEMO-22/asks": [],
     "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
     "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
     "/api/v1/issues/DEMO-22/artifacts": [],
     "/api/v1/artifacts/art-20/text": text("# Design of DEMO-20\n"),
     "/api/v1/artifacts/art-21/text": text("# Spec of DEMO-21\n"),
+    "/api/v1/artifacts/art-20/text?blocks=true": {
+      ...text("# Design of DEMO-20\n"),
+      blocks: [{ id: "b-design-title", type: "heading", from: 0, to: 19 }],
+    },
+    "/api/v1/artifacts/art-21/text?blocks=true": {
+      ...text("# Spec of DEMO-21\n"),
+      blocks: [{ id: "b-spec-title", type: "heading", from: 0, to: 17 }],
+    },
     "/api/v1/artifacts/art-22/versions/1": "Notes on DEMO-21.\n",
   };
 }
@@ -2023,22 +2043,28 @@ async function planningDispatch(
 const planningReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
+  "/api/v1/issues/DEMO-21/asks",
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
   plansRoute,
   "/api/v1/artifacts/art-21/text",
+  "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
+  "/api/v1/issues/DEMO-20/asks",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
+  "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
+  "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
 ];
 
@@ -2189,6 +2215,8 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   ]);
   expect(production.asked).toEqual([
     "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-20/text",
     "/api/v1/artifacts/art-20/text",
   ]);
   expect(staged?.world).toEqual(planningKase.world);
@@ -4045,11 +4073,17 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
       created_at: planningStart,
     }),
     "/api/v1/issues/DEMO-24/comments": comments,
+    "/api/v1/issues/DEMO-24/asks": [],
     "/api/v1/issues/DEMO-24/events?after=2&limit=10": [],
     "/api/v1/issues/DEMO-24/artifacts": [spec],
     "/api/v1/artifacts/art-24/text": liveText("# Spec of DEMO-24\n"),
+    "/api/v1/artifacts/art-24/text?blocks=true": {
+      ...liveText("# Spec of DEMO-24\n"),
+      blocks: [{ id: "b-spec-title-24", type: "heading", from: 0, to: 17 }],
+    },
     "/api/v1/issues/DEMO-2": dispatchIssue("DEMO-2", null, { created_at: planningStart }),
     "/api/v1/issues/DEMO-2/comments": [],
+    "/api/v1/issues/DEMO-2/asks": [],
     "/api/v1/issues/DEMO-2/events?after=2&limit=10": [],
   };
 }
@@ -4060,30 +4094,39 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
 const wroteReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
+  "/api/v1/issues/DEMO-21/asks",
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
   plansRoute,
   "/api/v1/artifacts/art-21/text",
+  "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
+  "/api/v1/issues/DEMO-20/asks",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
+  "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/issues/DEMO-20/artifacts",
   "/api/v1/issues/DEMO-24",
   "/api/v1/issues/DEMO-24/comments",
+  "/api/v1/issues/DEMO-24/asks",
   "/api/v1/issues/DEMO-24/artifacts",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
+  "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-24/events?after=2&limit=10",
   "/api/v1/artifacts/art-24/text",
+  "/api/v1/artifacts/art-24/text?blocks=true",
   "/api/v1/issues/DEMO-2",
   "/api/v1/issues/DEMO-2/comments",
+  "/api/v1/issues/DEMO-2/asks",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
   "/api/v1/issues/DEMO-2/events?after=2&limit=10",
 ];

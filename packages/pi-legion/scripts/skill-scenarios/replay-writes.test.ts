@@ -418,12 +418,15 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     `${child}/comments?order=activity`,
     `${child}/comments?artifact=${spec}`,
     `${child}/messages?order=activity`,
-    `${child}/asks?thread=1`,
-    `${child}/asks?state=open&order=activity`,
-    `${child}/asks?state=closed`,
   ]) {
     const url = new URL(path, "http://127.0.0.1");
     expect([path, writes.memory.read(url.pathname, url.searchParams)]).toEqual([path, undefined]);
+  }
+  for (const query of ["thread=1", "state=open&order=activity", "state=closed"]) {
+    expect(writes.memory.read(`${child}/asks`, new URLSearchParams(query))).toMatchObject({
+      status: 404,
+      uncaptured: true,
+    });
   }
 
   const directory = fresh();
@@ -453,6 +456,90 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     [`${version}?download=true`, 404, "REBUILD_NOT_CAPTURED"],
     [`${child}/comments?order=activity`, 404, "REBUILD_NOT_CAPTURED"],
   ]);
+});
+
+// Catches a captured asks list hiding the run's asks, a list row without its newest-reply member,
+// or a read the memory cannot answer falling back to the captured list as though no ask was written.
+test("an issue asks read keeps the capture and the run's own approval asks, or answers not captured", async () => {
+  const route = "/api/v1/issues/DEMO-21/asks";
+  const oldAsk = {
+    id: "captured-ask",
+    issue_key: "DEMO-21",
+    kind: "question",
+    state: "answered",
+    created_at: "2025-12-01T00:00:00Z",
+    last_reply: { author: actor, created_at: "2025-12-02T00:00:00Z" },
+  };
+  const reads = [
+    ...capture,
+    capturedAnswer(route, [oldAsk]),
+    capturedAnswer(`${route}?thread=1`, [{ ...oldAsk, thread: {} }]),
+  ];
+  const writes = replay(reads, { at });
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes,
+    onFault: unexpectedFault,
+  });
+  const read = async (query = "") => {
+    const response = await fetch(new URL(`${route}${query}`, server.url));
+    return { status: response.status, body: await response.json() };
+  };
+  try {
+    expect(await read()).toEqual({ status: 200, body: [oldAsk] });
+    const requested = await send(writes, "POST", "/api/v1/artifacts/art-21/approval-requests", {
+      summary: "The first version.",
+      actor,
+    });
+    expect(requested.status).toBe(201);
+    const own = z.looseObject({ ask: z.looseObject({ id: z.string() }) }).parse(requested.body).ask;
+    expect(await read()).toEqual({ status: 200, body: [oldAsk, { ...own, last_reply: null }] });
+    expect(await read("?state=open")).toEqual({ status: 200, body: [{ ...own, last_reply: null }] });
+    expect(await read("?state=answered")).toEqual({ status: 200, body: [oldAsk] });
+    expect(await read(`?as_of=${encodeURIComponent(at)}`)).toEqual({
+      status: 200,
+      body: [oldAsk, { ...own, last_reply: null }],
+    });
+    for (const query of ["?thread=1", "?state=open&order=activity", "?state=closed"]) {
+      expect(await read(query)).toMatchObject({ status: 404, body: { code: "REBUILD_NOT_CAPTURED" } });
+    }
+    const reply = await send(writes, "POST", "/api/v1/issues/DEMO-21/comments", {
+      ask_id: own.id,
+      body: "More evidence.",
+      turn: "agent",
+      actor,
+    });
+    expect(reply.status).toBe(201);
+    expect(await read()).toMatchObject({ status: 404, body: { code: "REBUILD_NOT_CAPTURED" } });
+  } finally {
+    server.stop(true);
+  }
+  const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => DispatchReadLine.parse(JSON.parse(line)));
+  expect(lines[0]).toMatchObject({ captured: true, status: 200 });
+  expect(lines[0]).not.toHaveProperty("from");
+  expect(lines.slice(1, 5).every((line) => line.from === "writes" && line.captured)).toBe(true);
+  expect(
+    lines.slice(5).every(
+      (line) => line.status === 404 && !line.captured && line.from === undefined
+    )
+  ).toBe(true);
+
+  const absent = replay(capture, { at });
+  await send(absent, "POST", "/api/v1/artifacts/art-21/approval-requests", {
+    summary: "The first version.",
+    actor,
+  });
+  expect(absent.memory.read(route, new URLSearchParams())).toMatchObject({
+    status: 404,
+    uncaptured: true,
+  });
 });
 
 // Catches: a multipart upload whose URL's query names a field Dispatch reads with FormValue, which

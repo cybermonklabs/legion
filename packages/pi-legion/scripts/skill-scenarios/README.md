@@ -74,16 +74,31 @@ A planning case holds neither `world.pull` nor `world.anchors`, and every other 
 Optional `world.owner` is the issue whose architect the owner is, when it is not `issue.key`.
 Optional `world.plans` lists the issues whose first plan the turn wrote, each once; it must hold `issue.key`, and is `[issue.key]` when absent.
 Optional `world.wrote` lists the issues the turn sent a write to, each once: an upload or an edit of a document, a comment, a filing under it, an approval request, or a change of its status or of a field; an issue the turn filed is one of `world.filed`, never of `world.wrote`, and only a planning case may name it.
-Optional `world.served` names the commit production Dispatch served at the case's time, which only a planning case may name: the stage stages the case's block schema from it, and a run builds its Dispatch parser at it (below, and "The served commit").
+Optional `world.served` names the commit production Dispatch served at the case's time, which only a planning case may name: the stage stages the case's block schema from it, checks that an answered-write case's parser builds there, and a run builds that parser there again (below, and "The served commit").
 For a planning case the tool also captures, at the cut, the reads an owner can make before its first plan, for each issue of `world.plans`, for each issue of `world.wrote` and for `world.owner`.
 Each path is the one this repository's `dispatch` command sends:
 
 - `dispatch read --issue <KEY>`: the issue, the page of its 10 newest events (`/events?after=<last_seq-10>&limit=10`), and each comment (`/api/v1/comments/<id>`) or issue message (`/api/v1/issues/<KEY>/messages/<id>`) that an event carries in part.
 - The issue's comments (`/api/v1/issues/<KEY>/comments`).
-- `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists: a document's text (`/api/v1/artifacts/<id>/text`, read with `Dispatch-Asks: 1` as the command reads it), or a file's or a picture's latest version (`/api/v1/artifacts/<id>/versions/<n>`).
+- The issue's asks (`/api/v1/issues/<KEY>/asks`), which `dispatch request-approval` reads before asking approval of a document that holds an ask block.
+- `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists: a document's text (`/api/v1/artifacts/<id>/text`) and its text with its blocks (`/api/v1/artifacts/<id>/text?blocks=true`), both read with `Dispatch-Asks: 1` as the command reads them, or a file's or a picture's latest version (`/api/v1/artifacts/<id>/versions/<n>`).
 - `dispatch plans --project <PROJECT>`, its project taken from the key (`/api/v1/projects/<PROJECT>/plans?planned_or_rated=true&limit=20`).
 - For an issue of `world.plans` or of `world.wrote`, its documents list (`/api/v1/issues/<KEY>/artifacts`), which `dispatch artifact` reads before an upload.
-- The issue read and the comments of each ancestor, following `parent` up to an issue that has none. An ancestor that is not an issue at the cut refuses the case.
+- The issue read, comments and asks (`/api/v1/issues/<KEY>/asks`) of each ancestor, following `parent` up to an issue that has none.
+  An ancestor that is not an issue at the cut refuses the case.
+
+The fixed document set is the text documents listed by the existing planned issues, the owner's issue and the issues the turn wrote to.
+An ancestor's documents are not followed unless that ancestor is also one of those issues.
+The fixed issue set also includes their walked ancestors.
+The stage adds the same companion reads for identities already named by `dispatchReads` or captured routes (`caseWorldReads` in `planning-capture.ts`).
+An issue-scoped route identifies its issue and adds `/api/v1/issues/<key>/asks`.
+An artifact-id text or blocks route identifies its document and adds `/api/v1/artifacts/<id>/text?blocks=true`; an artifact metadata read does so when it says `kind: "doc"`, and a version read does so when existing captured metadata identifies that artifact as a document.
+For example, a turn's `/api/v1/artifacts/<id>/text` or `/api/v1/issues/<key>/comments` gets its companion even outside the fixed sets.
+Paths are deduplicated.
+This closure fetches no new identity list and follows no linked object.
+An issue the turn filed gets no companion issue read; files and pictures retain their latest-version reads.
+Both added routes answer `as_of`, and the capture holds their successful answers to `Dispatch-As-Of: <at>` as it holds every historical read.
+The document read can omit ids that no cut-time record supplies; a block keeps Dispatch's captured id where that read supplies one.
 
 Dispatch refuses the plans route any cut, because the route keeps no history.
 So the tool reads each `/api/v1/projects/<PROJECT>/plans` path in the present, with `until=<at>` set in the query it sends, which keeps the issues closed before the case's time.
@@ -146,7 +161,11 @@ An issue of `world.plans` that `world.filed` names stood at no time the cut read
 The stand-in makes up every id, version, token and time it answers with (times run on from `at`) and reads nothing to build an answer.
 A later read of what the run wrote is served from its writes, at the cut as at no cut: a filed issue's read, comments, documents and empty lists, an issue read with the documents, comments, fields, claim, children and open approval asks the run wrote laid over its capture, and each read of a document the run uploaded, edited or asked approval of (its artifact, text, blocks, versions and token).
 Its row in `dispatch-reads.jsonl` carries `captured: true` and `from: "writes"`.
-Such a read answers its query as the route reads it, or falls to the capture, and so to `404 REBUILD_NOT_CAPTURED`, where the run's memory cannot answer it as Dispatch does: a version's `download=true`, whose answer carries headers of its own; an issue's comments or messages under any query (a filter, a page of threads); an issue's asks under any key but `state`, which filters them (`all`, `open` or `answered`); and a document's text or version under any key but the ones each reads.
+A read of an issue's asks stays captured while the run has opened no ask on it and replied under none.
+After the run opens asks, the list includes the captured rows followed by the run's asks, each with `last_reply: null`, and `state` filters it as Dispatch filters it.
+If the capture holds no list, the query asks for threads, paging or another unsupported form, or the run replies under an ask and changes its newest reply and turn state, the replay answers `404 REBUILD_NOT_CAPTURED` and logs `captured: false`.
+It never answers the captured list alone after such a write.
+Other reads answer their query as the route reads it, or fall to the capture, and so to `404 REBUILD_NOT_CAPTURED`, where the run's memory cannot answer it as Dispatch does: a version's `download=true`, whose answer carries headers of its own; an issue's comments or messages under any query (a filter, a page of threads); and a document's text or version under any key but the ones each reads.
 A filed issue's events list holds none of the issue's events, under each query its route reads, and a query that route's own read refuses (`parseEventListOptions`, through `dispatch-blocks.go` `event-query`) is answered with that refusal.
 A read of a captured document no write stored yet comes from the capture, except that a text read carrying ask metadata is rendered through the case's parser, as a blocks read is.
 `replay-memory.ts` keeps the run's writes; `replay-document-reads.ts` caches captured document parses and renders live text and block reads from the run's lookups.
@@ -277,8 +296,27 @@ Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
+Before fetching the case's commits or reading Dispatch and the transcript, a case whose writes are answered must pass `checkParserBuild` (`parser-build.ts`).
+That check builds the parser program in a fresh checkout of `servedCommit(world) ?? commit`, with the same builder and glue selectors the run uses.
+It keeps no binary: the run builds its own parser independently.
+A selection or build failure refuses the case before any staging upload and records `{"event":"parser","result":"refused","commit":"<commit>","reason":"<first error line>"}` in `rebuild.jsonl`.
+The error also names that commit and first diagnostic, excluding Go's package headings and download progress.
+A checkout or fetch failure stops the stage as an error, not as evidence that the parser does not build.
+No check refuses a case for an empty task list.
+
+The same exported check takes a commit alone, with no case, and the CLI prints its result as one JSON line:
+
+```sh
+bun scripts/skill-scenarios/rebuild.ts parser <40-hex-commit>
+```
+
+The result names `commit`, `built`, the selected `glue`, `docsGlue`, `versionBlocksGlue`, `roleNameGlue` and `askGlue`, and `firstError` (`null` on success).
+A form not selected before a failure is `null`.
+A completed check exits 0 whether the build succeeds or fails; an invalid commit or a checkout failure exits nonzero.
+A commit census calls this entry once per distinct commit rather than copying the stage's check.
+
 The staging command checks that both session-store file variables are set before fetching the case commit and, for a case with a pull request, the base branch's tip at the case's time (`world.pull.baseCommit`).
-It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
+It fetches those commits without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
 It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, holds the case to the rule `bet-992` (above), and scans the bundle's object keys and string values with `legion leak-check text`, or, for a planning case with `world.scan`, with `legion leak-check credentials` (above).
 The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.

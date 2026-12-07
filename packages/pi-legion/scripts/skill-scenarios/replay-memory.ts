@@ -34,6 +34,7 @@ import {
   rolePlayed,
 } from "./dispatch-model";
 import { goPathSegments } from "./go-request-path";
+import { issueAsksRead } from "./issue-asks";
 import { openApprovalNames } from "./issue-entries";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
@@ -51,11 +52,14 @@ export type AnsweredWorld = {
   readonly spareKeys?: readonly string[];
 };
 
-/** A read the run itself answers. */
+/** A read the run itself answers; `uncaptured` where the run's writes changed its captured answer
+ *  and the run's memory cannot answer it as Dispatch does, which the stand-in answers and logs as a
+ *  read the capture holds no answer of (issue-asks.ts). */
 export type ServedRead = {
   readonly status: number;
   readonly contentType: string;
   readonly body: string | Uint8Array;
+  readonly uncaptured?: true;
 };
 
 /** A version of a document the run holds. */
@@ -750,14 +754,14 @@ export class RunMemory {
    * The answer the run's writes give a read of `pathname` with `query` (no `as_of`), or undefined
    * where they hold nothing of it: an issue the run filed (its read, its comments, its documents
    * list, and each list of it the writes hold nothing in, empty), the read of an issue whose
-   * documents, comments, fields, claim or children the run wrote, laid over its capture, and each
-   * read of a document the run uploaded or edited (its artifact, text, blocks and versions) or of
-   * a comment it wrote, with the position its anchor's block has in the live text
-   * (`#anchorPosition`). A read whose query names a key its route reads that the run's memory
-   * cannot answer as Dispatch does is undefined too, so it falls to the capture, and to not
-   * captured: an issue's comments or messages under any query (a filter, a page of threads), an
-   * issue's asks under any key but `state`, a text or a version under any key but the ones each
-   * answers below.
+   * documents, comments, fields, claim or children the run wrote, laid over its capture, an
+   * issue's asks once the run wrote to them (issue-asks.ts `issueAsksRead`), and each read of a
+   * document the run uploaded or edited (its artifact, text, blocks and versions) or of a comment
+   * it wrote, with the position its anchor's block has in the live text (`#anchorPosition`). A
+   * read whose query names a key its route reads that the run's memory cannot answer as Dispatch
+   * does is undefined too, so it falls to the capture, and to not captured: an issue's comments or
+   * messages under any query (a filter, a page of threads), a text or a version under any key but
+   * the ones each answers below.
    */
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
@@ -812,22 +816,13 @@ export class RunMemory {
           ? json(this.#withHeld(id, captured.filter(isJson)))
           : undefined;
       }
+      if (sub === "asks")
+        return issueAsksRead(state, this.#captured(`/api/v1/issues/${id}/asks`), query);
       if (!filed) return undefined;
       if (sub === "handoffs") return json([]);
       if (sub === "messages") {
         if (query.size > 0) return undefined;
         return json(state.messages.map((message) => ({ message, replies: [] })));
-      }
-      if (sub === "asks") {
-        // The route filters by `state`, all where it names none, and reads `thread`, `order` and
-        // the paging keys, which shape rows and pages the run's memory does not hold.
-        const asked = query.get("state") || "all";
-        if (
-          [...query.keys()].some((key) => key !== "state") ||
-          !["all", "open", "answered"].includes(asked)
-        )
-          return undefined;
-        return json(asked === "all" ? state.asks : state.asks.filter((ask) => ask.state === asked));
       }
       if (sub === "events") {
         // A filed issue's events list holds nothing here, so each query its route reads lists

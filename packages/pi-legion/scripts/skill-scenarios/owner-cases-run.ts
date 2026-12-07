@@ -279,10 +279,10 @@ async function runCase(
   await unlink(bundleFile);
   const kase = OwnerCase.parse(JSON.parse(caseText));
   const [
-    { checkoutFrom, keptParsers, runStagedCase },
+    { keptParsers, runStagedCase },
     { StagedCase, servedCommit, deploymentRoles },
     { capturedReads, caseKeys, filedPlans },
-    { gitEnvironment },
+    { checkoutFrom, gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
     { ownerCasesSet },

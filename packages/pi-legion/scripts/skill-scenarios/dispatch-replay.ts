@@ -251,6 +251,7 @@ function servedByTheRun(
   const memory = replay.writes?.memory;
   const written = memory?.read(asked.pathname, asked.searchParams);
   if (written !== undefined && memory !== undefined) {
+    if (written.uncaptured) return { ...written, marks: {} };
     const approvalPaths = readPaths(written.body, memory.openedAsks());
     return {
       ...written,
@@ -360,7 +361,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
             )
           : undefined;
       if (served !== undefined) {
-        await recordRead(served.status, true, served.marks);
+        await recordRead(served.status, served.uncaptured !== true, served.marks);
         const answered = served.status >= 200 && served.status < 300;
         return new Response(request.method === "HEAD" ? null : served.body, {
           status: served.status,

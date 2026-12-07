@@ -7,7 +7,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { blockSchemaRead } from "./block-schema";
-import { gitEnvironment } from "./case-patch";
+import { checkoutFrom, gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   type CapturedAsk,
@@ -21,7 +21,6 @@ import { ASK_GLUE_SOURCES, askGlue } from "./dispatch-blocks-glue";
 import { capturedAnswer, dispatchIssue, repositoryParser, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { withGoOverlay } from "./go-overlay";
-import { checkoutFrom } from "./rebuild";
 import { ReplayWrites } from "./replay-writes";
 
 const fresh = temporaryDirectories("skill-scenarios-captured-asks");

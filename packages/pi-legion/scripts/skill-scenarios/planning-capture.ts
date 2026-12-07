@@ -12,10 +12,13 @@ import { DISPATCH_PLANS_DEFAULT_COUNT } from "@legion/contracts/dispatch-tools";
 import { bodyWasCut, carriedItem } from "@legion/envoy-client/delivery";
 import { z } from "zod";
 import { DOCUMENT_READ } from "./bet-992";
+import { capturedArtifact } from "./captured-lookups";
+import { goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
 import type { CaseWorld, RebuildCase, StagedCase } from "./rebuild-case";
+import { isJson } from "./replay-values";
 
 /** Dispatch answered, and the answer is no read at the case's time. Any other failure of the
  * capture leaves Dispatch unavailable. */
@@ -148,14 +151,19 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
  *   the whole of each comment or message an event carries in part (`carriedBodyReads`);
  * - its comments, as `dispatch read --ref dispatch://<KEY>/comments` reads them (`getComments`);
+ * - its asks, as `dispatch request-approval` reads them over a document that holds an ask block
+ *   (`listIssueAsks`, dispatch-commands/open-decision-blocks.ts);
  * - `dispatch doc-read --issue <KEY> --artifact <slug>` for each document the issue lists
  *   (`docReadCommand`, dispatch-commands/documents.ts): beside the issue and its comments, a
- *   document's text (`docRead`), or the latest version of a file or a picture (`readUploadedFile`);
+ *   document's text (`docRead`) and its text with its blocks (`docReadWithBlocks`, which
+ *   `--blocks` reads), whose block ids the replay names the document's blocks by
+ *   (replay-memory.ts `capturedParsed`), or the latest version of a file or a picture
+ *   (`readUploadedFile`);
  * - `dispatch plans --project <PROJECT>` (`plansCommand`), its project the issue key's;
  * - for a planned issue and an issue the turn wrote to, the documents list `dispatch artifact
  *   --issue <KEY>` reads before an upload (`artifactCommand`'s `listIssueArtifacts`);
- * - the issue read and the comments of each ancestor, up the `parent` chain to an issue with none
- *   (walkUp).
+ * - the issue read, the comments and the asks of each ancestor, up the `parent` chain to an issue
+ *   with none (walkUp).
  *
  * A planned issue that the turn filed (`filedPlans`) stood at no time the cut reads, so none of its
  * reads is captured: the run serves them from the agent's own filing. An issue read of the walk
@@ -167,7 +175,11 @@ export function planningReads(input: RebuildCase, answers: readonly CapturedRead
   // The issue as captured, or undefined while its read is not captured yet.
   const issueReads = (key: string): FollowedIssue | undefined => {
     const route = cliRoute(["api", "v1", "issues", key]);
-    paths.push(route, cliRoute(["api", "v1", "issues", key, "comments"]));
+    paths.push(
+      route,
+      cliRoute(["api", "v1", "issues", key, "comments"]),
+      cliRoute(["api", "v1", "issues", key, "asks"])
+    );
     const read = byPath.get(route);
     if (read === undefined) return undefined;
     const issue = FollowedIssue.safeParse(parsedJson(issueBodyOf(route, read)));
@@ -199,15 +211,57 @@ export function planningReads(input: RebuildCase, answers: readonly CapturedRead
     if (issue === undefined) continue;
     for (const { id, kind, versions } of issue.artifacts ?? []) {
       const latest = Math.max(0, ...(versions ?? []).map((version) => version.number));
-      paths.push(
-        kind === "file" || kind === "image"
-          ? cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)])
-          : cliRoute(["api", "v1", "artifacts", id, "text"])
-      );
+      if (kind === "file" || kind === "image") {
+        paths.push(cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)]));
+        continue;
+      }
+      const text = ["api", "v1", "artifacts", id, "text"];
+      paths.push(cliRoute(text), cliRoute(text, { blocks: true }));
     }
     walkUp(issue.parent, (parent) => issueReads(parent)?.parent, walked);
   }
   return paths;
+}
+
+/** Fixed planning reads plus the two companion reads for identities already named by a case's
+ *  reads. No identity list is fetched and no linked object is followed for this closure. */
+export function caseWorldReads(input: RebuildCase, answers: readonly CapturedRead[]): string[] {
+  const paths = input.world.moment === "planning" ? planningReads(input, answers) : [];
+  const filed = filedPlans(input);
+  const byPath = new Map(answers.map((read) => [read.path, read]));
+  for (const route of new Set([...input.dispatchReads, ...byPath.keys()])) {
+    const [api, v1, kind, id, sub] = goPathSegments(route.split("?")[0] ?? "") ?? [];
+    if (api !== "api" || v1 !== "v1" || id === undefined) continue;
+    if (kind === "issues") {
+      if (!filed.has(id)) paths.push(cliRoute(["api", "v1", "issues", id, "asks"]));
+      continue;
+    }
+    if (kind !== "artifacts") continue;
+    const read = byPath.get(route);
+    const body =
+      sub === undefined && read !== undefined && "body" in read
+        ? parsedJson(read.body)
+        : undefined;
+    const document =
+      sub === "text" ||
+      sub === "blocks" ||
+      (sub === undefined && isJson(body) && body.kind === "doc") ||
+      (sub === "versions" &&
+        capturedArtifact(
+          byPath.keys(),
+          (path) => {
+            const captured = byPath.get(path);
+            return captured?.status === 200 && "body" in captured
+              ? parsedJson(captured.body)
+              : undefined;
+          },
+          (artifact) => artifact.id === id && artifact.kind === "doc"
+        ) !== undefined);
+    if (document) {
+      paths.push(cliRoute(["api", "v1", "artifacts", id, "text"], { blocks: true }));
+    }
+  }
+  return [...new Set(paths)];
 }
 
 /** An issue read, the issue's comments or its documents list, with the issue's key. */
