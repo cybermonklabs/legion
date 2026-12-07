@@ -5928,21 +5928,18 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // bar's Snooze names its rows as leaving from the pick until the first read of the Inbox the list
 // adopts after the write, and the bar's hand-off waits only while a named row is still listed.
 // Under `?group=none` the snoozed rows leave the list once the write lands, in the commit the
-// bar goes in, while the read that will end their names is still out (builds Jobs
-// `infra-3135-infra-3135-r30t-heldp` and `-r30v-namep`, Chromium: the rows and the bar gone 14 ms
-// after the writes landed, the read asked at once and held, the landing made while both names
-// stood, and the names ended two seconds later, when the list adopted that read). The Inbox's rows
-// come in its live view's frames, so with every frame of that view held from the pick on
-// (`gateListFrames`), the landing is made while the view's answer to the write is still held, on
-// the row now at the snoozed rows' place. Then the held frames are let go, and once the page's
-// socket has taken the last of them and the page has drawn two frames after it, the focus is still
-// on that landing and the snoozed rows are still gone: a name that outlives the write neither holds
-// the landing back nor moves it once the answer that ends it is adopted. The row waits for the page
-// to take those frames themselves, since a frame the route lets go is not yet a frame the page
-// has: two frames after the route let go can come before the frame arrives, and would read the
-// page as the held view left it. `@firefox` and `@webkit`: WebKit drew a snoozed row in its band
-// in a commit after its write had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the
-// row runs in each engine.
+// bar goes in (in Chromium 14 ms after the writes land), while the read that will end their names
+// is still out. The Inbox's rows come in its live view's frames, so with every frame of that view
+// held from the pick on (`gateListFrames`), the landing is made while the view's answer to the
+// write is still held, on the row now at the snoozed rows' place. Then the held frames are let go,
+// and once the page's socket has taken the last of them and the page has drawn two frames after it,
+// the focus is still on that landing and the snoozed rows are still gone: a name that outlives the
+// write neither holds the landing back nor moves it once the answer that ends it is adopted.
+// The row waits for the page to take those frames themselves, since a frame the route lets go is
+// not yet a frame the page has: two frames after the route let go can come before the frame
+// arrives, and would read the page as the held view left it. `@firefox` and `@webkit`: WebKit can
+// draw a snoozed row in its band in a commit after its write has settled, so the row runs in each
+// engine.
 // Hold only the Inbox view's frames, not the Snooze write. Focus can move once the rows leave.
 // SLOW(>=2s): thirty asks seeded, and the Inbox view's frames held from the pick to the landing.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit", async ({
@@ -5968,7 +5965,6 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
-  // From here on every frame of the Inbox's view is held, until the row lets them go.
   gate.hold();
   const trigger = listTrigger(bar, "Snooze selected asks");
   await trigger.focus();
@@ -5989,7 +5985,6 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
     .toBeGreaterThan(0);
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0);
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
-  // The route lets every held frame go, and holds no later one.
   const last = Number(gate.heldFrames().at(-1)?.seq);
   gate.release();
   // The page's socket takes the last of them, and the page draws two frames after it, in which
