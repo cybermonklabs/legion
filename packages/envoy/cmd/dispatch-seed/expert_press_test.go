@@ -101,18 +101,20 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			longThread, anchors, wrongOwners, privateTargets)
 	}
 
-	var issueBlockAsks, wrongBlockOwners int
+	// The fixture's one block ask names a project's brief (planAsks takes block documents after
+	// the specs), so the ask belongs to that document; one owned by any other owner is wrong.
+	var blockAsks, wrongBlockOwners int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(d.issue_key), count(*) filter (where d.id is null or
+		select count(*), count(*) filter (where d.id is null or
 			(a.issue_key, a.artifact_id) is distinct from
 			(d.issue_key, case when d.issue_key is null then d.id end))
 		from asks a left join artifacts d on d.id = a.block_artifact_id
 		where a.block_artifact_id is not null
-	`).Scan(&issueBlockAsks, &wrongBlockOwners); err != nil {
+	`).Scan(&blockAsks, &wrongBlockOwners); err != nil {
 		t.Fatal(err)
 	}
-	if issueBlockAsks != 1 || wrongBlockOwners != 0 {
-		t.Errorf("stored block asks: issue-owned=%d wrong owners=%d, want 1 and 0", issueBlockAsks, wrongBlockOwners)
+	if blockAsks != 1 || wrongBlockOwners != 0 {
+		t.Errorf("stored block asks: %d, wrong owners=%d, want 1 and 0", blockAsks, wrongBlockOwners)
 	}
 
 	viewer, err := access.RecordedViewer(ctx, database.Pool, model.Actor{Kind: "user", ID: expertPressReader})

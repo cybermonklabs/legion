@@ -109,10 +109,11 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		if number == document.Versions {
 			citations = located
 		}
-		// These are plain markdown versions, with no typed block pointers. Attribute each
+		// These are plain markdown versions, with no typed block pointers and no typed facts
+		// (a decision, a reading or an ask, which the typed-node pass reads). Attribute each
 		// index write to the sentinel: the seed did not append a document version event.
 		_, won, blockWrite, err := refs.IndexBlocks(ctx, tx, document.ID, number, versionAt(number),
-			rendered.markdown, rendered.blocks, citations, nil, seedOrigins)
+			rendered.markdown, rendered.blocks, citations, nil, seedOrigins, refs.TypedFacts{})
 		if err != nil {
 			return fmt.Errorf("index blocks: %w", err)
 		}

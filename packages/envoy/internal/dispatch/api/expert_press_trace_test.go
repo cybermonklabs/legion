@@ -47,13 +47,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
 	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
 
-	// Nonempty ask reply chains add one batched side-table read to each ask GET.
+	// Nonempty ask reply chains add one batched side-table read to each ask GET. The answer
+	// and the comment post each also run main's settle of the decisions forms queue
+	// (refs.settleDecisionsFormsStatement, kept for one release: decisions-ref-repair).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":        11,
 		"bearer-get-ask":        9,
 		expertPressColdComments: 5,
-		"cookie-post-answer":    37,
-		"cookie-post-comment":   34,
+		"cookie-post-answer":    38,
+		"cookie-post-comment":   35,
 		expertPressSendName:     35,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
