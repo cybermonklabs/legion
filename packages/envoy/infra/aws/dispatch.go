@@ -407,8 +407,14 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		maxCapacity: 4,
 	}
 	s.backupBucket = args.BackupBucketName
-	if s.prefix == "" && len(s.physical("migration"))+len(bucketNameSuffixMax) > 63 {
-		return dispatchSettings{}, core.InputErrorf("namePrefix", "%q with its account-and-region suffix is longer than the 63 characters a bucket's name takes: shorten the component's name, or set namePrefix", s.physical("migration"))
+	if s.prefix == "" {
+		longest := "migration"
+		if s.backupBucket == "" {
+			longest = "pg-backups"
+		}
+		if len(s.physical(longest))+len(bucketNameSuffixMax) > 63 {
+			return dispatchSettings{}, core.InputErrorf("namePrefix", "%q with its account-and-region suffix is longer than the 63 characters a bucket's name takes: shorten the component's name, or set namePrefix", s.physical(longest))
+		}
 	}
 	if args.DatabaseMinCapacity != nil {
 		s.minCapacity = *args.DatabaseMinCapacity

@@ -217,8 +217,8 @@ func (b *dispatchBuild) ruleArgs(direction string, group, source pulumi.StringIn
 	}
 }
 
-// newRoles registers the four execution roles whose secrets' policies name them before anything
-// that waits on those policies, and Dispatch's task role.
+// newRoles registers the execution roles whose secrets' policies name them before anything that
+// waits on those policies. Dispatch's task role is the service's (newService).
 func (b *dispatchBuild) newRoles() error {
 	var err error
 	for _, r := range []struct {
@@ -230,7 +230,6 @@ func (b *dispatchBuild) newRoles() error {
 		{&b.roles.backup, dispatchBackupExecutionRole, "-backup"},
 		{&b.roles.restore, dispatchRestoreExecutionRole, "-restore"},
 		{&b.roles.backfill, dispatchBackfillExecutionRole, "-files"},
-		{&b.roles.task, dispatchTaskRole, ""},
 	} {
 		if *r.role, err = b.newTaskRole(r.name, r.s); err != nil {
 			return err

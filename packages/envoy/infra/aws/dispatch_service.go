@@ -44,6 +44,9 @@ func (b *dispatchBuild) newService() error {
 	if err != nil {
 		return err
 	}
+	if b.roles.task, err = b.newTaskRole(dispatchTaskRole, ""); err != nil {
+		return err
+	}
 	attachment, err := b.attachExecutionPolicy("execution-policy", b.roles.execution)
 	if err != nil {
 		return err

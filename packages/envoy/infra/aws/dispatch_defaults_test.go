@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -219,7 +220,7 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 		"dispatch-no-healthy-targets", "dispatch-service", "dispatch-start-if-stopped",
 		"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter",
 		"dispatch-target-group", "dispatch-task", "dispatch-task-asset-read", "dispatch-task-bedrock-embed-access",
-		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-unhealthy-targets",
+		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-task-role", "dispatch-unhealthy-targets",
 	}, missing)
 	require.Contains(t, held, "dispatch-signin-client")
 	require.Contains(t, held, "dispatch-backup-bucket")
@@ -316,4 +317,45 @@ func TestDispatchRefusals(t *testing.T) {
 			require.Equal(t, row.input, refused.Input)
 		})
 	}
+}
+
+// A secret's mutation is refused to everyone but the administrators, then each deployer not
+// already among them, in that order: the order the deployment's own policies write.
+func TestDispatchSecretAdministratorsLeadTheDeployers(t *testing.T) {
+	args := minimalDispatchArgs()
+	args.SecretDeployers = []string{"arn:aws:iam::000000000000:role/example-deployer", "arn:aws:iam::000000000000:role/example-shared"}
+	args.SecretAdministrators = []string{"arn:aws:iam::000000000000:role/example-shared", "arn:aws:iam::000000000000:role/example-admin"}
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	var policy struct {
+		Statement []struct {
+			Sid       string
+			Condition map[string]map[string]any
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(children["dispatch-agent-token-policy"].Inputs["policy"].StringValue()), &policy))
+	for _, s := range policy.Statement {
+		if s.Sid == "DenyMutationToNonAdministrators" {
+			require.Equal(t, []any{
+				"arn:aws:iam::000000000000:role/example-shared", "arn:aws:iam::000000000000:role/example-admin",
+				"arn:aws:iam::000000000000:role/example-deployer",
+			}, s.Condition["ArnNotLike"]["aws:PrincipalArn"])
+			return
+		}
+	}
+	t.Fatal("no DenyMutationToNonAdministrators statement")
+}
+
+// With no namePrefix, a bucket name carries a suffix of up to 28 characters, so the resolver
+// measures the longest bucket it makes: pg-backups, unless backupBucketName names the backup
+// bucket, and then migration.
+func TestDispatchRefusesABucketNameTooLongForItsSuffix(t *testing.T) {
+	const name = "dispatch-0123456789abcdef" // 25 characters: <name>-pg-backups-<suffix> is 64
+	_, _, err := constructDispatch(t, name, minimalDispatchArgs())
+	require.ErrorContains(t, err, `"`+name+`-pg-backups" with its account-and-region suffix is longer than the 63 characters`)
+
+	args := minimalDispatchArgs()
+	args.BackupBucketName = "example-backups"
+	_, _, err = constructDispatch(t, name, args)
+	require.NoError(t, err, "<name>-migration-<suffix> is 63 characters")
 }

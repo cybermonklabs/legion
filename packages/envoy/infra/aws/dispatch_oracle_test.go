@@ -241,6 +241,8 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 			v.str(t, "principals.assumed-role/example-deployment-example-deployer/*"),
 		},
 		SecretAdministrators: []string{
+			v.str(t, "principals.role/example-deployment-example-deployer"),
+			v.str(t, "principals.assumed-role/example-deployment-example-deployer/*"),
 			v.str(t, "principals.role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*"),
 			v.str(t, "principals.assumed-role/AWSReservedSSO_AdministratorAccess_*/*"),
 		},

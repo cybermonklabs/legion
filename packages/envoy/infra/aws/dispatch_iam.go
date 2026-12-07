@@ -1,6 +1,8 @@
 package aws
 
 import (
+	"slices"
+
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/secretsmanager"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -145,7 +147,13 @@ func (b *dispatchBuild) restrictSecret(part string, secret *secretsmanager.Secre
 	for i, r := range roles {
 		arns[i] = r.Arn
 	}
-	administrators := append(append([]string{}, b.args.SecretDeployers...), b.args.SecretAdministrators...)
+	// The administrators first, then each deployer not already among them.
+	administrators := append([]string{}, b.args.SecretAdministrators...)
+	for _, d := range b.args.SecretDeployers {
+		if !slices.Contains(administrators, d) {
+			administrators = append(administrators, d)
+		}
+	}
 	policy := pulumi.All(arns...).ApplyT(func(v []any) string {
 		readers := make([]string, 0, len(v)+len(b.args.SecretDeployers))
 		for _, a := range v {

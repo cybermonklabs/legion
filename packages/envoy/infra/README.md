@@ -787,17 +787,6 @@ host (container `tailscale`) or the session listener's pod (container `listener`
 Cloud Monitoring's `kubernetes.io/container/*` metrics, which GKE reports whether or not the pod's
 exporter runs.
 
-### Holding the service back
-
-ECS resolves every secret a task reads when the task starts, so a deployment whose secrets the
-operator has not seeded yet cannot start Dispatch. With `startService: false` the component
-registers everything else, the sign-in client and every secret container included, so the
-operator can seed them; and holds back the task definition and the service, the pre-deploy census,
-the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
-and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
-true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
-three outputs are empty strings.
-
 ### Outputs
 
 `serviceUrl` is `nats://<serviceName>.<namespace>.svc.cluster.local:4222`; `podSelector` the hub
@@ -4083,6 +4072,17 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `startService` | `true` | `false` holds back what runs or watches Dispatch's own task (below) |
 | `adopt` | `false` | as for the Envoy components |
 
+### Holding the service back
+
+ECS resolves every secret a task reads when the task starts, so a deployment whose secrets the
+operator has not seeded yet cannot start Dispatch. With `startService: false` the component
+registers everything else, the sign-in client and every secret container included, so the
+operator can seed them; and holds back the task definition and the service, the pre-deploy census,
+the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
+and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
+true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
+three outputs are empty strings.
+
 ### Outputs
 
 `url`, `image`, `serviceName`, `censusReport` (the last census's output), `clusterArn`, `vpcId`,
@@ -4107,12 +4107,15 @@ before the component exists, passes the policy in `secretPolicies`, and checks i
 Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
 `existingDatabaseServer` beside `databaseMinCapacity` or `databaseMaxCapacity`; an `image` not by
 digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
-`githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub shape;
-`privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty `signIn.group`;
-a `broker.url` not on https; a peer key repeated, `database`, or with no group or port; a
-database name, user or master user that is not a PostgreSQL identifier; a capacity range Aurora
-does not take; a name too long for a target group or a role; and every input the Envoy components
-refuse for roles and tags, and any value holding an nkey seed.
+`listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
+group in your VPC; `tailnet` with them, since its node state's file system needs the component's
+own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
+shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
+`signIn.group`; a `broker.url` not on https; a peer key repeated, `database`, or with no group or
+port; a database name, user or master user that is not a PostgreSQL identifier; a capacity range
+Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
+bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed.
 
 ### Moving an existing deployment onto it
 
