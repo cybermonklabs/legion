@@ -35,13 +35,13 @@ import { expect, type Locator, type Page, test } from "./test";
 const SHOT_PADDING = 8;
 
 /** What draws a part's focus: a shared control of `components/control-names.ts`, or one control
- *  of each other kind whose focus forced colours would hide. */
+ *  of each other kind whose focus forced colours or a clipping container would hide. */
 const SHARED = "a shared control";
 const BADGE_SELECT = "a wrapper ring: badge-select's list trigger over its badge";
 const NATIVE_OVERLAY = "a wrapper ring: a native select laid over its pill";
 const BORDER_FIELD = "a field marked by its border colour";
 const ROW = "a row marked by its background";
-const CLIPPED_FILL = "a focus mark on an element that a clipping container fills";
+const CLIPPED_FILL = "an element that fills a container that clips it";
 type Kind =
   | typeof SHARED
   | typeof BADGE_SELECT

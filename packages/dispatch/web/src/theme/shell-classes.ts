@@ -50,12 +50,13 @@ export const borderStrong = "border-line-strong";
  *  no ring width keeps the browser's own outline. `e2e/forced-colours-focus.e2e.ts` reads these
  *  under forced colours. */
 export const focusVisibleRing = "focus-visible:ring-focus";
+/** The focus colour as an outline, for a control whose ring would be clipped or covered. */
+export const focusVisibleOutline = "focus-visible:outline-focus";
 /** Decorative highlight for an agent pane that can receive a dragged row: the focus accent's
- *  rule and ring, and a wash of `rail-badge`'s `sky-500`, which is fixed in both schemes, as
- *  `brushBand` washes `quote-accent`'s. */
+ *  rule, and a wash of `rail-badge`'s `sky-500`, which is fixed in both schemes, as `brushBand`
+ *  washes `quote-accent`'s. */
 export const workspaceDropTarget = {
   border: "border-focus",
-  ring: "ring-focus",
   resting: "bg-rail-badge/5",
   over: "bg-rail-badge/20",
 };
