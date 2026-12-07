@@ -35,12 +35,13 @@ import (
 // ForceReconnect: nats.go fails each request in its request map, and wakes each sync subscription,
 // with nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a ForceReconnect,
 // before it reports the event (nats.go@v1.55.0 nats.go:2664-2678, :4962-4966, :6265, context.go:69-73),
-// and each helper reads that answer as the loss once the connection was lost (closedUnder), so it
-// never reaches a caller as nats.ErrConnectionClosed. Two closes are not losses and stay nats.go's
-// nats.ErrConnectionClosed, which callers read as lasting: a client's own stop (Close, Drain),
-// which recovers nothing (lostOrClosed), and a close answer for a handle on a connection the client
-// has replaced, read while the client's connection is connected and has not reconnected since the
-// request began, which no retry on the client's connection answers.
+// and a helper waiting for the request's answer reads that answer as the loss once the connection
+// was lost (closedUnder, lossOf), so such a wait never ends with nats.ErrConnectionClosed on a
+// running client. Two closes are not losses and stay nats.go's nats.ErrConnectionClosed, which
+// callers read as lasting: a client's own stop (Close, Drain), which recovers nothing
+// (lostOrClosed), and a close answer for a handle on a connection the client has replaced, read
+// while the client's connection is connected and has not reconnected since the request began,
+// which no retry on the client's connection answers.
 var ErrRequestLostWithConnection = errors.New("bus: the request was lost with its NATS connection")
 
 // connWatch follows the connection one request, or one pull's requests (SessionPull), went out on,

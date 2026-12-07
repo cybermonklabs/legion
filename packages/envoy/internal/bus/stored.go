@@ -43,12 +43,13 @@ type StoredMessage struct {
 // stream); nats.ErrNoResponders when no JetStream answers; ErrPublishDenied, wrapping the server's
 // permissions violation, when the connection's user may not make the read, reported as soon as the
 // server refuses it rather than once the wait runs out; ErrRequestLostWithConnection when the
-// connection the read went out on is lost before the answer comes (requestConfirmed), though a
-// close, and so the replacement that follows one, can answer nats.ErrConnectionClosed instead;
-// and ctx's error when ctx ends first, unless the read's publish could not be confirmed, which
-// then answers the error wrapping ErrPublishUnconfirmed. A read made while nats.go connects or
-// reconnects the connection waits for it within ctx, and fails as ErrReconnecting when ctx ends
-// first or when the read fails while the connection is still not connected (requestConfirmed).
+// connection the read went out on is lost before the answer comes (requestConfirmed), a close of a
+// running client's connection among them; nats.ErrConnectionClosed on a client that was stopped
+// (Close, Drain); and ctx's error when ctx ends first, unless the read's publish could not be
+// confirmed, which then answers the error wrapping ErrPublishUnconfirmed. A read made while
+// nats.go connects or reconnects the connection waits for it within ctx, and fails as
+// ErrReconnecting when ctx ends first or when the read fails while the connection is still not
+// connected (requestConfirmed).
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
 	return c.storedMessage(ctx, struct {
 		Seq     uint64 `json:"seq"`
@@ -72,10 +73,10 @@ type lastStoredMessageRequest struct {
 // matches nats.ErrMsgNotFound (the stream holds nothing on subject) and nats.ErrStreamNotFound (no
 // such stream); nats.ErrNoResponders when no JetStream answers; ErrPublishDenied when the
 // connection's user may not make the read; ErrRequestLostWithConnection when its connection is
-// lost before the answer comes, though a close, and so the replacement that follows one, can
-// answer nats.ErrConnectionClosed instead; ctx's error when ctx ends first, unless the read's
-// publish could not be confirmed, which then answers the error wrapping ErrPublishUnconfirmed; and
-// ErrReconnecting while NATS is reconnecting (requestConfirmed).
+// lost before the answer comes, a close of a running client's connection among them;
+// nats.ErrConnectionClosed on a client that was stopped (Close, Drain); ctx's error when ctx ends
+// first, unless the read's publish could not be confirmed, which then answers the error wrapping
+// ErrPublishUnconfirmed; and ErrReconnecting while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
 	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
 }
@@ -325,10 +326,13 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // ErrRequestLostWithConnection at that loss rather than waiting out ctx: the server dropped the
 // request or its reply with the connection, and nats.go wakes no sync subscription when its
 // connection drops, so the reply would never come. That covers the request whose publish and
-// flush passed before the connection dropped, which nothing else fails. A close, and so the
-// replacement that follows one, is the exception: nats.go's close wakes the sync subscription
-// itself, and NextMsgWithContext returns nats.ErrConnectionClosed before nats.go reports the
-// close, so this returns that error when the watch has not seen the close yet.
+// flush passed before the connection dropped, which nothing else fails. nats.go's close does wake
+// the sync subscription itself, and NextMsgWithContext returns nats.ErrConnectionClosed before
+// nats.go reports the close: on a running client that answer is the same loss (connWatch.lossOf,
+// closedUnder). On a client that was stopped (Close, Drain) the request answers
+// nats.ErrConnectionClosed instead, which its caller reads as lasting (lostOrClosed), as a request
+// made on a stopped client does (closedIfStopped). A request whose connection's life had ended
+// before it began sends nothing and answers the loss, unsent (requestUnsent).
 //
 // Every request SessionConsumers sends goes through it, and so does each stored-message read
 // (storedMessage), so it is the one place their errors are named when NATS is reconnecting. A
@@ -432,7 +436,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, subjec
 // dropped, or the connection replaced, closed, or reconnected in place (connWatch) - returns
 // ErrRequestLostWithConnection at that loss, as requestConfirmed's does, rather than waiting out
 // ctx: nats.go leaves a channel subscription's channel open when its connection closes, and wakes
-// no subscription when its connection drops, so the reply would never come.
+// no subscription when its connection drops, so the reply would never come. On a client that was
+// stopped (Close, Drain) that loss, and a request made on it, answer nats.ErrConnectionClosed
+// (lostOrClosed, closedIfStopped).
 //
 // Its reply subscription ends as requestConfirmedOn's does (endReplies): on the caller's goroutine
 // only for a reply taken while the connection was still in the life the watch took before the

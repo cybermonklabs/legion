@@ -532,11 +532,15 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
 // while the server dropped the request or its answer with that connection, so no answer will
 // come; the caller sends it again on the connection once it is back. A ForceReconnect and a close
-// of the running client's connection clear the requests, and nats.go fails the waiting call itself
-// with nats.ErrDisconnected or nats.ErrConnectionClosed: that call is lost with its connection too,
-// and BoundedOn answers it so (closedUnder), unanswered. A stopped client's close answers
-// nats.ErrConnectionClosed, answered, and so does a call on a handle of a connection the client
-// has replaced (ErrRequestLostWithConnection).
+// of the connection clear the requests, and nats.go fails the waiting call itself, with
+// nats.ErrDisconnected or nats.ErrConnectionClosed, before it reports the event: on a running
+// client that call is lost with its connection too, and BoundedOn answers it so, unanswered,
+// whichever of nats.go's answer and the watch's loss comes first (closedUnder). Two closes answer
+// nats.ErrConnectionClosed, which callers read as lasting: the close of a client that was stopped
+// (Close, Drain; lostOrClosed), and a call on a handle of a connection the client has replaced,
+// which no client watches (watchOwnedConnection), so nats.go's own answer comes back, answered. An
+// answer that is a loss already, of a call made inside call through one of these helpers, comes
+// back as it is, unanswered.
 //
 // Everything else is Bounded's: call starts only once kv's connection can take it, waiting within
 // ctx while nats.go reconnects it (awaitConnected), and a ctx that ends in that wait, or has ended
@@ -545,12 +549,12 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // unless call's answer is ready when ctx ends, which wins as it does in Bounded (boundedBeside),
 // and the abandoned call runs on to its own end, so a write or a delete it sent may still land
 // after the caller has answered, exactly as one whose ctx ended may. A call lost with its
-// connection is not answered either, unless its answer is ready when the loss is seen, and nor is
-// a call nats.go failed with nats.ErrDisconnected: the server may have taken it before its answer
-// was lost. A call nats.go failed with nats.ErrConnectionClosed is answered, and the server may
-// have taken it too. The one difference is a ctx that can never end: Bounded runs call in the
-// caller's goroutine then, with no wait for the connection, and BoundedOn waits for it from
-// another, since the connection can still end the wait.
+// connection is not answered either, unless an answer of the call's own, and not nats.go's answer
+// for the loss, is ready when the loss is seen: the server may have taken it before its answer was
+// lost. A call answered nats.ErrConnectionClosed, a stopped client's or a replaced handle's, may
+// have been taken by the server too. The one difference is a ctx that can never end: Bounded runs
+// call in the caller's goroutine then, with no wait for the connection, and BoundedOn waits for it
+// from another, since the connection can still end the wait.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
