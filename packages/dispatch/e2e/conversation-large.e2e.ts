@@ -3,14 +3,17 @@
  *  clock from the press, which neither a recording nor a builder can stand in for */
 import type { CommentThreadPage } from "@legion/contracts";
 
+import { getMyState, putIssueState } from "./api";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
+import { sql } from "./psql";
+import { resetDatabase, sqlLiteral } from "./seed";
 import { type Browser, devices, expect, type Page, type Response, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 /*
- * The Conversation of the largest issue in production (dispatch://INFRA-7630, check `c-large`).
- * The Conversation tab of LINUX-1301 crashed the page. A replay on `main` named the cause: from
+ * The Conversation of the largest issue in production, exercised by the `c-large-ci` check.
+ * The Conversation tab of that issue crashed the page. A replay on `main` named the cause: from
  * the press on Conversation the tab drew every card in one synchronous React commit - one long
  * task of 7.9 s, 12.6 s of long tasks in all, and 13 s until all 1,199 of its cards were drawn -
  * because it read every comment of the issue in one request and drew a card for each thread at
@@ -18,7 +21,7 @@ import { asUser } from "./users";
  * `{threads, before, remaining}`, which holds no comment on an ask: those come with the asks
  * read) across every page, and draws the cards in small steps.
  *
- * The rows read the issue `conversation-large-seed.ts` writes: LINUX-1301's proportions with a
+ * The rows read the issue `conversation-large-seed.ts` writes: that issue's proportions with a
  * margin above its 2,830 comments (1,125 comment threads, 2,025 replies, 350 comments on asks),
  * and its 85 asks, 12 message threads and 58 handoffs. Each row counts what the tab draws against
  * that seed, card by card: every top-level card of the list `Conversation turns` carries its
@@ -30,17 +33,27 @@ import { asUser } from "./users";
  * from the press and every long task of the page from the press on at 500 ms, and fail on any
  * error the page records. Row C makes the comments read fail and holds the tab to saying so while
  * it draws the asks, messages and handoffs the other reads returned. The tab before this change
- * (dispatch://INFRA-7630) failed all three: rows A and B on the long task and on the paged route,
- * which it never read, and about the 10 s itself - on an issue pod of two cores it drew every card
- * of this seed 10.2 s and 10.4 s after the press in one run and inside 10 s in another, each time
- * in one task of 7.5 to 8.4 s - and row C because a failed comments read took the whole tab down
- * to `Could not load the conversation.`
+ * failed all three: rows A and B on the long task and on the paged route, which it never read, and
+ * about the 10 s itself - on an issue pod of two cores it drew every card of this seed 10.2 s and
+ * 10.4 s after the press in one run and inside 10 s in another, each time in one task of 7.5 to
+ * 8.4 s - and row C because a failed comments read took the whole tab down to
+ * `Could not load the conversation.`
  *
  * Each row reads a wall clock, so the file runs in the `chromium-alone` project, with the machine
  * to itself (`clockSpecNames` in `e2e/configurations.ts`): `bun run e2e --
- * --project=chromium-alone e2e/conversation-large.e2e.ts --workers=1`. Each row seeds the issue
- * anew, since the reset empties the database before every row, and the seed takes about a minute,
- * most of it the block index's drain, so each row has five minutes.
+ * --project=chromium-alone e2e/conversation-large.e2e.ts --workers=1`.
+ *
+ * The three rows read one seed, written once before the first of them: the seed takes about a
+ * minute, most of it the block index's drain, and rows that each wrote their own paid it three
+ * times. So the rows are one serial group, which replaces the suite's reset before every row
+ * (`freshDatabase`, `e2e/test.ts`) with none; its `beforeAll` empties the database once
+ * (`resetDatabase`) and then seeds, with five minutes for both. The rows run in order in the
+ * worker that seeded, and a row that fails skips the rows after it. Each row still opens a
+ * browser context and a page of its own, signed in as alice, and closes them. The page writes
+ * alice's read marks as she reads, of the issue and of each thread she wrote in (`ReaderMarks`),
+ * so a `beforeEach` puts them back as the seed left them: each row opens the issue with what she
+ * had read before any row, as a row on a seed of its own did, and pays those marks' writes and
+ * the redraws their answers make in its own measured window.
  *
  * The press is a timer of the page's own that clicks the tab, as `agent-workspace-timing.e2e.ts`
  * presses its toggle, for the reason it gives: a Playwright click takes a trace snapshot of the
@@ -82,18 +95,18 @@ declare global {
   }
 }
 
-/** How long each row has: the seed's minute, and the reads and bounds after it. */
+/** How long the hook has for the seed's minute (`test.beforeAll`, below), and each row for its
+ *  reads and bounds: the five minutes each row had when it wrote a seed of its own. */
 const ROW_MS = 300_000;
 
-/** How long after the press the tab has to draw every card (the check `c-large`). */
+/** How long after the press the tab has to draw every card (the check `c-large-ci`). */
 const DRAW_BOUND_MS = 10_000;
 
 /** How long a row goes on reading the list past that bound, so a failure says when the tab did
- *  draw every card: the tab before this change (dispatch://INFRA-7630) drew LINUX-1301's in
- *  13 s. */
+ *  draw every card: the tab before this change drew the largest issue's in 13 s. */
 const DRAW_WATCH_MS = 60_000;
 
-/** The longest a task of the page may run from the press on (the check `c-large`). */
+/** The longest a task of the page may run from the press on (the check `c-large-ci`). */
 const LONG_TASK_MS = 500;
 
 /** How long a row goes on recording the page's tasks once every card is drawn: the newest card on
@@ -354,13 +367,16 @@ async function longTasksFrom(
 }
 
 /**
- * Rows A and B: opens the issue in a context of `options`, presses Conversation, and holds the
- * tab to the check: every card drawn within 10 s of the press, every page of the paged comments
- * route read, no long task over 500 ms from the press on, and no error. Each assertion is soft,
- * so a failure reports every reading, and each reading is kept on the result.
+ * Rows A and B: opens the issue of `seed` in a context of `options`, presses Conversation, and
+ * holds the tab to the check: every card drawn within 10 s of the press, every page of the paged
+ * comments route read, no long task over 500 ms from the press on, and no error. Each assertion
+ * is soft, so a failure reports every reading, and each reading is kept on the result.
  */
-async function drawsEveryCardInBounds(browser: Browser, options: ContextOptions): Promise<void> {
-  const seed = await seedLargeConversation();
+async function drawsEveryCardInBounds(
+  browser: Browser,
+  seed: LargeConversation,
+  options: ContextOptions
+): Promise<void> {
   const expected = cardsOf(seed, CARD_KINDS);
   const context = await asUser(browser, "alice", options);
   try {
@@ -451,75 +467,143 @@ async function drawsEveryCardInBounds(browser: Browser, options: ContextOptions)
   }
 }
 
-// SLOW(>=2s): seeds 3,500 comments and waits for the server to take them in, then reads the draw
-// of every card of the largest issue's Conversation from the press on.
-test("at 1440 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
-  browser,
-}) => {
-  test.setTimeout(ROW_MS);
-  await drawsEveryCardInBounds(browser, DESKTOP);
-});
+/** What alice's page writes of its own as she reads the issue: her read mark of the issue
+ *  (`user_issue_state.last_read_seq`), which the Conversation's newest card and the outline's end
+ *  write once on screen for a second (`ConversationTab.tsx`, `IssueReadMark.tsx`), and her read
+ *  mark of each thread she wrote in (`user_threads.read_through`), which a thread's newest reply
+ *  writes the same way wherever the page draws the thread (`useMarkThreadRead`). */
+interface ReaderMarks {
+  /** The issue's, 0 where she holds none: the page reads no row and a row of 0 alike
+   *  (`stateForIssue`). */
+  readonly issue: number;
+  /** Each thread's, as a JSON array of `{ thread_id, read_through }` on one line (`jsonb`). */
+  readonly threads: string;
+}
 
-// SLOW(>=2s): seeds 3,500 comments and waits for the server to take them in, then reads the draw
-// of every card of the largest issue's Conversation from the press on.
-test("at 390 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
-  browser,
-}) => {
-  test.setTimeout(ROW_MS);
-  await drawsEveryCardInBounds(browser, PHONE);
-});
+/** Alice's marks on the issue `key` as they stand. */
+async function readerMarks(key: string): Promise<ReaderMarks> {
+  const [state, threads] = await Promise.all([
+    getMyState("alice"),
+    sql(
+      `select coalesce(jsonb_agg(jsonb_build_object('thread_id', thread_id, 'read_through', read_through)), '[]') from user_threads where login = 'alice' and issue_key = ${sqlLiteral(key)}`
+    ),
+  ]);
+  return { issue: state[key]?.last_read_seq ?? 0, threads };
+}
 
-// SLOW(>=2s): seeds 3,500 comments and waits for the server to take them in, then waits out the
-// page's retries of the failed comments read.
-test("when the largest issue's comments read fails, its Conversation says so and draws the asks, messages and handoffs the other reads returned", async ({
-  browser,
-}) => {
-  test.setTimeout(ROW_MS);
-  const seed = await seedLargeConversation();
-  const expected = cardsOf(seed, ["ask", "message", "handoff"]);
-  const context = await asUser(browser, "alice", DESKTOP);
-  try {
-    const page = await context.newPage();
-    const path = `/api/v1/issues/${encodeURIComponent(seed.key)}/comments`;
-    // Every read of the comments, whatever its query, fails for the whole row; a write goes on.
-    await page.route(
-      (url) => url.pathname === path,
-      (route) =>
-        route.request().method() === "GET"
-          ? route.fulfill({
-              body: JSON.stringify({ code: "SERVER_ERROR", error: "boom" }),
-              contentType: "application/json",
-              status: 500,
-            })
-          : route.fallback()
-    );
-    await openIssue(page, seed);
-    await pressConversation(page);
-    const panel = page.getByRole("tabpanel", { name: "Conversation" });
-    await Promise.all([
-      expect
-        .soft(
-          panel.getByText("Could not load the comments."),
-          "the Conversation says its comments read failed"
-        )
-        .toBeVisible({ timeout: FAILED_READ_MS }),
-      expect.soft
-        .poll(
-          async () => {
-            const drawn = await drawnTurns(page);
-            return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
-          },
-          {
-            message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
-            timeout: FAILED_READ_MS,
-          }
-        )
-        .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
-    ]);
-    const said = (await panel.getByText(/^Could not load/).allTextContents()).join(" | ");
-    test.info().annotations.push({ description: said, type: "what the Conversation said" });
-    console.log(`LARGE what the Conversation said: ${said}`);
-  } finally {
-    await context.close();
-  }
+/** Puts alice's marks on the issue `key` back to `marks`: the issue's through its own route, which
+ *  takes any position, and each thread's in its table, since a thread's route only moves a mark
+ *  forward (`PUT /api/v1/me/threads/{id}/read`). */
+async function restoreReaderMarks(key: string, marks: ReaderMarks): Promise<void> {
+  await Promise.all([
+    putIssueState(key, { last_read_seq: marks.issue }),
+    sql(
+      `update user_threads set read_through = saved.read_through from jsonb_to_recordset(${sqlLiteral(marks.threads)}::jsonb) as saved(thread_id uuid, read_through timestamptz) where user_threads.login = 'alice' and user_threads.thread_id = saved.thread_id`
+    ),
+  ]);
+}
+
+// The three rows read the one seed the hook below writes (the file's head says why).
+test.describe(() => {
+  // The rows run in order in the worker that ran the hook, so each reads the database it seeded.
+  test.describe.configure({ mode: "serial" });
+  test.use({
+    // No reset before each row: the hook empties the database once, before the seed every row
+    // reads.
+    // Playwright refuses a first argument that is not a destructuring pattern.
+    // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
+    freshDatabase: async ({}, use) => {
+      await use(undefined);
+    },
+  });
+
+  /** The issue every row reads, written by the hook before the first row. */
+  let seed: LargeConversation;
+  /** Alice's marks on it as the seed left them, before any row read it. */
+  let marks: ReaderMarks;
+
+  test.beforeAll(async () => {
+    test.setTimeout(ROW_MS);
+    await resetDatabase();
+    seed = await seedLargeConversation();
+    marks = await readerMarks(seed.key);
+  });
+
+  // Each row opens the issue with what alice had read before any row: the marks the row before
+  // it wrote go back as the seed left them, and the large content is written once all the same.
+  test.beforeEach(async () => {
+    await restoreReaderMarks(seed.key, marks);
+  });
+
+  // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
+  // on, and the page's tasks for 3 s after it.
+  test("at 1440 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
+    browser,
+  }) => {
+    test.setTimeout(ROW_MS);
+    await drawsEveryCardInBounds(browser, seed, DESKTOP);
+  });
+
+  // SLOW(>=2s): reads the draw of every card of the largest issue's Conversation from the press
+  // on, and the page's tasks for 3 s after it.
+  test("at 390 px the Conversation of the largest issue draws every card within 10 s of the press, with no long task over 500 ms and no error", async ({
+    browser,
+  }) => {
+    test.setTimeout(ROW_MS);
+    await drawsEveryCardInBounds(browser, seed, PHONE);
+  });
+
+  // SLOW(>=2s): opens the largest issue, then waits out the page's retries of the failed comments
+  // read.
+  test("when the largest issue's comments read fails, its Conversation says so and draws the asks, messages and handoffs the other reads returned", async ({
+    browser,
+  }) => {
+    test.setTimeout(ROW_MS);
+    const expected = cardsOf(seed, ["ask", "message", "handoff"]);
+    const context = await asUser(browser, "alice", DESKTOP);
+    try {
+      const page = await context.newPage();
+      const path = `/api/v1/issues/${encodeURIComponent(seed.key)}/comments`;
+      // Every read of the comments, whatever its query, fails for the whole row; a write goes on.
+      await page.route(
+        (url) => url.pathname === path,
+        (route) =>
+          route.request().method() === "GET"
+            ? route.fulfill({
+                body: JSON.stringify({ code: "SERVER_ERROR", error: "boom" }),
+                contentType: "application/json",
+                status: 500,
+              })
+            : route.fallback()
+      );
+      await openIssue(page, seed);
+      await pressConversation(page);
+      const panel = page.getByRole("tabpanel", { name: "Conversation" });
+      await Promise.all([
+        expect
+          .soft(
+            panel.getByText("Could not load the comments."),
+            "the Conversation says its comments read failed"
+          )
+          .toBeVisible({ timeout: FAILED_READ_MS }),
+        expect.soft
+          .poll(
+            async () => {
+              const drawn = await drawnTurns(page);
+              return { drawn: byKind(drawn.ids), ...differ(drawn.ids, expected) };
+            },
+            {
+              message: `the Conversation draws the seed's ${byKind([...expected])} cards and no other`,
+              timeout: FAILED_READ_MS,
+            }
+          )
+          .toEqual({ drawn: byKind([...expected]), extra: 0, missing: 0 }),
+      ]);
+      const said = (await panel.getByText(/^Could not load/).allTextContents()).join(" | ");
+      test.info().annotations.push({ description: said, type: "what the Conversation said" });
+      console.log(`LARGE what the Conversation said: ${said}`);
+    } finally {
+      await context.close();
+    }
+  });
 });
