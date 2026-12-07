@@ -96,6 +96,8 @@ type doneByChecksOptions struct {
 // name, its pull request's number and head, open on legion/<KEY> from the boot on, and whether it
 // stands at its review when the daemon boots, as the release before left it there. A root that
 // does not stands at admitted with its gate approved, so its planning starts at the boot.
+// mergedAs, where it names a commit, is the merge GitHub made of the pull request before the boot,
+// and mergedBase the base the store's merged row of it names ("" for none) (mergedBeforeTheBoot).
 type doneByChecksIssueSpec struct {
 	title        string
 	verification string
@@ -103,6 +105,8 @@ type doneByChecksIssueSpec struct {
 	number       int
 	head         string
 	reviewing    bool
+	mergedAs     string
+	mergedBase   string
 }
 
 // doneByChecksRig is stepRecordsRig's walk of the run's issues, over a Dispatch with its events on
@@ -127,8 +131,9 @@ func newDoneByChecksRig(t *testing.T) *doneByChecksRig {
 // which runs as options say, saves the delivery settings that turn Dispatch's intake of GitHub's
 // events on, and makes each issue of options with its documents (makeIssue). It seeds the daemon's
 // store with each as its options say (seedIssue), opens each one's pull request on GitHub and
-// publishes GitHub's opened of it, boots the daemon, registers each tree's architect and registers
-// the project's controller (registerController).
+// publishes GitHub's opened of it, merges the one its spec names merged (mergedBeforeTheBoot),
+// boots the daemon, registers each tree's architect and registers the project's controller
+// (registerController).
 func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByChecksRig {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -180,6 +185,9 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 		r.seedIssue(issue, made[place])
 		opened := r.publishPull(issue.number, "opened")
 		t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", issue.number, liveRepo, claim.IssueBranch(r.key), issue.head, opened)
+		if issue.mergedAs != "" {
+			r.mergedBeforeTheBoot(issue)
+		}
 	}
 	r.boot()
 	for _, issue := range made {
@@ -189,6 +197,30 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.registerController()
 	r.on(made[0].Key)
 	return r
+}
+
+// mergedBeforeTheBoot is GitHub's merge of the walk's issue's pull request, as issue.mergedAs onto
+// main, before the daemon boots and while the issue's run has not started, as a release before
+// recorded a merge that came while the issue was not in merging: the daemon's store holds the
+// pull request's row merged, with its head, its merge commit, issue.mergedBase as its base, its
+// repository and GitHub's merged_at, and holds no merge snapshot of the issue (record.Issue.Merge).
+// GitHub's closed of the merge is the caller's to publish, after the boot: the consumer the
+// daemon's first boot makes starts at the next message (intake's createConsumer), so a closed
+// published here would reach Dispatch alone, never the daemon's merged handler.
+func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
+	t := r.t
+	t.Helper()
+	r.standIn.merge(issue.number, issue.mergedAs)
+	pull, _ := r.standIn.pullRequest(issue.number)
+	row := stepRecordsPullRequest(r.key, issue.number)
+	row.HeadSHA, row.State, row.MergeSHA, row.Base, row.MergedAt = issue.head, record.PullRequestMerged, issue.mergedAs, issue.mergedBase, pull.mergedAt.UTC()
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("record the merged pull request #%d of %s: %v", issue.number, r.key, err)
+	}
+	t.Logf("GitHub merged pull request #%d of %s as %s before the boot; the store holds its row merged at head %s, base %q, merged_at %s, and no merge snapshot",
+		issue.number, r.key, issue.mergedAs, issue.head, issue.mergedBase, row.MergedAt.Format(time.RFC3339Nano))
 }
 
 // registerController registers a controller session for the project as `legion controller start`
@@ -1377,6 +1409,18 @@ type doneByChecksGitHub struct {
 	// as its caller, method and path.
 	served   int
 	unserved []string
+	// arrived is each request the stand-in was sent, in the order it arrived and before it was
+	// answered, as its caller, method and path (sent).
+	arrived []string
+}
+
+// sent says whether caller sent a request of method on uri, its path and query, to the stand-in.
+// A request is kept as it arrives, so a caller's request is held here before the caller reads its
+// answer.
+func (g *doneByChecksGitHub) sent(caller, method, uri string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Contains(g.arrived, caller+" "+method+" "+uri)
 }
 
 // doneByChecksRefWrite is one write of a branch's ref GitHub took: its method (POST makes the
@@ -1448,6 +1492,9 @@ func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 	routes.HandleFunc("POST /graphql", g.graphql)
 	routes.HandleFunc("/", g.noRoute)
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.arrived = append(g.arrived, standInCaller(r)+" "+r.Method+" "+r.URL.RequestURI())
+		g.mu.Unlock()
 		answered := &doneByChecksStatus{ResponseWriter: w, status: http.StatusOK}
 		routes.ServeHTTP(answered, r)
 		t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
