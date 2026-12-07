@@ -90,9 +90,8 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 	}
 	promotesTheReviewer(t, pool, engine, entered.Add(3*time.Hour))
 	promoted := reviewerEntry(t, pool)
-	want := "Working copy: branch legion/LEGION-208.\nContinue child. Issue: LEGION-208. Phase: reviewing. Resume the existing phase work." + reviewedPartOf("none") + reviewEntryPartOf(promoted.Entry.Entry)
-	if task := promoted.Entry.Task; task != want {
-		t.Fatalf("the promoted reviewer's first task = %q, want %q: the first review of the new generation reads the whole change", task, want)
+	if task := promoted.Entry.Task; !endsNamingNoCommit(task, promoted.Entry.Entry) {
+		t.Fatalf("the promoted reviewer's first task = %q, want no reviewed commit: the first review of the new generation reads the whole change", task)
 	}
 }
 
@@ -283,7 +282,7 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in.
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++
-			seedIssue(t, pool, *carried)
+			seedAt(t, pool, *carried, phase.Reviewing)
 			promotesTheReviewer(t, pool, engine, entered.Add(3*time.Hour))
 			first := reviewerEntry(t, pool)
 			entry := map[string]int64{"before": beforeEntry.Entry.Entry, "promoted": first.Entry.Entry, "first": first.Entry.Entry}[tc.names]

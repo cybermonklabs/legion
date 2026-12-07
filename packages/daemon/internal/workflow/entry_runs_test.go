@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -171,4 +173,68 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		return err
 	})
 	return seeded
+}
+
+// A phase worker's start of a step it ran before raises its entry one above the highest entry the
+// role's runs hold (record.RoleEntryRun), and writes it on the run that start opens, the place's
+// second, and on no phases row (record.Store.PutPhase): on the plan `implementer tester`, the gate's
+// opening raises the implementer's entry 1 on the first run of its step, the tester's fail starts
+// that step again, and its second run holds entry 2, while the first keeps its 1. No worker's row
+// holds an entry, so a raise that read the rows alone would raise 1 again. The architect runs no
+// step: its raise (EnterArchitect) reads its own phases row (record.ArchitectRow), writes the
+// number one above that row's there, with its task and the moment of the raise, and raises the
+// entry of no run.
+//
+// The control: effects.go's enter reading `entry := record.PhaseRowsEntry(rows, role) + 1` in place
+// of `entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1`, under which the
+// second start's run holds entry 1 where the test wants 2.
+func TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns(t *testing.T) {
+	t.Parallel()
+	t.Run("a worker's second start of its step", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := stepEngine(nil)
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
+		for _, trigger := range []TriggerKind{TriggerGateOpened, TriggerImplementationReady, TriggerTesterFailed} {
+			move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
+		}
+		runs := runRows(t, pool, root.Key)
+		first, ran := runOfKey(runs, "a/step/1/1")
+		second, again := runOfKey(runs, "a/step/1/2")
+		if !ran || !again || first.role != string(claim.RoleImplementer) || second.role != string(claim.RoleImplementer) || first.entry != 1 || second.entry != 2 {
+			t.Fatalf("the implementer's runs of its step = %+v (%t) and %+v (%t), want its first at entry 1 and its second at entry 2, one above the role's runs",
+				first, ran, second, again)
+		}
+		if run := entryOf(t, pool, root.Key, claim.RoleImplementer); run.Entry.Entry != 2 || run.Ref.Starts() != 2 || runStep(run) != (rowStep{task: "a", place: 1}) {
+			t.Fatalf("the implementer stands on the run %+v, want its step's second run, at entry 2", run)
+		}
+		for step, row := range rolesRows(t, pool, root.Key, claim.RoleImplementer) {
+			if row.Entry != 0 || row.EntryTask != "" {
+				t.Fatalf("the implementer's row of step %+v holds entry %d with the task %q, want none: a worker's entry is its run's", step, row.Entry, row.EntryTask)
+			}
+		}
+	})
+	t.Run("the architect's raise", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := stepEngine(nil)
+		root := stepRoot(t, pool, phase.Implementing)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3, EntryTask: "Work the tree.",
+			EntryRaisedAt: seededRaisedAt})
+		var raised int64
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			var err error
+			raised, err = engine.EnterArchitect(ctx, tx, issue, "Accept the change.", nil)
+			return err
+		})
+		row := record.ArchitectRow(issuePhases(t, pool, root.Key))
+		if raised != 4 || row.Entry != 4 || row.EntryTask != "Accept the change." || !row.EntryRaisedAt.Equal(stepClock) || row.EntryAwaiting != nil {
+			t.Fatalf("the architect's raise answered entry %d and left its row %+v, want entry 4, one above its row's 3, with its task, raised at %s",
+				raised, row, stepClock)
+		}
+		if run := entryOf(t, pool, root.Key, claim.RoleArchitect); run.Entry.Entry != 0 {
+			t.Fatalf("the architect stands on the run %+v, want none: the architect runs no step, and its entry is its row's", run)
+		}
+	})
 }

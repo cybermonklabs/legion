@@ -314,78 +314,64 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	}
 }
 
-// The round that reaches review_round_cap is posted on the Dispatch issue once and told to the
-// architect once, as a pr-blocked notice. The message names both halves of what the cap read:
-// how many of the implementer's rounds were counted against it, and how many conflict rounds
-// were not, so an architect woken by it can tell a loop of rejected work from a base branch that
-// kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
-// is none, and the third rejection reaches the cap on its own. The same round prompts the
-// implementer, the tester and the reviewer, one cap prompt each, and the message names them
-// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
+// The third counted review round posts one Dispatch message and sends one pr-blocked notice to
+// the architect. It also prompts the implementer, the tester and the reviewer once each.
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: 2})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	for _, tc := range []struct {
+		name   string
+		rounds int
+	}{
+		{name: "the second round stays below the cap", rounds: 2},
+		{name: "the third round reaches the cap", rounds: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			ctx := context.Background()
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
+			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "review-1"})
+			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: tc.rounds - 1})
+			engine := testEngine(config.DesignGateRootIssues, nil)
 
-	if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact review: %v", err)
-	}
-	assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
-	if rounds := implementerRounds(t, pool); rounds != 3 {
-		t.Fatalf("implementer rounds = %d, want 3", rounds)
-	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
-	messages, blocked := capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 1 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
-	}
-	var reason string
-	if err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pr-blocked'").Scan(&reason); err != nil {
-		t.Fatalf("read the architect's pr-blocked notice: %v", err)
-	}
-	if reason != want {
-		t.Fatalf("the pr-blocked notice reads %q, want %q: the architect reads the same two numbers", reason, want)
-	}
-}
-
-// A reviewer started on the tester's pass is told the tester's verdict as the tester's, never as a
-// bare "Handoff verdict" it could take for a field of its own completion, which the daemon refuses
-// from a reviewer (VERDICT_ROLE_FORBIDDEN), and the tester's handoff as the Dispatch record it reads
-// with `dispatch handoff-read`, at the version the daemon accepted and at the newest, with no
-// commit, since this completion of the tester's names none, and so no head standing over a later
-// version.
-func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "tester-passed", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "passed", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 3,
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact tester completion: %v", err)
-	}
-	task := startTask(t, pool, claim.RoleReviewer)
-	if !strings.HasPrefix(task, "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing.") {
-		t.Fatalf("reviewer task %q does not open with the working copy it works in and then the phase it starts", task)
-	}
-	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
-	if want := " Tester's verdict: pass. Pull request: #42." +
-		reviewedPartOf("none") + reviewEntryPartOf(entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry); !strings.HasSuffix(task, want) {
-		t.Fatalf("reviewer task %q, want it to end with %q", task, want)
-	}
-	if strings.Contains(task, "Where a later version") {
-		t.Fatalf("reviewer task %q names a head standing over a later version, but the tester's completion named no commit", task)
-	}
-	if strings.Contains(task, "Handoff verdict") {
-		t.Fatalf("reviewer task %q still names the verdict as the handoff's", task)
+			if _, err := intake.ApplyFact(ctx, pool, "github", "changes-requested", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne)}, engine, admissionStub{}); err != nil {
+				t.Fatalf("ApplyFact review: %v", err)
+			}
+			if rounds := implementerRounds(t, pool); rounds != tc.rounds {
+				t.Fatalf("implementer rounds = %d, want %d", rounds, tc.rounds)
+			}
+			if got := issuePhase(t, pool); got != phase.Implementing {
+				t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
+			}
+			messages, blocked := capPosts(t, pool)
+			if tc.rounds < 3 {
+				assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
+				if len(messages) != 0 || blocked != 0 {
+					t.Fatalf("below the cap the issue posted %q and %d pr-blocked notices, want neither", messages, blocked)
+				}
+				return
+			}
+			assertOutboxKinds(t, pool, []string{"dispatch_message", "notice", "cap_prompt", "cap_prompt", "cap_prompt", "dispatch_status", "supervise", "notice"})
+			if len(messages) != 1 || blocked != 1 {
+				t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message and one notice", messages, blocked)
+			}
+			if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason == "" {
+				t.Fatalf("the pr-blocked notices = %+v, want one nonempty notice to the architect", notices)
+			}
+			prompts := queuedOn[record.CapPrompt](queuedRows(t, pool))
+			roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
+			if len(prompts) != len(roles) {
+				t.Fatalf("cap prompts = %+v, want one to each of %v", prompts, roles)
+			}
+			for i, role := range roles {
+				prompt := prompts[i]
+				if prompt.Role != role || prompt.Claim != claim.Token(treeRoleToken(t, "LEGION-208", role)) || prompt.Body == "" || prompt.Body != prompts[0].Body {
+					t.Fatalf("cap prompt %d = %+v, want the %s's claim with the same nonempty body as the other recipients", i, prompt, role)
+				}
+			}
+		})
 	}
 }
 

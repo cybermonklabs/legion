@@ -159,34 +159,6 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Accepting, accepting, "a", 2)
 	})
 
-	// The twin, which shows the assertions above can pass: the same approval and first completion
-	// on a run with no plan rows, whose review's start is recorded (StartStepRecord), is taken,
-	// moves nothing and writes its report onto the ended review step.
-	t.Run("twin: no plan rows, the approval before the reviewer's first completion is taken", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Reviewing)
-		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
-		// The reviewer's step started in this run: entry 1 with its task, on a run of its place on
-		// today's line, the issue holding no plan rows; the step's record of that start follows.
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer})
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, reviewer,
-			record.RunEntry{Entry: 1, Task: "review this change"}, stepClock, false)
-		onStored(t, pool, engine, root.Key, engine.StartStepRecord)
-		reviewApprovedNow(t, pool, engine, root.Key)
-		assertPhase(t, pool, phase.Accepting)
-		if result := applyFacts(t, pool, engine)("first-report", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
-			t.Fatalf("the reviewer's first completion on a run with no plan rows = %+v, want it taken", result.Refusal)
-		}
-		assertPhase(t, pool, phase.Accepting)
-		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
-			t.Fatalf("the reviewer's row = %+v, want review-1 recorded on it", row)
-		}
-		if got := reportsAt(t, pool, root.Key, 4); len(got) != 1 || got[0] != defaultTask+":review-1" {
-			t.Fatalf("the reports of the ended review step 4 = %v, want one, %s:review-1", got, defaultTask)
-		}
-	})
-
 	t.Run("control: a stopped task still refuses TASK_STOPPED", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()

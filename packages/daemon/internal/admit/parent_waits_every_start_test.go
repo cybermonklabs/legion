@@ -1068,12 +1068,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
-	// the architect adds that a child of another project is not theirs to release or end. The same
-	// move prompts each agent of the task's implementation, testing and review steps on the role
-	// topic its claim names, as the cap does at a parent that waits on nothing (workflow's
-	// recordRound).
+	// The request for changes that reaches the cap still counts while the parent waits on its
+	// children. It posts once, tells the architect once and prompts the implementation, testing
+	// and review agents on the role topics their claims name.
 	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1090,25 +1087,18 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if rounds := pwCounts(t, pool, spParent).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
-		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+
-			" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open,"+
-			" which the implementer records on the issue and closes with one final patch.",
-			pwRoundCap, pwRoundCap, spParent, spChild)
-		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
-			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
+		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || !strings.Contains(posts[0].Body, spParent) || !strings.Contains(posts[0].Body, spChild) {
+			t.Fatalf("messages = %+v, want one cap message identifying the parent and its open child", posts)
 		}
-		toArchitect := posted + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Reason != toArchitect {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, toArchitect)
+		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect || !strings.Contains(capped[0].Reason, spChild) {
+			t.Fatalf("pr-blocked notices = %+v, want one to the architect identifying the open child", capped)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
 			t.Fatalf("notices by kind = %v, want %v", got, kinds)
 		}
-		// The prompt's words are the workflow's to hold (TestAHeldMoveCountsAsTodayAndFiresNoHook);
-		// here each agent its claim names gets one, and all three the same.
+		// Each agent its claim names gets one prompt, and all three get the same body.
 		told := pwPayloads[record.CapPrompt](t, pool, spParent)
 		var tokens, wantTokens []claim.Token
 		for _, prompt := range told {

@@ -118,8 +118,8 @@ func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	}
 
 	readmitted := *issueRecord(t, pool, root.Key)
-	readmitted.Phase, readmitted.Generation = phase.Admitted, 2
-	seedIssue(t, pool, readmitted)
+	readmitted.Generation = 2
+	seedAt(t, pool, readmitted, phase.Admitted)
 	openTheGate := func() {
 		t.Helper()
 		engine := stepEngine(nil)

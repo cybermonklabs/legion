@@ -323,7 +323,10 @@ func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // another role's step, stands at no step of its own, so no run of it would keep the entry: the
 // raise is refused, naming the role, and writes nothing, no run and no row, and the open run of
 // the step the task stands at stays as it was (enter). The engine and the route read the role's
-// row of no step before the raise and after it.
+// row of no step before the raise and after it. So is the raise of a role whose own step is not the
+// one the task stands at, the reviewer's while the task stands at the implementer's step: it is
+// refused naming the role, the task and the step it stands at, writes nothing, and the engine and
+// the route read the reviewer's row of its own step, which no entry raised.
 func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 	t.Parallel()
 	retro, merge := record.TaskPlace{Kind: record.PlaceRetro}, record.TaskPlace{Kind: record.PlaceMerge}
@@ -554,6 +557,57 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a role entered while the task stands at another role's step", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := textEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		rowsBefore := rolesRows(t, pool, root.Key, claim.RoleReviewer)
+		var refused error
+		if raised := raisedRuns(t, pool, root.Key, claim.RoleReviewer, func() {
+			onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+				s, err := engine.standingScope(ctx, tx, issue)
+				if err != nil {
+					return err
+				}
+				open, err := engine.store.OpenRuns(ctx, tx, []string{issue.Key})
+				if err != nil {
+					return err
+				}
+				_, _, refused = engine.enter(ctx, tx, &s, claim.RoleReviewer, "Review the widget.", "", false, nil)
+				after, err := engine.store.OpenRuns(ctx, tx, []string{issue.Key})
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(after, open) {
+					t.Errorf("the reviewer's raise left the open runs %+v, want %+v as they stood", after, open)
+				}
+				return nil
+			})
+		}); len(raised) != 0 {
+			t.Fatalf("the reviewer's raise raised its entry on the runs %+v, want none: the task stands at the implementer's step", raised)
+		}
+		if refused == nil || !strings.Contains(refused.Error(), string(claim.RoleReviewer)) || !strings.Contains(refused.Error(), `task "a" stands at step 1`) {
+			t.Fatalf("the reviewer's raise answered %v, want a refusal naming the reviewer, task a and the step 1 it stands at", refused)
+		}
+		if rows := rolesRows(t, pool, root.Key, claim.RoleReviewer); !reflect.DeepEqual(rows, rowsBefore) {
+			t.Fatalf("the reviewer's rows after its refused raise = %+v, want %+v as they stood", rows, rowsBefore)
+		}
+		engineRow, routeRow, engineEntry, routeEntry := readsOfRole(t, pool, engine, root.Key, claim.RoleReviewer)
+		for _, read := range []struct {
+			reader string
+			row    record.PhaseRow
+			entry  record.Run
+		}{{"the engine", engineRow, engineEntry}, {"the completion route", routeRow, routeEntry}} {
+			if read.row.StepTask != "a" || read.row.StepPlace != 2 || read.entry.Entry.Entry != 0 {
+				t.Fatalf("%s reads the reviewer's row of step (%q, %d) on the entry of the run %+v, want its own step's, (a, 2), on no entry",
+					read.reader, read.row.StepTask, read.row.StepPlace, read.entry)
+			}
+		}
+	})
 }
 
 // The clear of a role's handoff when it starts its next run answers the row it leaves

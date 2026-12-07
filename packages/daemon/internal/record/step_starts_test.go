@@ -774,7 +774,7 @@ func everyRun(t *testing.T, tx pgx.Tx) []string {
 
 // A step reference comes only from a read of the store, so its zero value names no run, and
 // neither does a reference of the zero TaskID: each store write and read that takes a StepRef
-// (EndRun, KeepStartTotals) refuses both, naming no run (errNoRun), and changes no row. An open
+// (EndRun, KeepStartTotals, GiveRunTask) refuses both, naming no run (errNoRun), and changes no row. An open
 // run of the place stands beside them, so a write that took either as a key would have a row to
 // reach.
 //
@@ -804,6 +804,9 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 			}
 			if err := store.KeepStartTotals(t.Context(), tx, tc.ref, StartTotals{}); !errors.Is(err, errNoRun) {
 				t.Fatalf("KeepStartTotals of %s = %v; want it refused, naming no run", tc.name, err)
+			}
+			if err := store.GiveRunTask(t.Context(), tx, tc.ref, "given task"); !errors.Is(err, errNoRun) {
+				t.Fatalf("GiveRunTask of %s = %v; want it refused, naming no run", tc.name, err)
 			}
 		}
 		if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
