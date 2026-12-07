@@ -186,11 +186,18 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's text-checks job runs it with the rest of the tools module: it applies each map the head adds to the head's merge base with `origin/main` and requires the head to be exactly that tree, the map's own directory aside.
+CI's text-checks job runs it with the rest of the tools module.
+On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
+For each added map, it applies that map to the head's merge-base tree with `origin/main`.
+It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-For a manual CI run on `main`, the supplied base must be on the tested commit's first-parent history.
-The registry test checks each commit on that line that changes the registry against its first parent.
+On a merge group, text-checks points `origin/main` at the commit of `main` under the group.
+The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
+It does not include unrelated edits from another pull request in the move's comparison.
+For a manual CI run on `main`, text-checks points `origin/main` at the supplied base.
+That base must be on the tested commit's first-parent history.
+The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move

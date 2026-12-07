@@ -2243,14 +2243,16 @@ and with 1 also when the test printed no `coverage-scale-database:` line, when t
 
 ## session-titles-scale.sh
 
-Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (dispatch://INFRA-5573, R4):
-migrations `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`, applied by `store.Migrate` as the boot applies them, and `store.FillSessionTitles`, timed together as one span.
+Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (R4 of that release's scale contract).
+That release is the one whose last migration is `20261117100016`, and the four migrations the timed span applies are `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`.
+The timed span applies those four with `store.MigrateThrough` at `20261117100016`, which runs the same internal runner as the boot's `store.Migrate`, stopped at that version, and then runs the unchanged `store.FillSessionTitles`.
 It runs `TestSessionTitlesBootScale` (`internal/dispatch/store`), one run for each session count, each on a database of its own, which it creates and drops.
-A run migrates its database with every shipped migration but those four, writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
+A run migrates its database with every shipped migration up to `20261117100016` but those four, and with none of a later release, which may depend on them.
+It writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
 and writes the floor of events: the larger of 1,500,000 and 1.25 times production's newest event id, every one a `comment.created` event by a session actor that stamps a title, spread evenly over the run's sessions.
 Each event's payload is about 1.7 KB of JSON that does not compress, so each heap row stays as wide as a row Postgres keeps whole, under its 2 KB TOAST threshold; production's mean payload is about 2 KB.
-It then vacuums and analyzes `events` and `issues`, checkpoints, and times `Migrate` and the fill.
-A run fails when its store holds fewer events than the floor, when `Migrate` applied anything but the four, when the fill left a session without its title, or when the span took more than 60 s,
+It then vacuums and analyzes `events` and `issues`, checkpoints, and times `MigrateThrough` and the fill.
+A run fails when its store holds fewer events than the floor, when the span's runner applied anything but the four (its failure still reads `Migrate applied <n> of the slice's 4 migrations`), when the fill left a session without its title, or when the span took more than 60 s,
 the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
 
 It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
@@ -2265,7 +2267,7 @@ cd packages/envoy && DISPATCH_SESSION_TITLES_SCALE_URL=postgres://postgres:<pass
 `DISPATCH_SESSION_TITLES_SCALE_SESSIONS` (default `110000 11000`) lists the session counts, space-separated.
 `DISPATCH_SESSION_TITLES_SCALE_LOAD` is the negative control's alone: each run loads that many events instead of the floor, and must fail its count check.
 `SESSION_TITLES_SCALE_SCRATCH` (default `/scratch`) holds `GOCACHE`, `GOTMPDIR` and the test's log, `session-titles-scale.log`.
-A run needs about 3.5 GB of the server's disk for its database and write-ahead log.
+A run needs room on the server's disk for its database and write-ahead log at the event floor it loads, and that grows with the floor; size the disk from a measurement at that input, not from a fixed figure.
 
 It prints the server's version and the settings the times depend on, then the test's output, then each run's line that starts `session-titles-scale:` again, last.
 That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,

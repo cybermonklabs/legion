@@ -164,10 +164,9 @@ jobs:
       # QUALITY_REQUIRE_TOOLS; the report's own run in the lint job reads the real tools on every
       # pull request. legion-carry's adapter and carry tests run jj checkouts, and on GitHub Actions
       # fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`), so
-      # jj is installed first. tools/moves/registry's TestRegistryMoves holds the head to each move
-      # map it adds over origin/main and fails when it cannot read origin/main or the merge base;
-      # the checkout is one commit deep and holds no origin/main, so the step before the tests
-      # points origin/main at the commit this run's tree lands onto. The base script fetches
+      # jj is installed first. The checkout is one commit deep and holds no origin/main, so the
+      # step before the tests points origin/main at the commit this run's tree lands onto.
+      # The base script fetches
       # the first parent on a pull request, the merge base with main on a merge group and on a
       # branch dispatch, and migration-base on a main dispatch. --require-ancestor also
       # connects a shallow HEAD to the pinned migration-base.
