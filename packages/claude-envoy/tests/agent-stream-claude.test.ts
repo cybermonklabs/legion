@@ -771,9 +771,10 @@ test("a command stays personal and a model note names its model", () => {
 // One command a person ran writes three rows by the `command` door: the caveat saying the
 // command's output went to the person rather than to the model, the echo of what was typed, and
 // the output itself (measured on 2.1.310 with this plugin's own mod running `/usage`). Recorded
-// as they stand, the caveat and the output draw a person the raw tags and Claude Code's
-// `/context` table inside the agent's conversation (INFRA-1026).
-test("a command's caveat row and its output record nothing", () => {
+// as they stand, the caveat and the output draw a person the raw tags inside the agent's
+// conversation (INFRA-1026). The output is words Claude Code wrote itself, which the model
+// reads: they show under Claude Code without their tags, and the caveat shows nowhere.
+test("a command's caveat row records nothing and its output shows as Claude Code's words", () => {
   const live = harness()
   const caveat =
     "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
@@ -801,7 +802,15 @@ test("a command's caveat row and its output record nothing", () => {
     }),
   )
 
-  expect(messages(live.replay())).toEqual([])
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-stdout",
+      [
+        { text: "Claude Code command output:", type: "text" },
+        { text: "Total cost:            $0.0993", type: "text" },
+      ],
+    ],
+  ])
 })
 
 test("a command a person ran shows as the plain command line they typed", () => {
@@ -815,6 +824,139 @@ test("a command a person ran shows as the plain command line they typed", () => 
   ])
   expect(kept[0]?.parts).toEqual([{ text: "/usage", type: "text" }])
 })
+
+// A slash command's output is words Claude Code writes itself and the model reads, by stdout or
+// stderr, under no origin of its own (`unclassified`): `/model haiku` writes `Set model to …`
+// this way. It shows under Claude Code, without its tags.
+test.each([
+  [
+    "stdout",
+    "<local-command-stdout>Set model to claude-haiku-4-5</local-command-stdout>",
+    "Set model to claude-haiku-4-5",
+  ],
+  [
+    "stderr",
+    "<local-command-stderr>Unknown skill: deploy-preview</local-command-stderr>",
+    "Unknown skill: deploy-preview",
+  ],
+] as const)(
+  "a slash command's %s shows under Claude Code with its words alone",
+  (_label, text, words) => {
+    const live = harness()
+    live.feed(
+      commandEcho("model", "haiku", "row-model"),
+      appendRow("command", [{ text, type: "text" }], {
+        message: { content: [{ text, type: "text" }], name: "local_command", type: "system" },
+        origin: { kind: "unclassified" },
+        uuid: "row-model-output",
+      }),
+    )
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      ["u1000:row-model", [{ text: "/model haiku", type: "text" }]],
+      [
+        "e:row-model-output",
+        [
+          { text: "Claude Code command output:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toContain("<local-command-")
+  },
+)
+
+/** A row of a `!` command as the mod relays it: door `command`, a `user` row whose one text block
+ *  is what Claude Code wrote (`processBashCommand` in the pinned 2.1.310 bundle), under the
+ *  origin the row carries - `composer` where a person typed it, `unclassified` where nobody
+ *  did. */
+function bashRow(text: string, uuid: string, kind: "composer" | "unclassified"): ModEvent {
+  return appendRow("command", [{ text, type: "text" }], { origin: { kind }, uuid })
+}
+
+// A `!` command a person runs in bash mode writes their line and then Claude Code's own row of
+// what it printed. Drawn as they stand, both showed the person raw tags, and the output showed
+// as a message of theirs although Claude Code wrote it. Words a person typed that hold the same
+// tags by another door stay their own message as they wrote it.
+test.each(["composer", "unclassified"] as const)(
+  "a person's `!` command shows as the line they typed and its output under Claude Code, with %s rows",
+  (kind) => {
+    const live = harness()
+    const quoted = "Why does <bash-stdout>ok</bash-stdout> show here?"
+    live.feed(
+      bashRow("<bash-input>cat notes.txt missing.txt</bash-input>", "row-bash-input", kind),
+      bashRow(
+        "<bash-stdout>remember the milk</bash-stdout><bash-stderr>cat: missing.txt: No such file or directory</bash-stderr>",
+        "row-bash-output",
+        kind,
+      ),
+      appendRow("prompt", [{ text: quoted, type: "text" }], {
+        origin: { kind: "composer" },
+        uuid: "row-quoted",
+      }),
+    )
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      ["u1000:row-bash-input", [{ text: "!cat notes.txt missing.txt", type: "text" }]],
+      [
+        "e:row-bash-output",
+        [
+          { text: "Claude Code bash output:", type: "text" },
+          { text: "remember the milk\ncat: missing.txt: No such file or directory", type: "text" },
+        ],
+      ],
+      ["u1000:row-quoted", [{ text: quoted, type: "text" }]],
+    ])
+  },
+)
+
+// Each other row Claude Code writes of what a `!` command printed, read in the pinned 2.1.310
+// bundle: stderr alone where the command failed or was not run, and an exit code after stdout
+// and stderr where the command came from outside the terminal.
+test.each([
+  [
+    "a command that failed",
+    "<bash-stderr>Command failed: spawn /bin/bash ENOENT</bash-stderr>",
+    "Command failed: spawn /bin/bash ENOENT",
+  ],
+  [
+    "a command sent for another folder",
+    "<bash-stderr>Not run: this command was sent for a different folder than the one the session is in now. Ask Claude to run it instead.</bash-stderr>",
+    "Not run: this command was sent for a different folder than the one the session is in now. Ask Claude to run it instead.",
+  ],
+  [
+    "a command sent from outside the terminal",
+    "<bash-stdout>built</bash-stdout><bash-stderr>warning: 2 deprecations</bash-stderr><bash-exit-code>0</bash-exit-code>",
+    "built\nwarning: 2 deprecations",
+  ],
+  [
+    "an interrupted command",
+    "<bash-stdout></bash-stdout><bash-stderr>[interrupted]</bash-stderr><bash-exit-code>130</bash-exit-code>",
+    "[interrupted]",
+  ],
+  [
+    "a command that printed to stdout alone",
+    "<bash-stdout>hello</bash-stdout><bash-stderr></bash-stderr>",
+    "hello",
+  ],
+] as const)(
+  "the output of %s shows under Claude Code with its words alone",
+  (_label, text, words) => {
+    const live = harness()
+    live.feed(bashRow(text, "row-bash-output", "composer"))
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      [
+        "e:row-bash-output",
+        [
+          { text: "Claude Code bash output:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toContain("<bash-")
+  },
+)
 
 // A person's `/` message from Dispatch runs as `$.command.run`, and the row Claude Code writes
 // of it echoes the command it ran rather than the one they sent: `/cost` ran as `/usage`, and
@@ -976,9 +1118,12 @@ test.each(["ordinary", "recovered"] as const)(
         feed(commandEcho("config", "", "row-terminal-after"))
 
         expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
+        // The run's output is Claude Code's own row, which the model reads, so it shows under
+        // Claude Code although the run's echo does not.
         expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
           ["user", "/help"],
           ["user", "/config"],
+          ["user", "Claude Code command output:Total cost:            $0.0993"],
           ["user", "/config"],
         ])
       } finally {
@@ -1020,6 +1165,7 @@ test("a command typed at the terminal shows while a command this session ran is 
 
   expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
     ["user", "/config"],
+    ["user", "Claude Code command output:Set model to sonnet"],
   ])
 })
 
@@ -1052,6 +1198,10 @@ test("a terminal rename keeps its command echo and the separate engine note's wo
   expect(messages(live.replay()).map((message) => message.parts)).toEqual([
     [{ text: "/rename m1 rename probe", type: "text" }],
     [
+      { text: "Claude Code command output:", type: "text" },
+      { text: "Session renamed to: m1 rename probe", type: "text" },
+    ],
+    [
       { text: "Claude Code:", type: "text" },
       { text: reminder, type: "text" },
     ],
@@ -1064,8 +1214,9 @@ test("a terminal rename keeps its command echo and the separate engine note's wo
 // as the command it is. Measured on live 2.1.310 in a pane (INFRA-1026): the caveat row
 // (`{"kind":"unclassified"}`, `isMeta: true`), the echo (`{"kind":"unclassified"}`) and the
 // `<local-command-stdout>` row (`{"kind":"engine"}`), and no prompt row at all. The pane being
-// named is no message of a person's, and nothing of it is drawn.
-test("a pane's seeded rename draws nothing", () => {
+// named is no message of a person's: neither its caveat nor its echo is drawn, and its output,
+// which Claude Code wrote itself and the model reads, shows under Claude Code.
+test("a pane's seeded rename draws only Claude Code's output of it", () => {
   const caveat =
     "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
   const pane = harness({ isPane: true })
@@ -1086,7 +1237,12 @@ test("a pane's seeded rename draws nothing", () => {
     commandStdout("Session renamed to: legion/INFRA-1026 worker", "row-pane-stdout"),
   )
 
-  expect(messages(pane.replay())).toEqual([])
+  expect(messages(pane.replay()).map((message) => [message.id, textOf(message)])).toEqual([
+    [
+      "e:row-pane-stdout",
+      "Claude Code command output:Session renamed to: legion/INFRA-1026 worker",
+    ],
+  ])
 })
 
 test("a notice-door picture shows its source, exact words, and an image placeholder, never bytes", () => {

@@ -12,7 +12,9 @@
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
 import {
+  AGENT_STREAM_LIMITS,
   type AgentStreamCommand,
+  capAgentStreamText,
   isTypableCommandName,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
@@ -32,6 +34,9 @@ import {
   type ModEvent,
 } from "../hooks/mod-protocol"
 import {
+  claudeBashCommandLine,
+  claudeBashOutput,
+  claudeCommandOutput,
   claudeEchoedCommandLine,
   claudeMidTurnMessage,
   claudeRowText,
@@ -313,6 +318,22 @@ function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): bo
   )
 }
 
+/** What a row of the `command` door says a command printed, and the origin the view shows it
+ *  under, or `undefined` where the row is no output row: a `!` command's output
+ *  (`claudeBashOutput`), and a slash command's, read only off a row that starts with its tag
+ *  (`isCommandBookkeeping`; the caveat is bookkeeping too and holds no output). Claude Code
+ *  writes either row itself, and the model reads it, whoever ran the command. */
+function commandPrinted(
+  content: readonly ModContentBlock[],
+): { readonly origin: string; readonly words: string } | undefined {
+  const bash = claudeBashOutput(content)
+  if (bash !== undefined) return { origin: "Claude Code bash output", words: bash }
+  const printed = isCommandBookkeeping(content) ? claudeCommandOutput(content) : undefined
+  return printed === undefined
+    ? undefined
+    : { origin: "Claude Code command output", words: printed }
+}
+
 /** The command the daemon's bridge seeds a fresh Legion pane with before anything else
  *  (`packages/daemon/internal/claudebridge/bridge.go:210-213`), which names the pane. */
 const PANE_SEEDED_COMMAND = "/rename"
@@ -553,11 +574,40 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
     if (door === "command") {
       if (foreignMeta) return
-      // A command a person ran writes three rows by this door and only one of them is a message
-      // (`./claude-rows`, `COMMAND_BOOKKEEPING_TAGS`): the echo of what was typed, which the
-      // view draws as the plain command line the person would have typed - `/clear`,
-      // `/effort low` - rather than as the tags Claude Code wrote it in. A row that is neither
-      // the echo nor the bookkeeping goes the way every other row does, below.
+      // Each row of a command is read by the tag it starts with (`./claude-rows`). A `!` command
+      // a person ran in bash mode is their row, drawn as the line they typed - `!ls` - rather
+      // than as the tags Claude Code wrote it in.
+      const typed = claudeBashCommandLine(message.content)
+      if (typed !== undefined) {
+        recordRow(subject, event, "user", [{ text: typed, type: "text" }], timestamp, dispatchId)
+        return
+      }
+      // What a command printed is Claude Code's own row, which the model reads: drawn under the
+      // person's name, a `!` command's output was a message they never wrote. It shows under
+      // Claude Code with its words and none of its tags, and a row with no words shows nothing.
+      const printed = commandPrinted(message.content)
+      if (printed !== undefined) {
+        if (printed.words === "") return
+        record(
+          subject,
+          {
+            content: capAgentStreamText(printed.words, AGENT_STREAM_LIMITS.partChars),
+            id: uuid,
+            origin: printed.origin,
+            role: "event",
+            timestamp,
+          },
+          false,
+          undefined,
+          event,
+        )
+        return
+      }
+      // A slash command a person ran writes its caveat, the echo of what was typed and its output
+      // (`./claude-rows`, `COMMAND_BOOKKEEPING_TAGS`). The echo is the person's message, drawn as
+      // the plain command line the person would have typed - `/clear`, `/effort low` - rather
+      // than as the tags Claude Code wrote it in; the caveat is drawn nowhere. A row that is
+      // neither goes the way every other row does, below.
       const line = claudeEchoedCommandLine(message.content)
       if (line !== undefined) {
         if (isPane && isPaneSeededRename(line)) return

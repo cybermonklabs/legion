@@ -1030,6 +1030,26 @@ test("shows a turn's opening rows in order, with the paths its context names hid
   ])
 })
 
+// Codex 0.154.0 writes its marker of an interrupted turn as a developer item of kind
+// `generic.turn_aborted` in a multi-agent V2 session, and as a user item of that kind elsewhere.
+// Either is Codex saying the turn was stopped, never its instructions to the model.
+test("shows Codex's developer marker of an interrupted turn as the turn interrupted, as its user marker shows", async () => {
+  const developerWords = "The previous turn was interrupted on purpose."
+  const userWords = "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>"
+  const frames = await rowsFor([
+    developerContext("aborted-developer", "generic.turn_aborted", developerWords),
+    userContext("aborted-user", [["generic.turn_aborted", userWords]]),
+  ])
+  const heading = {
+    type: "text",
+    text: `Codex turn interrupted${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  }
+  expect(shownRows(frames)).toEqual([
+    { id: "e:aborted-developer", parts: [heading, { type: "text", text: developerWords }] },
+    { id: "e:aborted-user", parts: [heading, { type: "text", text: userWords }] },
+  ])
+})
+
 /** A person's message as Codex 0.154.0 records it, each item `user.text` unless it names its own
  *  kind, then the completed UserMessage of the same input (core/src/session/mod.rs:3323-3356,
  *  4554-4581). */

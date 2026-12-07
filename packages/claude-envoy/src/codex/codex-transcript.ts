@@ -530,7 +530,8 @@ function permissionsPaths(words: string): string[] {
  *    context.
  *  - An item that holds a prompt shows only its heading.
  *  - A developer item is a hook's context or Codex instructions, split into the plugin's inbox
- *    messages where it holds them. A user item is named by its kind, or, where Codex wrote none or
+ *    messages where it holds them, except the marker of an interrupted turn, which is named by its
+ *    kind as its user item is. A user item is named by its kind, or, where Codex wrote none or
  *    `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers. Every row of a message
  *    carries the local paths its permissions item (`permissionsPaths`) and its environment and
  *    AGENTS.md items (`contextPaths`) name.
@@ -561,7 +562,9 @@ function contextEvents(
     if (holdsPrompt(role, words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
-    if (role === "developer") {
+    // Codex 0.154.0 writes its marker of an interrupted turn as a developer item in a multi-agent
+    // V2 session, and as a user item elsewhere; either way it is the same row of Codex's.
+    if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
         kind === "permissions.instructions" ||
         (kind === undefined && words.trimStart().startsWith("<permissions instructions>"))
