@@ -130,7 +130,10 @@ function withLayout<T>(page: Page, reads: Read[], run: () => T): T {
     });
     const block = blockIndex(page.root, this);
     if (block >= 0) return blockRect(page, block);
-    return union(page, Array.from(page.root.childNodes, (_, at) => blockRect(page, at)));
+    return union(
+      page,
+      Array.from(page.root.childNodes, (_, at) => blockRect(page, at))
+    );
   });
   try {
     return run();

@@ -444,14 +444,18 @@ stream's worst case comes back inside 1.2 seconds on the fastest of up to eight 
 the Agents page paints six hundred sessions inside 100 milliseconds while holding the main
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
-subscription budget and times a sleeping conversation's wake.
+subscription budget and times a sleeping conversation's wake, and
+`e2e/selection-in-view-cost.e2e.ts`, which prints what another reader's typing costs a reader
+who holds a selection over a 1804-block document (its busy time per remote character, or with
+`IN_VIEW_AUDIT=1` the boxes y-prosemirror's in-view test reads) and asserts no time.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
-`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
-read their own clocks and take the one worker from the command that runs them.
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs and
+the selection cost spec read their own clocks and take the one worker from the command that
+runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -1017,8 +1021,9 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
-only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`
-and `agent-workspace-budget.e2e.ts` read their own clocks rather than using that guard.
+only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
+`agent-workspace-budget.e2e.ts` and `selection-in-view-cost.e2e.ts` read their own clocks rather
+than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1041,7 +1046,9 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
-These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
+`selection-in-view-cost.e2e.ts` runs only in `chromium-alone` too, the one engine whose task time
+it reads (the CDP `TaskDuration` metric).
+These four select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
 `heavy-bodies.e2e.ts` carries no engine tag at all - the two tagged projects ignore it.
