@@ -29,6 +29,26 @@
       "round_trips": 5
     }
   },
+  "GET /api/v1/artifacts/{id}/asks [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v1/artifacts/{id}/asks [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v1/artifacts/{id}/asks [at a cut]": {
     "cold": {
       "statements": 19,
@@ -77,6 +97,26 @@
       "round_trips": 7
     }
   },
+  "GET /api/v1/artifacts/{id}/comments [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v1/artifacts/{id}/comments [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v1/artifacts/{id}/comments [at a cut]": {
     "cold": {
       "statements": 19,
@@ -123,6 +163,26 @@
     "warm": {
       "statements": 10,
       "round_trips": 6
+    }
+  },
+  "GET /api/v1/artifacts/{id}/events [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v1/artifacts/{id}/events [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
     }
   },
   "GET /api/v1/artifacts/{id}/events [at a cut]": {
@@ -1311,6 +1371,26 @@
       "round_trips": 6
     }
   },
+  "GET /api/v1/issues/{key}/messages/{id} [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v1/issues/{key}/messages/{id} [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v1/issues/{key}/messages/{id} [a thread on a reserved spec]": {
     "cold": {
       "statements": 6,
@@ -1997,6 +2077,26 @@
       "round_trips": 7
     }
   },
+  "GET /api/v2/artifacts/{id}/asks [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v2/artifacts/{id}/asks [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v2/artifacts/{id}/asks [with threads]": {
     "cold": {
       "statements": 18,
@@ -2045,6 +2145,26 @@
       "round_trips": 7
     }
   },
+  "GET /api/v2/artifacts/{id}/comments [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v2/artifacts/{id}/comments [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v2/artifacts/{id}/comments trees": {
     "cold": {
       "statements": 9,
@@ -2073,6 +2193,26 @@
       "round_trips": 9
     }
   },
+  "GET /api/v2/artifacts/{id}/events [a short id]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v2/artifacts/{id}/events [a short id] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v2/artifacts/{id}/events trees": {
     "cold": {
       "statements": 13,
@@ -2091,6 +2231,26 @@
     "warm": {
       "statements": 10,
       "round_trips": 8
+    }
+  },
+  "GET /api/v2/asks [a short source]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v2/asks [a short source] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
     }
   },
   "GET /api/v2/asks [open with threads]": {
