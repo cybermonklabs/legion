@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -729,6 +730,11 @@ func newWithdrawnRouteFixture(t *testing.T) withdrawnRouteFixture {
 	fixture.ids["reply"] = createThreadComment(t, rig.mux, rig.issue, map[string]any{
 		"body": "Bob saw the " + withdrawnReplyWord + " too.", "reply_to": rig.comment, "reply_to_block": "b1",
 	}, "bob").ID
+	// A person moves any node the store holds into proposed, a comment among them, and the issue's
+	// proposed read answers each such node with its excerpt, the comment's words: so the reply is
+	// proposed, for that read to carry it.
+	rig.fixture(t, "alice", http.MethodPost, "/api/v1/issues/"+rig.issue+"/nodes/"+
+		url.PathEscape("dispatch://"+rig.issue+"/comment/"+fixture.ids["reply"])+"/state", map[string]any{"state": "proposed"})
 	fixture.ids["message reply"] = createIssueMessage(t, rig.mux, rig.issue, map[string]any{
 		"body": "Bob heard the " + withdrawnRepliedWord + " ring.", "in_reply_to": rig.message,
 	}, "bob").ID
@@ -858,6 +864,8 @@ var goingPostReads = map[string]goingPostCarryingRead{
 		}},
 	"GET /api/v1/agents/{session_id}/messages": {tool: "dispatch_list_agent_messages", carries: []string{"session message"},
 		arguments: func(withdrawnRouteFixture) map[string]any { return map[string]any{"session": goingPlanner} }},
+	"GET /api/v1/issues/{key}/proposed": {tool: "dispatch_proposed", carries: []string{"reply"},
+		arguments: func(f withdrawnRouteFixture) map[string]any { return map[string]any{"issue": f.rig.issue} }},
 }
 
 // goingPostlessRead is a read row whose answer carries no comment's or issue message's words: why,
@@ -973,8 +981,14 @@ var goingPostlessReads = map[string]goingPostlessRead{
 	"GET /api/v1/whoami":                             {reason: "the signed-in principal"},
 	"POST /api/v1/issues/{key}/results/dry-run":      {reason: "a result check's verdict on what the call sends"},
 	"POST /api/v1/markdown/round-trip":               {reason: "the markdown the call sends, as Dispatch stores it"},
-	"POST /api/v1/projects/{key}/delivery-rank":      {reason: "a project's waiting line in delivery rank: its bands of issue keys, the first one waiting, each holder's place against it and the inputs its rank read, which name no post"},
-	"GET /api/v1/me/replies":                         {reason: goingFirstRowAlone},
+	"GET /api/v1/issues/{key}/constraints": {reason: "an issue's constraints, each the standard, measurement and value its author wrote, never a post's words",
+		tool: "dispatch_constraints", arguments: func(f withdrawnRouteFixture) map[string]any { return map[string]any{"issue": f.rig.issue} }},
+	"GET /api/v1/lenses": {reason: "the lenses on one node and their chains, each a lens's kind, verdict and findings, never the words of the post it looks at",
+		tool: "dispatch_lenses", arguments: func(f withdrawnRouteFixture) map[string]any {
+			return map[string]any{"on": "dispatch://" + f.rig.issue + "/comment/" + f.ids["comment"]}
+		}},
+	"POST /api/v1/projects/{key}/delivery-rank": {reason: "a project's waiting line in delivery rank: its bands of issue keys, the first one waiting, each holder's place against it and the inputs its rank read, which name no post"},
+	"GET /api/v1/me/replies":                    {reason: goingFirstRowAlone},
 }
 
 // goingEveryReadRow is every read row of goingReadTools, "<METHOD> <pattern>", each once: the rows

@@ -228,6 +228,13 @@ describe("every event payload is z.output of its own schema", () => {
 });
 
 test("supporting contract types agree with their schema outputs", () => {
+  // The HTTP Stop no-answer cause and response.
+  expectTypeOf<api.AgentInterruptNoAnswerCause>().toEqualTypeOf<
+    z.output<typeof api.AgentInterruptNoAnswerCauseSchema>
+  >();
+  expectTypeOf<api.AgentInterruptNoAnswerResponse>().toEqualTypeOf<
+    z.output<typeof api.AgentInterruptNoAnswerResponseSchema>
+  >();
   expectTypeOf<api.AnchorPosition>().toEqualTypeOf<z.output<typeof api.AnchorPositionSchema>>();
   expectTypeOf<api.ArtifactReviewKind>().toEqualTypeOf<
     z.output<typeof api.ArtifactReviewKindSchema>

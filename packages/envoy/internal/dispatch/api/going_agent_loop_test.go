@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agent/agenttest"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -602,7 +603,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		}
 		id := decodeBody[goingRequest](t, asked).ID
 		goingEventually(t, "the short answer's ending", func() bool {
-			return rig.count(t, `select count(*) from going_events where request_id = $1::uuid and name = any($2::text[])`, id, goingTerminalNames) == 1
+			return rig.count(t, `select count(*) from going_events where request_id = $1::uuid and name = any($2::text[])`, id, []string{contracts.GoingEventEnd, contracts.GoingEventError}) == 1
 		})
 		if runs := rig.count(t, `select count(*) from going_runs where id = $1::uuid`, id); runs != 0 {
 			t.Errorf("the short answer wrote %d runs, want none", runs)

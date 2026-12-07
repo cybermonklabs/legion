@@ -42,7 +42,7 @@ func TestAShortAnswerStreamEndsAtTheServersShutdownWritingNothingMore(t *testing
 	if time.Until(run.EndsAt) < time.Minute {
 		t.Fatalf("the run's record ends at %v, want minutes away: a wait for ends_at must not pass this test", run.EndsAt)
 	}
-	if _, err := rig.server.appendGoingEvent(ctx, run.ID, going.Text("Nobody ")); err != nil {
+	if _, err := appendGoingEvent(ctx, rig.server.deps.Store.Pool, run.ID, going.Text("Nobody ")); err != nil {
 		t.Fatalf("append the run's frame: %v", err)
 	}
 
@@ -70,7 +70,7 @@ func TestAShortAnswerStreamEndsAtTheServersShutdownWritingNothingMore(t *testing
 	if got := sink.text(); got != written {
 		t.Errorf("the stream wrote %q, want the run's frame alone, %q: nothing past it at the shutdown", got, written)
 	}
-	if _, err := rig.server.readGoingTerminalEvent(ctx, run.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := readGoingTerminalEvent(ctx, rig.server.deps.Store.Pool, run.ID); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("the run's ending reads %v, want none stored: a stream the shutdown ends ends no run", err)
 	}
 }

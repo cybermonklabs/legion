@@ -1569,6 +1569,26 @@ func goingTranslateResolveAsk(_ context.Context, _ goingReader, call goingCallIn
 	return goingCall{path: call.path, body: goingPick(call.arguments, "kind", "reason")}, nil
 }
 
+// goingTranslatePick sends the arguments members names, those the call carries, as the body: for
+// a row whose route reads each of them under the tool's own name and the rest from its path, as
+// the reasoning writes under an issue do (reasoning_routes.go, constraint_routes.go,
+// pointer_routes.go, node_state.go).
+func goingTranslatePick(members ...string) goingTranslator {
+	return func(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+		return goingCall{path: call.path, body: goingPick(call.arguments, members...)}, nil
+	}
+}
+
+// goingTranslatePremortemConvert sends a premortem's conversion: the risks and checks it writes
+// (`prevented_by`), and the tool's `preview` as the route's `dry_run`.
+func goingTranslatePremortemConvert(_ context.Context, _ goingReader, call goingCallInput) (goingCall, error) {
+	body := goingPick(call.arguments, "prevented_by")
+	if preview, named := call.arguments["preview"]; named {
+		body["dry_run"] = preview
+	}
+	return goingCall{path: call.path, body: body}, nil
+}
+
 // goingCommentBody is what both comment rows take of a call besides an anchor: the body, the
 // comment or block it replies to, the ask (`reply_to_ask`, the route's `ask_id`) or ask part it
 // replies under, the turn, and each target it mentions, which the route reads as `{target}`, as

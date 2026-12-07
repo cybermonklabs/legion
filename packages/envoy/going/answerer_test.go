@@ -4014,8 +4014,8 @@ func TestRunFailsWhenTheModelRefusesTheCall(t *testing.T) {
 	if got := stream.code(t); got != contracts.GoingErrorAnswerFailed {
 		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerFailed)
 	}
-	if got := model.Calls(); got != 1 {
-		t.Errorf("model served %d calls, want 1: a 401 is no refusal of the structured output", got)
+	if got := model.Calls(); got != 2 {
+		t.Errorf("model served %d calls, want 2: the transport's one resend of a 401, and no prose fallback, since a 401 is no refusal of the structured output", got)
 	}
 	if _, known := answerer.Blocks(); known {
 		t.Error("Blocks is known after a 401, want unknown")

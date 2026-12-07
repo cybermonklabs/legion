@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -358,6 +359,13 @@ func insertGoingRun(ctx context.Context, tx pgx.Tx, run goingNewRun) (goingRun, 
 	if err != nil {
 		return goingRun{}, fmt.Errorf("record the run: %w", err)
 	}
+	project := ""
+	if run.chip != nil {
+		project = run.chip.Project
+	}
+	if err := writeGoingRunInteraction(ctx, tx, run.id, run.login, project, run.conversation, written.CreatedAt); err != nil {
+		return goingRun{}, err
+	}
 	return written, nil
 }
 
@@ -508,23 +516,37 @@ func scanGoingRun(row pgx.Row, lead ...any) (goingRun, error) {
 	return run, nil
 }
 
-// sweepGoingRuns deletes each conversation whose newest run is older than goingRunsKept, every
-// run of it at once, and with them their steps, events, grants, landings and plans (on delete
-// cascade). The reads above already leave such a conversation out, so the sweep only keeps the
-// tables from growing; and a conversation is deleted whole, never a run of it alone, so no
-// follow-up of a listed conversation names a run that is gone. A run is old by its created_at
-// (going_runs_created), and its conversation holds no younger run by going_runs_conversation; a
-// conversation whose newest run is old holds no run that is not.
+// sweepGoingRuns removes each conversation whose newest turn is older than goingRunsKept.
+// Each conversation is rechecked under its person's start lock, and every turn's interaction
+// node is stated gone in the transaction that removes its rows (sweepGoingConversation).
+// Graph history stays in place. A claim holding a turn defers that conversation to the next pass.
 func sweepGoingRuns(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, `
-		delete from going_runs o
-		where o.created_at < now() - make_interval(secs => $1)
-		  and not exists (
-			select 1 from going_runs n
-			where n.conversation_id = coalesce(o.conversation_id, o.id) and n.created_at >= now() - make_interval(secs => $1)
-		  )
+	rows, err := pool.Query(ctx, `
+		select coalesce(conversation_id, id)::text, min(author_login)
+		from going_runs
+		group by coalesce(conversation_id, id)
+		having max(created_at) < now() - make_interval(secs => $1)
+		order by coalesce(conversation_id, id)
 	`, goingRunsKept.Seconds())
-	return err
+	if err != nil {
+		return err
+	}
+	type expiredConversation struct{ id, login string }
+	conversations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (expiredConversation, error) {
+		var conversation expiredConversation
+		err := row.Scan(&conversation.id, &conversation.login)
+		return conversation, err
+	})
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, conversation := range conversations {
+		if err := sweepGoingConversation(ctx, pool, conversation.id, conversation.login); err != nil {
+			failed = append(failed, fmt.Errorf("sweep conversation %s: %w", conversation.id, err))
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // goingReapBatch is how many runs one pass of the reaper ends at the most; the next pass ends the

@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -183,6 +184,10 @@ func (a *AgentListener) runCall(ctx context.Context, request agentwire.CallReque
 		return goingCallResult{refusal: goingAgentRefusal(agentwire.CodeSignInUnavailable, "%v", err)}
 	case err != nil:
 		return goingCallResult{refusal: goingAgentFailed(agentwire.CallCall, err)}
+	}
+	if !caller.actor.SameAs(model.Actor{Kind: "user", ID: run.login}) {
+		return goingCallResult{refusal: goingAgentRefusal(agentwire.CodeGrantEnded,
+			"the run's grant does not name the person who owns this run")}
 	}
 	// The agent's calls come from no address a person is at, so they are served at the canonical
 	// origin, the first of the server's (Deps.Origins).
@@ -572,6 +577,9 @@ func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallReq
 		if err != nil {
 			return agentwire.CallAnswer{}, goingAgentFailed(agentwire.CallCall, err)
 		}
+		if write {
+			sent.Header.Set(contracts.GoingRunHeader, request.Run)
+		}
 		recorded := doer.serve(sent)
 		answer, answered = goingCallAnswerOf(recorded), spec.path
 		if spec.file != nil {
@@ -662,7 +670,7 @@ func (a *AgentListener) routeSends(ctx context.Context, request agentwire.CallRe
 	resumed func(first []goingSend) []*goingLandedRequest, row goingPlanRowStored,
 ) ([]goingSend, bool, *agentwire.Error) {
 	if _, writes := a.s.going.Lookup(request.Tool); writes {
-		caller := GoingCaller{Catalogue: a.s.going, Doer: doer, knownSession: a.s.goingKnownSession, sendIssue: row.sendIssue(),
+		caller := GoingCaller{Catalogue: a.s.going, Run: request.Run, Doer: doer, knownSession: a.s.goingKnownSession, sendIssue: row.sendIssue(),
 			resumeAfter: func(specs []goingSend) []goingWriteRequest { return goingLandedBefore(resumed(specs), specs) }}
 		prepared, err := caller.prepare(ctx, request.Tool, arguments)
 		if err != nil {

@@ -104,7 +104,7 @@ func (s *server) cancelGoingRequest(w http.ResponseWriter, r *http.Request) {
 // runs before it. Each run is ended with the error frame contracts.GoingErrorServerRestarted,
 // stored by the terminal write every other ending makes (endGoingRun), and then its context is
 // cancelled with a cause naming that ending (going.Stop), so its answer stops at once, logs the
-// stop as a stop and stores nothing more: goingAppendEvent stores no frame past a terminal one,
+// stop as a stop and stores nothing more: appendGoingEvent stores no frame past a terminal one,
 // and the run's own ending loses to the one stored. A reader of such a run, on any pod, is
 // written the frames the run stored before it and then that error frame, which ends the stream,
 // in place of the end the answer never reached; the record is not marked cancelled, so no reader
@@ -130,7 +130,7 @@ func (s *server) endGoingRunsAtShutdown() {
 // a cause naming it.
 func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, cancel context.CancelCauseFunc) {
 	defer cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
-	if _, err := s.endGoingRun(ctx, requestID, going.Fault(contracts.GoingErrorServerRestarted)); err != nil {
+	if _, err := endGoingRun(ctx, s.deps.Store.Pool, requestID, going.Fault(contracts.GoingErrorServerRestarted)); err != nil {
 		slog.Warn("dispatch going: end a run the server's shutdown stops", "request", requestID, "error", err)
 	}
 }
@@ -143,7 +143,7 @@ func (s *server) endGoingRunAtShutdown(ctx context.Context, requestID string, ca
 // whichever pod writes it, the cancel's own pod or another; otherwise refusal alone. It is
 // pgx.ErrNoRows either way, which goingRunStopped reads as a run whose ending was stored under it.
 func (g *goingRunning) stoppedUnder(storing context.Context, refusal error) error {
-	stored, err := g.s.readGoingTerminalEvent(storing, g.request.ID)
+	stored, err := readGoingTerminalEvent(storing, g.s.deps.Store.Pool, g.request.ID)
 	if err != nil || stored.Event.Name != contracts.GoingEventError {
 		return refusal
 	}

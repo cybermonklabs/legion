@@ -196,7 +196,6 @@ import { answerFailure, clarificationFailure } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
-import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -1222,7 +1221,6 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  const inboxCount = useInboxCount();
   // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
@@ -3463,9 +3461,6 @@ function InboxBody({
           ? {
               bar: ({ main, options, search }) => (
                 <PhoneInboxBar
-                  // No number while a read it adds up has not answered (`useInboxCount`), as
-                  // the navigation's badge draws none then.
-                  count={inboxCount ?? 0}
                   main={main}
                   narrowingCount={chips.length}
                   onCloseSearch={() => {

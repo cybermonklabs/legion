@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -721,6 +722,88 @@ var goingWriteTools = map[string]goingWriteTool{
 		}},
 		Undo: goingUndoNotUndone, Class: goingClassAskAnswer, Event: "ask.answered",
 	},
+	// The writes of the reasoning nodes under an issue (reasoning_routes.go, constraint_routes.go
+	// and pointer_routes.go): a lens on a node, a finding of a lens, a risk, a constraint and one
+	// pointer out of a node. Each node stands under its parent by its part_of tuple and states who
+	// wrote it by authored_by where the credential proves an author. Every write of these routes is
+	// at graphstore.NoEvent, so none appends an event, and no route removes such a node, so each
+	// stays. The pointer row's {id} is the node's store address or its dispatch:// address.
+	"dispatch_lens": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/lenses",
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+			Translate: goingTranslatePick("on", "kind", "verdict", "findings", "triggered_by", "visibility"),
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassCreateText, Event: goingNoEvent,
+	},
+	"dispatch_finding": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings",
+			Path:      map[string]string{"key": "issue", "id": "lens"},
+			Relations: []string{"part_of", "authored_by"},
+			Translate: goingTranslatePick("text", "visibility"),
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassCreateText, Event: goingNoEvent,
+	},
+	"dispatch_risk": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/risks",
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"part_of", "prevented_by", "authored_by"},
+			Translate: goingTranslatePick("lens", "heading", "early_warning", "prevention", "prevented_by", "visibility"),
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassCreateText, Event: goingNoEvent,
+	},
+	"dispatch_constraint": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/constraints",
+			Path:      map[string]string{"key": "issue"},
+			Relations: []string{"part_of", "authored_by"},
+			Translate: goingTranslatePick("standard", "reference", "measurement", "value", "taken_where", "visibility"),
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassCreateText, Event: goingNoEvent,
+	},
+	"dispatch_pointer": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/pointers",
+			Path:      map[string]string{"key": "issue", "id": "node"},
+			Relations: graphstore.PointerKinds(),
+			Translate: goingTranslatePick("kind", "action", "to", "from"),
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassLink, Event: goingNoEvent,
+	},
+	// A node's state and its settle are the person's own call: the state route moves a node out of
+	// settled, which undoes a settle, or into gone, which is final, and a settle records that the
+	// person settled a proposal. So the decision never offers either, and the agent makes one only
+	// in a plan the person approves, as it does a review or an answer; neither is undone.
+	"dispatch_state": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/state",
+			Path:      map[string]string{"key": "issue", "id": "node"},
+			Translate: goingTranslatePick("state"),
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassField, Event: goingNoEvent,
+	},
+	"dispatch_settle": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/nodes/{id}/settle",
+			Path:      map[string]string{"key": "issue", "id": "node"},
+			Translate: goingTranslateNoBody,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassReview, Event: goingNoEvent,
+	},
+	// A premortem's conversion retires its document once and moves the document's address to the
+	// lens it writes in its place, so it is the person's own call too and is not undone; its
+	// preview is the route's dry run (goingTranslatePremortemConvert).
+	"dispatch_premortem_convert": {
+		Routes: []goingToolRoute{{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+			Path:      map[string]string{"key": "issue", "slug": "artifact"},
+			Translate: goingTranslatePremortemConvert,
+		}},
+		Undo: goingUndoNotUndone, Class: goingClassText, Event: "document.retired",
+	},
 	// A retraction and a record are two shapes of one tool: the retraction's row names the
 	// result in its path, so a call carrying `retract` fills it and a record, which carries
 	// none, falls through to the row below. A result is evidence others read at once, and a
@@ -1074,6 +1157,17 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_plans": {Routes: []goingToolRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/projects/{key}/plans", Path: map[string]string{"key": "project"}},
 	}},
+	// The reads of the reasoning nodes: an issue's constraints, the lenses on a node (its `on`,
+	// the route's query) and an issue's proposed nodes.
+	"dispatch_constraints": {Routes: []goingToolRoute{
+		{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}/constraints", Path: map[string]string{"key": "issue"}},
+	}},
+	"dispatch_lenses": {Routes: []goingToolRoute{
+		{Method: http.MethodGet, Pattern: "/api/v1/lenses", Path: map[string]string{}},
+	}},
+	"dispatch_proposed": {Routes: []goingToolRoute{
+		{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}/proposed", Path: map[string]string{"key": "issue"}},
+	}},
 	"dispatch_inbox": {Routes: []goingToolRoute{
 		{Method: http.MethodGet, Pattern: "/api/v1/inbox", Path: map[string]string{}},
 		{Method: http.MethodGet, Pattern: "/api/v1/me/replies", Path: map[string]string{}},
@@ -1319,6 +1413,7 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"POST /api/v1/live/_test/disconnect":                            {kind: goingExcludedTestHook},
 	"POST /api/v1/live/_test/rotate":                                {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/_test/quiesce":                          {kind: goingExcludedTestHook},
+	"POST /api/v1/artifacts/{id}/_test/emptied-task":                {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/{id}/_test/outside-schema":              {kind: goingExcludedTestHook},
 	"POST /api/v1/artifacts/{id}/_test/newer-content":               {kind: goingExcludedTestHook},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes":               {kind: goingExcludedTestHook},

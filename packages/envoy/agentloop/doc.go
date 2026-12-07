@@ -40,8 +40,10 @@
 // systemone; and for azure-anthropic the token is handed to the Azure provider's own credential.
 // There is no Endpoint field for an auth scheme. The token is read again for every HTTP attempt,
 // the retry included, except on azure-anthropic: there the provider's credential middleware sets
-// the header above this package's HTTP client, so the token is read once per model call and the
-// retry below the middleware resends the first attempt's token. A redirect is never followed, in
+// the header above this package's HTTP client, so the token is read once per model call and a
+// retry after an outage, below the middleware, resends the first attempt's token. The resend
+// after a 401 reads the token again on every kind, and on azure-anthropic the transport sets the
+// bearer the middleware would. A redirect is never followed, in
 // a run or in a decision, so the token reaches the endpoint the caller named and no other
 // server: the client's redirect check fails the call, above the transport and its retry, with
 // an error naming the redirecting status and the host the Location points at, so the run ends
@@ -74,20 +76,23 @@
 // clock its Bounds.Time runs on: a run's Request.Clock, the wall clock where it is nil, and the
 // wall clock for a decision from any caller outside this package. The retry is made only where
 // both the end on that clock and any deadline of the caller's own context leave more than the
-// wait. A stream that breaks after its first byte is FaultProviderError and is never retried, so
-// a caller's OnText never sees the same text twice. A FaultProviderError whose last call was
-// answered with an error status carries that status in Result.Status, read by the transport off
-// the response, so a caller can tell a request the provider refuses outright (a 400) from one it
-// failed to serve. Where that status is an outage whose response named a wait the run did not
-// wait out - one longer than the run had time for, or one named on the retry's refusal -
-// Result.RetryAfter carries the wait, so a caller that makes the call again waits it first. Each
-// 429 is logged at WARN as the transport reads it, "agentloop: the model service answered 429,
-// its rate limit", once for each attempt, with the deployment the request names, the attempt, the
-// wait before the retry and whether the call is made again, so every caller's 429, the command
-// bar agent's and the server's short answers' alike, is logged in this one place. A 429 the run
-// waits out itself is told to Request.OnWait twice: with the moment the wait ends as it begins,
-// and with the zero time once it ended, before the retry, so a caller can say that the call waits
-// for the model service, and until when.
+// wait. It retries at once, too, on a 401 to the first attempt, with the endpoint's token read
+// again, so a token file rewritten since the first attempt read it is read. A call makes two
+// attempts at most: the retry's own answer, a second 401 or an outage, is the call's. No other
+// status is retried. A stream that breaks after its first byte is FaultProviderError and is never
+// retried, so a caller's OnText never sees the same text twice. A FaultProviderError whose last
+// call was answered with an error status carries that status in Result.Status, read by the
+// transport off the response, so a caller can tell a request the provider refuses outright (a
+// 400) from one it failed to serve. Where that status is an outage whose response named a wait
+// the run did not wait out - one longer than the run had time for, or one named on the retry's
+// refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
+// first. Each 429 is logged at WARN as the transport reads it, "agentloop: the model service
+// answered 429, its rate limit", once for each attempt, with the deployment the request names,
+// the attempt, the wait before the retry and whether the call is made again, so every caller's
+// 429, the command bar agent's and the server's short answers' alike, is logged in this one
+// place. A 429 the run waits out itself is told to Request.OnWait twice: with the moment the wait
+// ends as it begins, and with the zero time once it ended, before the retry, so a caller can say
+// that the call waits for the model service, and until when.
 //
 // # The provider's own chunks
 //

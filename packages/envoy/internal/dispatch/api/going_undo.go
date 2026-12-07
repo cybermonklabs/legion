@@ -48,6 +48,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -194,6 +195,12 @@ func (s *server) walkGoingUndo(w http.ResponseWriter, r *http.Request, caller mo
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	// A turn an older build recorded and ended with no interaction node gets one now, from its
+	// row, before a reverse write names it (repairGoingRunInteraction).
+	if err := s.repairGoingRunInteraction(r.Context(), run); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	writes, err := s.goingLandedWrites(r.Context(), run)
@@ -604,6 +611,7 @@ func (u goingUndoer) send(ctx context.Context, key goingCallKey, send goingUndoS
 	if err != nil {
 		return goingRefusedLine(line, goingFailed(err))
 	}
+	request.Header.Set(contracts.GoingRunHeader, key.run)
 	response, err := u.doer.Do(request)
 	if err != nil {
 		return goingRefusedLine(line, goingFailed(err))

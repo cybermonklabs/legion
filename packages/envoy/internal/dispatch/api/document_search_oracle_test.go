@@ -141,7 +141,7 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // own lateral over artifact_versions reads the page's documents' markdown for the snippet, and
 // tests no tsquery.
 //
-// Two output columns are not main's. Where the package's page names the block a meaning hit
+// Some output columns are not main's. Where the package's page names the block a meaning hit
 // matched (hit.block_id, INFRA-370), this writes a literal null. The package computes that column
 // in a lateral over r.covers, and no row either body here hands this page carries any: a keyword
 // leg writes null for covers, and so do main's meaning arms, which know no windows. unnest of no
@@ -150,9 +150,10 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // lateral's twenty-five lines are not copied into a place where they could only ever answer
 // null. The statements whose rows can carry covers are this release's own meaning ones, and
 // they are held against main's meaning statements as search_oracle_test.go freezes them, whose
-// page carries that lateral. The other is the text the headline is cut from, which the package
-// selects beside the headline for the snippet's reading (pmdoc.SearchSnippet); it is copied here
-// as the package writes it, a lateral the headline reads too, since its value is a row's own.
+// page carries that lateral. The others are the text the headline is cut from, which the package
+// selects beside the headline for the snippet's reading (pmdoc.SearchSnippet), copied here as the
+// package writes it, a lateral the headline reads too, since its value is a row's own, and the
+// hit's sentinel pair and whether it is free, written as mainHeadlineColumns says.
 //
 // The last two output columns are not main's either: where the headline's window cut the text it
 // was read out of (cut_start, cut_end), which the package's page measures beside the headline.
@@ -160,6 +161,8 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // headline and the text answer, which both sides compute alike; so the laterals that measure them
 // are copied here letter for letter, the excerpt and the headline among them, rather than the
 // comparison taught to read past two columns. search_oracle_test.go's page tails copy them too.
+// The package reads the pair's is_free beside them, which for these texts, holding no
+// private-use character, is whether the excerpt is there at all, and so changes no answer.
 func mainSearchPageAndTailSQL(legsSource string) string {
 	return fmt.Sprintf(`page as (
   select l.*, f.score
@@ -171,7 +174,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, null::text, r.score::float8,
-       hl.headline, excerpt.text,
+       %s,
        case when length(located.words) > 0 and located.at > 0 then excerpt.start > 1
             else (excerpt.start = 1 and edge.before !~ '[[:alnum:]]') is not true end as cut_start,
        case when length(located.words) > 0 and located.at > 0 then excerpt.start + 4000 <= length(txt.text)
@@ -216,7 +219,11 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
             offset 0) cut
     offset 0
   ) excerpt on true
-  left join lateral (select ts_headline('english', excerpt.text, q.tsq, $5) as headline offset 0) hl on true
+  left join lateral (
+    select ts_headline('english', excerpt.text, q.tsq,
+             'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline
+    offset 0
+  ) hl on true
   left join lateral (
     select shown.words, strpos(excerpt.text, shown.words) as at
       from (select replace(replace(hl.headline, E'\uE000', ''), E'\uE001', '') as words) shown
@@ -230,7 +237,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
      where length(located.words) > 0 and located.at = 0 and printed.at > 0
   ) edge on true
  order by r.score desc, r.updated_at desc, r.id
-`, legsSource)
+`, legsSource, mainHeadlineColumns)
 }
 
 // mainSearchQOpener is main's searchQOpener, its own_key as the one-key array the legs above

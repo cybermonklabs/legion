@@ -51,7 +51,7 @@ func recordRefusedThenCorrected(t *testing.T, rig goingRoutesRig) goingRequest {
 		t.Fatalf("record the run: %v", err)
 	}
 	for _, frame := range refusedThenCorrected {
-		if _, err := rig.server.appendGoingEvent(ctx, run.ID, frame); err != nil {
+		if _, err := appendGoingEvent(ctx, rig.server.deps.Store.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestTheV2StreamWritesTheFinalAnswerAloneInItsOwnEvents(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
 	run := recordRefusedThenCorrected(t, rig)
-	ending, err := rig.server.endGoingRun(context.Background(), run.ID, going.End(5, 1))
+	ending, err := endGoingRun(context.Background(), rig.server.deps.Store.Pool, run.ID, going.End(5, 1))
 	if err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestTheV2StreamWritesNothingBeforeTheRunsEnding(t *testing.T) {
 		t.Fatalf("before the run's ending the /api/v2 stream wrote %q, want nothing", got)
 	}
 
-	ending, err := rig.server.endGoingRun(context.Background(), run.ID, going.End(5, 1))
+	ending, err := endGoingRun(context.Background(), rig.server.deps.Store.Pool, run.ID, going.End(5, 1))
 	if err != nil {
 		t.Fatalf("end the run: %v", err)
 	}

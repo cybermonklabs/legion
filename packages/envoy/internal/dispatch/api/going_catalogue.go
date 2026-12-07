@@ -634,8 +634,8 @@ type goingCatalogueBody struct {
 	Actions []GoingAction `json:"actions"`
 }
 
-// getGoingCatalogue serves the catalogue whole. It is a list a reader scans, so there is nothing
-// to search and nothing to page.
+// getGoingCatalogue serves the catalogue whole. Its actions are a list a reader scans, so there is
+// nothing to search and nothing to page.
 func (s *server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -728,7 +728,13 @@ type GoingCaller struct {
 	// follow records this session as a follower of the ask or the comment thread it names. A
 	// caller that is no session leaves it empty, and the rows needing one are passed over.
 	Session string
-	Doer    GoingDoer
+	// Run is the run of the command bar the caller acts for, the id its POST answered, which send
+	// names in contracts.GoingRunHeader on every write it makes, so each node the write creates or
+	// changes carries a changed_by_run tuple to that run's interaction. A caller acting for no run
+	// leaves it empty, and no header is sent. Each going_runs id names one interaction node,
+	// distinct from the conversation it belongs to.
+	Run  string
+	Doer GoingDoer
 
 	// resumeAfter says what of a call's first requests an earlier try of its call landed
 	// (goingLandedBefore), which a translation's own refusal words for what of the write already
@@ -793,7 +799,8 @@ type goingPrepared struct {
 // fills (chooseGoingRoute), with what that row's translation makes of the arguments. Nothing is
 // sent until the catalogue holds the action and the tool's own schema accepts the call; a write
 // that must land first (a reasoned close's reason) is sent first, and a refusal of it is the
-// answer, with the row's own write not sent.
+// answer, with the row's own write not sent. Every action of the catalogue writes, so every request
+// Do sends names the caller's Run, where it has one.
 //
 // On the /api/v2 catalogue a row's translation is goingTranslateV2: an argument that picks among
 // an action's rows (WhenArgument) is sent to none of them, since the row it picked, its method and
@@ -880,6 +887,9 @@ func (c GoingCaller) send(ctx context.Context, prepared goingPrepared, landed []
 		request, err := spec.build(ctx, c.BaseURL)
 		if err != nil {
 			return nil, sent, err
+		}
+		if c.Run != "" {
+			request.Header.Set(contracts.GoingRunHeader, c.Run)
 		}
 		response, err := c.Doer.Do(request)
 		if err != nil {

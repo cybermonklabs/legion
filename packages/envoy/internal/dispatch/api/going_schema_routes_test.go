@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -307,6 +309,15 @@ type goingSchemaItemsOf struct {
 	projectDocumentID        string
 	decisions, decisionBlock string
 	decisionSHA              string
+	// lens and earlierLens are two lenses on the issue's spec, earlierLens written first:
+	// a finding stands under lens, a lens's trigger and a pointer out of lens name earlierLens,
+	// and a state write names lens. premortemLens is a pre-mortem lens on the spec, which a risk
+	// stands under, and premortem a pre-mortem document of the issue a conversion reads.
+	lens, earlierLens                                  string
+	premortemLens                                      string
+	premortem                                          string
+	premortemRisks                                     []int
+	pointerRequirement, pointerConstraint, pointerRisk string
 }
 
 // goingSchemaSeed makes the items the calls name through the routes, as alice.
@@ -377,6 +388,22 @@ func newGoingSchemaSeed(t *testing.T, rig goingWritesRig) *goingSchemaSeed {
 	}).ID
 	f.ask, f.optionsAsk = s.newAsk(false), s.newAsk(true)
 	f.comment, f.suggestion = s.newComment(), s.newSuggestion()
+	f.earlierLens, f.lens = s.newLens("inversion"), s.newLens("inversion")
+	f.premortemLens, f.premortem = s.newLens(graphstore.LensKindPreMortem), s.newPremortem()
+	check := "dispatch://" + f.issue + "/artifact/verification-md#b-k1"
+	f.pointerConstraint = goingSchemaWrite[constraintRead](s, http.MethodPost, owner+"/constraints", map[string]any{
+		"standard": "RFC 9110", "reference": "section 9.2.2",
+	}).Address
+	f.pointerRisk = goingSchemaWrite[riskWritten](s, http.MethodPost, owner+"/risks", map[string]any{
+		"lens": f.premortemLens, "heading": "The migration locks the table.",
+		"early_warning": "Writes queue.", "prevention": "Use a separate table.", "prevented_by": check,
+	}).Address
+	requirements := uploadDocument(t, rig.mux, owner, "pointer-requirements.md",
+		":::requirement{#r1}\nEvery write is idempotent.\n:::\n")
+	f.pointerRequirement = "dispatch://" + f.issue + "/artifact/" + requirements.Artifact.Slug + "#b-r1"
+	for _, risk := range readPremortemCapture(t).Risks {
+		f.premortemRisks = append(f.premortemRisks, risk.Index)
+	}
 	f.mentioned, f.mentionedBlock = s.newMentioned()
 	reply := bearerRequest(t, rig.mux, http.MethodPost, "/api/v1/messages/"+f.direct+"/reply", map[string]any{
 		"actor": goingActorSession(goingPlanner), "attempt": 1, "body": "On my way.",
@@ -423,6 +450,29 @@ func (s *goingSchemaSeed) newComment() string {
 	return goingSchemaWrite[model.Comment](s, http.MethodPost, "/api/v1/issues/"+s.shared.issue+"/comments", map[string]any{
 		"body": fmt.Sprintf("A thread to work on, %d.", s.next()),
 	}).ID
+}
+
+// newLens invokes one more lens of kind on the issue's spec, and answers its address.
+func (s *goingSchemaSeed) newLens(kind string) string {
+	return goingSchemaWrite[lensInvoked](s, http.MethodPost, "/api/v1/issues/"+s.shared.issue+"/lenses", map[string]any{
+		"on": "dispatch://" + s.shared.issue + "/spec", "kind": kind,
+	}).Address
+}
+
+// newProposedLens invokes one more lens on the issue's spec and moves it into proposed, the
+// state a settle takes, and answers its address.
+func (s *goingSchemaSeed) newProposedLens() string {
+	lens := s.newLens("inversion")
+	s.rig.fixture(s.t, "alice", http.MethodPost, "/api/v1/issues/"+s.shared.issue+"/nodes/"+url.PathEscape(lens)+"/state",
+		map[string]any{"state": graphstore.StateProposed})
+	return lens
+}
+
+// newPremortem uploads one more pre-mortem document to the issue, the captured one
+// (premortemCapturePath), and answers its slug.
+func (s *goingSchemaSeed) newPremortem() string {
+	return uploadDocument(s.t, s.rig.mux, "/api/v1/issues/"+s.shared.issue, fmt.Sprintf("premortem-%d.md", s.next()),
+		readPremortemCapture(s.t).Document.Markdown).Artifact.Slug
 }
 
 // newIssueMessage posts one more message on the issue.
@@ -557,6 +607,9 @@ var goingSchemaFresh = map[string][]string{
 	"dispatch_rebuild_document":           {"document"},
 	"dispatch_rename_document":            {"document"},
 	"dispatch_review_document":            {"issue"},
+	"dispatch_state":                      {"lens"},
+	"dispatch_settle":                     {"proposedLens"},
+	"dispatch_premortem_convert":          {"premortem"},
 }
 
 // items is the items a call of tool names: the shared ones, with a fresh one of each the tool
@@ -613,6 +666,14 @@ func (s *goingSchemaSeed) items(tool string) goingSchemaItemsOf {
 			s.rig.fixture(s.t, "alice", http.MethodPut, "/api/v1/projects/DEMO/spec-sources/acme/arch", map[string]any{"branch": "main"})
 		case "daemon":
 			s.rig.fixture(s.t, "alice", http.MethodPut, "/api/v1/projects/DEMO/legion/daemon", map[string]any{"state_url": "https://legion.example.com"})
+		case "lens":
+			// A state write can move a lens into gone, which is final.
+			items.lens = s.newLens("inversion")
+		case "proposedLens":
+			items.lens = s.newProposedLens()
+		case "premortem":
+			// A conversion retires its document.
+			items.premortem = s.newPremortem()
 		default:
 			s.t.Fatalf("goingSchemaFresh names %q, which the seed makes none of", spoiled)
 		}
@@ -685,6 +746,9 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 		case "ref":
 			return "dispatch://" + items.issue
 		case "artifact", "anchor.artifact":
+			if tool == "dispatch_premortem_convert" {
+				return items.premortem
+			}
 			return items.notesSlug
 		case "quote", "anchor.quote":
 			return "first line"
@@ -735,6 +799,23 @@ func (items goingSchemaItemsOf) value(s *goingSchemaSeed, tool string) goingSche
 				return goingPlanner
 			}
 			return fmt.Sprintf("absent-session-%d", n)
+		case "kind":
+			if tool == "dispatch_lens" {
+				return "inversion"
+			}
+		case "on":
+			return "dispatch://" + items.issue + "/spec"
+		case "lens":
+			if tool == "dispatch_risk" {
+				return items.premortemLens
+			}
+			return items.lens
+		case "node":
+			return items.lens
+		case "triggered_by", "to", "from":
+			return items.earlierLens
+		case "prevented_by[]", "prevented_by[].checks[]":
+			return "dispatch://" + items.issue + "/artifact/verification-md#b-k1"
 		case "check":
 			return "k1"
 		case "role":
@@ -1169,6 +1250,66 @@ func (items goingSchemaItemsOf) repair(tool string, arguments map[string]any) {
 		}
 	case "dispatch_mark_document_read":
 		arguments["document"] = items.notesID
+	case "dispatch_constraint":
+		// A constraint is a standard with its reference, or a measurement with its value and
+		// where it was taken (400 CONSTRAINT_INPUT otherwise), so a call names one whole pair.
+		measured := has("measurement") || has("value") || has("taken_where")
+		for _, name := range []string{"standard", "reference"} {
+			if !measured && !has(name) {
+				arguments[name] = "Words for " + name + "."
+			}
+		}
+		for _, name := range []string{"measurement", "value", "taken_where"} {
+			if measured && !has(name) {
+				arguments[name] = "Words for " + name + "."
+			}
+		}
+		if measured {
+			delete(arguments, "standard")
+			delete(arguments, "reference")
+		}
+	case "dispatch_pointer":
+		// A lens must keep one kind. Exercise retraction with triggered_by instead.
+		if arguments["action"] == "retract" && arguments["kind"] == graphstore.TupleHasKind {
+			arguments["kind"] = graphstore.TupleTriggeredBy
+		}
+		// Every other combination keeps its kind and selects endpoints of that type.
+		var node, target string
+		switch arguments["kind"] {
+		case graphstore.TupleHasKind:
+			node, target = items.lens, "dispatch://lens_kind/inversion"
+		case graphstore.TupleTriggeredBy:
+			node, target = items.lens, items.earlierLens
+		case graphstore.TupleConstrainedBy:
+			node, target = items.pointerRequirement, items.pointerConstraint
+		case graphstore.TuplePreventedBy:
+			node, target = items.pointerRisk, "dispatch://"+items.issue+"/artifact/verification-md#b-k1"
+		}
+		arguments["node"], arguments["to"] = node, target
+		// A call varying from must remain a retarget. Other calls keep their action.
+		if has("from") {
+			arguments["action"] = "retarget"
+		}
+		if arguments["action"] == "retarget" {
+			arguments["from"] = target
+		}
+	case "dispatch_premortem_convert":
+		// The conversion requires one entry for every risk in the document. Preserve
+		// the varied entry and supply the risks that its schema's minimum list omits.
+		entries := arguments["prevented_by"].([]any)
+		held := make(map[int]bool, len(entries))
+		for _, entry := range entries {
+			held[int(entry.(map[string]any)["risk"].(float64))] = true
+		}
+		for _, risk := range items.premortemRisks {
+			if !held[risk] {
+				entries = append(entries, map[string]any{
+					"risk": float64(risk), "checks": []any{},
+					"reason": "No check covers this fixture risk.",
+				})
+			}
+		}
+		arguments["prevented_by"] = entries
 	}
 }
 

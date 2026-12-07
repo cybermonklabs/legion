@@ -277,7 +277,7 @@ func TestACancelWithAnUnknownReasonIsRefusedAndTheRunAnswers(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(context.Background(), `select cancelled_at is not null from going_requests where id = $1::uuid`, id).Scan(&cancelled); err != nil || cancelled {
 		t.Errorf("the run's record reads cancelled %t (%v), want it not cancelled", cancelled, err)
 	}
-	if _, err := rig.server.readGoingTerminalEvent(context.Background(), id); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := readGoingTerminalEvent(context.Background(), rig.server.deps.Store.Pool, id); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("the run's ending reads %v, want none stored", err)
 	}
 	if !recorded.holding(words) {

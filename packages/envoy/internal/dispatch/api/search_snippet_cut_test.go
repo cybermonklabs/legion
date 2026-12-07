@@ -29,7 +29,8 @@ const (
 // excerpt it came from was itself cut out of a longer text. The plan window holds only ten
 // whitespace-separated runs but is cut at both ends because ts_headline counts parser tokens.
 // A short comment is widened back to its whole source, including its punctuation. A headline
-// changed by the parser's tag handling is instead measured in the parser's own excerpt.
+// changed by the parser's tag handling is instead measured in the parser's own excerpt, and its
+// snippet sets the tag back as the comment wrote it (pmdoc.SearchSnippet).
 // Requesting a tree adds the flags without changing the HTML snippet.
 func TestASearchHitsSnippetTreeSaysWhereTheWindowCutItsText(t *testing.T) {
 	t.Parallel()
@@ -71,7 +72,7 @@ func TestASearchHitsSnippetTreeSaysWhereTheWindowCutItsText(t *testing.T) {
 		},
 		{
 			name: "a whole body holding a tag", query: "gyroscope", kind: "comment", id: tagged,
-			snippet: "Return the `Array ` the <mark>gyroscope</mark> reading answers here",
+			snippet: "Return the `Array&lt;string&gt;` the <mark>gyroscope</mark> reading answers here",
 		},
 		{
 			name: "a deep match", query: "sextant", kind: "document", id: deep.PrimaryArtifactID,

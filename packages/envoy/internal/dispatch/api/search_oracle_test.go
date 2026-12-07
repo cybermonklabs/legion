@@ -47,25 +47,40 @@ import (
 // statement is the concatenation of its pieces in the order the package's builders join them,
 // so every statement is still a constant whose every byte is in this file.
 //
+// One piece that is not main's text is the headline's columns (mainHeadlineColumns), since the
+// columns a hit carries grew and headlineOptions ($5) no longer holds the sentinels.
+//
 // These are not the main* oracles of document_search_oracle_test.go, which are the release
 // before document_search and keep their names; the mainAt4975 and mainAt588a prefixes say whose
 // these are. They are frozen: they never follow an edit to the package's statements, since that
 // edit is what they exist to be compared with.
 //
-// The last two output columns of every page tail here are not main's: where the headline's
-// window cut the text it was read out of (cut_start, cut_end), which this branch's page measures
-// beside the headline (searchPageAndTailReading). They are no part of what these oracles hold the
-// head to, and what they answer is what the headline and the text answer, which both sides
-// compute alike; so every tail holds the laterals that measure them, the excerpt and the headline
-// among them, letter for letter as document_search_oracle_test.go's mainSearchPageAndTailSQL
-// copies them, rather than each comparison taught to read past two columns. The columns and the
-// laterals are two pieces every tail shares (searchOracleCutColumns, searchOracleCutLaterals).
+// The last two output columns of every page tail here are not main's either: where the
+// headline's window cut the text it was read out of (cut_start, cut_end), which this branch's page
+// measures beside the headline (searchPageAndTailReading). They are no part of what these oracles
+// hold the head to, and what they answer is what the headline and the text answer, which both
+// sides compute alike; so every tail holds the laterals that measure them, the excerpt and the
+// headline among them, letter for letter as document_search_oracle_test.go's
+// mainSearchPageAndTailSQL copies them, rather than each comparison taught to read past two
+// columns. The columns and the laterals are two pieces every tail shares (searchOracleCutColumns,
+// searchOracleCutLaterals). The package reads the pair's is_free beside them, which for these
+// texts, holding no private-use character, is whether the excerpt is there at all, and so changes
+// no answer.
 //
 // The end of the file is R3's two oracle tests. TestSearchAnswersMainsRowsOrderTotalAndReachable
 // holds search's four statements to main's, for every set of kinds a request can name, over a
 // corpus whose word matches more items of each kind than any arm's limit.
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's two statements at a cut
 // to main's at 588af9ce over a corpus written through the routes, so a cut has events to read.
+
+// mainHeadlineColumns is main's headline and the text it is cut from, read from the excerpt and
+// headline laterals (searchOracleCutLaterals), whose headline writes main's sentinels, U+E000 and
+// U+E001, into the options before headlineOptions ($5), which no longer holds them, and after them
+// the three columns this change adds: the hit's sentinel pair and whether it is free
+// (searchSentinelLateralSQL). They are written as that lateral answers for a text that holds no
+// private-use character, which no text of these tests holds: U+E000 and U+E001, free wherever the
+// row has a text. The oracles and document_search_oracle_test.go's share it.
+const mainHeadlineColumns = `hl.headline, excerpt.text, U&'\E000'::text, U&'\E001'::text, excerpt.text is not null`
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -83,9 +98,10 @@ const mainAt4975VisibilityHead = `coalesce((select visible_node.visibility <> 'a
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)`
 
 // searchOracleCutColumns is the last output columns of every page tail here: the headline, the
-// excerpt it was read out of, and whether the excerpt was cut at its start and at its end
-// (cut_start, cut_end), which are not main's. Each tail puts it after its score.
-const searchOracleCutColumns = `       hl.headline, excerpt.text,
+// excerpt it was read out of and the sentinel pair (mainHeadlineColumns), and whether the excerpt
+// was cut at its start and at its end (cut_start, cut_end), which are not main's. Each tail puts
+// it after its score.
+const searchOracleCutColumns = `       ` + mainHeadlineColumns + `,
        case when length(located.words) > 0 and located.at > 0 then excerpt.start > 1
             else (excerpt.start = 1 and edge.before !~ '[[:alnum:]]') is not true end as cut_start,
        case when length(located.words) > 0 and located.at > 0 then excerpt.start + 4000 <= length(txt.text)
@@ -101,7 +117,11 @@ const searchOracleCutLaterals = `  left join lateral (
             offset 0) cut
     offset 0
   ) excerpt on true
-  left join lateral (select ts_headline('english', excerpt.text, q.tsq, $5) as headline offset 0) hl on true
+  left join lateral (
+    select ts_headline('english', excerpt.text, q.tsq,
+             'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline
+    offset 0
+  ) hl on true
   left join lateral (
     select shown.words, strpos(excerpt.text, shown.words) as at
       from (select replace(replace(hl.headline, E'\uE000', ''), E'\uE001', '') as words) shown

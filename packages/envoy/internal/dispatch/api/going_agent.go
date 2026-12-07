@@ -728,6 +728,9 @@ func claimGoingRun(ctx context.Context, tx pgx.Tx, run, instance string) (*agent
 		&claimed.Level, &claimed.Mode, &claimed.Shape, &budget, &claimed.LeaseToken, &claimed.LeaseEndsAt, &withdrawer); err != nil {
 		return nil, fmt.Errorf("lease run %s: %w", run, err)
 	}
+	if err := ensureGoingRunInteraction(ctx, tx, run); err != nil {
+		return nil, err
+	}
 	if withdrawer != goingRunNotWithdrawn {
 		if err := stopGoingRunIn(ctx, tx, run, withdrawer.reason(), []string{}); err != nil {
 			return nil, fmt.Errorf("stop run %s, which is withdrawn: %w", run, err)

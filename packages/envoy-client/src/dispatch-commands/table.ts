@@ -52,6 +52,19 @@ import {
   projectUpdateCommand,
 } from "./projects";
 import { readCommand } from "./read";
+import {
+  constraintCommand,
+  constraintsCommand,
+  findingCommand,
+  lensCommand,
+  lensesCommand,
+  pointerCommand,
+  premortemConvertCommand,
+  proposedCommand,
+  riskCommand,
+  settleCommand,
+  stateCommand,
+} from "./reasoning";
 import { reviewCommand } from "./reviews";
 import { routeCommand } from "./route-tools";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
@@ -217,6 +230,17 @@ export const dispatchCommands: Record<HandWrittenToolName, DispatchCommand> = {
   dispatch_limits: onSession(limitsCommand),
   dispatch_api: onSession(apiCommand),
   dispatch_inbox: readingOnSession(inboxCommand),
+  dispatch_lens: acting(lensCommand),
+  dispatch_finding: acting(findingCommand),
+  dispatch_risk: acting(riskCommand),
+  dispatch_constraint: acting(constraintCommand),
+  dispatch_constraints: acting(constraintsCommand),
+  dispatch_pointer: acting(pointerCommand),
+  dispatch_lenses: onSession(lensesCommand),
+  dispatch_state: acting(stateCommand),
+  dispatch_settle: acting(settleCommand),
+  dispatch_proposed: acting(proposedCommand),
+  dispatch_premortem_convert: acting(premortemConvertCommand),
 };
 
 /** The command of `name`: its hand-written handler, or, for a spec that binds its routes, the one

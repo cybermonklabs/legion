@@ -378,7 +378,7 @@ func TestGoingCancelStopsARunAtItsNextFrame(t *testing.T) {
 			if chat.Calls() != 1 {
 				t.Errorf("the model was called %d times, want the one call it abandoned", chat.Calls())
 			}
-			if _, err := rig.server.appendGoingEvent(context.Background(), id, going.Text("late")); !errors.Is(err, pgx.ErrNoRows) {
+			if _, err := appendGoingEvent(context.Background(), rig.server.deps.Store.Pool, id, going.Text("late")); !errors.Is(err, pgx.ErrNoRows) {
 				t.Errorf("a frame appended after the cancel: %v, want it refused (pgx.ErrNoRows)", err)
 			}
 		})

@@ -94,7 +94,21 @@ func (d goingInProcess) serve(request *http.Request) *recordedAnswer {
 	ctx = context.WithValue(ctx, requestKeyClaimKey{}, nil)
 	ctx = context.WithValue(ctx, goingInProcessKey{}, true)
 	ctx = store.WithoutBeforeCommit(ctx)
+	// Each nested request must earn its own attribution at withinGoingRun, through its header
+	// and its own landing, not inherit the enclosing request's admitted run.
+	if store.RunOf(ctx) != "" {
+		ctx = store.WithRun(ctx, "")
+	}
+	if ctx.Value(goingRunWriteKey{}) != nil {
+		ctx = context.WithValue(ctx, goingRunWriteKey{}, nil)
+	}
 	if landing, carries := ctx.Value(goingLandingKey{}).(goingLandingStep); carries {
+		switch landing := landing.(type) {
+		case goingRunLanding:
+			ctx = context.WithValue(ctx, goingRunWriteKey{}, goingRunWrite{run: landing.key.run})
+		case goingUndoLanding:
+			ctx = context.WithValue(ctx, goingRunWriteKey{}, goingRunWrite{run: landing.key.run, undo: true})
+		}
 		running := &atomic.Bool{}
 		running.Store(true)
 		defer running.Store(false)

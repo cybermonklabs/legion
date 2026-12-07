@@ -6,12 +6,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// actingReader is the credential a read of the graph answers for: the person at the browser,
-// the session a broker-issued token proved, or the person a personal token belongs to, as the
-// record stores an actor (model.Actor.Recorded). Every read that reaches the node and tuple
-// store takes one, and a node reserved for its author answers to that author alone - to a
-// reader who is anybody else, such a node is one the graph does not hold (refs' visibility
-// registry).
+// actingReader resolves the caller of a graph read. Its request-only credential and viewer stay
+// attached: source-specific visibility rules need the current person scope as well as identity.
+// A node reserved for another author is absent from that caller's graph.
 //
 // A request whose credential does not resolve is the caller's error, answered as every gate on
 // this server answers one; a route that admits an unauthenticated caller gets the zero actor,
@@ -22,7 +19,7 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	return actor.Recorded(), true
+	return actor, true
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request
@@ -33,7 +30,7 @@ func (s *server) requestReader(r *http.Request) model.Actor {
 	if err != nil {
 		return model.Actor{}
 	}
-	return actor.Recorded()
+	return actor
 }
 
 // everyReader is who a read of the graph answers for when what it reads is kept or sent where
