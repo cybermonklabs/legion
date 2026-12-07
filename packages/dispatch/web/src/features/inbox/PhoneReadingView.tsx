@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { canvasText, card } from "../../theme/shell-classes";
@@ -18,15 +19,15 @@ import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
-import { PhoneShape, phoneControl } from "./phone-controls";
+import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 /** The reading view's way to the rows beside the open one, in the order the list draws them:
  *  undefined where the open row has no row that side (`PaneSelection.neighbour`). */
 interface ReadingViewSteps {
-  readonly next: (() => void) | undefined;
-  readonly previous: (() => void) | undefined;
+  readonly next: ((event: Event) => void) | undefined;
+  readonly previous: ((event: Event) => void) | undefined;
 }
 
 /** What the Inbox may do with a phone reading view's More from outside it: a key that reaches a
@@ -93,6 +94,8 @@ const SCROLL_SLACK = 4;
  *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
  *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
  *   in place.
+ *   While rows are marked, the selection bar takes the strip's place and the item's Previous
+ *   item, Next item and More move into its leading slot after Back.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
@@ -103,16 +106,21 @@ const SCROLL_SLACK = 4;
  */
 export function PhoneReadingView({
   children,
+  itemControlsHost,
   more,
   onBack,
   row,
+  selectionShown,
   steps,
   viewRef,
 }: {
   children: ReactNode;
+  /** The selection bar's host for the item controls, once the bar is drawn. */
+  itemControlsHost: HTMLSpanElement | null;
   more: RefObject<PhoneMore | null>;
   onBack: () => void;
   row: InboxListRow;
+  selectionShown: boolean;
   steps: ReadingViewSteps;
   /** The view's box, where the Inbox's keys act while it shows (`holdPane`). */
   viewRef: RefCallback<HTMLDivElement>;
@@ -130,7 +138,12 @@ export function PhoneReadingView({
     setStripHiddenFor(undefined);
   }, [id]);
   const closeMenu = useCallback(() => setMenuFor(undefined), []);
-  const slots = useMemo(() => ({ closeMenu, mark, menu }), [closeMenu, mark, menu]);
+  useLayoutEffect(() => {
+    if (selectionShown) {
+      closeMenu();
+      setStripHiddenFor(undefined);
+    }
+  }, [closeMenu, selectionShown]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -141,7 +154,19 @@ export function PhoneReadingView({
     (open: boolean) => (open ? openMenu() : closeMenu()),
     [closeMenu, openMenu]
   );
-  usePanelDismiss({ onOpenChange: onMenuOpenChange, open: menuOpen, panelRef, triggerRef });
+  // A panel a control of More opens - a Snooze's list - is part of More while it stands open
+  // (`EnclosingPanel`, which the head draws its controls in), so a pick in it leaves More open with
+  // the control's refusal and its Retry in sight.
+  const holdPanels = usePanelDismiss({
+    onOpenChange: onMenuOpenChange,
+    open: menuOpen,
+    panelRef,
+    triggerRef,
+  });
+  const slots = useMemo(
+    () => ({ closeMenu, holdPanels, mark, menu }),
+    [closeMenu, holdPanels, mark, menu]
+  );
   // What a key asked of More, run in the commit that shows it, once its controls can take focus.
   const afterShown = useRef<(() => void) | null>(null);
   useImperativeHandle(
@@ -168,9 +193,10 @@ export function PhoneReadingView({
   useKeyboardFrame(body, true, keepTypingInView);
   // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
   useEffect(() => {
+    if (selectionShown) return;
     const element = body.current;
     if (element === null) return;
-    let last = 0;
+    let last = element.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR)?.scrollTop ?? 0;
     const onScroll = (event: Event) => {
       const scroller = event.target;
       if (!(scroller instanceof HTMLElement) || !scroller.matches(PANE_SCROLLER_SELECTOR)) return;
@@ -186,20 +212,56 @@ export function PhoneReadingView({
     };
     element.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => element.removeEventListener("scroll", onScroll, { capture: true });
-  }, [id]);
+  }, [id, selectionShown]);
   // The next row opens at its top, not where the reader left the last one: the pane's scroller
   // outlives the row. Set before the step, so a flow that places its row (a decision block at
   // its section) places it after this.
-  const step = (go: (() => void) | undefined) =>
+  const step = (go: ((event: Event) => void) | undefined) =>
     go === undefined
       ? undefined
-      : () => {
+      : (event: { nativeEvent: Event }) => {
           const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
           if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
-          go();
+          go(event.nativeEvent);
         };
   const previous = step(steps.previous);
   const next = step(steps.next);
+  const itemControls = (
+    <>
+      <button
+        aria-label="Previous item"
+        className={phoneControl}
+        data-inbox-previous=""
+        disabled={previous === undefined}
+        onClick={previous}
+        type="button"
+      >
+        <PhoneShape shape="previous" />
+      </button>
+      <button
+        aria-label="Next item"
+        className={phoneControl}
+        data-inbox-next=""
+        disabled={next === undefined}
+        onClick={next}
+        type="button"
+      >
+        <PhoneShape shape="next" />
+      </button>
+      <button
+        aria-controls={menuId}
+        aria-expanded={menuOpen}
+        aria-label="More"
+        className={phoneControl}
+        data-inbox-more=""
+        onClick={menuOpen ? closeMenu : openMenu}
+        ref={triggerRef}
+        type="button"
+      >
+        <PhoneShape shape="more" />
+      </button>
+    </>
+  );
   return (
     // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
     // item's narrowest form, and the pane would widen it past the screen. The strip and the panel
@@ -210,63 +272,32 @@ export function PhoneReadingView({
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
+      {selectionShown ? null : (
+        <div
+          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          data-inbox-reading-bar=""
+          data-inbox-strip-hidden={stripHidden ? "" : undefined}
+        >
+          <PhoneBackButton onBack={onBack} />
+          <ReadingViewTitle row={row} />
+          <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
+          {itemControls}
+        </div>
+      )}
+      {selectionShown && itemControlsHost !== null
+        ? createPortal(itemControls, itemControlsHost)
+        : null}
       <div
-        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
-        data-inbox-reading-bar=""
-        data-inbox-strip-hidden={stripHidden ? "" : undefined}
-      >
-        <button
-          aria-label="Back to the Inbox list"
-          className={phoneControl}
-          data-inbox-back=""
-          onClick={onBack}
-          type="button"
-        >
-          <PhoneShape shape="back" />
-        </button>
-        <ReadingViewTitle row={row} />
-        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
-        <button
-          aria-label="Previous item"
-          className={phoneControl}
-          data-inbox-previous=""
-          disabled={previous === undefined}
-          onClick={previous}
-          type="button"
-        >
-          <PhoneShape shape="previous" />
-        </button>
-        <button
-          aria-label="Next item"
-          className={phoneControl}
-          data-inbox-next=""
-          disabled={next === undefined}
-          onClick={next}
-          type="button"
-        >
-          <PhoneShape shape="next" />
-        </button>
-        <button
-          aria-controls={menuId}
-          aria-expanded={menuOpen}
-          aria-label="More"
-          className={phoneControl}
-          data-inbox-more=""
-          onClick={menuOpen ? closeMenu : openMenu}
-          ref={triggerRef}
-          type="button"
-        >
-          <PhoneShape shape="more" />
-        </button>
-      </div>
-      <div
-        className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
+        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
         ref={menuRef}
       />
-      <div className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:pt-11" ref={body}>
+      <div
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        ref={body}
+      >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
       </div>
     </div>

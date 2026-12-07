@@ -10,10 +10,11 @@ import (
 // issueBranchPrefix begins the GitHub branch of every issue Legion works.
 const issueBranchPrefix = "legion/"
 
-// JoinBranchSuffix is reserved for the join branch of a task that needs several tasks, its branch
-// and this suffix, which no release makes yet: the task_branch row merges each need into the
-// task's own branch (joinBranch in internal/daemon). notSlugs keeps it from any slug now, so that
-// no task holds that branch later, and this is the one source of its name.
+// JoinBranchSuffix ends the join branch of a task that needs several tasks, its branch and this
+// suffix: the task_branch row creates that branch at the first need's branch, merges each need
+// into it, and then merges it into the task's own branch, so the task's own work stays out of the
+// join (taskBranch and joinBranch in internal/daemon). notSlugs keeps it from any slug, so that no
+// task holds that branch, and this is the one source of its name.
 const JoinBranchSuffix = ".join"
 
 // IssueBranch is the GitHub branch issue is worked on, legion/<KEY>: the jj bookmark of its
@@ -45,9 +46,9 @@ var notSlugs = []string{
 	// copy of a task of this slug, `<key>.removing`, is the path the issue's own working copy is
 	// renamed to and deleted from.
 	"removing",
-	// The join branch of the task that holds the issue's own branch would be legion/<KEY>.join
-	// (JoinBranchSuffix), a name reserved though no release makes it yet, so no task of this slug
-	// may hold it.
+	// The join branch of the task that holds the issue's own branch is legion/<KEY>.join
+	// (JoinBranchSuffix), which the task_branch row makes for that task where it needs several
+	// tasks, so no task of this slug may hold it.
 	strings.TrimPrefix(JoinBranchSuffix, "."),
 }
 

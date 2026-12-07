@@ -12,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/accept",
 	Auth:    authAny,
-	Description: "Accept a suggestion, applying its replacement." +
+	Description: "Accept a suggestion, applying its replacement. A suggestion in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" Accept applies the replacement of an anchored suggestion. An accept returns 413 CAP_EXCEEDED if it " +
 		routeDescriptionNumbers.Sprintf("makes the stored Markdown larger than before and larger than %d MiB, or heavier than before and "+
 			"heavier than %d weighted elements. The suggestion stays open. If a concurrent browser deletion ",

@@ -152,13 +152,9 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
-// waitsForPodRound is whether err, what m answered the operator's spawn of its claim, is the
-// launch's wait for its pod's update round: the runtime refused the launch because the live pod
-// carries no exchange identity, so it cannot run the claim's role until its round replaces it
-// (runtime.ErrAwaitingPodRound), and the claim, as m published it at the end of that decision,
-// waits on that pod (supervise.Claim.AwaitsPod). The route takes Legion's six roles alone
-// (claim.IsBuiltin), and every issue pod is built with those, so a pod built before a role is no
-// wait it meets. The wait is the pod's state, not a failure of the launch: the machine charged
+// waitsForPodRound reports whether the runtime deferred the operator's spawn
+// (runtime.ErrAwaitingPodRound) and the claim recorded the pod it waits on
+// (supervise.Claim.AwaitsPod). The wait is the pod's state, not a failure of the launch: the machine charged
 // nothing, keeps the claim launching, tries the launch again every minute until the pod can run
 // it, and the daemon's update round opens over the pod the claim waits on (supervise's
 // startWaitsForPodRound). So the spawn is answered as a start under way, as the resume of such a
@@ -385,7 +381,7 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 }
 
 func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator}, true
+	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator, Asked: true}, true
 }
 
 // resumeEvent is the operator's resume of a suspended claim, a launch the pause holds for every
@@ -398,7 +394,7 @@ func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise
 }
 
 func stopEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator}, true
+	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator, Asked: true}, true
 }
 
 // readOptionalBody decodes a request body the route reads when there is one: an operator command
@@ -591,7 +587,10 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			unstopped = append(unstopped, fmt.Sprintf("%s (the daemon supervises no machine for it, so legion claims stop cannot reach it until the daemon restarts)", other))
 			continue
 		}
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator}); err != nil {
+		// The stop is part of the close the operator asked for (RequestStop.Asked): a close asked
+		// again stops the tree's other claims again, and each writes a retirement its row refused
+		// before, which the tree's cleanup waits on (pendingTreeClaims).
+		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 			s.logFailure("api: stop a claim of a tree the operator closed", "claim", other, "error", err)
 			unstopped = append(unstopped, fmt.Sprintf("%s (%v)", other, err))
 		}

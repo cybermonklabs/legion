@@ -136,6 +136,7 @@ var (
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision                   = both("ADVANCES_REVISION", http.StatusConflict)
+	AgentNoAnswer                      = both("AGENT_NO_ANSWER", http.StatusConflict)
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError)
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable)
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
@@ -155,6 +156,9 @@ var (
 	// temporary directory is logged as [InternalError].
 	// It also refuses a Markdown document uploaded to an agent conversation: conversations
 	// hold files and images, while a document belongs to an issue or project.
+	// AnsweredAskKept refuses a document write by a credential with no person scope that would
+	// drop or retype the block of an answered ask (docs.ErrAnsweredAskKept).
+	AnsweredAskKept                = both("ANSWERED_ASK_KEPT", http.StatusConflict)
 	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
 	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
 	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
@@ -197,17 +201,21 @@ var (
 	// Retry-After tells the caller when to try again.
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means Dispatch could not reach the secrets broker to check the access token.
-	BrokerUnavailable      = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous         = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended         = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI        = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended         = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput         = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound        = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput        = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable    = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody    = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged        = both("DECISION_CHANGED", http.StatusConflict)
+	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
+	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput      = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound     = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput     = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged     = both("DECISION_CHANGED", http.StatusConflict)
+	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
+	// write of new text to an issue's decisions document once it is retired (api's
+	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
+	DecisionsAreNodes      = both("DECISIONS_ARE_NODES", http.StatusConflict)
 	DeleteContended        = both("DELETE_CONTENDED", http.StatusConflict)
 	DeliveryNotConfigured  = both("DELIVERY_NOT_CONFIGURED", http.StatusNotFound)
 	DeliverySettingsAccess = both("DELIVERY_SETTINGS_ACCESS", http.StatusConflict)
@@ -253,6 +261,9 @@ var (
 	// YYYY-MM-DD form, from 0001-01-01 to 9999-12-31, that formats back to the original string
 	// without trimming. This applies to POST /api/v1/issues and /api/v2/issues and PATCH on
 	// their /{key} paths. The request writes nothing and appends no event.
+	// DocumentRetired refuses a write of new text to a retired document that is no decisions
+	// document (api's documentRetiredRefusal).
+	DocumentRetired            = both("DOCUMENT_RETIRED", http.StatusConflict)
 	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
@@ -265,6 +276,7 @@ var (
 	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
 	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
+	FindCrossesSpan            = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
 	FollowerForbidden          = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
 	FollowerInput              = both("FOLLOWER_INPUT", http.StatusBadRequest)
 	FollowerNotFound           = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
@@ -289,6 +301,7 @@ var (
 	HandoffIDInput       = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
+	InsertDoesNotFit     = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
@@ -354,6 +367,7 @@ var (
 	// The message names the anchor, quote and place: move the text or resolve the anchor.
 	// A copy in such a place beside the original is accepted and the anchor stays on the
 	// original.
+	InterruptInput       = both("INTERRUPT_INPUT", http.StatusBadRequest)
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
@@ -448,6 +462,11 @@ var (
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 	OwnerInvalid          = both("OWNER_INVALID", http.StatusBadRequest)
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
+	// before_merge check whose input carries an empty negative_control, or one of whitespace
+	// alone: a passing before_merge result states the negative control that would have caught its
+	// failure.
+	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
 	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
@@ -797,6 +816,13 @@ var (
 	// ThreadNotFound is a thread mark's {id} that names no ask, root comment or root message
 	// (ThreadMissing): /api/v1 wrote nothing for such an id and answered 204.
 	ThreadNotFound = v2Only("THREAD_NOT_FOUND", http.StatusNotFound)
+	// SourceMapNotFound is a {file} of GET /api/v2/source-maps/{file} that names no source map a
+	// build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	SourceMapNotFound = v2Only("SOURCE_MAP_NOT_FOUND", http.StatusNotFound)
+	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
+	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
+	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
+	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
@@ -854,10 +880,11 @@ var (
 
 	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
 	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, and RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified. The broker refused Dispatch, not
-	// the caller, so none is answered at the 401, 403 or 429 the broker wrote, which would tell
-	// the caller its own credential failed or that it sent too many.
+	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
+	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
+	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
+	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
+	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker
@@ -885,6 +912,15 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
+	// IssuerUnavailable is the broker's 503 to Dispatch's call when it could not check Dispatch's
+	// own ServiceAccount token because the key set of the token's issuer could not be read: no
+	// refusal of the token, which may be sound, but an outage the broker asks to be waited out.
+	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
+	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
+	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
+	// wait, so the caller would ask again sooner than the broker asked
+	// (dispatch://INFRA-6421/spec R2).
+	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
 	// broker spends before it verifies any token. It is answered 503 with the broker's Retry-After
@@ -960,8 +996,7 @@ var (
 	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
 	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
 	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit is not the one shape rule 27 (p) of check-ci-filters.sh holds: one job, of
-	// exactly the keys permissions, {contents: read}, and uses, the call of main's ci-results.yaml.
+	// run's commit does not have the shape delivery's callerShape documents.
 	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
 	// ArtifactMissing refuses a run whose reporting job has no artifact
 	// spec-report--<job id>--<attempt>.

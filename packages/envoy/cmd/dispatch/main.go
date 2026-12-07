@@ -175,6 +175,10 @@ type bootConfig struct {
 	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
 	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
 	MergeWindowWorkerURL string
+	// MergeWindowQueueCaps is DISPATCH_MERGE_WINDOW_QUEUE_CAPS, each repository's queue cap, the
+	// most entries its merge queue holds before the window's evaluator frees no more pull requests
+	// (mergeWindowQueueCaps); a repository it does not name has no cap.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	IdentityHeader       string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
@@ -293,8 +297,23 @@ type bootConfig struct {
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
 	// whose request holds the drain waits all of it out; resolveBootConfig refuses one longer than
-	// httpDrainBeforeDocuments (outboxStopBudget).
+	// httpDrainBeforeDocuments, so the document service's budget fits before the exit deadline.
 	HTTPDrain time.Duration
+	// ShutdownProbe bounds each health probe by which the shutdown learns that the database has
+	// stopped answering, zero for production's: store.HealthProbeTimeout's two seconds, and
+	// drainPollInterval between two; shutdownProbes turns it into the shutdown's silenceBounds. Only
+	// DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT, under the test hooks, sets it, since a test whose
+	// database stops answering waits silentProbes probes out before the process exits;
+	// resolveBootConfig refuses one longer than store.HealthProbeTimeout, which no probe runs past
+	// whatever its context, so the setting can only shorten a probe.
+	ShutdownProbe time.Duration
+	// SearchFillReleaseTimeout bounds the keyword fill's release of its hold as the process stops
+	// (textversions.Config.ReleaseTimeout), zero for the hold's renewal interval, five seconds; only
+	// DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT, under the test hooks, sets it, since a test whose
+	// database stops answering at shutdown waits the release out. resolveBootConfig refuses one
+	// longer than that interval (textversions.MaxReleaseTimeout), so it can only shorten the
+	// release.
+	SearchFillReleaseTimeout time.Duration
 	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
 	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
 	// test hooks, sets it.
@@ -394,6 +413,8 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
+	// RUM holds the dashboard settings and the server-only intake origin, nil when RUM is off.
+	RUM *routes.RUMConfig
 	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
 	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
 	APIV1End time.Time
@@ -532,7 +553,7 @@ func main() {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		defer natsClient.Close()
+		defer closeNATSOnExit("publisher", natsClient.Close)
 	}
 
 	// The live agent conversation relay takes a connection of its own: a viewer's core
@@ -553,7 +574,7 @@ func main() {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			os.Exit(1)
 		}
-		defer streamConn.Close()
+		defer closeNATSOnExit("agent-stream", streamConn.Close)
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
@@ -590,7 +611,7 @@ func main() {
 	// clears it.
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
-		slog.Warn("dispatch: this test process creates the elements its block schema stages for the next version", "setting", "DISPATCH_TEST_CREATE_STAGED=1")
+		slog.Warn(createStagedLine, "setting", "DISPATCH_TEST_CREATE_STAGED=1")
 	}
 	// A type is a node of the store, and the schema this process validates writes against and
 	// serves to an editor is built from those nodes (migration 20261109051232). The first
@@ -681,6 +702,21 @@ func main() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
+	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
+	// the deploy on, and this fills it for the events stored before that in committed batches
+	// (20261204124952's comment). It must finish before any caller of the two statements that read
+	// issue_sessions starts: the Legion facts consumer (legionfacts.Run) and the HTTP listener
+	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
+	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
+	// never reads issue_sessions.
+	if filled, err := database.FillIssueSessions(ctx); err != nil {
+		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled issue_sessions", "rows", filled)
+	}
+
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
 	// release before wrote is stated on its ask's node and marked, in committed batches, before
 	// this process serves, as document_search is filled above. A reading's check of its ask takes
@@ -688,9 +724,9 @@ func main() {
 	// failure stops the boot, and the release before keeps serving in a roll until this process
 	// can. The process waits here for the step's lock only while the first phase owes a row, so a
 	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up and its later passes run on its own tick once the server listens, below: the boot
-	// reads only what the first phase reads, so a table it does not need, held by another
-	// transaction, keeps no process from serving.
+	// catch-up, its count of what the restore and the conversion owe, and its later passes run on
+	// its own tick once the server listens, below: the boot reads only what the first phase reads,
+	// so a table it does not need, held by another transaction, keeps no process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	// kept for one release: decisions-step
@@ -787,7 +823,11 @@ func main() {
 		os.Exit(1)
 	}
 	publishRoomFigures(documentService)
-	// Boot pass (unleased).
+	// The decisions step's third phase writes the issues' documents through this service: the
+	// restore of the answered asks that left their specs and the conversion of the decisions
+	// documents, on the step's tick below.
+	// kept for one release: decisions-step
+	decisionStep.UseDocuments(documentService)
 	restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
 	// Boot fill (unleased).
 	fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
@@ -863,8 +903,11 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
-	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
+	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
+	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
+	// this process's evaluator judges by.
 	built.MergeWindowRepos = mergeWindow
+	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
@@ -886,6 +929,14 @@ func main() {
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
+		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
+		return int64(entries)
+	})
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
+		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
+		return approxBytes
+	})
 	built.Metrics = met
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
@@ -947,7 +998,9 @@ func main() {
 	blockIndexLeases := reserve("block index")
 	// The reference forms drain's, a caller of its own beside the block index's: the two passes
 	// run on their own goroutines under their own leases, so each can hold a connection while the
-	// other does.
+	// other does. It drains all of its queues under the one lease, a pass of each one after the
+	// other (docs.Service.RunRefsFormsReconciliation), so it keeps the one connection it had
+	// before the added queues, and the pool's size stays what it was.
 	refsFormsLeases := reserve("refs forms")
 	issueAskRepairLeases := reserve("issue ask repair")
 	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
@@ -1184,6 +1237,9 @@ func main() {
 		// board rank or issue link changes.
 		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
+	// The deploy fan-out's wake: a deploy write that owes deploy.recorded events signals it at
+	// its commit, and each process's worker takes the deploys that owe them (delivery.RunDeployFanOut).
+	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
 	// channel of its own with one buffered signal, which one reader takes, so the fill registers
@@ -1283,6 +1339,18 @@ func main() {
 	// `priority_members_fill.done` reads true (api.RunPriorityMembersFill).
 	// Boot fill.
 	go api.RunPriorityMembersFill(ctx, database)
+	// issue_resolved (migrations 20261205103100 to 20261205103102) stores what each issue resolves
+	// by its parent chain, kept by deferred constraint triggers on issues and issue_components. Its
+	// fill writes the row of every issue stored before the triggers existed, once, in the
+	// background on the shared pool with no lease, as priority_members' does and for the same
+	// reasons (api.RunIssueResolvedFill).
+	go api.RunIssueResolvedFill(ctx, database)
+	// The issue fields priority_members stores on each row (migrations 20261206010100 to
+	// 20261206010102) are filled the same way, by a fill with a progress row of its own, which
+	// writes the issue values onto the rows written before the recompute wrote them, in place; the priorities read takes the
+	// fields from the table once `priority_members_fields_fill.done` reads true
+	// (api.RunPriorityMembersFieldsFill).
+	go api.RunPriorityMembersFieldsFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	// Timer that stays.
@@ -1346,22 +1414,24 @@ func main() {
 	// a build indexed without the block grammar.
 	// Timer that stays.
 	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	// The reference forms drain: each comment, ask, issue message and document a build that
+	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
+	// (refs_forms_owed), and each one the release before settled that reads an issue's Decisions
+	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
+	// for the text stored before it). A loop of its own under a
+	// lease of its own, on the block index's interval: a period a process of the previous release
+	// served under the block index's lease would otherwise drain none of it, and a document's row
+	// is settled only by this build's own index of the document.
+	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
-	// release before wrote stands unmarked, and the catch-up of what a process of another build
-	// writes while one lives.
+	// release before wrote stands unmarked, the catch-up of what a process of another build
+	// writes while one lives, and, once the fleet is this one build, the restore of the answered
+	// asks that left their specs and the conversion of every decisions document.
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
 		// Timer that stays.
 		go decisionStep.Run(ctx)
 	}
-	// The reference forms drain: each comment, ask, issue message and document a build that
-	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
-	// (refs_forms_owed). A loop of its own under a lease of its own, on the block index's
-	// interval: a period a process of the previous release served under the block index's lease
-	// would otherwise drain none of it, and a document's row is settled only by this build's own
-	// index of the document.
-	// Timer that stays.
-	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
 	// Timer that stays.
@@ -1403,8 +1473,23 @@ func main() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// cireconcile.Reconciler.Pass repairs CI records for open pull request heads, prioritizing
-	// unread heads and revisiting others according to the listener's webhook marks.
+	// A webhook that never arrived leaves a head's record behind GitHub. Every interval one
+	// process takes up the open pull request heads an event moved since a pass last looked, and
+	// beside a listener of the release before, where the process knows which listener ran in the
+	// last hour, every open head, and reads from GitHub those whose record does not carry them
+	// (cireconcile.Reconciler.Pass): a head no webhook reached, a fork's head, a head whose record
+	// no webhook has marked (every record written before this release, until a webhook of the head
+	// marks it), and a head whose record holds no check run. No pass lists a repository's open pull
+	// requests, so a run missed whole on a head other webhooks recorded, and a head whose
+	// pull_request event was lost, are not repaired. It is a timer over rows the `pull_request`
+	// events write, so beside a listener that marks records a pass with no unread head reads
+	// nothing of GitHub for heads. After the heads it lists the runs of the two CI-results
+	// workflows of each project's default repository
+	// created since its last listing of them, never before 7 days ago, and in a process's first
+	// pass and once a day after those of the last 72 days, the longest a run can hold a fresh
+	// report after a re-run (cireconcile.CIResultsSweepReach), and reads each completed run whose
+	// latest attempt no read is recorded of, at most 100 a pass (cireconcile's readCIResultsRuns),
+	// with the reader ciReconciler builds on the pass's own client and the rename pairs read above.
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
@@ -1412,13 +1497,16 @@ func main() {
 	// Pass uses the interval as its work bound (cireconcile.Reconciler.PassTimeout).
 	// ciInstance links each pass's counts in ci_reconcile_passes to the registry once it joins.
 	ciInstance := &registeredInstance{}
-	// The verify loop's one watch of the CI verify requests, which every writer the reconcile binds
-	// lists them from, kept for the process's life. Its end is deferred after the NATS client's
-	// Close, so it runs first at the shutdown, while the connection still carries the delete of
-	// its consumer.
+	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
-	defer endCIVerifyWatch(ciVerifyWatch)
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	var exitDeadline time.Time
+	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
+	// opened. End the watch while its publisher can still delete the consumer, then close the
+	// agent-stream connection, then the publisher.
+	// The closure reads exitDeadline when main returns, after serveUntilStopped sets it on the
+	// serving path. Passing it as a defer argument would capture zero during boot.
+	defer func() { endCIVerifyWatch(ciVerifyWatch.End, exitDeadline) }()
+	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, renames)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
@@ -1466,17 +1554,17 @@ func main() {
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks.
 		evaluator := &mergewindow.Evaluator{
-			Pool:   database.Pool,
-			GitHub: appCtx.GitHub(),
-			Worker: conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
-			Repos:  mergeWindow,
-			Log:    slog.Default(),
+			Pool:      database.Pool,
+			GitHub:    appCtx.GitHub(),
+			Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Repos:     mergeWindow,
+			QueueCaps: boot.MergeWindowQueueCaps,
+			Log:       slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 			},
 		}
-		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
-		// Woken loop.
+		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
@@ -1515,6 +1603,9 @@ func main() {
 	}
 	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
+	// Every process announces the recorded deploys on their open issues, in batches after each
+	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
+	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
 	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
 	// stop as a function a second call of which returns once the first has, so a second call of
@@ -1632,13 +1723,14 @@ func main() {
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
-				Leases:       textVersionsLeases,
-				Horizon:      background.EventHorizon(),
-				Latency:      answersLatency,
-				Serving:      serving,
-				Events:       textVersionsEventsWake,
-				Released:     textVersionsReleasedWake,
-				StandbyRetry: boot.SearchFillStandbyRetry,
+				Leases:         textVersionsLeases,
+				Horizon:        background.EventHorizon(),
+				Latency:        answersLatency,
+				Serving:        serving,
+				Events:         textVersionsEventsWake,
+				Released:       textVersionsReleasedWake,
+				StandbyRetry:   boot.SearchFillStandbyRetry,
+				ReleaseTimeout: boot.SearchFillReleaseTimeout,
 			}); err != nil {
 				slog.Error("dispatch: start the keyword fill", "error", err)
 			}
@@ -1740,7 +1832,10 @@ func main() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer, issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	handler := dispatchHandler(routesHandler, met, database, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+		// kept for one release: decisions-step
+		decisionStep,
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	server := newHTTPServer(handler, time.Now)
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
@@ -1812,8 +1907,9 @@ func main() {
 		waitCounts()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
+	exitDeadline, err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
+	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
@@ -2130,6 +2226,8 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
+		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
+		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
 	} {
@@ -2160,6 +2258,14 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
 	}
+	if boot.ShutdownProbe > store.HealthProbeTimeout {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT")), store.HealthProbeTimeout)
+	}
+	if boot.SearchFillReleaseTimeout > textversions.MaxReleaseTimeout {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT=%q (expected at most %s, a deployment's release: the keyword fill's hold renewal interval, which bounds every release whatever the setting)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT")), textversions.MaxReleaseTimeout)
+	}
 	if boot.RateReadingBeforeReset > githubrate.LastMinute {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
@@ -2175,6 +2281,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
@@ -2327,7 +2436,78 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		}
 		boot.DevSignIn = true
 	}
+	localRUMFixture := boot.DevSignIn || (boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr))
+	if boot.RUM, err = resolveRUMConfig(env, localRUMFixture); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
+}
+
+// rumIntakeHosts are Datadog's supported production sites and their Browser SDK intake hosts.
+var rumIntakeHosts = map[string]string{
+	"datadoghq.com":     "browser-intake-datadoghq.com",
+	"us3.datadoghq.com": "browser-intake-us3-datadoghq.com",
+	"us5.datadoghq.com": "browser-intake-us5-datadoghq.com",
+	"datadoghq.eu":      "browser-intake-datadoghq.eu",
+	"ddog-gov.com":      "browser-intake-ddog-gov.com",
+	"us2.ddog-gov.com":  "browser-intake-us2-ddog-gov.com",
+	"ap1.datadoghq.com": "browser-intake-ap1-datadoghq.com",
+	"ap2.datadoghq.com": "browser-intake-ap2-datadoghq.com",
+	"uk1.datadoghq.com": "browser-intake-uk1-datadoghq.com",
+}
+
+// resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
+// Neither a refusal nor a warning includes setting values.
+func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
+	var config routes.RUMConfig
+	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	if override := env.get(overrideSetting); override != "" {
+		if !localFixture {
+			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
+		}
+		origin, err := url.Parse(strings.TrimSpace(override))
+		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
+			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
+			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
+			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
+		}
+		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	}
+	const siteSetting = "DISPATCH_RUM_SITE"
+	missing := make([]string, 0, 4)
+	for _, setting := range []struct {
+		name   string
+		target *string
+	}{
+		{"DISPATCH_RUM_APPLICATION_ID", &config.ApplicationID},
+		{"DISPATCH_RUM_CLIENT_TOKEN", &config.ClientToken},
+		{siteSetting, &config.Site},
+		{"DISPATCH_RUM_ENV", &config.Env},
+	} {
+		*setting.target = strings.TrimSpace(env.get(setting.name))
+		if *setting.target == "" {
+			missing = append(missing, setting.name)
+		}
+	}
+	if config == (routes.RUMConfig{}) {
+		return nil, nil
+	}
+	host := rumIntakeHosts[config.Site]
+	if len(missing) != 0 || host == "" {
+		attrs := make([]slog.Attr, 0, 2)
+		if len(missing) != 0 {
+			attrs = append(attrs, slog.String("missing", strings.Join(missing, ", ")))
+		}
+		if config.Site != "" && host == "" {
+			attrs = append(attrs, slog.String("unsupported", siteSetting))
+		}
+		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
+		return nil, nil
+	}
+	if config.IntakeOrigin.Host == "" {
+		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
+	}
+	return &config, nil
 }
 
 // specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
@@ -2714,6 +2894,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
+	built.RUM = boot.RUM
 	return built
 }
 
@@ -2773,13 +2954,27 @@ func apiV1End(env settingValues) (time.Time, error) {
 	return end, nil
 }
 
+// createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
+// makes every element its block schema stages for the next version creatable
+// (pmdoc.CreateStagedForTest).
+const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
+
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
 // searchFillTables are the tables the keyword fill writes: search_text_versions, the keyword
 // table, and search_text_versions_fill, its cursor. searchFillTableHoldsRow writes their names into
-// SQL, so they are fixed here and never read from input.
+// SQL, so they are fixed here and never read from input. The fill's process also writes
+// search_text_versions_spec, through the fill's background pass, whose rows the boot line does not
+// report: the line reports whether the keyword table and its cursor hold a row, and a mark says
+// nothing about whether the fill wrote, since a mark can outlive the row it names. A fill of an
+// earlier build, which knows no mark, empties the keyword table of a reset log, writes the cursor
+// row again and leaves the marks. Each mark carries the token of the cursor row it was written
+// under, and the cursor row written again takes a new one, so the keyword relation
+// (store.TextVersions) reads each such mark as none; the first sweep of the next hold of this
+// build's pass deletes them, and the restore (envoy-dispatch keyword-versions-restore) deletes
+// them and writes no row. A reset of this build's fill deletes every mark.
 var searchFillTables = [...]string{"search_text_versions", "search_text_versions_fill"}
 
 // searchFillReadBounds are the three bounds of each read of searchFillTableRows. Each read sets
@@ -2949,14 +3144,17 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
 // every answer the process writes.
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.Handler {
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+	// kept for one release: decisions-step
+	decisions *docs.DecisionStep,
+	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mountDispatchHandlers(mux, handler, registry, database, natsClient, publisher, fileStore, commit, announcer, issuers, reads)
+	mountDispatchHandlers(mux, handler, registry, database, natsClient, publisher, fileStore, commit, announcer, decisions, issuers, reads)
 	return refuseContentSniffing(mux)
 }
 
-func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) {
-	healthzPath.Handle(mux, healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, issuers, reads))
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, decisions *docs.DecisionStep, issuers issuers, reads *gitHubReads) {
+	healthzPath.Handle(mux, healthzHandler(database, natsClient, publisher, fileStore, commit, announcer, decisions, issuers, reads))
 	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -3303,7 +3501,19 @@ func proofOrigins(serverURL string, added ...[]string) []string {
 // api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
-func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer, issuers issuers, reads *gitHubReads) http.HandlerFunc {
+//
+// `decisions_step_owed` is one number: the sum of what the decisions step's last pass found the
+// restore and the conversion still owe (docs.DecisionStepOwed.Total) - the decisions documents
+// still standing, the answered asks whose block left their spec, and the stored lists of gated
+// steps that hold `decisions`. The step logs the three parts at each count. A deploy check reads
+// the member at zero as the step having nothing left to do. It is absent until a tick of the step
+// has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
+// DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
+// the step, so the probe adds no statement to the database. It never decides `ok`.
+func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+	// kept for one release: decisions-step
+	decisions *docs.DecisionStep,
+	issuers issuers, reads *gitHubReads) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -3375,10 +3585,14 @@ func healthzHandler(database *store.Store, natsClient *bus.Client, publisher *ou
 			SchemaVersion   *int               `json:"schema_version"`
 			OutboxPublisher bool               `json:"outbox_publisher"`
 			IdempotencyKeys bool               `json:"idempotency_keys"`
+			// kept for one release: decisions-step
+			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
+			// kept for one release: decisions-step
+			DecisionsStepOwed: decisions.OwedTotal(),
 		})
 	}
 }

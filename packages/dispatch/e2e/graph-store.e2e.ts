@@ -5,6 +5,11 @@
  * Both rows read the store through the server's own reads. What the store holds is written
  * through the real API wherever this harness can reach it, and in SQL exactly where it cannot -
  * each such place is named where it is written, with what writes it in a deployment.
+ *
+ * @stack real both rows read the node and tuple store back through the server's own reads over a
+ * real database: one applies a supertag migration under an open editor and reads the version the
+ * live document room admits after it, and the other reads one person's page, whose rows are the
+ * authored_by and delivered_to tuples the server wrote as those comments were posted and delivered
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -107,8 +112,8 @@ async function newestStoredMarkdown(artifact: string): Promise<string> {
 /** The schema each document socket the page opens for `artifact` presented, in the order the page
  *  opened them: the version and the highest version that reads what the page creates, which the
  *  tab names in the socket's own URL (`schema_version` and `schema_creatable`, which
- *  `web/src/features/doc/connection.ts` hands the provider). A page presents what its own build
- *  compiled (`features/doc/schema.ts`), never what a server answers, and the server's admission
+ *  `packages/proof-editor/src/transport.ts`'s `createDocumentConnection` hands the provider). A
+ *  page presents what its own build compiled (`features/doc/schema.ts`), never what a server answers, and the server's admission
  *  decides on it. The list's length is the sockets opened. */
 function presentedSchemas(page: Page, artifact: string): string[] {
   const presented: string[] = [];

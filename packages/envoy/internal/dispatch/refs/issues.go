@@ -379,24 +379,52 @@ func IssueChainTerm(chain, from string) string {
 // row per issue: a key that is no issue has no chain and no row, which the columns below read as
 // the default alone.
 const IssueRepoJoin = `left join repo on repo.key = i.key
-	left join projects repo_default on repo_default.key = i.project_key`
+	` + IssueRepoDefaultJoin
+
+// IssueRepoDefaultJoin attaches the project row of the issue aliased `i`, aliased repo_default,
+// whose default repository IssueRepoResolved falls back to: the second half of IssueRepoJoin, and
+// what api's stored repository read joins beside its own row (issueResolvedJoin).
+const IssueRepoDefaultJoin = `left join projects repo_default on repo_default.key = i.project_key`
 
 // IssueRepoResolved is the repository an issue resolves to, over IssueRepoJoin: the nearest one
 // its chain names, else its project's default repository, else null. A statement that holds an
 // issue to a repository rather than reading one — delivery's attributionHeld, which keeps a
 // pull request's issue to the repository the pull request is in — compares against this
 // expression, so it can never be a second copy of the rule drifting from this one.
-const IssueRepoResolved = `coalesce(repo.owned, repo_default.default_repo)`
+var IssueRepoResolved = issueRepoResolvedOver(`repo.owned`)
 
 // IssueRepoTooDeep reports whether the walk ran out of depth with links still above it, which
 // every reader of the resolved repository refuses rather than answer with the project's default
 // (api's repoScan.resolve, IssueRepository below, delivery's attributionHeld).
-const IssueRepoTooDeep = `coalesce(repo.too_deep, false)`
+var IssueRepoTooDeep = issueRepoTooDeepOver(`repo.too_deep`)
 
 // IssueRepoColumns are the repository columns every issue read scans, in the order api's
 // repoScan and IssueRepository below take them: the issue's own, the nearest one its chain names
-// else its project's default, and whether the walk ran out of depth.
-const IssueRepoColumns = `i.repo, ` + IssueRepoResolved + `, ` + IssueRepoTooDeep
+// else its project's default, and whether the walk ran out of depth. They read IssueRepoTerms'
+// walk (IssueRepoJoin).
+var IssueRepoColumns = IssueRepoColumnsOver(`repo.owned`, `repo.too_deep`)
+
+// IssueRepoColumnsOver are IssueRepoColumns over owned and tooDeep, the expressions a statement
+// reads the walk's two answers from: IssueRepoColumns reads them from IssueRepoTerms' walk, and
+// api's resolved listing from the issue's stored row of issue_resolved, which the walk's rule wrote
+// (listingValuesResolved). Both take the project's default (IssueRepoDefaultJoin) where the chain
+// names no repository, and read a walk that ran out of depth as IssueRepoTooDeep reads it, through
+// the one rule below, so neither can drift from the other.
+func IssueRepoColumnsOver(owned, tooDeep string) string {
+	return `i.repo, ` + issueRepoResolvedOver(owned) + `, ` + issueRepoTooDeepOver(tooDeep)
+}
+
+// issueRepoResolvedOver is IssueRepoResolved's rule over owned, the nearest repository the chain
+// names or null.
+func issueRepoResolvedOver(owned string) string {
+	return `coalesce(` + owned + `, repo_default.default_repo)`
+}
+
+// issueRepoTooDeepOver is IssueRepoTooDeep's rule over tooDeep, whether the walk ran out of depth
+// with links still above it, or null where it made no row.
+func issueRepoTooDeepOver(tooDeep string) string {
+	return `coalesce(` + tooDeep + `, false)`
+}
 
 // issueRepositoryQuery is IssueRepoTerms over a subjects term of one key, the shape api's
 // issueRowStatement gives the issue page's single-key read. The text is built once, at

@@ -14,3 +14,4 @@ var authWhoamiPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/who
 var githubRESTPath = routing.Mount(routing.RouterMux, "", githubapi.Prefix, "Proxies GitHub REST reads.")
 var dashboardPath = routing.Mount(routing.RouterMux, "", "/", "Serves the dashboard shell and its assets.")
 var devSignInPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")
+var rumForwardMount = routing.Mount(routing.RouterMux, http.MethodPost, rumForwardPath, "Forwards authenticated browser RUM batches without disclosing the intake origin.")

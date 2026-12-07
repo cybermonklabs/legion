@@ -17,23 +17,18 @@ import {
   type ModResultValue,
 } from "../hooks/mod-protocol"
 
-/** One call the server asked the mod to make. */
 export interface ModCall {
   readonly call: ModCallName
   readonly args: ModCallArguments[ModCallName]
 }
 
-/** What this mod answers each call with; a call with no answer here gets the default below. */
 export type ModAnswers = {
   [N in ModCallName]?: (args: ModCallArguments[N]) => ModCallResults[N] | Promise<ModCallResults[N]>
 }
 
 export interface FakeMod {
-  /** Every call the server made, in order. */
   readonly calls: readonly ModCall[]
-  /** The calls of one name, in order. */
   madeOf<N extends ModCallName>(call: N): readonly ModCallArguments[N][]
-  /** Sends one event, as the mod's hooks do. */
   send(event: ModEvent): Promise<void>
   /** Stops polling; the server's link stays up. */
   stop(): Promise<void>

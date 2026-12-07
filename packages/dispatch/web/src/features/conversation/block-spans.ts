@@ -1,3 +1,5 @@
+import { characterStart } from "@legion/contracts/text-cut";
+
 import type { ItemBlock } from "../../api/types";
 import type { CarriedBlockIds } from "./send-request";
 
@@ -235,9 +237,7 @@ export function carriedBlocks(
   const named = new Set<string>();
   const carried: CarriedBlock[] = [];
   for (const span of [...spans.live].sort((left, right) => left.start - right.start)) {
-    let from = span.start - lead;
-    // A character outside the Basic Multilingual Plane starts at from - 1: from is inside it.
-    if (from > 0 && (trimmed.codePointAt(from - 1) ?? 0) > 0xffff) from -= 1;
+    const from = characterStart(trimmed, span.start - lead);
     const last = carried.at(-1);
     if (
       from < 0 ||

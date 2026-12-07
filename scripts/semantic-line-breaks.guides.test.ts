@@ -1,4 +1,4 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of docs/rollbacks and of docs/site/src/content/docs/dispatch/server, and the checker it spawns.
+// Checks the guides' layout in CI and on demand, including repository guides, testing rules, rollback files and Dispatch server guide pages.
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,8 +9,34 @@ import { gfm } from "micromark-extension-gfm";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
-/** The root guide, the contributing guide, the e2e README and the Kubernetes doc. */
-const GUIDES = ["AGENTS.md", "CONTRIBUTING.md", "scripts/e2e/README.md", "docs/kubernetes.md"];
+const GUIDES = [
+  "AGENTS.md",
+  "CONTRIBUTING.md",
+  "scripts/e2e/README.md",
+  "docs/kubernetes.md",
+  "docs/testing.md",
+];
+const TESTING = "docs/testing";
+
+/** Every Markdown file of `directory`, as a path from the repository root, in sorted order. */
+function markdownFiles(directory: string) {
+  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
+    .map((entry) => `${directory}/${entry.name}`)
+    .sort();
+}
+
+/** Every testing rule lives in its own Markdown file beside the testing index. */
+function testingGuideFiles() {
+  const files = markdownFiles(TESTING);
+  if (files.length === 0) throw new Error(`${TESTING} has no Markdown rules`);
+  return files;
+}
+
+function guideFiles() {
+  return [...GUIDES, ...testingGuideFiles()];
+}
+
 /**
  * The directory of the rollback files, which carry on the Kubernetes doc's list of migrations, each
  * with its release's rollback section, beside their README.
@@ -19,12 +45,9 @@ const ROLLBACKS = "docs/rollbacks";
 /** The directory of the Dispatch server guide pages, split from the Dispatch server README. */
 const DISPATCH_GUIDES = "docs/site/src/content/docs/dispatch/server";
 
-/** Every Markdown file in a guide directory, read from the directory as it stands. */
-function markdownFiles(directory: string) {
-  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => `${directory}/${entry.name}`)
-    .sort();
+/** Every Markdown file of ROLLBACKS, the README among them, read from the directory as it stands. */
+function rollbackFiles() {
+  return markdownFiles(ROLLBACKS);
 }
 
 /** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
@@ -47,8 +70,8 @@ test("the Envoy guide and the Dispatch server README keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
-test("the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout", () => {
-  const { exitCode, stdout, stderr } = run(GUIDES);
+test("the repository guides keep the layout", () => {
+  const { exitCode, stdout, stderr } = run(guideFiles());
   expect(stdout).toBe("");
   expect(stderr).toBe("");
   expect(exitCode).toBe(0);
@@ -80,12 +103,12 @@ interface MarkdownNode {
   position?: { start: { line: number } };
 }
 
-test("the guide files hold no raw HTML block, which the checker skips", () => {
+test("the repository guides hold no raw HTML block, which the checker skips", () => {
   // A line that starts with a block-level tag such as `<dir>` or `<p>` opens an HTML block even in
   // the middle of a paragraph, as GitHub reads it: every line up to the next blank line is then raw
   // HTML, which R1 never reads and GitHub does not render as the paragraph's text.
   const found: string[] = [];
-  for (const file of [...GUIDES, ...markdownFiles(DISPATCH_GUIDES)]) {
+  for (const file of [...guideFiles(), ...markdownFiles(DISPATCH_GUIDES)]) {
     const tree = fromMarkdown(readFileSync(resolve(REPO_ROOT, file), "utf8"), {
       extensions: [gfm()],
       mdastExtensions: [gfmFromMarkdown()],
@@ -104,13 +127,13 @@ test("the guide files hold no raw HTML block, which the checker skips", () => {
   // The deadline is for a parse that hangs, not a measurement of their speed.
 }, 60_000);
 
-test("--write changes none of the guide files, which the checker accepts", () => {
+test("--write changes none of the repository guides, which the checker accepts", () => {
   // A guide the checker accepts is one `--write` leaves as it is. Each runs on a copy, so a failure
   // leaves the repository as it was.
   const files = [
     "packages/envoy/AGENTS.md",
     "packages/envoy/cmd/dispatch/README.md",
-    ...GUIDES,
+    ...guideFiles(),
     ...markdownFiles(DISPATCH_GUIDES),
   ];
   const directory = mkdtempSync(join(tmpdir(), "semantic-line-breaks-guides-"));
