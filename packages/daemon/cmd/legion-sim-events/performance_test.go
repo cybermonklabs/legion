@@ -49,6 +49,11 @@ func testPerformanceRows(t *testing.T) {
 		f.report["budgets"] = []any{object{"raw_requests": 0, "verdict": "pass"}}
 		f.refuses("not_requested report makes API")
 	})
+	t.Run("not_requested report cannot assert an API-budget pass", func(t *testing.T) {
+		f := performanceControl(t)
+		f.report["groups"] = append(list(f.report["groups"], "groups"), object{"name": "api", "rows": []any{}, "verdict": "pass"})
+		f.refuses("not_requested report asserts API-budget pass")
+	})
 	t.Run("performance population cannot replace capacity artifact", func(t *testing.T) {
 		f := performanceControl(t)
 		f.header["run_purpose"] = "capacity"

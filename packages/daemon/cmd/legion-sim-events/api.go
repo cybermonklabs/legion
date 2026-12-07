@@ -101,9 +101,31 @@ func readTraceRole(manifest, bindings, reference string, s object, h header, raw
 		require(in(join, "unambiguous", "ambiguous", "none"), "binding join invalid")
 		timing := asObject(binding["timing"], "timing")
 		timing.fields("bases join reasons status", "")
-		stringsOf(timing["bases"], "timing bases")
-		list(timing["reasons"], "timing reasons")
+		bases := setOf(timing["bases"], "timing bases")
+		stringsOf(timing["reasons"], "timing reasons")
 		require(timing["join"] == join && in(timing.s("status"), "complete", "incomplete"), "binding timing join/status differs")
+		binding.s("coverage")
+		if binding["job_name"] != nil {
+			binding.s("job_name")
+		}
+		for _, k := range []string{"job_started_at_source", "run_attempt_started_at_source"} {
+			require(binding[k] == nil || in(str(binding[k], k), "job_context", "inventory"), "binding %s is neither job_context nor inventory", k)
+		}
+		if binding["run_attempt_started_at"] != nil {
+			stamp(binding["run_attempt_started_at"], "run_attempt_started_at")
+		}
+		require((binding["run_attempt_started_at"] == nil) == (binding["run_attempt_started_at_source"] == nil), "binding run_attempt_started_at and its source are not given together")
+		if binding["clock_anchor"] != nil {
+			a := asObject(binding["clock_anchor"], "clock_anchor")
+			a.fields("mono_ns offset_origin_mono_ns sample_gap_ns utc_ns utc_resolution_ns utc_source", "")
+			ns(a["mono_ns"], "clock_anchor.mono_ns")
+			ns(a["offset_origin_mono_ns"], "clock_anchor.offset_origin_mono_ns")
+			ns(a["utc_ns"], "clock_anchor.utc_ns")
+			require(ns(a["sample_gap_ns"], "clock_anchor.sample_gap_ns") >= 0 && ns(a["utc_resolution_ns"], "clock_anchor.utc_resolution_ns") > 0, "clock_anchor gap negative or resolution not positive")
+			a.s("utc_source")
+		} else {
+			require(!bases["anchor"], "binding timing names an anchor basis with no clock_anchor")
+		}
 		if join == "unambiguous" {
 			id := positiveID(binding["inventory_job_id"], "inventory_job_id")
 			j := raw.job(t.job.s("repository"), id)
@@ -258,6 +280,8 @@ func readReference(data []byte, set object, traces map[string]*apiTrace, raw raw
 			old := anchors[l.s("trace_id")]
 			require(old == "" || old == a, "reference has inconsistent anchors for one job")
 			anchors[l.s("trace_id")] = a
+			anchor, held := t.binding["clock_anchor"].(object)
+			require(held && anchor["utc_ns"] == l["utc_ns"] && anchor["mono_ns"] == l["mono_ns"] && anchor["offset_origin_mono_ns"] == l["offset_origin_mono_ns"], "reference anchor differs from its binding's clock_anchor")
 			instant = &at
 		case "timestamp":
 			require(l["raw_offset_ns"] == nil && l["utc_ns"] == nil && l["mono_ns"] == nil && l["offset_origin_mono_ns"] == nil, "timestamp reference discarded a present monotonic offset")

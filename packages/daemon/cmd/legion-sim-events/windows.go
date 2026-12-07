@@ -3,7 +3,6 @@ package main
 import (
 	"math/big"
 	"strings"
-	"time"
 )
 
 func (v *validator) checkReaderWindows() {
@@ -39,21 +38,4 @@ func ceilRat(r *big.Rat) *big.Int {
 		n.Add(n, big.NewInt(1))
 	}
 	return n
-}
-func (v *validator) checkReportedInterval(value any, l *ledger, content, models bool, length int64) {
-	p := asObject(value, "reported peak")
-	units := rational(p["units_or_bound"], "reported units")
-	if p["interval_start"] == nil || p["interval_end"] == nil {
-		require(units.Sign() == 0, "positive reported peak has null interval")
-		return
-	}
-	lo, hi := stamp(p["interval_start"], "interval_start"), stamp(p["interval_end"], "interval_end")
-	require(hi-lo == length, "reported rolling/reset peak is not a 60-minute interval")
-	actual := v.windowMetric(l, lo, hi, content, models)
-	require(units.Cmp(new(big.Rat).SetInt(ceilRat(actual.units))) == 0, "reported peak interval does not contain its claimed independently reconstructed units")
-}
-func (v *validator) checkResetIntervals(value any, l *ledger, models bool) {
-	for _, x := range list(value, "reset window peaks") {
-		v.checkReportedInterval(x, l, false, models, int64(time.Hour))
-	}
 }

@@ -31,7 +31,27 @@ var builtSimulator = sync.OnceValues(func() (string, error) {
 	return p, nil
 })
 
-func collectAndValidate(t *testing.T) {
+// collected is the raw directory the actual collector writes from the shared fake GitHub, once
+// for the package's tests; a failed collection is not kept, so the next test collects again.
+var collected struct {
+	sync.Mutex
+	raw string
+}
+
+func collectedRaw(t *testing.T) string {
+	t.Helper()
+	collected.Lock()
+	defer collected.Unlock()
+	if collected.raw == "" {
+		collected.raw = collect(t)
+	}
+	return collected.raw
+}
+
+// collect runs the real collector, window builder and capacity-input writer against the shared
+// fake GitHub, serving the writer fixture's controlled run and job pages and the shared captured
+// hold job pages, and keeps the raw directory beside the built reader.
+func collect(t *testing.T) string {
 	f := fixtureOf(t, "recorded")
 	bin, err := builtSimulator()
 	if err != nil {
@@ -143,20 +163,20 @@ func collectAndValidate(t *testing.T) {
 	if len(jobs) != 2 || jobs[0].ID != 81101 || jobs[0].Started != "2026-12-06T10:02:15Z" || jobs[0].Completed != "2026-12-06T10:03:15Z" {
 		t.Fatalf("collector/capacity source timing %v", jobs)
 	}
-	f.save()
-	reader, _ := builtReader()
-	args := f.args()
-	for i, a := range args {
-		if a == "--raw-dir" {
-			args[i+1] = fresh
-		}
+	kept := filepath.Join(buildDirectory, "collected-raw")
+	if err := os.CopyFS(kept, os.DirFS(fresh)); err != nil {
+		t.Fatal(err)
 	}
-	c := exec.Command(reader, args...)
-	out, err := c.CombinedOutput()
-	exit, ok := err.(*exec.ExitError)
-	if !ok || exit.ExitCode() != 3 || !strings.Contains(string(out), `"raw_requests": 5`) {
-		t.Fatalf("independent reader of actual fresh collection: %v\n%s", err, out)
+	return kept
+}
+
+func collectAndValidate(t *testing.T) {
+	raw := collectedRaw(t)
+	f := fixtureOf(t, "recorded")
+	f.flags["--raw-dir"] = raw
+	out, code := f.run()
+	if code != 3 || !strings.Contains(out, `"raw_requests": 5`) {
+		t.Fatalf("independent reader of actual fresh collection: exit %d\n%s", code, out)
 	}
 	t.Log("real collect -> build -> capacity inputs -> built independent reader: source 81101 10:02:15Z..10:03:15Z; oh-my-pi reach 10:00Z..11:00Z; five independently accounted requests; product accounting integration incomplete")
-	t.Run("captured hold intrinsic times", func(t *testing.T) { heldJobControls(t, fresh) })
 }

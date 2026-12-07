@@ -12,14 +12,14 @@ import (
 )
 
 type rawJob struct {
-	id, run, repo, name, runner string
-	attempt                     int64
-	start, end                  *int64
-	steps                       []rawStep
+	id, run, repo, name, runner, conclusion string
+	attempt                                 int64
+	start, end                              *int64
+	steps                                   []rawStep
 }
 type rawStep struct {
-	name       string
-	start, end *int64
+	name, conclusion string
+	start, end       *int64
 }
 type reach struct {
 	repo      string
@@ -135,10 +135,14 @@ func readRaw(dir string) rawData {
 			stamp(p["from"], "coverage.from")
 			stamp(p["end"], "coverage.end")
 		case "cancel-logs":
+			require(len(parts) == 4, "raw cancel log path malformed")
 			p := asObject(parseJSON(body, name), name)
+			cancelLog(p, strings.TrimSuffix(parts[3], ".json"))
 			d.cancels[repo+"/"+strings.TrimSuffix(parts[3], ".json")] = p
 		case "cancel-diagnostics":
+			require(len(parts) == 4, "raw cancel diagnostic path malformed")
 			p := asObject(parseJSON(body, name), name)
+			cancelDiagnostics(p, strings.TrimSuffix(parts[3], ".json"))
 			d.diagnostics[repo+"/"+strings.TrimSuffix(parts[3], ".json")] = p
 		}
 	}
@@ -149,12 +153,19 @@ func parseRawJob(m object, repo string) rawJob {
 	if m["runner_name"] != nil {
 		j.runner = str(m["runner_name"], "runner_name")
 	}
+	if m["conclusion"] != nil {
+		j.conclusion = str(m["conclusion"], "conclusion")
+	}
 	require(j.attempt > 0, "raw job: nonpositive attempt")
 	m.s("status")
 	if m["steps"] != nil {
 		for _, x := range list(m["steps"], "raw job steps") {
 			s := asObject(x, "step")
-			j.steps = append(j.steps, rawStep{s.s("name"), optionalTime(s["started_at"], "step.started_at"), optionalTime(s["completed_at"], "step.completed_at")})
+			step := rawStep{name: s.s("name"), start: optionalTime(s["started_at"], "step.started_at"), end: optionalTime(s["completed_at"], "step.completed_at")}
+			if s["conclusion"] != nil {
+				step.conclusion = str(s["conclusion"], "step.conclusion")
+			}
+			j.steps = append(j.steps, step)
 		}
 	}
 	return j
@@ -166,26 +177,129 @@ func (d rawData) job(repo, id string) rawJob {
 	return j
 }
 
+// policyFrame validates the members both policies share: the background digest, producer, the
+// record span the policy was written from, the workload and its sorted revisions, and each gap.
+// A policy is complete exactly where it names no gap and holds nothing incomplete (complete).
+func policyFrame(p object, what string, complete bool) {
+	if p["background_digest"] != nil {
+		digestText(p["background_digest"], what+" background_digest")
+	}
+	p.s("producer_revision")
+	require(stamp(p["record_from"], what+" record_from") < stamp(p["record_end"], what+" record_end"), "%s record span is empty or reversed", what)
+	p.s("workload")
+	revisions := stringsOf(p["workload_revisions"], what+" workload_revisions")
+	require(len(revisions) > 0, "%s names no workload revision", what)
+	for i := 1; i < len(revisions); i++ {
+		require(revisions[i-1] < revisions[i], "%s workload revisions out of order or repeated", what)
+	}
+	for _, x := range list(p["incomplete"], what+" incomplete") {
+		g := asObject(x, what+" gap")
+		g.fields("reason repository subject", "")
+		g.s("reason")
+		g.s("subject")
+		if r := str(g["repository"], "gap repository"); r != "" {
+			require(repository.MatchString(r), "%s gap repository invalid", what)
+		}
+	}
+	want := map[bool]string{true: "complete", false: "incomplete"}[complete && len(list(p["incomplete"], "incomplete")) == 0]
+	require(p.s("status") == want, "%s status %s, but its gaps and parts make it %s", what, p.s("status"), want)
+}
+
 func (v *validator) policies(o options) {
 	r, _ := readObject(o.runner, "runner-policy")
 	require(digest(readBytes(o.runner, "runner-policy")) == v.h.m.s("runner_policy_digest"), "runner_policy_digest mismatch")
 	r.fields("assignment_order background_digest capacity_input_digest incomplete pools producer_revision record_end record_from release schema_version status workload workload_revisions", "")
 	require(integer(r["schema_version"], "runner schema_version") == 1 && r.s("release") == "effective_end", "runner policy: schema/release must preserve effective_end")
 	require(r["capacity_input_digest"] == v.h.m["runner_input_digest"], "runner policy capacity input mismatch")
+	require(equal(stringsOf(r["assignment_order"], "assignment_order"), []string{"ready_time", "job_identity"}), "runner policy assignment order is not ready time, then job identity")
+	poolsComplete := true
+	previous := ""
 	for _, x := range list(r["pools"], "runner pools") {
 		p := asObject(x, "runner pool")
 		p.fields("capacity competing_occupancy decisions evidence labels pool_id repositories status", "")
 		id := p.s("pool_id")
+		require(id > previous, "runner policy pools out of order or repeated")
+		previous = id
+		require(integer(p["capacity"], "pool capacity") > 0, "runner pool %s has no capacity", id)
+		p.s("evidence")
+		labels := setOf(p["labels"], "pool labels")
+		repos := setOf(p["repositories"], "pool repositories")
+		require(len(labels) > 0 && len(repos) > 0, "runner pool %s declares no label or repository", id)
+		for repo := range repos {
+			require(repository.MatchString(repo), "runner pool %s repository invalid", id)
+		}
+		last := ""
+		for _, x := range list(p["decisions"], "pool decisions") {
+			d := asObject(x, "label decision")
+			d.fields("label repository", "")
+			key := d.s("repository") + "\x00" + d.s("label")
+			require(key > last && repos[d.s("repository")] && labels[d.s("label")], "runner pool %s takes a label or repository it does not declare, or its decisions are out of order", id)
+			last = key
+		}
+		status := "complete"
+		last = ""
+		for _, x := range list(p["competing_occupancy"], "competing occupancy") {
+			c := asObject(x, "occupancy coverage")
+			c.fields("end from reason repository status", "")
+			repo := c.s("repository")
+			require(repo > last && repos[repo], "runner pool %s names occupancy of a repository it does not run, or out of order", id)
+			last = repo
+			switch c.s("status") {
+			case "covered":
+				require(c["from"] != nil && c["end"] != nil && stamp(c["from"], "occupancy from") < stamp(c["end"], "occupancy end") && c["reason"] == "", "runner pool %s covered occupancy of %s lacks its span", id, repo)
+			case "not_collected":
+				require(c["from"] == nil && c["end"] == nil, "runner pool %s uncollected occupancy of %s claims a span", id, repo)
+				c.s("reason")
+				status = "incomplete"
+			default:
+				reject("runner pool %s occupancy status %s unknown", id, c.s("status"))
+			}
+		}
+		require(p.s("status") == status, "runner pool %s is %s, but its occupancy makes it %s", id, p.s("status"), status)
+		poolsComplete = poolsComplete && status == "complete"
 		hp := v.h.pools[id]
 		require(hp != nil, "runner policy pool %s undeclared in header", id)
 		require(equal(hp["capacity"], p["capacity"]) && equal(hp["repositories"], p["repositories"]), "runner policy pool %s capacity or repository differs", id)
 		require(digest(canonical(p["competing_occupancy"])) == hp.s("competing_occupancy_digest"), "pool %s competing_occupancy_digest mismatch", id)
 	}
+	policyFrame(r, "runner policy", poolsComplete)
 	c, _ := readObject(o.cancellation, "cancellation-policy")
 	require(digest(readBytes(o.cancellation, "cancellation-policy")) == v.h.m.s("cancellation_policy_digest"), "cancellation_policy_digest mismatch")
 	c.fields("acts attempts background_digest canceller_caller capacity_input_digest incomplete producer_revision record_end record_from revisions schema_version status targets trace_bindings_digest trace_manifest_digest workload workload_revisions", "")
 	require(integer(c["schema_version"], "cancellation schema_version") == 1, "cancellation policy: stale schema_version")
 	require(c["capacity_input_digest"] == v.h.m["runner_input_digest"], "cancellation policy capacity input mismatch")
+	for _, k := range []string{"trace_manifest_digest", "trace_bindings_digest"} {
+		if c[k] != nil {
+			digestText(c[k], k)
+		}
+	}
+	require((c["trace_manifest_digest"] == nil) == (c["trace_bindings_digest"] == nil), "cancellation policy names one trace digest without the other")
+	if c["canceller_caller"] != nil {
+		text(c["canceller_caller"], "canceller_caller")
+	}
+	for _, x := range list(c["revisions"], "cancellation revisions") {
+		rv := asObject(x, "revision acts")
+		rv.fields("acts listing_digest repository revision unknown", "")
+		require(repository.MatchString(rv.s("repository")), "revision acts repository invalid")
+		rv.s("revision")
+		if rv["listing_digest"] != nil {
+			digestText(rv["listing_digest"], "listing_digest")
+		}
+		for _, k := range []string{"acts", "unknown"} {
+			for _, y := range list(rv[k], "revision "+k) {
+				a := asObject(y, "revision act")
+				if k == "acts" {
+					a.fields("act evidence", "")
+					a.s("evidence")
+				} else {
+					a.fields("act reason", "")
+					a.s("reason")
+				}
+				a.s("act")
+			}
+		}
+	}
+	policyFrame(c, "cancellation policy", true)
 	v.cancellation = c
 	v.validateCancellationEvidence()
 	for _, p := range []object{r, c} {

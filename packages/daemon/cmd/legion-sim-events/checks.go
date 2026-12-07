@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -36,6 +37,29 @@ func (v *validator) groupCreate(p object, id string, at int64) {
 		}
 	}
 	v.groups[key] = g
+	for _, c := range g.checks {
+		for a := range c.attempts {
+			v.exactMapping(a)
+		}
+	}
+}
+
+// exactMapping refuses a group's required-check mapping onto a run whose revision is a proof:
+// v19 says a group's mapping never carries content_proven or selection_determined. A mapping
+// that cannot prove one exact revision is ambiguous instead.
+func (v *validator) exactMapping(attempt string) {
+	a := v.attempts[attempt]
+	if a == nil {
+		return
+	}
+	w := v.workflows[a.run]
+	for _, g := range v.groups {
+		for _, c := range g.checks {
+			if c.attempts[attempt] && !c.ambiguous {
+				require(w.status == "exact", "group %s required-check mapping %s carries non-exact revision_status %s", g.id, c.context, w.status)
+			}
+		}
+	}
 }
 func (v *validator) mappingForJob(j *jobState) {
 	for _, g := range v.groups {
@@ -138,7 +162,7 @@ func (v *validator) resolve(p object, id string, at int64) {
 	_ = id
 }
 
-func revision(value any, status, event string, recorded bool, at string) {
+func revision(value any, status, event, workflow string, recorded bool, at string) {
 	if status == "exact" {
 		s, ok := value.(string)
 		require(ok && commit.MatchString(s), "%s: exact revision must be one commit string, never a proof", at)
@@ -147,6 +171,8 @@ func revision(value any, status, event string, recorded bool, at string) {
 	require(in(status, "content_proven", "selection_determined"), "%s: unknown revision_status %s", at, status)
 	require(recorded && in(event, "pull_request", "pull_request_review", "pull_request_target"), "%s: non-exact status forbidden on generated/non-PR event", at)
 	p := asObject(value, at+" proof")
+	require(p["commit"] == nil, "%s: non-exact proof asserts an invented commit for the run", at)
+	require(p["bound"] != nil, "%s: revision proof has no bound evidence", at)
 	p.fields("status bound candidates input_sets same_selection", "reason detail controlled")
 	require(p.s("status") == status && boolean(p["same_selection"], "same_selection"), "%s: nested proof status differs or different selections", at)
 	b := asObject(p["bound"], "revision bound")
@@ -193,18 +219,37 @@ func revision(value any, status, event string, recorded bool, at string) {
 		blobs := list(s["inputs"], "input blobs")
 		require(len(blobs) > 0, "content_proven input blobs missing")
 		paths := []string{}
-		for _, raw := range blobs {
+		// The set's digest covers the workflow file first, then each local reusable workflow it
+		// calls in path order, then the merged tree where a filter reads the generator. An input
+		// left out of the declared set no longer gives the digest its candidates name.
+		var covered strings.Builder
+		previous := ""
+		for n, raw := range blobs {
 			f := asObject(raw, "input blob")
 			f.fields("path blob", "")
 			path := f.s("path")
 			require(commit.MatchString(f.s("blob")), "input blob identity missing")
+			if n == 0 {
+				require(path == workflow, "input set %s does not begin with its workflow file %s", d, workflow)
+			} else {
+				require(path != workflow && path > previous, "input set %s reusable-workflow inputs are repeated or out of path order", d)
+				previous = path
+			}
+			fmt.Fprintf(&covered, "%s %s\n", path, f.s("blob"))
 			paths = append(paths, path+"="+f.s("blob"))
+		}
+		if tree := nullableText(s["tree"], "tree"); tree != "" {
+			require(commit.MatchString(tree), "input set tree is not a tree identity")
+			fmt.Fprintf(&covered, "tree %s\n", tree)
 		}
 		sort.Strings(paths)
 		fingerprint := strings.Join(paths, "\n") + nullableText(s["tree"], "tree") + nullableText(s["generator"], "generator")
 		require(!inputs[fingerprint], "identical input sets disguised as distinct by base tips")
 		inputs[fingerprint] = true
-		for tip := range setOf(s["tips"], "input-set tips") {
+		require(digest([]byte(covered.String())) == d, "input set %s digest does not cover its declared inputs: a reusable-workflow or other input is missing or changed", d)
+		held := setOf(s["tips"], "input-set tips")
+		require(len(held) > 0, "input set %s has no bound evidence: no base tip holds it", d)
+		for tip := range held {
 			require(tips[tip] && holders[tip] == "", "input-set tip unknown or held twice")
 			holders[tip] = d
 		}

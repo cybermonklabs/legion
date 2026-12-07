@@ -24,7 +24,7 @@ func modeledReport(f *fixture, positive bool) {
 }
 func testModeledReportRows(t *testing.T) {
 	for _, positive := range []bool{false, true} {
-		t.Run(fmtName("modeled peak comparison positive", positive), func(t *testing.T) {
+		t.Run(map[bool]string{false: "modeled peak comparison at a zero rate", true: "modeled peak comparison at a positive rate"}[positive], func(t *testing.T) {
 			rate := "0.000000"
 			if positive {
 				rate = "100.000000"
@@ -39,34 +39,28 @@ func testModeledReportRows(t *testing.T) {
 			}
 		})
 	}
-	for _, field := range []string{"statement", "measured", "modeled_callers", "rolling_peak_without_modeled", "reset_window_peaks_without_modeled"} {
-		for _, null := range []bool{false, true} {
-			t.Run(field+fmtName(" null", null), func(t *testing.T) {
-				f := targetControl(t, modeledCaller(t, "100.000000"))
-				modeledReport(f, true)
-				b := asObject(list(f.report["budgets"], "budgets")[0], "budget")
-				want := field
-				switch field {
-				case "statement":
-					m := asObject(list(f.report["modeled_callers"], "modeled_callers")[0], "modeled caller")
-					delete(m, "statement")
-				case "measured":
-					asObject(list(f.report["modeled_callers"], "modeled_callers")[0], "modeled caller")["measured"] = true
-					want = "measured=false"
-				case "modeled_callers":
-					b[field] = []any{}
-					want = "modeled_callers differs"
-				default:
-					if null {
-						b[field] = nil
-						want = "without-modeled"
-					} else {
-						delete(b, field)
-					}
-				}
-				f.refuses(want)
-			})
-		}
+	for _, row := range []struct {
+		name, want string
+		mutate     func(report, budget object)
+	}{
+		{"stream-report entry dropping the envelope statement", "statement", func(r, _ object) {
+			delete(asObject(list(r["modeled_callers"], "modeled_callers")[0], "modeled caller"), "statement")
+		}},
+		{"stream-report entry with measured true", "measured=false", func(r, _ object) {
+			asObject(list(r["modeled_callers"], "modeled_callers")[0], "modeled caller")["measured"] = true
+		}},
+		{"modeled caller left out of modeled_callers", "modeled_callers differs", func(_, b object) { b["modeled_callers"] = []any{} }},
+		{"rolling_peak_without_modeled missing", "rolling_peak_without_modeled", func(_, b object) { delete(b, "rolling_peak_without_modeled") }},
+		{"rolling_peak_without_modeled null", "without-modeled", func(_, b object) { b["rolling_peak_without_modeled"] = nil }},
+		{"reset_window_peaks_without_modeled missing", "reset_window_peaks_without_modeled", func(_, b object) { delete(b, "reset_window_peaks_without_modeled") }},
+		{"reset_window_peaks_without_modeled null", "without-modeled", func(_, b object) { b["reset_window_peaks_without_modeled"] = nil }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := targetControl(t, modeledCaller(t, "100.000000"))
+			modeledReport(f, true)
+			row.mutate(f.report, asObject(list(f.report["budgets"], "budgets")[0], "budget"))
+			f.refuses(row.want)
+		})
 	}
 	for _, row := range []struct {
 		name    string

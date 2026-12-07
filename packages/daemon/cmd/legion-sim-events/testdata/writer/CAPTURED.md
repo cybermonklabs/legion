@@ -21,6 +21,23 @@ Both temporary capture tests were removed after capture.
 No simulator or writer implementation was changed.
 The stream headers retain the binary digests of those test executables.
 
+`measured-proof-records.json` holds the two `workflow_created` records the committed recorded player and stream writer emit for runs 45724786186 and 45766172009, captured on 2026-12-07 at checkpoint `c08865f28255e72a5d15684d06d696f2c6617540`, whose simulator, writer and selection code is that of `662926969537ea19f9edad0c3f719c4f7364b2e0`.
+A temporary test in `internal/sim/capacity/compare` built each run's provenance as `TestASelectionDeterminedRunCountsInBothHistoricalModes` does: `provenOver` runs `selection.ProveBound` over cr-select's captured `bound-<run>.json`, `run-<run>.json` and `jobs-<run>.json` (`internal/sim/capacity/selection/testdata/provenance/CAPTURED.md`).
+It played those runs through `jobs.NewRecorded` on a clock that stamps each record at its run's creation, into `events.NewWriter` with `recorded.jsonl`'s header inputs, and kept the stream's `workflow_created` lines:
+
+```sh
+IV_CAPTURE_DIR="$TMPDIR/measured" GOMAXPROCS=2 GOFLAGS=-p=1 go test -p=1 -count=1 -run '^TestZZCaptureMeasuredProofRecords$' ./internal/sim/capacity/compare/
+```
+
+The test asserted cr-select's hand-worked values before writing: `content_proven`, one input set, `e2e.yaml` blob `61cc673f4dc92124f79de922a6bb806e81f01c64`, and no `fd42f9658` in either bound.
+Its whole emitted stream (12 lines, sha256 `de476751ff7bfbe35aa80d620a1efa5554ed17e75fb1862e8dd4481718deae31`) has `recorded.jsonl`'s run identity; the two records are its lines 2 and 9, the same JSON values indented in one array.
+The temporary test was removed after capture.
+Those runs were created in November, outside the controlled one-hour window, so `TestTheReaderAcceptsRevisionProof` places each record at the last recorded moment before the boundary; its payload, the measured proof, stays as the writer wrote it.
+
+The cancellation evidence matrix of `TestIndependentCheckerReadsCollectedInputs` reads cr-jobs' captured policy fixtures in place, without copying them: `internal/sim/capacity/testdata/policies/cancellation-policy.json` (the started act, the removal GitHub refused with 409, two accepted removals and the unjoined concurrency cancel), the kept actor logs and cancelled-job diagnostics in that directory's `capacity-input.json.gz`, its target runs' job pages, and the actor runs' job pages under `internal/sim/raw/testdata/captured/github/`.
+Each directory's `CAPTURED.md` names their commands, capture times and digests.
+The test relabels only the policy's `capacity_input_digest` to the writer stream's and writes those records into the raw directory as the collector keeps them; they are December shapes, not a fit of the scored week.
+
 The raw directory was written by the actual built `legion-sim collect` command against a controlled HTTP server.
 The server supplied the same controlled run/job values that `buildStreamFixture` uses, encoded as GitHub single-run and `filter=all` job-list response objects.
 Dispatch returned an empty issue/event listing.
@@ -30,9 +47,10 @@ It used `--github-rate 0 --github-reserve 0` and a fixture release part at `2026
 The collector's UTC read time remains in its coverage record.
 
 `TestTheReaderReadsTheRawDirectoryAsCollected` repeats the actual collect/build/capacity-input pipeline against `internal/githubtest` and then executes the independently built validator on that fresh raw directory.
-It additionally serves the existing shared captured hold-job pages without translating their job/step bytes.
+The collection additionally serves the existing shared captured hold-job pages without translating their job/step bytes; the hold rows of `TestTheReaderRefuses` and `TestTheReaderAccepts` read the same fresh raw directory, collected once per test binary.
 Those pages remain owned by `internal/sim/raw/testdata/captured/`; its `CAPTURED.md` records their original routes and dates.
 The test labels the wrappers used to request those pages as controlled run metadata.
+The candidate pull-request trace of `TestTheReaderChecksModeSpecificTraceBindings` (run 81003, job 81301, head `5555…`) and the unjoined trace of `TestTheReaderRefusesAReferenceThatIsNotTheSidecars` are reader-only controls written by those tests, with every digest that names them recomputed.
 
 Permanent mutation tests begin with these actual writer stream bytes and retain the original raw/reference files unless the named case deliberately mutates one.
 Header/input mutations recompute the relevant digests and run/event identities.

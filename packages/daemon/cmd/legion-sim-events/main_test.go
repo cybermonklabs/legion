@@ -47,6 +47,10 @@ type fixture struct {
 	report        object
 	mode          string
 	withoutReport bool
+	// flags replaces a flag's path; an empty path leaves the flag out.
+	flags map[string]string
+	// open is each job a reader-only control leaves running at the boundary (closeOpen).
+	open []object
 }
 
 func fixtureOf(t *testing.T, mode string) *fixture {
@@ -55,7 +59,7 @@ func fixtureOf(t *testing.T, mode string) *fixture {
 	if err := os.CopyFS(dir, os.DirFS("testdata/writer")); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, dir: dir, mode: mode}
+	f := &fixture{t: t, dir: dir, mode: mode, flags: map[string]string{}}
 	data, err := os.ReadFile(filepath.Join(dir, mode+".jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -174,12 +178,24 @@ func (f *fixture) save() {
 }
 func (f *fixture) args() []string {
 	p := func(s string) string { return f.path("inputs/" + s) }
-	a := []string{"validate", "--manifest", p("manifest.json"), "--raw-dir", f.path("raw"), "--runner-policy", p("runner-policy.json"), "--cancellation-policy", p("cancellation-policy.json")}
+	pairs := [][2]string{{"--manifest", p("manifest.json")}, {"--raw-dir", f.path("raw")}, {"--runner-policy", p("runner-policy.json")}, {"--cancellation-policy", p("cancellation-policy.json")}}
 	if f.header["api_projection"] == "full" {
-		a = append(a, "--request-input", f.path(f.mode+".request.json"), "--traces", p("traces.json"), "--trace-bindings", p("trace-bindings.json"), "--trace-reference", p("trace-reference.jsonl"), "--recorded-observations", p("traces.json"), "--recorded-observation-bindings", p("trace-bindings.json"), "--recorded-reference", p("trace-reference.jsonl"), "--background", p("background.json"), "--limits", p("limits.json"))
+		pairs = append(pairs, [][2]string{{"--request-input", f.path(f.mode + ".request.json")}, {"--traces", p("traces.json")}, {"--trace-bindings", p("trace-bindings.json")},
+			{"--trace-reference", p("trace-reference.jsonl")}, {"--recorded-observations", p("traces.json")}, {"--recorded-observation-bindings", p("trace-bindings.json")},
+			{"--recorded-reference", p("trace-reference.jsonl")}, {"--background", p("background.json")}, {"--limits", p("limits.json")}}...)
 	}
 	if !f.withoutReport {
-		a = append(a, "--report", f.path("changed.report.json"))
+		pairs = append(pairs, [2]string{"--report", f.path("changed.report.json")})
+	}
+	a := []string{"validate"}
+	for _, kv := range pairs {
+		value, given := f.flags[kv[0]]
+		if !given {
+			value = kv[1]
+		}
+		if value != "" {
+			a = append(a, kv[0], value)
+		}
 	}
 	return append(a, f.path("changed.jsonl"))
 }
@@ -250,9 +266,91 @@ func (f *fixture) newEvent(kind string, at int64, p object) object {
 	return object{"record_type": "event", "schema_version": 1, "run_identity": f.header["run_identity"], "event_id": "", "sequence": 1, "kind": kind, "sim_at_ns": strconv.FormatInt(at, 10), "recorded_at": nil, "source_event_id": "controlled-reader-only-root", "cause_event_id": nil, "provenance": "simulated", "repository": "cybermonklabs/legion", "base_branch": "main", "payload": p}
 }
 
+// traceInputs are the fixture's trace manifest, bindings, raw reference lines (the header first)
+// and sidecar, which both trace roles share.
+type traceInputs struct {
+	manifest, bindings, sidecar object
+	reference                   []object
+}
+
+// retrace writes the trace inputs back after mutate and recomputes every digest that names them,
+// so a semantic mutation is refused for what it changes, never as a mere stale digest.
+func (f *fixture) retrace(mutate func(*traceInputs)) {
+	f.t.Helper()
+	ti := &traceInputs{manifest: f.doc("inputs/traces.json"), bindings: f.doc("inputs/trace-bindings.json"), sidecar: f.doc(f.mode + ".request.json")}
+	data, err := os.ReadFile(f.path("inputs/trace-reference.jsonl"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte{'\n'}) {
+		ti.reference = append(ti.reference, asObject(parseJSON(line, "reference"), "reference"))
+	}
+	mutate(ti)
+	manifest := f.put("inputs/traces.json", ti.manifest)
+	ti.bindings["trace_manifest_digest"] = manifest
+	bindings := f.put("inputs/trace-bindings.json", ti.bindings)
+	reference := f.putLines("inputs/trace-reference.jsonl", ti.reference)
+	for _, role := range []string{"templates", "recorded_observations"} {
+		if r, ok := ti.sidecar[role].(object); ok {
+			r["manifest_digest"], r["bindings_digest"], r["reference_digest"] = manifest, bindings, reference
+		}
+	}
+	f.header["request_input_digest"] = f.put(f.mode+".request.json", ti.sidecar)
+}
+
+// putLines writes one compact JSON object a line and answers the file's digest.
+func (f *fixture) putLines(name string, lines []object) string {
+	f.t.Helper()
+	var b bytes.Buffer
+	for _, l := range lines {
+		line, err := json.Marshal(l)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		b.Write(append(line, '\n'))
+	}
+	if err := os.WriteFile(f.path(name), b.Bytes(), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+	return digest(b.Bytes())
+}
+
+// policy rewrites one of the original policy files and the header digest that names it.
+func (f *fixture) policy(name, key string, mutate func(object)) {
+	f.t.Helper()
+	p := f.doc("inputs/" + name)
+	mutate(p)
+	f.header[key] = f.put("inputs/"+name, p)
+}
+
+// putRaw writes one raw file and names its digest in raw.json, as the collector's manifest does;
+// nil data removes the file and its entry.
+func (f *fixture) putRaw(name string, data []byte) {
+	f.t.Helper()
+	path := f.path("raw/" + name)
+	m := f.doc("raw/raw.json")
+	files := asObject(m["files"], "files")
+	if data == nil {
+		os.Remove(path)
+		delete(files, name)
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+		files[name] = digest(data)
+	}
+	f.put("raw/raw.json", m)
+}
+
 func TestTheReaderRefuses(t *testing.T) {
-	t.Run("reader-only lifecycle controls", TestReaderOnlyLifecycleControls)
-	t.Run("deadline cancellation and boundary controls", testCausalityRows)
+	t.Run("reader-only lifecycle controls", testLifecycleRefusals)
+	t.Run("deadline cancellation and boundary controls", testCausalityRefusals)
+	t.Run("captured hold waits", func(t *testing.T) { testHoldRefusals(t, collectedRaw(t)) })
+	t.Run("report peak intervals", testPeakIntervalRows)
+	t.Run("strict nested producer objects", testNestedRows)
 	t.Run("gated producer inputs", testGatedRows)
 	rows := []struct {
 		name, want string
@@ -279,14 +377,19 @@ func TestTheReaderRefuses(t *testing.T) {
 			e["event_id"] = ""
 			f.insertBefore("run_completed", e)
 		}},
-		{"stale replaced deadline", "stale replaced deadline", func(f *fixture) {
-			ep(f.event("group_checks_completed", 1))["check_deadline_ns"] = ep(f.event("group_created", 0))["check_deadline_ns"]
-		}},
 		{"state-driven request twice", "counted twice", func(f *fixture) {
 			e := cloneObject(f.event("request_started", 0))
 			e["event_id"] = ""
 			f.insertBefore("response_received", e)
 		}},
+		{"raw directory lacks a source job the stream names", "raw directory lacks source_job_id 91101", func(f *fixture) {
+			name := "capacity/cybermonklabs__oh-my-pi/jobs/91001.jsonl"
+			page := f.doc("raw/" + name)
+			page["jobs"], page["total_count"] = []any{}, 0
+			line, _ := json.Marshal(page)
+			f.putRaw(name, append(line, '\n'))
+		}},
+		{"full projection omitting an API source", "--background: missing input; expected sha256", func(f *fixture) { f.flags["--background"] = "" }},
 		{"stale schema_version", "schema_version", func(f *fixture) { f.header["schema_version"] = 2 }},
 		{"stale contract reference", "contract_artifact_ref", func(f *fixture) {
 			f.header["contract_artifact_ref"] = "dispatch://ACME-1/artifact/event-contract-md@v11"
@@ -376,7 +479,10 @@ func TestTheReaderRefuses(t *testing.T) {
 }
 
 func TestTheReaderAccepts(t *testing.T) {
-	t.Run("independent accounting arithmetic", TestIndependentAccountingArithmetic)
+	t.Run("reader-only lifecycle controls", testLifecycleAcceptance)
+	t.Run("deadline and boundary controls", testCausalityAcceptance)
+	t.Run("captured hold intrinsic time", func(t *testing.T) { testHoldAcceptance(t, collectedRaw(t)) })
+	t.Run("independent accounting arithmetic", testIndependentAccountingArithmetic)
 	t.Run("modeled caller report comparisons", testModeledReportRows)
 	t.Run("performance applicability", testPerformanceRows)
 	for _, mode := range []string{"recorded", "simulated"} {
@@ -395,68 +501,9 @@ func TestTheReaderAccepts(t *testing.T) {
 	}
 }
 
-func TestTheReaderChecksModeSpecificTraceBindings(t *testing.T) {
-	t.Run("candidate null common head", func(t *testing.T) {
-		f := fixtureOf(t, "simulated")
-		f.header["mode"] = "candidate"
-		f.header["workload_revision"] = f.header["simulator_commit"]
-		f.refuses("traces_workload_head")
-	})
-	for _, mode := range []string{"recorded", "simulated"} {
-		t.Run(mode+" common head nonnull", func(t *testing.T) {
-			f := fixtureOf(t, mode)
-			f.header["traces_workload_head"] = f.header["simulator_commit"]
-			f.refuses("traces_workload_head")
-		})
-	}
-	t.Run("historical distinct complete bindings", func(t *testing.T) { fixtureOf(t, "recorded").accepts() })
-}
-
-func TestTheRequestInputSidecarIsCheckedIndependently(t *testing.T) {
-	for _, role := range []string{"templates", "recorded_observations"} {
-		t.Run(role+" swapped same-name jobs with fresh digest", func(t *testing.T) {
-			f := fixtureOf(t, "simulated")
-			s := f.doc("simulated.request.json")
-			rows := list(asObject(s[role], role)["traces"], "traces")
-			a, b := asObject(rows[0], "trace"), asObject(rows[2], "trace")
-			a["inventory_job_id"] = b["inventory_job_id"]
-			a["inventory_job_started_at"] = b["inventory_job_started_at"]
-			f.header["request_input_digest"] = f.put("simulated.request.json", s)
-			f.refuses("differs from supplied bindings")
-		})
-	}
-}
-
-func TestTheReaderRefusesAReferenceThatIsNotTheSidecars(t *testing.T) {
-	for _, role := range []string{"templates", "recorded_observations"} {
-		t.Run(role+" changed one raw offset", func(t *testing.T) {
-			f := fixtureOf(t, "simulated")
-			p := f.path("inputs/trace-reference.jsonl")
-			b, _ := os.ReadFile(p)
-			b = bytes.Replace(b, []byte(`"raw_offset_ns":"2000000000"`), []byte(`"raw_offset_ns":"2000000001"`), 1)
-			os.WriteFile(p, b, 0o644)
-			f.refuses("expected")
-		})
-	}
-}
-
 func TestTheReaderReadsTheRawDirectoryAsCollected(t *testing.T) {
 	t.Run("fresh actual binary collection", collectAndValidate)
-	f := fixtureOf(t, "recorded")
-	f.accepts()
-	t.Run("source job missing despite valid file digests", func(t *testing.T) {
-		f := fixtureOf(t, "recorded")
-		name := "capacity/cybermonklabs__legion/traced-jobs/81001.jsonl"
-		page := f.doc("raw/" + name)
-		jobs := list(page["jobs"], "jobs")
-		page["jobs"] = jobs[1:]
-		page["total_count"] = 1
-		d := f.put("raw/"+name, page)
-		manifest := f.doc("raw/raw.json")
-		asObject(manifest["files"], "files")[name] = d
-		f.put("raw/raw.json", manifest)
-		f.refuses("lacks source_job_id")
-	})
+	t.Run("committed collector capture", func(t *testing.T) { fixtureOf(t, "recorded").accepts() })
 }
 
 func sortedEvents(f *fixture) {

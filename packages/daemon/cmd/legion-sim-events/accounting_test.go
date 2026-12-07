@@ -8,16 +8,37 @@ import (
 	"time"
 )
 
+// candidateOf turns f's captured simulated stream into a reader-only candidate-mode control: the
+// workload is the stream's simulator commit, each template trace carries a proven content proof
+// of its workflow file, and both policies name that workload. No simulator runs.
+func candidateOf(f *fixture) {
+	f.header["mode"] = "candidate"
+	f.header["workload_revision"] = f.header["simulator_commit"]
+	f.header["traces_workload_head"] = f.header["simulator_commit"]
+	side := f.doc(f.mode + ".request.json")
+	side["mode"] = "candidate"
+	side["workload"] = f.header["workload_revision"]
+	side["traces_workload_head"] = f.header["traces_workload_head"]
+	for _, x := range list(asObject(side["templates"], "templates")["traces"], "traces") {
+		c := asObject(x, "trace")
+		c["content"] = object{
+			"execution": c["execution_revision"], "final": f.header["workload_revision"], "status": "proven", "reason": "",
+			"files": []any{object{"execution": strings.Repeat("a", 40), "final": strings.Repeat("a", 40), "path": c["workflow_path"]}},
+		}
+	}
+	f.header["request_input_digest"] = f.put(f.mode+".request.json", side)
+	f.policy("runner-policy.json", "runner_policy_digest", func(p object) { p["workload"] = f.header["workload_revision"] })
+	f.policy("cancellation-policy.json", "cancellation_policy_digest", func(p object) { p["workload"] = f.header["workload_revision"] })
+}
+
 // targetControl is reader-only protocol evidence, not a simulator/exporter run or a collected
 // capacity manifest. It retains the captured writer header/input shapes and raw job pages, then
 // supplies the full required 9,440-source population (m=1). Exactly one source is open for one
 // second. The other sources have zero-length open spans. No simulator or heavy replay runs.
-func targetControl(t *testing.T, caller object) *fixture {
+func targetControl(t *testing.T, given ...object) *fixture {
 	f := fixtureOf(t, "simulated")
 	f.withoutReport = true
-	f.header["mode"] = "candidate"
-	f.header["workload_revision"] = f.header["simulator_commit"]
-	f.header["traces_workload_head"] = f.header["simulator_commit"]
+	candidateOf(f)
 	f.header["arrival_multiplicity"] = "manifest"
 	manifest := f.doc("inputs/manifest.json")
 	sources := []any{}
@@ -29,25 +50,11 @@ func targetControl(t *testing.T, caller object) *fixture {
 	manifest["target"] = 9440
 	manifest["remainder"] = []any{}
 	f.header["arrival_manifest_digest"] = f.put("inputs/manifest.json", manifest)
-	side := f.doc("simulated.request.json")
-	side["mode"] = "candidate"
-	side["workload"] = f.header["workload_revision"]
-	side["traces_workload_head"] = f.header["traces_workload_head"]
-	for _, x := range list(asObject(side["templates"], "templates")["traces"], "traces") {
-		c := asObject(x, "trace")
-		c["content"] = object{
-			"execution": c["execution_revision"], "final": f.header["workload_revision"], "status": "proven", "reason": "",
-			"files": []any{object{"execution": strings.Repeat("a", 40), "final": strings.Repeat("a", 40), "path": c["workflow_path"]}},
-		}
-	}
-	f.header["request_input_digest"] = f.put("simulated.request.json", side)
-	for _, file := range []struct{ name, key string }{{"runner-policy.json", "runner_policy_digest"}, {"cancellation-policy.json", "cancellation_policy_digest"}} {
-		p := f.doc("inputs/" + file.name)
-		p["workload"] = f.header["workload_revision"]
-		f.header[file.key] = f.put("inputs/"+file.name, p)
-	}
 	bg := f.doc("inputs/background.json")
-	callers := []any{caller}
+	callers := []any{}
+	for _, c := range given {
+		callers = append(callers, c)
+	}
 	for _, prefix := range []string{"reader-app/reading/", "reader-app/results/"} {
 		r := boundedCaller(t, 0)
 		r["caller_id"], r["budget_owner_kind"], r["budget_owner_id"] = prefix+"2026-12-06T10:00:00Z", "app_installation", "900001"
@@ -147,7 +154,7 @@ func budgetMetric(t *testing.T, r object) object {
 	t.Fatal("actions repository budget missing")
 	return nil
 }
-func TestIndependentAccountingArithmetic(t *testing.T) {
+func testIndependentAccountingArithmetic(t *testing.T) {
 	for _, row := range []struct {
 		name             string
 		m                any
@@ -196,8 +203,27 @@ func TestIndependentAccountingArithmetic(t *testing.T) {
 			t.Fatalf("unnamed policy contribution %v", b)
 		}
 	})
-}
-
-func TestAccountingProductFileGate(t *testing.T) {
-	t.Fatal("--accounting producer output is missing at the committed checkpoint; no per-stream envelope or exact fractional units codec is agreed under API-contract v18/plan v61. Product raw/free/charged/unknown/source-count, content placement and missing_contributions/verdict mutants require that actual output, not an invented wrapper")
+	t.Run("content placement is not inherited from the primary-optimal placement", func(t *testing.T) {
+		// Two bounds, each free to fall at any instant of its own interval: the early one's 50
+		// content-creating units can share a minute with the late one's 50 only near 10:29:30,
+		// while any placement of the early bound in its first half hour is primary-optimal. An
+		// inherited primary placement could hold the content minute to 50 and pass the limit of 80.
+		early, late := boundedCaller(t, 50), boundedCaller(t, 50)
+		for _, c := range []struct {
+			caller     object
+			id, lo, hi string
+		}{{early, "controlled-bounded-early", "2026-12-06T10:00:00Z", "2026-12-06T10:30:00Z"}, {late, "controlled-bounded-late", "2026-12-06T10:29:00Z", "2026-12-06T10:31:00Z"}} {
+			c.caller["caller_id"] = c.id
+			b := asObject(c.caller["bound"], "bound")
+			b["value"] = 50
+			b["interval"] = object{"start": c.lo, "end": c.hi}
+		}
+		b := budgetMetric(t, targetControl(t, early, late).accepts())
+		minute := asObject(b["content_minute_peak"], "content minute")
+		start := stamp(minute["interval_start"], "content minute start")
+		if minute["units_or_bound"] != "100" || b["content_verdict"] != "fail" || start < stamp("2026-12-06T10:28:00.000000001Z", "lo") || start > stamp("2026-12-06T10:29:59.999999999Z", "hi") {
+			t.Fatalf("content minute placement %v", b)
+		}
+		t.Logf("independent content minute %s at %s holds both bounds' 50 units (limit 80): fail", minute["units_or_bound"], minute["interval_start"])
+	})
 }

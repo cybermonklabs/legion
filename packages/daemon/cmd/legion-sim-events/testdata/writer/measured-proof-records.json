@@ -1,0 +1,268 @@
+[
+  {
+    "base_branch": null,
+    "cause_event_id": null,
+    "event_id": "8b784ca43442209f494648f76702cdb20cac9893be0d154e48c5f51fa9b7a65a/1",
+    "kind": "workflow_created",
+    "payload": {
+      "event_name": "pull_request",
+      "revision_status": "content_proven",
+      "source_run_attempt": 1,
+      "source_run_id": "45724786186",
+      "source_run_template": {
+        "revision": {
+          "status": "content_proven",
+          "bound": {
+            "kind": "merge_ref",
+            "branch": "main",
+            "head": "d54aec73446d862ef7af390521c2bdc092417788",
+            "opens": "2026-11-25T23:51:23Z",
+            "opens_by": "head_push",
+            "opened_by": {
+              "id": 51898134880,
+              "before": "fd24384c3da204ee2da6d737c0a95a3f009069a9",
+              "after": "d54aec73446d862ef7af390521c2bdc092417788",
+              "ref": "refs/heads/fix/freed-port-sites-after-rule",
+              "timestamp": "2026-11-25T23:51:23Z",
+              "activity_type": "push"
+            },
+            "closes": "2026-11-25T23:53:54Z",
+            "tips": [
+              {
+                "commit": "5d3e9b84219b208592b54698029b0c8360aceed1",
+                "at": "2026-11-25T23:37:15Z",
+                "activity": 51896870321,
+                "activity_type": "merge_queue_merge"
+              }
+            ]
+          },
+          "candidates": [
+            {
+              "tip": "5d3e9b84219b208592b54698029b0c8360aceed1",
+              "tree": "c76126f95f8690d204868de5933acca39addc164",
+              "input_set": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6"
+            }
+          ],
+          "input_sets": [
+            {
+              "digest": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6",
+              "inputs": [
+                {
+                  "path": ".github/workflows/e2e.yaml",
+                  "blob": "61cc673f4dc92124f79de922a6bb806e81f01c64"
+                }
+              ],
+              "tips": [
+                "5d3e9b84219b208592b54698029b0c8360aceed1"
+              ],
+              "selection": "6c4b74a865595342485e2beaf6cb0c47651dfd6a3b13128eafdd60af4b289057",
+              "starts": true,
+              "jobs": []
+            }
+          ],
+          "same_selection": true
+        },
+        "revision_status": "content_proven",
+        "run_attempt": 1,
+        "run_id": "45724786186"
+      },
+      "triggering_event_id": null,
+      "workflow_path": ".github/workflows/e2e.yaml",
+      "workflow_revision": {
+        "status": "content_proven",
+        "bound": {
+          "kind": "merge_ref",
+          "branch": "main",
+          "head": "d54aec73446d862ef7af390521c2bdc092417788",
+          "opens": "2026-11-25T23:51:23Z",
+          "opens_by": "head_push",
+          "opened_by": {
+            "id": 51898134880,
+            "before": "fd24384c3da204ee2da6d737c0a95a3f009069a9",
+            "after": "d54aec73446d862ef7af390521c2bdc092417788",
+            "ref": "refs/heads/fix/freed-port-sites-after-rule",
+            "timestamp": "2026-11-25T23:51:23Z",
+            "activity_type": "push"
+          },
+          "closes": "2026-11-25T23:53:54Z",
+          "tips": [
+            {
+              "commit": "5d3e9b84219b208592b54698029b0c8360aceed1",
+              "at": "2026-11-25T23:37:15Z",
+              "activity": 51896870321,
+              "activity_type": "merge_queue_merge"
+            }
+          ]
+        },
+        "candidates": [
+          {
+            "tip": "5d3e9b84219b208592b54698029b0c8360aceed1",
+            "tree": "c76126f95f8690d204868de5933acca39addc164",
+            "input_set": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6"
+          }
+        ],
+        "input_sets": [
+          {
+            "digest": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6",
+            "inputs": [
+              {
+                "path": ".github/workflows/e2e.yaml",
+                "blob": "61cc673f4dc92124f79de922a6bb806e81f01c64"
+              }
+            ],
+            "tips": [
+              "5d3e9b84219b208592b54698029b0c8360aceed1"
+            ],
+            "selection": "6c4b74a865595342485e2beaf6cb0c47651dfd6a3b13128eafdd60af4b289057",
+            "starts": true,
+            "jobs": []
+          }
+        ],
+        "same_selection": true
+      },
+      "workflow_run_id": "recorded:45724786186"
+    },
+    "provenance": "recorded",
+    "record_type": "event",
+    "recorded_at": "2026-11-25T23:53:54Z",
+    "repository": "cybermonklabs/legion",
+    "run_identity": "8b784ca43442209f494648f76702cdb20cac9893be0d154e48c5f51fa9b7a65a",
+    "schema_version": 1,
+    "sequence": 1,
+    "sim_at_ns": "-900366000000000",
+    "source_event_id": "cybermonklabs/legion/runs/45724786186"
+  },
+  {
+    "base_branch": null,
+    "cause_event_id": null,
+    "event_id": "8b784ca43442209f494648f76702cdb20cac9893be0d154e48c5f51fa9b7a65a/8",
+    "kind": "workflow_created",
+    "payload": {
+      "event_name": "pull_request",
+      "revision_status": "content_proven",
+      "source_run_attempt": 1,
+      "source_run_id": "45766172009",
+      "source_run_template": {
+        "revision": {
+          "status": "content_proven",
+          "bound": {
+            "kind": "merge_ref",
+            "branch": "main",
+            "head": "5ce5a3dc7bf6ca77afda449061f8c66dbdf4057d",
+            "opens": "2026-11-26T06:03:30Z",
+            "opens_by": "head_push",
+            "opened_by": {
+              "id": 51929967392,
+              "before": "0000000000000000000000000000000000000000",
+              "after": "5ce5a3dc7bf6ca77afda449061f8c66dbdf4057d",
+              "ref": "refs/heads/fix/sandbox-await-pod-gone-wait",
+              "timestamp": "2026-11-26T06:03:30Z",
+              "activity_type": "branch_creation"
+            },
+            "closes": "2026-11-26T06:08:47Z",
+            "tips": [
+              {
+                "commit": "930a5348290ccf0a43a83867d017bdbe0cea368e",
+                "at": "2026-11-26T05:34:07Z",
+                "activity": 51927394608,
+                "activity_type": "merge_queue_merge"
+              }
+            ]
+          },
+          "candidates": [
+            {
+              "tip": "930a5348290ccf0a43a83867d017bdbe0cea368e",
+              "tree": "2c861418cf9ebd144e98f74df511144198e88d89",
+              "input_set": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6"
+            }
+          ],
+          "input_sets": [
+            {
+              "digest": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6",
+              "inputs": [
+                {
+                  "path": ".github/workflows/e2e.yaml",
+                  "blob": "61cc673f4dc92124f79de922a6bb806e81f01c64"
+                }
+              ],
+              "tips": [
+                "930a5348290ccf0a43a83867d017bdbe0cea368e"
+              ],
+              "selection": "6c4b74a865595342485e2beaf6cb0c47651dfd6a3b13128eafdd60af4b289057",
+              "starts": true,
+              "jobs": []
+            }
+          ],
+          "same_selection": true
+        },
+        "revision_status": "content_proven",
+        "run_attempt": 1,
+        "run_id": "45766172009"
+      },
+      "triggering_event_id": null,
+      "workflow_path": ".github/workflows/e2e.yaml",
+      "workflow_revision": {
+        "status": "content_proven",
+        "bound": {
+          "kind": "merge_ref",
+          "branch": "main",
+          "head": "5ce5a3dc7bf6ca77afda449061f8c66dbdf4057d",
+          "opens": "2026-11-26T06:03:30Z",
+          "opens_by": "head_push",
+          "opened_by": {
+            "id": 51929967392,
+            "before": "0000000000000000000000000000000000000000",
+            "after": "5ce5a3dc7bf6ca77afda449061f8c66dbdf4057d",
+            "ref": "refs/heads/fix/sandbox-await-pod-gone-wait",
+            "timestamp": "2026-11-26T06:03:30Z",
+            "activity_type": "branch_creation"
+          },
+          "closes": "2026-11-26T06:08:47Z",
+          "tips": [
+            {
+              "commit": "930a5348290ccf0a43a83867d017bdbe0cea368e",
+              "at": "2026-11-26T05:34:07Z",
+              "activity": 51927394608,
+              "activity_type": "merge_queue_merge"
+            }
+          ]
+        },
+        "candidates": [
+          {
+            "tip": "930a5348290ccf0a43a83867d017bdbe0cea368e",
+            "tree": "2c861418cf9ebd144e98f74df511144198e88d89",
+            "input_set": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6"
+          }
+        ],
+        "input_sets": [
+          {
+            "digest": "ef2605969eff556298694d0167e50d7a5553d52e12878e80eeba39c0a2c199a6",
+            "inputs": [
+              {
+                "path": ".github/workflows/e2e.yaml",
+                "blob": "61cc673f4dc92124f79de922a6bb806e81f01c64"
+              }
+            ],
+            "tips": [
+              "930a5348290ccf0a43a83867d017bdbe0cea368e"
+            ],
+            "selection": "6c4b74a865595342485e2beaf6cb0c47651dfd6a3b13128eafdd60af4b289057",
+            "starts": true,
+            "jobs": []
+          }
+        ],
+        "same_selection": true
+      },
+      "workflow_run_id": "recorded:45766172009"
+    },
+    "provenance": "recorded",
+    "record_type": "event",
+    "recorded_at": "2026-11-26T06:08:47Z",
+    "repository": "cybermonklabs/legion",
+    "run_identity": "8b784ca43442209f494648f76702cdb20cac9893be0d154e48c5f51fa9b7a65a",
+    "schema_version": 1,
+    "sequence": 8,
+    "sim_at_ns": "-877873000000000",
+    "source_event_id": "cybermonklabs/legion/runs/45766172009"
+  }
+]

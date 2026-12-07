@@ -86,6 +86,7 @@ type validator struct {
 	slots                     map[string]string
 	occupancy, peak           map[string]int
 	questions                 map[string]conflictState
+	conflictAt                map[int64]string
 	pairs                     map[string]string
 	requests                  map[string]*requestState
 	kindAt                    []string
@@ -97,7 +98,7 @@ type validator struct {
 }
 
 func newValidator(h header) *validator {
-	return &validator{h: h, copies: map[string]*copyState{}, stays: map[string]*stayState{}, groups: map[string]*groupState{}, workflows: map[string]*workflowState{}, attempts: map[string]*attemptState{}, jobs: map[string]*jobState{}, slots: map[string]string{}, occupancy: map[string]int{}, peak: map[string]int{}, questions: map[string]conflictState{}, pairs: map[string]string{}, requests: map[string]*requestState{}}
+	return &validator{h: h, copies: map[string]*copyState{}, stays: map[string]*stayState{}, groups: map[string]*groupState{}, workflows: map[string]*workflowState{}, attempts: map[string]*attemptState{}, jobs: map[string]*jobState{}, slots: map[string]string{}, occupancy: map[string]int{}, peak: map[string]int{}, questions: map[string]conflictState{}, conflictAt: map[int64]string{}, pairs: map[string]string{}, requests: map[string]*requestState{}}
 }
 
 // Each field is required. '?' permits an explicit null, never an absent member. The source
@@ -308,14 +309,24 @@ func (v *validator) event(m object) {
 	case "workflow_created":
 		run := p.s("workflow_run_id")
 		require(v.workflows[run] == nil, "workflow_run_id repeated")
-		revision(p["workflow_revision"], p.s("revision_status"), p.s("event_name"), prov == "recorded", "workflow_revision")
+		path := p.s("workflow_path")
+		if trigger := nullableText(p["triggering_event_id"], "triggering_event_id"); trigger != "" {
+			// A group's event starts the runs its required-check mapping names.
+			if v.kindAt[v.prior(trigger, seq)-1] == "group_created" {
+				require(p.s("revision_status") == "exact", "group required-check mapping carries non-exact revision_status %s", p.s("revision_status"))
+			}
+		}
+		revision(p["workflow_revision"], p.s("revision_status"), p.s("event_name"), path, prov == "recorded", "workflow_revision")
 		var template object
 		if p["source_run_template"] != nil {
 			template = asObject(p["source_run_template"], "source_run_template")
 			template.fields("run_id run_attempt revision revision_status", "")
 			positiveID(template["run_id"], "source run id")
 			require(integer(template["run_attempt"], "run_attempt") > 0, "template attempt not positive")
-			revision(template["revision"], template.s("revision_status"), p.s("event_name"), true, "source_run_template.revision")
+			require(template["run_id"] == p["source_run_id"] && equal(template["run_attempt"], p["source_run_attempt"]), "source_run_template names another run/attempt than the record's source identity")
+			revision(template["revision"], template.s("revision_status"), p.s("event_name"), path, true, "source_run_template.revision")
+		} else {
+			require(p["source_run_id"] == nil, "workflow_created names a source run without its source_run_template")
 		}
 		if v.h.mode != "recorded_schedule" && repo == v.h.repo {
 			require(prov == "simulated" && p.s("revision_status") == "exact", "simulated workload must remain exact simulated commit")
@@ -323,7 +334,7 @@ func (v *validator) event(m object) {
 				require(p["workflow_revision"] == v.h.m["workload_revision"], "simulated revision differs from selected candidate workload")
 			}
 		}
-		v.workflows[run] = &workflowState{repo, p.s("workflow_path"), p.s("event_name"), p.s("revision_status"), p["workflow_revision"], template}
+		v.workflows[run] = &workflowState{repo, path, p.s("event_name"), p.s("revision_status"), p["workflow_revision"], template}
 	case "attempt_started":
 		id := p.s("workflow_attempt_id")
 		require(v.attempts[id] == nil && v.workflows[p.s("workflow_run_id")] != nil, "attempt_started: duplicate or unknown workflow")
@@ -333,8 +344,12 @@ func (v *validator) event(m object) {
 			s.fields("run_id run_attempt", "")
 			positiveID(s["run_id"], "source_attempt.run_id")
 			require(integer(s["run_attempt"], "source_attempt.run_attempt") > 0, "source attempt not positive")
+			require(s["run_id"] == p["source_run_id"] && equal(s["run_attempt"], p["source_run_attempt"]), "source_attempt names another run/attempt than the record's source identity")
+		} else {
+			require(p["source_run_id"] == nil, "attempt_started names a source run without its source_attempt")
 		}
 		v.attempts[id] = &attemptState{run: p.s("workflow_run_id")}
+		v.exactMapping(id)
 	case "run_cancel_requested":
 		a := v.attempt(p.s("workflow_attempt_id"))
 		require(a.cancelAt == nil && !a.ended, "run_cancel_requested: duplicate or ended attempt")
@@ -494,13 +509,14 @@ func (v *validator) stayEnd(p object, cause string) {
 		require(ns(p["reentry_delay_ns"], "reentry_delay_ns") >= 0, "negative reentry wait")
 	}
 	if p["run_cause"] == "conflict" {
+		// The removal's cause is one exact conflict_evaluated record. Its question names the
+		// subject it removes; an earlier conflict of another copy proves nothing here.
 		n := v.prior(cause, v.seq)
-		require(v.kindAt[n-1] == "conflict_evaluated", "conflict removal not caused by conflict_evaluated")
-		found := false
-		for _, q := range v.questions {
-			found = found || q.subject == cp && q.answer
-		}
-		require(found, "conflict removed opposing entry instead of subject")
+		q, ok := v.conflictAt[n]
+		require(ok, "conflict removal not caused by conflict_evaluated")
+		asked := v.questions[q]
+		require(asked.answer, "conflict removal caused by question %s, which found no conflict", q)
+		require(asked.subject == cp, "conflict removed opposing entry %s instead of question %s's subject %s", cp, q, asked.subject)
 	}
 }
 func (v *validator) conflict(p object) {
@@ -523,6 +539,7 @@ func (v *validator) conflict(p object) {
 	}
 	require(v.questions[q].pair == "", "conflict question_id repeated")
 	v.questions[q] = conflictState{subject, key, answer}
+	v.conflictAt[v.seq] = q
 }
 func (v *validator) jobEnd(p object, at int64) {
 	j := v.job(p.s("job_instance_id"))

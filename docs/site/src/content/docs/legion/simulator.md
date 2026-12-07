@@ -1161,14 +1161,17 @@ Give it the original inputs, not files reconstructed from the event stream:
 
 The reader checks event-contract v19, including the canonical run identity, required and explicitly nullable members, emitted sequence, causal order, arrival identities, queue/group/check lifecycle, runner slots and effective job ends.
 It reads `raw.json` and the original GitHub job pages itself, checks their file digests, and checks source jobs, intrinsic time and competing occupancy against those records.
+It holds the cancellation policy to the retained actor logs, diagnostics and job pages in the raw directory: an attempt's outcome must be what its kept lines give, a refused call (a 409 among them) is never a stop, a run two acts' evidence names is joined to neither, and a stop or request time rests on a direct join and the actor step that wrote its line, never on step overlap alone.
 It reads both trace roles, their bindings, their raw reference files and the canonical sidecar itself.
 Raw API instants come from each reference's anchor and raw offset, or its genuinely null-offset timestamp, not from the exported replay offset.
 Revision checks here are structural: an exact commit and a recorded selection proof remain different representations.
+A proof's input-set digest must cover the workflow file and each reusable workflow it lists, and a group's required-check mapping never carries a non-exact revision.
 This command does not reconstruct repository candidates and provides no `verify-revisions` subcommand.
 
 Its JSON result reports independently recomputed request counts, exact rolling/reset peaks, bounded content peaks and modeled open-copy contributions.
 Content is a subset of a primary bound, never an additional primary charge.
 The stream-report comparison respects that report's upward whole-unit rounding; the independent result keeps exact fractional counts.
+Each reported peak's interval must itself hold the independently computed peak.
 Unknown content, uncovered observations and unnamed cancellation callers stay incomplete rather than becoming zero.
 An explicitly performance-only `api_projection: not_requested` still checks non-API policies and events, and emits no API budget result.
 

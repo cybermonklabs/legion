@@ -6,7 +6,16 @@ import (
 	"testing"
 )
 
-func testCausalityRows(t *testing.T) {
+// atGroupDeadline gives the second group a one-minute check timeout, so its deadline is 370 s,
+// the instant its ci-ok check concludes.
+func atGroupDeadline(f *fixture) {
+	g := ep(f.event("group_created", 1))
+	g["check_response_timeout_minutes"] = 1
+	g["check_deadline_ns"] = "370000000000"
+	ep(f.event("group_checks_completed", 1))["check_deadline_ns"] = "370000000000"
+}
+
+func testCausalityRefusals(t *testing.T) {
 	t.Run("unresolved group past own deadline", func(t *testing.T) {
 		f := fixtureOf(t, "simulated")
 		f.dropKinds("group_checks_completed", "group_merged", "queue_stay_ended", "copy_outcome")
@@ -25,7 +34,32 @@ func testCausalityRows(t *testing.T) {
 		ep(f.event("group_checks_completed", 0))["group_outcome"] = "failed"
 		f.refuses("later than first failed")
 	})
-	t.Run("conclusion at deadline before timeout is not timeout", func(t *testing.T) {
+	t.Run("conclusion at the deadline instant processed after the timeout", func(t *testing.T) {
+		f := fixtureOf(t, "simulated")
+		atGroupDeadline(f)
+		done, report, ended := f.event("group_checks_completed", 1), f.event("check_reported", 3), f.event("job_ended", 4)
+		p := ep(done)
+		p["timed_out"], p["group_outcome"] = true, "failed"
+		p["timeout_evidence"] = object{"check_deadline_ns": "370000000000", "unconcluded_contexts": []any{"ci-ok"}}
+		for _, x := range list(p["required_checks"], "states") {
+			if c := asObject(x, "state"); c["context"] == "ci-ok" {
+				c["observed_state"], c["conclusion"], c["completion_event_id"] = "pending", nil, nil
+			}
+		}
+		p["resolving_event_id"], done["cause_event_id"] = ended["event_id"], ended["event_id"]
+		kept := []object{}
+		for _, e := range f.events {
+			if e["event_id"] == report["event_id"] {
+				kept = append(kept, done)
+			}
+			if e["event_id"] != done["event_id"] {
+				kept = append(kept, e)
+			}
+		}
+		f.events = kept
+		f.refuses("known conclusion at deadline processed after timeout")
+	})
+	t.Run("timeout claimed though every check concluded first", func(t *testing.T) {
 		f := fixtureOf(t, "simulated")
 		g := ep(f.event("group_created", 0))
 		g["check_response_timeout_minutes"] = 1
@@ -36,21 +70,6 @@ func testCausalityRows(t *testing.T) {
 		p["group_outcome"] = "failed"
 		p["timeout_evidence"] = object{"check_deadline_ns": "190000000000", "unconcluded_contexts": []any{"ci-ok"}}
 		f.refuses("timeout must resolve missing/pending")
-	})
-	t.Run("empty required-check set under named manifest", func(t *testing.T) {
-		f := fixtureOf(t, "simulated")
-		ep(f.event("group_created", 0))["required_checks"] = []any{}
-		ep(f.event("group_checks_completed", 0))["required_checks"] = []any{}
-		f.accepts()
-	})
-	t.Run("ambiguous required context remains incomplete", func(t *testing.T) {
-		f := fixtureOf(t, "simulated")
-		checks := list(ep(f.event("group_created", 0))["required_checks"], "checks")
-		asObject(checks[0], "check")["ambiguous"] = true
-		r := f.accepts()
-		if !strings.Contains(fmt.Sprint(r["incomplete"]), "ambiguous mapping") {
-			t.Fatal(r)
-		}
 	})
 	t.Run("slot freed at cancel request", func(t *testing.T) {
 		f := fixtureOf(t, "simulated")
@@ -102,20 +121,11 @@ func testCausalityRows(t *testing.T) {
 		sortedEvents(f)
 		f.refuses("open_at_boundary copy counted as merged")
 	})
-	for _, knownGap := range []bool{false, true} {
-		t.Run(fmt.Sprintf("run-out gap listed %t", knownGap), func(t *testing.T) {
-			f := fixtureOf(t, "simulated")
-			raw := f.doc("raw/raw.json")
-			asObject(list(raw["occupancy_repositories"], "occupancy repositories")[0], "reach")["end"] = "2026-12-06T10:30:00Z"
-			f.put("raw/raw.json", raw)
-			if knownGap {
-				ep(f.event("boundary_snapshot", 0))["remaining_contributions"] = []any{object{"competitor": "cybermonklabs/oh-my-pi", "kind": "occupancy", "status": "unknown", "from": "2026-12-06T10:30:00Z", "to": "2026-12-06T11:00:00Z", "bound": nil}}
-				f.accepts()
-			} else {
-				f.refuses("occupancy coverage gap")
-			}
-		})
-	}
+	t.Run("run-out gap not listed in the boundary snapshot", func(t *testing.T) {
+		f := fixtureOf(t, "simulated")
+		shortReach(f)
+		f.refuses("occupancy coverage gap")
+	})
 	t.Run("pool never exceeds 360", func(t *testing.T) {
 		f := queueOnly(t)
 		for i := range 361 {
@@ -125,6 +135,42 @@ func testCausalityRows(t *testing.T) {
 		}
 		f.closeOpen()
 		f.refuses("occupancy exceeds pool")
+	})
+}
+
+// shortReach ends oh-my-pi's collected occupancy reach at 10:30, so its run-out is uncovered.
+func shortReach(f *fixture) {
+	raw := f.doc("raw/raw.json")
+	asObject(list(raw["occupancy_repositories"], "occupancy repositories")[0], "reach")["end"] = "2026-12-06T10:30:00Z"
+	f.put("raw/raw.json", raw)
+}
+
+func testCausalityAcceptance(t *testing.T) {
+	t.Run("conclusion at the deadline instant processed before the timeout decision", func(t *testing.T) {
+		f := fixtureOf(t, "simulated")
+		atGroupDeadline(f)
+		f.accepts()
+	})
+	t.Run("empty required-check set under named manifest", func(t *testing.T) {
+		f := fixtureOf(t, "simulated")
+		ep(f.event("group_created", 0))["required_checks"] = []any{}
+		ep(f.event("group_checks_completed", 0))["required_checks"] = []any{}
+		f.accepts()
+	})
+	t.Run("ambiguous required context remains incomplete", func(t *testing.T) {
+		f := fixtureOf(t, "simulated")
+		checks := list(ep(f.event("group_created", 0))["required_checks"], "checks")
+		asObject(checks[0], "check")["ambiguous"] = true
+		r := f.accepts()
+		if !strings.Contains(fmt.Sprint(r["incomplete"]), "ambiguous mapping") {
+			t.Fatal(r)
+		}
+	})
+	t.Run("run-out gap listed as an unknown contribution", func(t *testing.T) {
+		f := fixtureOf(t, "simulated")
+		shortReach(f)
+		ep(f.event("boundary_snapshot", 0))["remaining_contributions"] = []any{object{"competitor": "cybermonklabs/oh-my-pi", "kind": "occupancy", "status": "unknown", "from": "2026-12-06T10:30:00Z", "to": "2026-12-06T11:00:00Z", "bound": nil}}
+		f.accepts()
 	})
 }
 

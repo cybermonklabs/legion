@@ -584,16 +584,17 @@ func (v *validator) compareStreamReport(path string, results []budgetResult) {
 		actual, ok := by[k]
 		require(ok && !seen[k], "report budget missing from independent accounting or repeated")
 		seen[k] = true
+		l := v.ledgers[k]
 		require(equal(setOf(b["modeled_callers"], "modeled_callers"), stringSet(actual.Modeled)), "modeled_callers differs from original background model callers")
-		checkPeak(b["rolling_peak"], actual.Rolling, "rolling_peak")
+		v.checkPeak(b["rolling_peak"], actual.Rolling, l, true, "rolling_peak")
 		if len(actual.Modeled) > 0 {
 			require(b["rolling_peak_without_modeled"] != nil && b["reset_window_peaks_without_modeled"] != nil, "modeled budget lacks non-null without-modeled peaks")
-			checkPeak(b["rolling_peak_without_modeled"], *actual.Without, "rolling_peak_without_modeled")
-			checkPeaks(b["reset_window_peaks_without_modeled"], actual.ResetWithout, "reset_window_peaks_without_modeled")
+			v.checkPeak(b["rolling_peak_without_modeled"], *actual.Without, l, false, "rolling_peak_without_modeled")
+			v.checkPeaks(b["reset_window_peaks_without_modeled"], actual.ResetWithout, l, false, "reset_window_peaks_without_modeled")
 		} else {
 			require(b["rolling_peak_without_modeled"] == nil && b["reset_window_peaks_without_modeled"] == nil, "empty modeled_callers requires null without-modeled members")
 		}
-		checkPeaks(b["reset_window_peaks"], actual.Resets, "reset_window_peaks")
+		v.checkPeaks(b["reset_window_peaks"], actual.Resets, l, true, "reset_window_peaks")
 	}
 	require(len(seen) == len(by), "stream report omits an independently reconstructed API budget")
 	modeled := map[string]bool{}
@@ -620,24 +621,28 @@ func stringSet(a []string) map[string]bool {
 	}
 	return m
 }
-func checkPeak(v any, want metric, name string) {
-	p := asObject(v, name)
+
+// checkPeak holds a report's peak to the independent exact peak: its units round that peak
+// upward, and its claimed interval is a 60-minute window that itself holds the exact peak, so a
+// report that moves its interval cannot keep the right number.
+func (v *validator) checkPeak(value any, want metric, l *ledger, models bool, name string) {
+	p := asObject(value, name)
 	p.fields("interval_start interval_end units_or_bound", "")
 	exact := rational(want.Units, name)
-	ceiling := new(big.Int).Quo(exact.Num(), exact.Denom())
-	if !exact.IsInt() {
-		ceiling.Add(ceiling, big.NewInt(1))
+	require(rational(p["units_or_bound"], name).Cmp(new(big.Rat).SetInt(ceilRat(exact))) == 0, "%s differs from independent exact peak %s (report rounds upward)", name, want.Units)
+	if p["interval_start"] == nil || p["interval_end"] == nil {
+		require(exact.Sign() == 0 && p["interval_start"] == nil && p["interval_end"] == nil, "%s positive peak lacks interval", name)
+		return
 	}
-	require(rational(p["units_or_bound"], name).Cmp(new(big.Rat).SetInt(ceiling)) == 0, "%s differs from independent exact peak %s (report rounds upward)", name, want.Units)
-	if exact.Sign() > 0 {
-		require(p["interval_start"] != nil && p["interval_end"] != nil, "%s positive peak lacks interval", name)
-		require(stamp(p["interval_start"], "interval_start") < stamp(p["interval_end"], "interval_end"), "%s interval reversed", name)
-	}
+	lo, hi := stamp(p["interval_start"], "interval_start"), stamp(p["interval_end"], "interval_end")
+	require(hi-lo == int64(time.Hour), "%s interval [%s, %s) is not a 60-minute window", name, iso(lo), iso(hi))
+	held := v.windowMetric(l, lo, hi, false, models).units
+	require(held.Cmp(exact) == 0, "%s interval [%s, %s) holds %s, not the independent peak %s", name, iso(lo), iso(hi), held.RatString(), want.Units)
 }
-func checkPeaks(v any, want []metric, name string) {
-	a := list(v, name)
+func (v *validator) checkPeaks(value any, want []metric, l *ledger, models bool, name string) {
+	a := list(value, name)
 	require(len(a) == len(want), "%s count differs", name)
 	for i, x := range a {
-		checkPeak(x, want[i], name)
+		v.checkPeak(x, want[i], l, models, name)
 	}
 }
