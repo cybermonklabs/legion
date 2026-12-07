@@ -418,7 +418,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
-		NATSURLs: cfg.NatsURLs,
+		// With no envoy_token_file, a role's listener credential is its pod's exchange identity,
+		// and a launch into a kept pod built before it waits for the pod's round.
+		ListenerBroker: cfg.ListenerPresentsBrokerToken(),
+		NATSURLs:       cfg.NatsURLs,
 		// The controller this runtime launches reads the project's watched workflows from its
 		// registration's answer, and is relaunched when they change (sandbox's address record), so
 		// its new registration answers the new list.
@@ -441,31 +444,38 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
 		// runtime.kubernetes.memory_guard.controller_pod. Nil is what the launcher reads as "run no
 		// guard", so a deployment that turned a kind off and a daemon built before the guard write
-		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557).
-		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
-		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
-		LeakCheckSetting:      cfg.LeakCheck,
-		Contracts:             sandboxContracts(),
-		BootTimeout:           cfg.WorkerBootTimeout,
-		RegistrationIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
-		BusyBackoff:           busyBackoffFirst,
-		TerminationGrace:      cfg.WorkerStopTimeout,
-		ProbeInterval:         cfg.ProbeInterval,
-		SlowCommandTimeout:    cfg.SlowCommandTimeout,
-		AgentSecrets:          agentSecrets,
-		RepositoryCache:       cache,
-		VolumeTrim:            volumeTrim,
-		Log:                   log,
+		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
+		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
+		// settings at an act share the runtime settles by whether the file sets one.
+		MemoryGuard:             launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		IssuePodsActPercentSet:  k.MemoryGuard.IssuePodsActPercentSet,
+		ControllerMemoryGuard:   launcherMemoryGuard(k.MemoryGuard.ControllerPod),
+		LeakCheckSetting:        cfg.LeakCheck,
+		GitHubSessionRESTBudget: cfg.GitHubSessionRESTBudget,
+		Contracts:               sandboxContracts(),
+		BootTimeout:             cfg.WorkerBootTimeout,
+		RegistrationIntervals:   cfg.WorkerBootRegistrationDeadlineIntervals,
+		BusyBackoff:             busyBackoffFirst,
+		TerminationGrace:        cfg.WorkerStopTimeout,
+		ProbeInterval:           cfg.ProbeInterval,
+		SlowCommandTimeout:      cfg.SlowCommandTimeout,
+		AgentSecrets:            agentSecrets,
+		RepositoryCache:         cache,
+		VolumeTrim:              volumeTrim,
+		Log:                     log,
 	}
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
 }
 
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against: this
-// daemon's contract, which each pod it makes records, and the floor and first floor of
-// internal/api's version.go (dispatch://INFRA-4754 R5).
+// daemon's contract, which each pod it makes records, the floor and first floor of internal/api's
+// version.go, the number of the entry from which a pod's shim adopts a
+// task's own branch (api.DaemonAPITaskBranchAdoption), and that of the entry from which a pod's
+// shim and launcher leave a workspace read's merged heads out (api.DaemonAPIWorkspaceMergedHeads).
 func sandboxContracts() sandbox.Contracts {
-	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

@@ -27,24 +27,17 @@ import { type NearestAnswer, nearestCases, type RetrievalRoute } from "./retriev
  * ground, and how many bytes were sent.
  */
 
-/** The name of one arm's information recipe. */
 export type RecipeName = "bare" | "distilled" | "many-shot" | "both";
 
-/** One recipe: what it is, and what it needs beyond the rendered case. */
 export interface Recipe {
   name: RecipeName;
-  /** What this recipe is, in the words of the plan. */
   what: string;
-  /** Whether it carries the written distillation. */
   distillation: boolean;
-  /** How many neighbouring cases it carries. */
   examples: number;
 }
 
-/** How many neighbours a many-shot arm is given, as the plan's "The arms" names. */
 export const MANY_SHOT_EXAMPLES = 8;
 
-/** The four recipes, which are the four arms of each model. */
 export const RECIPES: Readonly<Record<RecipeName, Recipe>> = {
   bare: {
     name: "bare",
@@ -77,34 +70,26 @@ export class RecipeError extends CannotRunError {
   override readonly name = "RecipeError";
 }
 
-/** How `renderPrompt` is told where the distillation and the neighbours come from. */
 export interface PromptOptions {
-  /** The file holding the distillation. */
   distillationPath?: string;
   /** A retrieval already run for this case, which the two many-shot arms share. */
   nearest?: NearestAnswer;
-  /** The corpus to retrieve over, where no retrieval was handed in. */
   corpus?: readonly CaseRow[];
   /** The cut, past which no case may be an example. */
   cut?: string | Date;
-  /** The server and the bearer, for a retrieval run here. */
   config?: DispatchConfig;
 }
 
 /** What went into one prompt, which the round records beside the judgement. */
 export interface PromptRecord {
   recipe: RecipeName;
-  /** How many neighbouring cases the prompt carries. */
   examples: number;
-  /** Which index found them, and null for a recipe that carries none. */
   route: RetrievalRoute | null;
   /** How many neighbours were dropped for the judged case's own document or issue. */
   excluded: number | null;
-  /** How many bytes of system and user text were sent. */
   bytes: number;
 }
 
-/** One prompt, as the runner sends it, and the record of what went into it. */
 export interface Prompt {
   system: string;
   user: string;
@@ -118,14 +103,12 @@ const ANSWER_SHAPE = [
   "the case says more than one option may be chosen, put each chosen label on its own line.",
 ].join(" ");
 
-/** What the judge is for, which every arm is told in the same words. */
 const TASK = [
   "You decide an approval request as one person decides it. You are shown the request as that",
   "person saw it: the issue it belongs to, the document at the version the request named, and",
   "the question with the options they were offered. Choose the option that person chose.",
 ].join(" ");
 
-/** One neighbour as an example: the question, the verdict and the words, never the document. */
 function exampleOf(row: CaseRow, at: number): string {
   const lines = [`### Example ${at}`, "", `Question: ${row.question ?? "none"}`];
   if (row.kind === "approval") {
@@ -140,7 +123,6 @@ function exampleOf(row: CaseRow, at: number): string {
   return lines.join("\n");
 }
 
-/** The neighbours a recipe needs: the retrieval handed in, or one run over the corpus named. */
 async function neighboursFor(
   recipe: Recipe,
   caseRow: CaseRow,
@@ -169,7 +151,6 @@ async function neighboursFor(
  */
 const distillations = new Map<string, string>();
 
-/** The distillation at `path`, read once per process. */
 async function distillationAt(path: string): Promise<string> {
   const held = distillations.get(path);
   if (held !== undefined) return held;
@@ -191,10 +172,6 @@ export async function readDistillation(path: string): Promise<string> {
   return text;
 }
 
-/**
- * One arm's prompt over one case: the system text that says what the judge does and in what
- * shape it answers, and the user text carrying the distillation, the examples and the evidence.
- */
 export async function renderPrompt(
   recipe: RecipeName,
   caseRow: CaseRow,

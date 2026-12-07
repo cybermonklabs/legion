@@ -23,10 +23,10 @@
 // What is stood in for lies outside the records. The broker is a native nats-server the script
 // starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
 // (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
-// one open pull request of the branch that completes rounds here, and nothing else). The Apps'
-// tokens are workflowTokenRecorder's placeholders, Envoy's listener is the package's
-// noticeListener, and no
-// agent runs: each claim is launched by the package's fake runtime, which provisions its workspace
+// one open pull request of the branch that completes rounds here at the head its implementer last
+// pushed, and nothing else). The Apps' tokens are workflowTokenRecorder's placeholders, Envoy's
+// listener is the package's noticeListener, and no agent runs: each claim is launched by the
+// package's fake runtime, which provisions its workspace
 // in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
 // (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
 // relaunches are seeded through the store, as every daemon test seeds its fixture; every
@@ -99,6 +99,9 @@ type handoffRecordsLive struct {
 	claimants map[claim.Token]*handoffClaimant
 	// a10Existing is the record the A10 completion names while Dispatch is stopped.
 	a10Existing handoffWritten
+	// renewHead is the head GitHub shows renew's pull request at, the commit its implementer last
+	// pushed: the daemon refuses an implementer's completion at any other commit.
+	renewHead handoffRecordsHead
 }
 
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
@@ -216,8 +219,10 @@ func (r *handoffRecordsLive) seed() {
 		t.Fatal(err)
 	}
 	// The implementer's completion of implementing reads GitHub for the open pull request on its
-	// branch, so GitHub lists the one the record holds for the issue that completes rounds here.
-	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2)
+	// branch, so GitHub lists the one the record holds for the issue that completes rounds here, at
+	// the head the record holds until its implementer pushes a round.
+	r.renewHead.pushed("head-" + r.renew)
+	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2, &r.renewHead)
 	r.seedIssues([]dispatchSeed{
 		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
 		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: int(number) + 1, head: "head-" + r.a7},
@@ -473,6 +478,7 @@ func (r *handoffRecordsLive) notNew() {
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
 	first := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 1"))
 	r.note("handoff-write as %s: %s", implementer.session, first.line)
+	r.renewHead.pushed("round-1-" + r.renew)
 	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 1", Commit: "round-1-" + r.renew, HandoffID: first.id, HandoffVersion: first.version})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-1 completion = %d %+v, want 200", status, failure)
@@ -509,6 +515,7 @@ func (r *handoffRecordsLive) notNew() {
 
 	second := r.write(implementer.session, r.renew, "implement", r.smallBody(r.renew, "implement", "round 2"))
 	r.note("handoff-write as %s: %s", implementer.session, second.line)
+	r.renewHead.pushed("round-2-" + r.renew)
 	status, failure = implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2", Commit: "round-2-" + r.renew, HandoffID: second.id, HandoffVersion: second.version})
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's round-2 completion naming its new record = %d %+v, want 200", status, failure)
@@ -1267,9 +1274,9 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 
 // handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
 // repository has default branch main, and the open pull requests of branch are the one numbered
-// number, which the implementer's completion of implementing reads before it moves its issue on.
-// Every other route is a 404: nothing else of GitHub is read here.
-func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string {
+// number, at the head head holds, which the implementer's completion of implementing reads before
+// it moves its issue on. Every other route is a 404: nothing else of GitHub is read here.
+func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -1278,11 +1285,33 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int) string 
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 3 && parts[2] == "pulls":
 			repo := parts[0] + "/" + parts[1]
-			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":"head-child","repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
-				number, branch, repo, repo)
+			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
+				number, branch, head.at(), repo, repo)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
 	}})
+}
+
+// handoffRecordsHead is the head GitHub shows a pull request at: the commit the implementer last
+// pushed to its branch (pushed), read by the stand-in's answer while the daemon serves (at).
+type handoffRecordsHead struct {
+	mu  sync.Mutex
+	sha string
+}
+
+// pushed is the implementer's push of sha to the pull request's branch, which GitHub then shows
+// the pull request at.
+func (h *handoffRecordsHead) pushed(sha string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sha = sha
+}
+
+// at is the head GitHub shows the pull request at now.
+func (h *handoffRecordsHead) at() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sha
 }

@@ -96,8 +96,6 @@ test("follows the session id its Claude process hands off: new subject first, th
     )
     expect(handoffCalls.slice(0, 6)).toEqual([
       "unregister ses_old",
-      // The old id's relay closes, and the new id's opens before its first registration: that
-      // relay subject is the only subscription a handoff moves.
       "nats.unsubscribe notifications.envoy.deliver.ses_old",
       "nats.subscribe notifications.envoy.deliver.ses_new",
       reregister,
@@ -107,7 +105,6 @@ test("follows the session id its Claude process hands off: new subject first, th
     // The listener merges registered topics into the entry and never drops one, so no
     // registration under the new id may carry the old id's direct subject.
     expect(newRegistrationTopics.flat()).not.toContain("notifications.agent.ses_old")
-    // Whatever followed is a later tick doing nothing but re-registering.
     expect(handoffCalls.slice(6).filter((call) => call !== reregister)).toEqual([])
     expect(identity.id).toBe("ses_new")
     expect(
@@ -287,13 +284,11 @@ test("registers the session's title, and a handoff re-registers under the new id
       async () => titles.some((title) => title.startsWith("ses_new ")),
       "a registration of ses_new",
     )
-    // A few heartbeats re-register under the new id.
     await waitFor(
       async () => titles.filter((title) => title.startsWith("ses_new ")).length >= 3,
       "three registrations of ses_new",
     )
     expect(new Set(titles)).toEqual(new Set(["ses_old legion ses_old", "ses_new legion ses_new"]))
-    // The dispatch command's title is written once per id, not on every heartbeat.
     expect(stamped).toEqual(["ses_old legion ses_old", "ses_new legion ses_new"])
   } finally {
     await session.shutdown()
@@ -410,7 +405,6 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
     subscribe: async () => {
       registrations += 1
       events.push(`start ${registrations}`)
-      // Startup registers once; the first heartbeat tick then stalls until released.
       if (registrations === 2) await release.promise
       events.push(`end ${registrations}`)
       return noInterest()
@@ -619,9 +613,6 @@ test("a handoff stuck on a stalled NATS flush gives up, so shutdown still deregi
   try {
     nats.stallFlush = true
     await writeSessionHandoff(handoff, "ses_new")
-    // The handoff's first step is the flush that confirms the new id's relay subscription; it
-    // never settles, so the attempt gives up after `handoffFlushTimeoutMs` and the heartbeat
-    // reports it.
     await waitFor(
       async () => written.some((line) => line.includes("flushing NATS timed out")),
       "the handoff to give up on the stalled flush",
@@ -650,7 +641,6 @@ test("a handoff that fails before the id switch leaves the new subject out of re
       if (input.sessionID === "ses_old") oldRegistrationTopics.push(input.topics)
       return noInterest()
     },
-    // Every handoff attempt fails before the id switch.
     unregisterSession: async ({ sessionID }) => {
       if (sessionID !== "ses_old") return
       refusedDeregistrations += 1
@@ -797,8 +787,6 @@ test("a heartbeat that confirms this session as holder refreshes the role record
   const session = await startChannelSession(options)
 
   try {
-    // Aged past the sweep's limit after startup restored it, as a record nothing had rewritten
-    // since a claim thirty days ago would be.
     const past = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
     await utimes(roleFile, past, past)
     await waitFor(
@@ -858,8 +846,6 @@ test("a heartbeat the chain holds while shutdown begins writes no role once it i
     holdRegistration = true
     await waitFor(async () => registrationHeld, "a heartbeat held inside its registration")
     holdRegistration = false
-    // Shutdown begins while the body is held in `register()`, and the body is let go only once
-    // the forwarder has closed: what it does after `register()` is what this row reads.
     shutdownBegun = true
     const shuttingDown = session.shutdown()
     await waitFor(async () => session.topics().length === 0, "the forwarder to close")
@@ -899,7 +885,6 @@ test("a record already past the sweep's age survives a startup whose claim was r
   const session = await startChannelSession(options)
 
   try {
-    // Both the record and the role have to survive that startup.
     await waitFor(
       async () =>
         holder === "ses_claude" &&

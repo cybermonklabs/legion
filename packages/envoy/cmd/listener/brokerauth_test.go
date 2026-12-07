@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The origin this file's listener is reached at: a loopback name, so the Host fence an open
@@ -286,6 +287,10 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 		token      string
 		wantStatus int
 		wantReason string
+		// wantCode is the refusal body's code: BROKER_TOKEN_NOT_ACTIVE for a token the broker says
+		// is not live, which tells a client to drop it and trade again, and none for every other
+		// refusal.
+		wantCode string
 		// wantSession is the session the admitted caller is carried to the handler as.
 		wantSession string
 		wantPerson  string
@@ -343,6 +348,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:      revokedToken,
 			wantStatus: http.StatusUnauthorized,
 			wantReason: "not_active",
+			wantCode:   "BROKER_TOKEN_NOT_ACTIVE",
 		},
 		{
 			name:       "refuses a token the broker never issued",
@@ -351,6 +357,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:      unknownToken,
 			wantStatus: http.StatusUnauthorized,
 			wantReason: "not_active",
+			wantCode:   "BROKER_TOKEN_NOT_ACTIVE",
 		},
 		{
 			name:       "refuses a proof signed by a key the token is not bound to",
@@ -461,6 +468,14 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 				// two answers that refuse nobody — the starting 503 and the broker's own — say
 				// what they are, since each asks the caller to come back.
 				t.Fatalf("the refusal body names the failure class: %q", body)
+			} else if tc.wantStatus == http.StatusUnauthorized {
+				// The one 401 that carries a code is a token the broker says is not live, which
+				// a client drops and trades again for (Dispatch answers it the same), rather than
+				// present it until its renewal comes due.
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || refusal.Code != tc.wantCode || refusal.Error != "unauthorized" {
+					t.Fatalf("the refusal body is %s, want error unauthorized and code %q", body, tc.wantCode)
+				}
 			}
 			assertBrokerRejectionLog(t, logged.String(), tc.wantReason, tc.token, request.Header.Get("DPoP"))
 		})
@@ -521,6 +536,41 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 		t.Fatal("the 503 carries no Retry-After")
 	}
 	assertBrokerRejectionLog(t, logged.String(), "unavailable", token, "")
+}
+
+// TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken: the broker answers an
+// introspection 503 asking for a wait when it could not check the listener's own account token
+// because the key set of that token's issuer could not be read. The listener answers its caller
+// 503 asking for that wait, a wait past a minute included, so the caller does not send again
+// sooner than the broker asked; a 503 that names no wait is answered Retry-After: 1, as a broker
+// that answers nothing is. The stub replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
+func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, brokerRetryAfter, retryAfter string }{
+		{"the broker's 503 asking 5 s", "5", "5"},
+		{"the broker's 503 asking 90 s", "90", "90"},
+		{"the broker's 503 naming no wait", "", "1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := ciphertokentest.NewStubBroker(t)
+			caller := ciphertokentest.NewCaller(t)
+			const presented = "access-token-the-broker-could-not-check-its-caller-for"
+			broker.Answers(presented, keySetOutage(t, row.brokerRetryAfter).Write)
+			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+			recorder := httptest.NewRecorder()
+			var logged bytes.Buffer
+			apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logging.NewWithWriter("test-machine", &logged)}, next).
+				ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", presented, `{}`))
+
+			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != row.retryAfter {
+				t.Fatalf("status = %d, Retry-After %q, want 503 with Retry-After %q; body = %s",
+					recorder.Code, recorder.Header().Get("Retry-After"), row.retryAfter, recorder.Body.String())
+			}
+			assertBrokerRejectionLog(t, logged.String(), "unavailable", presented, "")
+		})
+	}
 }
 
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the

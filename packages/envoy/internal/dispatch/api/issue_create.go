@@ -565,10 +565,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// index's projection rows name the spec's node. The node write and the issue's row go to the
 	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
 	// a message's node and row: the node write adds no round trip while the create holds its
-	// transaction id (INFRA-636).
+	// transaction id, which the xid window tests count.
+	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
-		graphstore.IssueNode(key, input.Project, actor, createdAt),
-		graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt),
+		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
+		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
@@ -699,21 +700,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
-	// The related-item check runs after the write committed, whatever writeAdvice
-	// answered, and waits at most relatedAllowance; its result rides the advice, or advice of its
-	// own when the write-advice read failed. An answered ask it offers carries the display tree
-	// of that answer where this request asked for the trees, which its reader fills before the
-	// response is written.
-	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	// The check runs after the write commits. Its result rides the advice even if the advice read fails.
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		project: input.Project,
 		text:    input.Title + "\n" + markdown,
 		title:   input.Title,
 		source:  suggestionSource{kind: "issue", issueKey: key, actor: actor},
 		record:  true,
-		trees:   trees,
 	})
-	trees.resolve()
 	suggestions.TitleMatches = outcome.TitleMatches
 	suggestions.LikelyDuplicate = outcome.LikelyDuplicate
 	suggestions.NearCopyCheck = outcome.NearCopyCheck

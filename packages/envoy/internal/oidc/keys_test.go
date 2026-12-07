@@ -33,6 +33,19 @@ func keysFor(t *testing.T, issuer *oidctest.Issuer, kid string) (*Keys, *oidctes
 	if fetches := issuer.JWKSFetches(); fetches != 0 {
 		t.Fatalf("NewKeys read the key set %d times, want 0: the first Key reads it", fetches)
 	}
+	// A read that outlives its test (startReadLocked runs it detached from its caller) can still
+	// be in the transport when the issuer closes, and a request whose connection the closing server
+	// drops is sent again on a new connection, to whatever listens on that loopback port then: a
+	// later test's issuer that took the port counts it as its own read. Cleanups run last in, first
+	// out, so this wait for the read in flight ends before oidctest.New's Close of the issuer.
+	t.Cleanup(func() {
+		keys.mu.Lock()
+		inflight := keys.inflight
+		keys.mu.Unlock()
+		if inflight != nil {
+			testwait.Receive(t, "the key-set read in flight to end before the issuer closes", inflight.done)
+		}
+	})
 	return keys, signing
 }
 

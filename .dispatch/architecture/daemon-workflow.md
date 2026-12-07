@@ -6,6 +6,23 @@ paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, package
 This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, the Go Dispatch client and the definitions of the admission signals:
 `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
+
+The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues, slot holders and issues that wait for a slot.
+An admission pass grants no slot or start from the line without a current decision.
+It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
+If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start.
+The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
+Under the fact lock, admission checks the answer against the current line, slot holders and issues that wait for a slot, and every rank input it saw during the read.
+The holders and the inputs of their effective ranks are also rank inputs.
+Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
+Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
+The reader logs failed and refused rank reads and backs off before retrying.
+A decision with hidden inputs expires 60 seconds after the daemon starts its request.
+The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
+Admission compares the project's sequence with the one in its decision. It does not read the event's `rank_order` value.
+The durable changes filters in place, so updates to that list keep its cursor.
+An issue event of another project reaches admission only when the rank watch accepts its key or blockers.
+
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
 Agents choose a phase in three ways.
@@ -22,7 +39,7 @@ Each reader inside the admission pass, the engine and the projection takes the r
 Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
-It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+It also counts the started work that waits without a slot, and the holders that Dispatch's current decision puts below the first issue that waits for a slot.
 It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
 The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
 The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
@@ -33,6 +50,30 @@ The engine logs each read of a pull request's merge state that the record takes,
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+
+The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
+A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
+It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
+`record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
+The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
+It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
+In the `review_approved` transition, the engine calls `oweSlot` to write the binding with its slot owed, only under a rule with `BindsPastReview`.
+After the releases and `childrenWaits`, but before promotion, admission's `restoreOwedSlots` checks issues whose live bindings owe a slot.
+It gives a slot to each issue that needs one and holds none, then clears the owed mark.
+The grant can exceed the cap but counts against it.
+`Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
+`StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
+The binding ends when an issue leaves the workflow (`leave`), gets a different pull request (`putPullRequest`), or takes the merge that moves it out of `merging` into `verifying`, where no slot is kept (`closeMerged` in a lingering tree, `enterVerifying` otherwise).
+It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
+Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.
+When re-admission carries an orphan's task, `readmit` uses `BindSlot` to write the same approval for its new tree and generation.
+Other moves leave any binding to the old tree inactive.
+Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue that stands in one of those three phases.
+Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
+A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").
+
+`message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
+The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
@@ -122,6 +163,8 @@ The workflow tells a change only where the told standing moves (`putGateTold`, o
 An opening that a verdict gives with no new approval answers a root's wait as an approval does (`answerVerdictOpening`) and is told with today's kinds, naming the approval the row holds and no actor; news follows a rise of the approved version, never a verdict alone (`newsDue`).
 A step open on an ancestor's approval follows Dispatch's verdict on the ancestor's document, not on the root's own: the root's own verdict moves nothing for it, and `workflow`'s `ancestorVerdictEndsBasis` closes it (`endOpenBasis`, told as `basis-ended`) when an `artifact.digest` of the basis version or a later one, or a read of the ancestor's document, shows the ancestor's approval not standing, marked after the approval the basis rests on, so a late or replayed fill of the basis version, or a read taken before that approval, ends nothing.
 A step pending on an ancestor's request opens on a person's approval of the basis version that Dispatch reports standing (`judgeBasisRead`), and an `artifact.digest` of the basis document is a cue that reads it again (`pendingBasisCue`), as is a fact that settles the root's own row and leaves the step pending (`applyArtifact`), so an approval of the request that the fill window held back opens the step then.
+An ancestor of another project sends this daemon no event, since the intake drops every event of another project's issue: at each controller tick `internal/daemon`'s `queueBasisSeedsOfOtherProjects` queues one seed for each step of the project that rests on, or waits on, such an ancestor (`record.Store.GatesOnBasisOfOtherProjects`), a pending-basis seed for a step that waits and a gate seed for a step that stands open, so a pending step opens, and a changes request reaches the root's architect, within one controller wake interval.
+It queues none for a step that a seed of its kind still in the outbox reads (`record.Store.QueuedSeedSteps`), and none for a root out of the workflow or whose tree lingers (`record.Stopped`).
 A carried copy takes only what opens it (`copyTakes`): an approval, a digest or a read that shows the approval standing, at the copy's version or a later one.
 
 Before each start the gate holds, once the record shows the gate open, the outbox reads Dispatch (`designGateStandsInDispatch`): each member's first phase (`firstPhaseStart`, through `startNewsOf`), each merger start, and each held message that would wake a released merger (`mergerWaitsForTheDesignGate`, which `deliverHeld` reads too).
@@ -146,6 +189,8 @@ Every daemon read of one issue goes through `IssueRow`, which reads the issue's 
 On a 4xx that says the read is not served (each 4xx but a 404 `ISSUE_NOT_FOUND`, a 408 and a 429: a 400 `QUERY_KEY_UNKNOWN` from a Dispatch older than the `exclude` key, a router's 404, a proxy's codeless 4xx, a 401 or a 403), it reads the `/api/v2` detail, then the `/api/v1` detail, and the answer of the last read decides; a 404 `ISSUE_NOT_FOUND`, a 5xx, a 408, a 429, a transport failure or a deadline is returned as it is.
 Before each of those detail reads it logs one Warn line, `Dispatch does not serve the issue row read; reading the issue's whole detail`, with the issue, the refusal and the next read, to the logger its `Logs` option names (the daemon's own, through `daemonDispatchClient`), else `slog.Default()`.
 It keeps no memory of a refusal, so the first read after a Dispatch deploy that serves the row read is the row read.
+The client lists an issue's children in every project (`ListChildren`, `GET /api/v1/issues?parent=KEY` with no project): the controller tick lists them for each started parent and each root whose first phase waits on its children (`readObserved`), and reads each child of another project, so the children-first hold and `awaiting_children` count such a child (`record.ChildOpen`, any status but `done` and `icebox` for a child no record holds) within one wake interval.
+It writes the status of an acceptance with `refuse_open_foreign_children` under an `Idempotency-Key` (`SetAcceptanceStatus`), and reads Dispatch's `409 FOREIGN_CHILD_OPEN`, and the parent status rule's `409 PARENT_STATUS_CONFLICT` where Dispatch runs that rule and the refusal lists a child, as the children that hold the write (`ForeignChildrenOpen`).
 
 News that a holder is owed of an approved new version (`record.OwedNews`) reaches that holder from the record at send.
 The opened role message is composed when the gate opens, and only a holder that is owed no news gets it (`openingDelivery`).

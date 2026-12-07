@@ -231,6 +231,44 @@ export function pendingWrites(page: Page): Locator {
   return page.getByRole("region", { name: "Pending changes" });
 }
 
+/** The tab's sessionStorage entries whose names begin with `prefix`, as the page wrote them. */
+export function tabEntries(page: Page, prefix: string): Promise<Record<string, string>> {
+  return page.evaluate(
+    (start) =>
+      Object.fromEntries(
+        Object.entries(window.sessionStorage).filter(([name]) => name.startsWith(start))
+      ),
+    prefix
+  );
+}
+
+/** The tab's sessionStorage entry `name`, parsed from the JSON the page wrote, or null where the
+ *  tab keeps none. */
+export async function keptEntry(page: Page, name: string): Promise<unknown> {
+  const kept = await page.evaluate((key) => window.sessionStorage.getItem(key), name);
+  return JSON.parse(kept ?? "null");
+}
+
+/** Fails every `method` request matching `pattern` at the connection until `end`, as a network
+ *  that is down fails it: none of them reaches Dispatch. The route stays through a reload. */
+export async function outage(
+  page: Page,
+  pattern: string,
+  method: string
+): Promise<{ end: () => void }> {
+  let down = true;
+  await page.route(pattern, (route) =>
+    down && route.request().method() === method
+      ? route.abort("internetdisconnected")
+      : route.fallback()
+  );
+  return {
+    end: () => {
+      down = false;
+    },
+  };
+}
+
 /** One answer the page got to a write, as a row reads it: the key its request went under, its
  *  status, its error code, and the two headers a keyed answer may carry. */
 export interface KeyedAnswer {

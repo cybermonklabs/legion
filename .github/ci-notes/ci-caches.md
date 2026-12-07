@@ -86,15 +86,16 @@ lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it wi
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, and dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects), go-browser-binaries (the binaries job of
+out of that same set, the two jobs of .github/workflows/ci-job-dispatch-memory.yaml and
+dispatch-multiprocess, whose tests and ceiling steps (dispatch-memory-cistore has none) read its
+modules and objects), go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
 os/user build other files without cgo, so they and every package above them have other keys, and
 on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-smoke
-(envoy-smoke, whose three go commands build in two
-workspaces: the smoke test in the root one, envoy-infra's host live tests and plugin in the infra
+(envoy-smoke, whose three go commands build in two workspaces: the smoke test in packages/envoy's
+own, envoy-infra's host live tests and plugin in the infra
 module's; .github/ci-notes/ci-caches.md#the-envoy-smoke-family), go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
@@ -315,8 +316,9 @@ nats-server, and they compile the hooked copy and what imports it as before.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
+(`go test -tags smoke ./internal/smoke/`) in packages/envoy's own workspace, and envoy-infra's host
+live tests (`go test -tags pulumilive ./host/`) and plugin
+(`go build ./cmd/pulumi-resource-envoy-infra`) in
 the infra module's go.work. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their
@@ -331,9 +333,10 @@ Why a family of its own. No other family holds the build of these three packages
 builds in both workspaces too (ci-caches.yaml's notices job: "that step also builds the envoy and
 infra modules' commands"), but what it holds is the release commands' objects, not these. What
 decides it is the measurement. go-envoy-test restored in
-14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: the
-infra workspace chooses other versions of the modules the two share (golang.org/x/sys 0.49 there,
-0.50 in the root workspace), and holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
+14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
+that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
+chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 0.50 in the root
+workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
 x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
 its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
 the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads
@@ -387,13 +390,14 @@ choice (cmd/go/internal/work/exec.go: `omitdebug %v`), so the two are different 
 the build cache. The fill now runs `go test -count=1 -run '^$'`, which builds and starts each
 binary as envoy-go's go test does, to the last cached action, and runs no test, since `^$`
 matches none. Every TestMain of the module opens a database, a NATS server or a build only when
-a test asks for one (storetest under Main or Run, testdb, testnats and cmdtest are lazy), but for
-storetest.MainEager, which makes its templates in TestMain only where DISPATCH_TEST_DATABASE_URL
-is set (the fill sets none) and never under -test.list; a template it cannot make fails each test
-that asks for it, not the binary. So each binary starts and exits; the fill has no Postgres, so a
-TestMain that always opened one at its start would fail the fill and say so. The natslive build
-covers the five packages envoy-go's natslive step tests, not internal/testnats alone. -count=1
-keeps the fill from saving test results, as every reader passes it too.
+a test asks for one (testdb, testnats and cmdtest are lazy), but for storetest's: under Main or
+Run it finds or makes Open's template in TestMain, and under MainEager or RunEager its filled
+templates too, only where DISPATCH_TEST_DATABASE_URL is set (the fill sets none) and never under
+-test.list; a template it cannot make fails each test that asks for it, not the binary. So each
+binary starts and exits; the fill has no Postgres, so a TestMain that always opened one at its
+start would fail the fill and say so. The natslive build covers the five packages envoy-go's
+natslive step tests, not internal/testnats alone. -count=1 keeps the fill from saving test
+results, as every reader passes it too.
 
 Measured on one tree, each fill followed by an envoy-go that restored what it saved (scratch
 runs 45722872667 before and 45722872215 after; the unit step under `go test -debug-actiongraph`):
@@ -566,7 +570,7 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
+Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
@@ -637,10 +641,11 @@ no such entry and stays. None is deleted unless the new key is among this ref's 
 that did not land leaves the old entries in place.
 
 A job of its own, so the token that may delete caches is in no job that builds code. Its legs, and
-those of envoy-infra-superseded, dispatch-builds-superseded and ci-caches-changes.yaml's
-superseded job, run .github/scripts/cache-superseded.sh, which took the three step bodies out of
-ci-caches.yaml when that file came near its 64,000 bytes (a file at that size moves its bodies to
-.github/scripts). A cache key is text any build that saves on this ref chose, so the
+those of envoy-infra-superseded, dispatch-builds-superseded, ci-caches-changes.yaml's superseded
+job and codeql.yaml's gomod-superseded, run .github/scripts/cache-superseded.sh, which took the
+three step bodies out of ci-caches.yaml when that file came near its 64,000 bytes (a file at that
+size moves its bodies to .github/scripts).
+A cache key is text any build that saves on this ref chose, so the
 script never splits or prints one raw: the list stays JSON, jq selects the numeric ids to delete,
 and each id is checked to be a number before `gh cache delete` gets it. One leg per family and
 architecture, each keeping the key that fill's leg saved, under the output name the fill gives it;
@@ -742,13 +747,39 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-The elan home ci.yaml's airlock-lean job restores, the Lean toolchain that job's `lake build` needs.
-The elan job runs no setup-go and fills no Go family: the key is the runner's architecture, since
-elan and the toolchain are binaries of it, and the content of the lean-toolchain the model names,
-since that file is what decides which toolchain elan installs, so the entry is refreshed when the
-model moves to another Lean and at no other time. install-elan puts elan under $RUNNER_TEMP/elan and
+Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
+formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
+model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
+toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
+another Lean toolchain, add its key to both restores and to the elan job.
+The key includes the runner's architecture because elan and the toolchain are its binaries.
+The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
+The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+
+## The two fuzz corpus families
+
+Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
+
+ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
+`formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
+runner's OS and architecture and the model ID, with a colon ending the ID, so `airlock:` cannot
+match `airlock-v2:`. Each leg appends its own run ID and attempt to the prefix, so a failed-only
+rerun that reuses the select job's output still saves under the new attempt's key. Legs at both
+depths restore the newest corpus under that prefix. Only a `deep` leg on `refs/heads/main` saves,
+using the restore step's `cache-primary-key`, and the one deep run of main these legs have is a
+deep dispatch of ci.yaml on main
+(.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
+dispatch restores but leaves no entry.
+
+ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
+depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
+and a branch's deep call saves to that branch's cache scope, which main does not read
+(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
+
+Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
+reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
+that saves.
 
 ## The two entries the changes job restores
 
@@ -794,8 +825,10 @@ that in more than half of its runs (85 of 149 between 03:31 and 05:30 UTC on 202
 changes job restores the entry of its base commit, and the generation reads it in place of
 generating the base tree, but only when its commit file names that base: the same command over
 the same tree on the same runner, run with the base's own Go and Bun, so the file is the one the
-generation would write. A base no push to main left, such as a merge group's base that is the group
-ahead of it, has no entry and is generated as before. The fill looks the exact key up first and
+generation would write. A merge group's base is main's commit under the group, which a push to
+main left (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), so its entry is there
+once that push's fill has saved it; for a base whose entry no fill has saved, or GitHub has
+dropped, the generation generates the base tree itself. The fill looks the exact key up first and
 computes nothing when the entry is there, as the lookups of ci-caches.yaml do. The lookup's key is
 the changes job's restore key word for word, its `steps.base.outputs.sha` this commit, which the
 fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and

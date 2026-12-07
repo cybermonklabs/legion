@@ -241,9 +241,18 @@ type Options struct {
 	// Dispatch is the Dispatch credential a launch's role holds, configured exactly when
 	// DispatchURL is (DispatchCredential).
 	Dispatch DispatchCredential
+	// ListenerBroker is whether the daemon holds no Envoy bearer, so no launch carries ENVOY_TOKEN
+	// and each role reaches the listener with a broker token it trades for its pod's exchange
+	// identity (config.Config.ListenerPresentsBrokerToken). A launch that keeps a pod built before
+	// that identity has neither, and waits for the pod's update round (relaunch's
+	// listenerCredential).
+	ListenerBroker bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
+	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
+	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
@@ -364,15 +373,25 @@ type Options struct {
 	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
-	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
-	// the launcher reads the absent member as "run none", as it reads a daemon that does not know
-	// the guard. The controller's pod never takes it, however it is set: that pod's settings are
-	// ControllerMemoryGuard's.
+	// of its roles' hellos (LauncherResolver) where that hello says its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp). Nil is a deployment that turned the guard
+	// off, and the launcher reads the absent member as "run none", as it reads a daemon that does
+	// not know the guard. The controller's pod never takes it, however it is set: that pod's
+	// settings are ControllerMemoryGuard's.
 	//
 	// It is no part of the pod shape a template records (podShapeRecord): nothing of a running
 	// pod is built from it, since a launcher is told it on every hello, a reconnect after a
 	// daemon restart included, so a changed setting reaches every pod without replacing one.
 	MemoryGuard *shimwire.LauncherMemoryGuard
+	// IssuePodsActPercentSet is whether the deployment sets the issue pods' act share
+	// (config.MemoryGuardConfig.IssuePodsActPercentSet), by which configureProber settles what an
+	// issue pod's launcher whose hello does not say that its guard acts again after a give-up is
+	// handed in MemoryGuard's place: MemoryGuard itself where the deployment sets the share, and
+	// else MemoryGuard at shimwire.MemoryGuardIssueEarlierActDefault, with MemoryGuard's floor,
+	// wait and interval, so a MemoryGuard set alone reaches every issue pod's launcher. Where
+	// MemoryGuard is nil, neither launcher is handed any settings, however this is set. No shape
+	// records it either, for MemoryGuard's reason.
+	IssuePodsActPercentSet bool
 	// ControllerMemoryGuard is what the memory guard in the launcher of the project controller's
 	// pod runs by (runtime.kubernetes.memory_guard.controller_pod), the launcher that is PID 1 of
 	// that pod's one container, handed to it on the daemon's answer to each of its hellos
