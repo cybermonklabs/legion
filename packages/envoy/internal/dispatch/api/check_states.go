@@ -954,7 +954,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("store the check states serial of %s: %w", issue, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	if _, err := tx.Exec(ctx, `delete from check_states_owed where issue_key = $2 and id <= (select max(m.id) from unnest($1::bigint[]) as m (id))`, marks, issue); err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
 	if computed.retry {
