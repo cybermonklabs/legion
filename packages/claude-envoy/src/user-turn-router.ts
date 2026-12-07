@@ -232,9 +232,7 @@ export function answerBtw(
 
 /** A message whose row of the conversation has not arrived yet: the person's own words, which
  *  is what the row will say, and the Dispatch message that row is. A `/` message has no such
- *  row - the rows it writes are the one Claude Code echoes the command it ran in and the output
- *  behind it, which the live view draws nothing of (`./agent-stream-claude`,
- *  `runsCommandRow`). */
+ *  row: Claude Code echoes the command it ran in a row of the run's own (`runsCommandRow`). */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
@@ -529,10 +527,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /**
    * A person's pick of a model, which is their own `/model` message. Nothing of the run is
-   * expected back as a row: Claude Code echoes the command it ran - `/model haiku` for the
-   * `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - and the
-   * live view draws no row of a run of this session's at all, so their own line reaches the
-   * page as the message Dispatch stored and nothing beside it.
+   * expected back as a row of theirs: Claude Code echoes the command it ran - `/model haiku` for
+   * the `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - in a
+   * row the live view draws nothing of (`runsCommandRow`), so their own line reaches the page as
+   * the message Dispatch stored.
    *
    * Which names a session can use is Claude Code's to say, and it says so before any turn.
    */
@@ -607,9 +605,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         options.effortPicked(inForce)
         said = thinkingPicked(inForce)
       } else {
-        // The person sees this command once, as the message Dispatch stored, and its output once,
-        // as this reply: the rows Claude Code writes of the run, its echo and its output, are
-        // drawn nowhere (`pickModel`), so no row is expected for it.
+        // The person sees this command as the message Dispatch stored: the row Claude Code
+        // echoes the run in is the run's own (`runsCommandRow`), so no row is expected for it.
         const output = await session.runCommand(name, value, body)
         // A command that printed nothing is answered all the same: `typedInputReply` has
         // nothing to say for an empty output, and silence is what the person was left with.

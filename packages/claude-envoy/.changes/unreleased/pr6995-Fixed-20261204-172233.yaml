@@ -26,7 +26,9 @@ body: |-
     Messages sent from Dispatch keep their Dispatch ID when the Send router identifies them.
     Rows Claude Code writes itself show under Claude Code with their words: the interrupt row a
     stop writes, such as `[Request interrupted by user]`, the output of a person's `!` command,
-    and a slash command's output. A person's `!` command shows as the line they typed.
+    and a slash command's output. A person's `!` command shows as the line they typed. The output
+    of a command Dispatch runs for a person, such as the model picker's `/model`, shows too, and
+    every command output shows without the terminal's escape codes.
 time: 2026-12-04T17:22:33.829115677Z
 custom:
     Issue: pr6995

@@ -3849,9 +3849,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           // drawn by what it is (`./agent-stream-claude`). The `observe` above runs
           // first, so the session has already claimed a row when this stream records it.
           //
-          //   - the echo row a command this session ran for a person claimed, and the output row
-          //     behind it: the view draws nothing of either, since Claude Code echoes the command
-          //     it ran rather than the one they sent, and the output is the run's Dispatch reply
+          //   - the echo row a command this session ran for a person claimed
           //     (`claude.runsCommandRow`);
           //   - the row of a prompt at the messages a turn never read, which quotes rows the
           //     view has already drawn (`claude.runsUnreadPrompt`);

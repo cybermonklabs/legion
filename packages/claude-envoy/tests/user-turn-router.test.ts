@@ -1514,7 +1514,7 @@ test("a stopped slash message keeps the command route, submits the exact line on
   }
 })
 
-test("a stopped row-only /cost command replies from stdout and claims its echo and its stdout", async () => {
+test("a stopped row-only /cost command replies from stdout and claims its echo", async () => {
   const mod = fakeMod({
     "command.run": () => ({ stopped: true }),
     "composer.prepare": () => ({}),
@@ -1546,8 +1546,6 @@ test("a stopped row-only /cost command replies from stdout and claims its echo a
 
     expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
     expect(session.session.runsCommandRow("row-echo-usage")).toBe(true)
-    // The stdout is this reply, which the live view must not draw beside it.
-    expect(session.session.runsCommandRow("row-stdout")).toBe(true)
     expect(mod.madeOf("command.run")).toEqual([{ command: "cost", token: expect.any(String) }])
     expect(mod.madeOf("session.message")).toEqual([])
   } finally {

@@ -71,13 +71,16 @@ function taggedValue(text: string, tag: string): string | undefined {
 
 /** The value `text` holds where all of it, but the whitespace around it, is the one tag `tag` -
  *  the shape of a row Claude Code writes itself - trimmed as `taggedValue` trims; `undefined`
- *  where the text holds anything beside that tag, as a person's words after a tag they quoted. */
+ *  where the text holds anything beside that tag, as a person's words after a tag they quoted,
+ *  or where the value holds the tag's own open or close tag, as a person's words between two
+ *  tags they quoted. */
 function wholeTagged(text: string, tag: string): string | undefined {
   const whole = text.trim()
   const open = `<${tag}>`
   const close = `</${tag}>`
   if (!whole.startsWith(open) || !whole.endsWith(close)) return undefined
-  return whole.slice(open.length, whole.length - close.length).trim()
+  const value = whole.slice(open.length, whole.length - close.length)
+  return value.includes(open) || value.includes(close) ? undefined : value.trim()
 }
 
 /**
@@ -110,8 +113,8 @@ export function claudeEchoedCommandLine(content: readonly ModContentBlock[]): st
  * `/effort low` resolves `$.command.run` with `{}` and writes
  * `<local-command-stdout>Set effort level to low …</local-command-stdout>` 158 ms later
  * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q2-310.jsonl:98-102`). Every writer of the row
- * in the pinned 2.1.310 bundle writes one of the two tags and nothing beside it, so a row holding
- * more is a person's words (`COMMAND_OUTPUT_TAGS`).
+ * measured in the 2.1.310 bundle writes one of the two tags and nothing beside it, so a row
+ * holding more is a person's words (`COMMAND_OUTPUT_TAGS`).
  */
 export function claudeCommandOutput(content: readonly ModContentBlock[]): string | undefined {
   const text = claudeRowText(content)
@@ -122,10 +125,12 @@ export function claudeCommandOutput(content: readonly ModContentBlock[]): string
   return undefined
 }
 
-/** Whether a row is Claude Code's bookkeeping of a slash command rather than anything a person
- *  wrote: the caveat it records before the command runs, and the command's own output, whose
- *  raw tags published would show a reader inside the agent's conversation (INFRA-1026). The live
- *  view draws the output's words (`claudeCommandOutput`) and nothing of the caveat. */
+/** Whether a row's whole text is Claude Code's bookkeeping of a slash command rather than
+ *  anything a person wrote: the caveat it records before the command runs, or the command's own
+ *  output. By the `command` door the live view draws the output as Claude Code's words
+ *  (`claudeCommandOutput`) before it asks this, so there it drops only the caveat; by any other
+ *  door it drops both, whose raw tags published would show a reader inside the agent's
+ *  conversation (INFRA-1026). */
 export function isCommandBookkeeping(content: readonly ModContentBlock[]): boolean {
   return (
     wholeTagged(claudeRowText(content), COMMAND_CAVEAT_TAG) !== undefined ||
@@ -137,15 +142,17 @@ export function isCommandBookkeeping(content: readonly ModContentBlock[]): boole
 const BASH_INPUT_TAG = "bash-input"
 
 /** The whole text of the row Claude Code writes of what a `!` command printed: stdout, stderr,
- *  or both in that order, then the exit code where it writes one (`claudeBashOutput`). */
+ *  or both in that order, then the exit code where it writes one (`claudeBashOutput`). Neither
+ *  value may hold its own tag's open or close tag: such a text is a person's words between two
+ *  tags they quoted. */
 const BASH_OUTPUT_ROW =
-  /^(?:<bash-stdout>([\s\S]*?)<\/bash-stdout>)?(?:<bash-stderr>([\s\S]*?)<\/bash-stderr>)?(?:<bash-exit-code>-?\d+<\/bash-exit-code>)?$/
+  /^(?:<bash-stdout>((?:(?!<\/?bash-stdout>)[\s\S])*)<\/bash-stdout>)?(?:<bash-stderr>((?:(?!<\/?bash-stderr>)[\s\S])*)<\/bash-stderr>)?(?:<bash-exit-code>-?\d+<\/bash-exit-code>)?$/
 
 /**
  * The line a person typed in bash mode, `!` and the command, and which block of the row holds
  * it, or `undefined` where the row is not the row of a `!` command.
  *
- * Read in the pinned 2.1.310 bundle: the row is the person's input whose last text block is
+ * Measured in the 2.1.310 bundle: the row is the person's input whose last text block is
  * `<bash-input>CMD</bash-input>` and nothing else, after any blocks the person put before it (a
  * pasted picture). A last text block holding more is a person's words after a tag they quoted,
  * which Claude Code files under the same door.
@@ -163,7 +170,7 @@ export function claudeBashCommandLine(
  * What a `!` command printed, stdout then stderr, one per line and without the tags, or
  * `undefined` where the row is not that output. A row that holds no words answers `""`.
  *
- * Read in the pinned 2.1.310 bundle: Claude Code writes the row itself after the person's
+ * Measured in the 2.1.310 bundle: Claude Code writes the row itself after the person's
  * `<bash-input>` row, one text block
  * `<bash-stdout>OUT</bash-stdout><bash-stderr>ERR</bash-stderr>`, with
  * `<bash-exit-code>N</bash-exit-code>` after them for a command sent from outside the terminal,

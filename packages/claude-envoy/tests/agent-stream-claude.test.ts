@@ -867,17 +867,17 @@ test.each([
 )
 
 /** A row of a `!` command as the mod relays it: door `command`, a `user` row whose one text block
- *  is what Claude Code wrote (`processBashCommand` in the pinned 2.1.310 bundle), under the
- *  origin the row carries - `composer` where a person typed it, `unclassified` where nobody
- *  did. */
+ *  is what Claude Code wrote (`processBashCommand`, measured in the 2.1.310 bundle), under the
+ *  origin `kind`. Claude Code writes both rows of a `!` command with no origin of their own,
+ *  which the `command` door relays as `unclassified` (measured there too); `composer`, the origin
+ *  of a row a person typed, is driven beside it, so that no reading here rests on the origin. */
 function bashRow(text: string, uuid: string, kind: "composer" | "unclassified"): ModEvent {
   return appendRow("command", [{ text, type: "text" }], { origin: { kind }, uuid })
 }
 
 // A `!` command a person runs in bash mode writes their line and then Claude Code's own row of
-// what it printed. Drawn as they stand, both showed the person raw tags, and the output showed
-// as a message of theirs although Claude Code wrote it. Words a person typed that hold the same
-// tags by another door stay their own message as they wrote it.
+// what it printed. Words a person typed that hold the same tags by another door stay their own
+// message as they wrote it.
 test.each(["composer", "unclassified"] as const)(
   "a person's `!` command shows as the line they typed and its output under Claude Code, with %s rows",
   (kind) => {
@@ -910,7 +910,7 @@ test.each(["composer", "unclassified"] as const)(
   },
 )
 
-// Each other row Claude Code writes of what a `!` command printed, read in the pinned 2.1.310
+// Each other row Claude Code writes of what a `!` command printed, measured in the 2.1.310
 // bundle: stderr alone where the command failed or was not run, and an exit code after stdout
 // and stderr where the command came from outside the terminal.
 test.each([
@@ -960,15 +960,25 @@ test.each([
 
 // Claude Code files any user row whose last text starts with one of its command tags by the
 // `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
-// `asUser` for a Dispatch Send. Read by the tag it starts with, such a row lost the person's
-// words and its Dispatch id, and showed what they quoted as a command of theirs or as Claude
-// Code's output. Only a row whose whole text is the shape Claude Code writes is its row.
+// `asUser` for a Dispatch Send. Only a row whose whole text is the shape Claude Code writes is
+// its row - all but the echo of a slash command, whose tags are read wherever they are in its
+// text (`claudeEchoedCommandLine`) - and a tag whose value holds that tag's own open or close tag
+// is a person's words between two tags they quoted.
 const quotedTags = [
   ["a `!` command's line", "<bash-input>ls</bash-input> explain this"],
   ["a `!` command's output", "<bash-stderr>ENOENT</bash-stderr> what does this mean?"],
   [
     "a slash command's output",
     "<local-command-stdout>Set model to sonnet</local-command-stdout> why?",
+  ],
+  ["two `!` command lines", "<bash-input>ls</bash-input> or <bash-input>ls -a</bash-input>"],
+  [
+    "two `!` command outputs",
+    "<bash-stdout>a</bash-stdout> is this the same as <bash-stdout>b</bash-stdout>",
+  ],
+  [
+    "two slash command outputs",
+    "<local-command-stdout>a</local-command-stdout> is this the same as <local-command-stdout>b</local-command-stdout>",
   ],
 ] as const
 test.each(quotedTags)(
@@ -1000,9 +1010,66 @@ test.each(quotedTags)(
   },
 )
 
+// A Send's row is tagged with the Dispatch message it is (`tagFor`), so whatever its words look
+// like, a person sent it: even text that is all the shape of Claude Code's own output row.
+test("a Dispatch Send whose whole text is a `!` command's output stays the person's tagged row", () => {
+  const live = harness({ tagFor: (row) => (row === "row-sent" ? "dispatch-sent" : undefined) })
+  const words = "<bash-stderr>ENOENT</bash-stderr>"
+  live.feed(
+    appendRow("command", [{ text: words, type: "text" }], {
+      origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
+      uuid: "row-sent",
+    }),
+  )
+
+  expect(
+    messages(live.replay()).map((message) => [
+      message.id,
+      message.role,
+      message.dispatchMessageId,
+      message.parts,
+    ]),
+  ).toEqual([["u1000:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
+})
+
+// What a terminal command printed carries the terminal's escape codes: colours, and links in
+// OSC 8 (a terminal's `/context` row holds its drawing of the table, `../src/mod-session`,
+// `resultOutput`). A reader of the page is shown the words without them.
+test.each([
+  [
+    "a slash command's output",
+    "<local-command-stdout>\u001b[1mContext Usage\u001b[22m\n\u001b[38;5;244m⛁ 12k tokens\u001b[39m</local-command-stdout>",
+    "Claude Code command output",
+    "Context Usage\n⛁ 12k tokens",
+  ],
+  [
+    "a `!` command's output",
+    "<bash-stdout>\u001b[32mok\u001b[0m \u001b]8;;https://example.com/log\u0007log\u001b]8;;\u0007</bash-stdout><bash-stderr>\u001b[31mwarning\u001b[0m</bash-stderr>",
+    "Claude Code bash output",
+    "ok log\nwarning",
+  ],
+] as const)(
+  "%s shows its words without the terminal's escape codes",
+  (_label, text, origin, words) => {
+    const live = harness()
+    live.feed(appendRow("command", [{ text, type: "text" }], { uuid: "row-coloured" }))
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      [
+        "e:row-coloured",
+        [
+          { text: `${origin}:`, type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toContain("\\u001b")
+  },
+)
+
 // Claude Code writes a `!` command's line after whatever the person put before it in the
-// prompt, such as a pasted picture (`processBashCommand`'s `precedingInputBlocks` in the pinned
-// 2.1.310 bundle). The person's row keeps it, as every other row of theirs does.
+// prompt, such as a pasted picture (`processBashCommand`'s `precedingInputBlocks`, measured in
+// the 2.1.310 bundle). The person's row keeps it, as every other row of theirs does.
 test("a `!` command with a picture put before it shows the picture, then the line typed", () => {
   const live = harness()
   live.feed(
@@ -1111,7 +1178,7 @@ test("a command typed at the terminal shows although its origin is the run's own
 })
 
 test.each(["ordinary", "recovered"] as const)(
-  "a %s command hides its early or late echo and its output without hiding terminal commands",
+  "a %s command hides its early or late echo without hiding terminal commands",
   async (kind) => {
     for (const early of [true, false]) {
       const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
@@ -1185,17 +1252,15 @@ test.each(["ordinary", "recovered"] as const)(
         }
         expect(await printed).toBe("Total cost:            $0.0993")
         feed(commandEcho("config", "", "row-terminal-after"))
-        feed(commandStdout("Config dialog dismissed", "row-terminal-after-stdout"))
 
         expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
-        // The run's output is the person's Dispatch reply, so it is not drawn beside it either;
-        // the output of a command typed at the terminal is drawn.
-        expect(session.runsCommandRow("row-recovered-stdout")).toBe(true)
+        // The run's output is Claude Code's own row, which the model reads, so it shows under
+        // Claude Code although the run's echo does not.
         expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
           ["user", "/help"],
           ["user", "/config"],
+          ["user", "Claude Code command output:Total cost:            $0.0993"],
           ["user", "/config"],
-          ["user", "Claude Code command output:Config dialog dismissed"],
         ])
       } finally {
         jest.useRealTimers()

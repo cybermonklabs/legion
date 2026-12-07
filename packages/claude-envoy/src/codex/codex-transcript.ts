@@ -258,8 +258,8 @@ function cardEvent(card: EnvoyCard, words: string, id: string, at: number): Code
  *  (`isInboundCardStart`, envoy-client/src/inbound-card.ts), then the line `cut` naming the file
  *  that holds all of it. The row shows the words of that start where it reads as a card, else the
  *  start itself, then the line with the file, a local path of this plugin's, hidden. A person's
- *  long message whose kept start is all lines of a card they pasted shows here too, a limit
- *  dispatch://LINUX-2501/comment/d5c4d47b-5bef-4785-a265-ff6bfeaf401d accepts. */
+ *  long message whose kept start is all lines of a card they pasted shows here too, as a card:
+ *  nothing in the start it kept tells the two apart. */
 function cutCardEvent(
   start: string,
   cut: RegExpExecArray,
