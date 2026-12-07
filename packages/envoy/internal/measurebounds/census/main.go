@@ -3,7 +3,7 @@
 // packages/envoy's NATS requests. It reads only the standard library, and the compiler's export
 // data that go list writes, so it adds no module to the one it lives in.
 //
-//	census [-callers | -requests] [-left-out] [-tests] <absolute module root>
+//	census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>
 //
 // It runs `go list -e -deps -export -json ./...` in the root, -json naming the fields it reads,
 // and reads the packages of the root's own module (its go.mod's module path, neither standard nor
@@ -40,11 +40,20 @@
 //   - -left-out also type-checks the non-test files of the packages it leaves out, and prints
 //     their lines with LEFTOUT as an extra first field (LEFTOUT REQ …, LEFTOUT LOCAL …, LEFTOUT
 //     VALUE …), which c-census's awk does not read.
-//   - -tests runs `go list -e -deps -test -export -json ./...` instead, and also type-checks each
+//   - -tests reads each package's _test.go files too, under each build of them (testRuns): it
+//     runs `go list -e -deps -test -export -json ./...` once for each run, on linux/amd64 with no
+//     feature tag, with each feature tag the module's _test.go build lines name, and with -race,
+//     then on another GOOS/GOARCH for each file none of those builds, and type-checks each
 //     package's test variant (its files with its _test.go files) and its external test package,
 //     each with its own imports, for every package of the module, left-out ones included. It
-//     prints the lines of the _test.go files only, with TEST as an extra first field (TEST REQ …,
-//     TEST LOCAL …, TEST VALUE …).
+//     prints the union of the runs' lines of the _test.go files, each once, with TEST as an extra
+//     first field (TEST REQ …, TEST LOCAL …, TEST VALUE …), then `READ <file> <run>` for each test
+//     file a run read, naming the first, and `UNREAD <file> <build line>` for each one no run
+//     read, with the error each run that builds it met on its package; an UNREAD line does not
+//     change the exit code. Its first run, CI's own build, is the listing of the rest of its
+//     lines. -base-tags gives the module's base tags, the tags its CI joins to every go test,
+//     which each run with a feature tag and the -race run then hold; a run with no feature tag is
+//     made both with no tag and with the base tags alone.
 //   - -requests prints only the REQ set, one callee a line, sorted.
 //   - -callers prints only `CALL <file>:<line> <function> <helper>` for each call of a request
 //     helper (requestHelpers) in a non-test file of any package of the module, left-out ones
@@ -73,16 +82,20 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build"
+	"go/build/constraint"
 	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -209,6 +222,8 @@ func main() {
 // options are the flags of one run.
 type options struct {
 	callers, requests, leftOut, tests bool
+	// baseTags are the module's base tags (-base-tags), which each -tests run but one joins.
+	baseTags []string
 }
 
 // run is the census of the module root args name: it writes its lines to stdout, its usage and
@@ -220,9 +235,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags.BoolVar(&o.callers, "callers", false, "print only the CALL lines: each call of a request helper in a non-test file of any package of the module")
 	flags.BoolVar(&o.requests, "requests", false, "print only the REQ set: each function or method of nats.go the census classes REQ")
 	flags.BoolVar(&o.leftOut, "left-out", false, "also type-check the non-test files of the packages left out, and print their lines after LEFTOUT")
-	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package, and print their lines after TEST")
+	flags.BoolVar(&o.tests, "tests", false, "also type-check the _test.go files of every package under each build of them, and print their lines after TEST")
+	baseTags := flags.String("base-tags", "", "with -tests: the module's base tags, comma-separated, which its CI joins to every go test")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests] <absolute module root>")
+		fmt.Fprintln(stderr, "usage: census [-callers | -requests] [-left-out] [-tests [-base-tags <list>]] <absolute module root>")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -234,6 +250,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if o.callers && (o.requests || o.leftOut || o.tests) || o.requests && (o.leftOut || o.tests) {
 		fmt.Fprintln(stderr, "census: -callers and -requests each print a list of their own, and take no other flag")
+		flags.Usage()
+		return 2
+	}
+	for _, tag := range strings.Split(*baseTags, ",") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			o.baseTags = append(o.baseTags, tag)
+		}
+	}
+	if len(o.baseTags) > 0 && !o.tests {
+		fmt.Fprintln(stderr, "census: -base-tags gives the tags of the -tests runs, and takes -tests")
 		flags.Usage()
 		return 2
 	}
@@ -282,6 +308,9 @@ type census struct {
 	// module is the root's module path, and dir its directory as go list names it.
 	module, dir string
 	fset        *token.FileSet
+	// goarch is the GOARCH the listing was built for, whose sizes the type checks use; "" for the
+	// census's own.
+	goarch string
 	// plain are the packages of the plain build, the module's and their dependencies, by import
 	// path, and exports their export data files; packages are the module's, sorted, and nats
 	// nats.go's, in go list's order, which lists each package after its dependencies.
@@ -308,9 +337,16 @@ type site struct {
 	text string
 }
 
-// report loads the module and writes the lines o asks for, and returns the exit code.
+// report loads the module and writes the lines o asks for, and returns the exit code. Under
+// -tests the listing is the first of the test runs, CI's own build (firstTestRun), whose plain
+// packages are the same as go list's without -test.
 func (c *census) report(o options, stdout, stderr io.Writer) int {
-	c.load(o.tests)
+	if o.tests {
+		c.goarch = firstTestRun.goarch
+		c.load(firstTestRun.listArgs(), firstTestRun.environ())
+	} else {
+		c.load([]string{"list", "-e", "-deps", "-export", "-json=" + listFields, "./..."}, nil)
+	}
 	if len(c.packages) == 0 {
 		c.unknownf("loaded no packages")
 		return c.finish(stdout)
@@ -379,13 +415,14 @@ func (c *census) callers(stdout, stderr io.Writer) {
 }
 
 // sites writes the SKIP lines, then the REQ, LOCAL and VALUE lines of the packages not left out,
-// then the LEFTOUT lines and the TEST lines o asks for.
+// then the LEFTOUT lines, and the TEST, READ and UNREAD lines o asks for.
 func (c *census) sites(o options, stdout, stderr io.Writer) {
 	leftOut := c.leftOut()
 	requests := c.requestSet()
 
 	var skipped []string
 	var sites, leftOutSites, testSites []site
+	var testFiles []string
 	scanned, packages := 0, 0
 	world := c.newWorld(nil)
 	for _, p := range c.packages {
@@ -411,7 +448,7 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 		c.unknownf("scanned no non-test file")
 	}
 	if o.tests {
-		testSites = c.testSites(requests)
+		testSites, testFiles = c.testInventory(o.baseTags, requests, stderr)
 	}
 	slices.Sort(skipped)
 	for _, path := range skipped {
@@ -420,6 +457,9 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	writeSites(stdout, sites)
 	writeSites(stdout, leftOutSites)
 	writeSites(stdout, testSites)
+	for _, line := range testFiles {
+		fmt.Fprintln(stdout, line)
+	}
 	counts := map[string]int{}
 	for _, s := range sites {
 		counts[strings.Fields(s.text)[0]]++
@@ -457,20 +497,25 @@ func (c *census) listErrors(p *listedPackage) {
 	}
 }
 
-// load runs go list in the root and sorts the packages it names.
-func (c *census) load(tests bool) {
+// load reads the root's module path, then lists its packages (list).
+func (c *census) load(args, env []string) {
 	module, err := modulePath(c.root)
 	if err != nil {
 		c.unknownf("%s: %v", c.root, err)
 		return
 	}
 	c.module = module
-	args := []string{"list", "-e", "-deps", "-export", "-json=" + listFields, "./..."}
-	if tests {
-		args = slices.Insert(args, 3, "-test")
-	}
+	c.list(args, env)
+}
+
+// list runs go with args in the root, with env (nil for the census's own environment), and sorts
+// the packages it names.
+func (c *census) list(args, env []string) {
 	command := exec.Command("go", args...)
 	command.Dir = c.root
+	if env != nil {
+		command.Env = append(env, "PWD="+c.root)
+	}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
@@ -635,9 +680,19 @@ type checked struct {
 	pkg   *types.Package
 }
 
-// typeCheck parses the files of p that names lists and type-checks them as package path,
-// recording each error as UNKNOWN. It returns nil when a file does not parse.
+// typeCheck is check, with its error recorded as UNKNOWN.
 func (c *census) typeCheck(p *listedPackage, path string, names []string, imports types.Importer) *checked {
+	checked, err := c.check(p, path, names, imports)
+	if err != nil {
+		c.unknownf("%s: %v", p.ImportPath, err)
+	}
+	return checked
+}
+
+// check parses the files of p that names lists and type-checks them as package path, for the
+// census's GOARCH, and returns its first error, with how many more there are. It returns no
+// package when a file does not parse.
+func (c *census) check(p *listedPackage, path string, names []string, imports types.Importer) (*checked, error) {
 	var files []*ast.File
 	for _, name := range names {
 		if !filepath.IsAbs(name) {
@@ -645,8 +700,7 @@ func (c *census) typeCheck(p *listedPackage, path string, names []string, import
 		}
 		file, err := parser.ParseFile(c.fset, name, nil, parser.SkipObjectResolution)
 		if err != nil {
-			c.unknownf("%s: %v", p.ImportPath, err)
-			return nil
+			return nil, err
 		}
 		files = append(files, file)
 	}
@@ -659,18 +713,18 @@ func (c *census) typeCheck(p *listedPackage, path string, names []string, import
 	config := types.Config{
 		Importer:    imports,
 		FakeImportC: len(p.CgoFiles) > 0,
-		Sizes:       types.SizesFor("gc", runtime.GOARCH),
+		Sizes:       types.SizesFor("gc", cmp.Or(c.goarch, runtime.GOARCH)),
 		Error:       func(err error) { errs = append(errs, err) },
 	}
 	pkg, _ := config.Check(path, c.fset, files, info)
-	if len(errs) > 0 {
-		more := ""
-		if len(errs) > 1 {
-			more = fmt.Sprintf(" (and %d more errors)", len(errs)-1)
-		}
-		c.unknownf("%s: %v%s", p.ImportPath, errs[0], more)
+	result := &checked{files: files, info: info, pkg: pkg}
+	switch len(errs) {
+	case 0:
+		return result, nil
+	case 1:
+		return result, errs[0]
 	}
-	return &checked{files: files, info: info, pkg: pkg}
+	return result, fmt.Errorf("%w (and %d more errors)", errs[0], len(errs)-1)
 }
 
 // requestSet is the REQ set, each member's key to the callee its lines print. It type-checks the
@@ -829,16 +883,402 @@ func (c *census) natsSites(checked *checked, requests map[string]string, prefix 
 	return sites
 }
 
-// testSites are the lines of the _test.go files of every package of the module: each package's
-// test variant and its external test package are type-checked in the world of its test binary.
-func (c *census) testSites(requests map[string]string) []site {
+// testRun is one build of the module's test files that -tests reads (testRuns): its target, its
+// tags and -race.
+type testRun struct {
+	goos, goarch string
+	// tags are its -tags: its feature tag, where it has one, then the base tags.
+	tags []string
+	race bool
+	// cgo is its CGO_ENABLED: "1" under -race, "0" on a target other than linux/amd64, and "" to
+	// keep the census's own.
+	cgo string
+}
+
+// firstTestRun is CI's own build, linux/amd64 with no tag: the listing -tests reports the
+// module's non-test files from, as the census without -tests does.
+var firstTestRun = testRun{goos: "linux", goarch: "amd64"}
+
+// targetOrder are the GOOS/GOARCH pairs that a test file no linux/amd64 run builds is tried on
+// first, in this order, before the rest of go tool dist list's, in its order.
+var targetOrder = []string{"darwin/arm64", "darwin/amd64", "windows/amd64"}
+
+// String is r as READ and UNREAD lines name it: its GOOS/GOARCH, -race, and its tags.
+func (r testRun) String() string {
+	name := r.goos + "/" + r.goarch
+	if r.race {
+		name += " -race"
+	}
+	if len(r.tags) > 0 {
+		name += " -tags " + strings.Join(r.tags, ",")
+	}
+	return name
+}
+
+// listArgs are the arguments of r's go list.
+func (r testRun) listArgs() []string {
+	args := []string{"list", "-e", "-deps", "-test", "-export", "-json=" + listFields}
+	if r.race {
+		args = append(args, "-race")
+	}
+	if len(r.tags) > 0 {
+		args = append(args, "-tags", strings.Join(r.tags, ","))
+	}
+	return append(args, "./...")
+}
+
+// environ is the census's environment with r's GOOS, GOARCH and CGO_ENABLED.
+func (r testRun) environ() []string {
+	env := append(os.Environ(), "GOOS="+r.goos, "GOARCH="+r.goarch)
+	if r.cgo != "" {
+		env = append(env, "CGO_ENABLED="+r.cgo)
+	}
+	return env
+}
+
+// builds reports whether go builds the test file name of dir under r, by its build line and by
+// the GOOS and GOARCH its name holds, as go/build matches them; cgo is the census's own
+// CGO_ENABLED, for a run that keeps it.
+func (r testRun) builds(dir, name string, cgo bool) bool {
+	ctxt := build.Default
+	ctxt.GOOS, ctxt.GOARCH = r.goos, r.goarch
+	ctxt.CgoEnabled = r.cgo == "1" || r.cgo == "" && cgo
+	ctxt.BuildTags = slices.Clone(r.tags)
+	if r.race {
+		ctxt.BuildTags = append(ctxt.BuildTags, "race")
+	}
+	if r.goos != build.Default.GOOS || r.goarch != build.Default.GOARCH {
+		ctxt.ToolTags = nil
+	}
+	match, err := ctxt.MatchFile(dir, name)
+	return err == nil && match
+}
+
+// testFile is one _test.go file of the module that the walk finds (testFilesOf).
+type testFile struct {
+	// file is its path relative to the module's directory, with slashes; dir and name are its
+	// directory and its name.
+	file, dir, name string
+	// line is its //go:build line, "" where it has none, and tags the tags it names.
+	line string
+	tags []string
+}
+
+// testFilesOf are the _test.go files under root that go's ./... reaches, whatever their build
+// lines say: the walk skips each directory named testdata or vendor, each whose name starts with _
+// or ., and each below root that holds a go.mod of its own.
+func testFilesOf(root string) ([]testFile, error) {
+	var files []testFile
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if path == root {
+				return nil
+			}
+			if name == "testdata" || name == "vendor" || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+				return filepath.SkipDir
+			}
+			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			return nil
+		}
+		line, tags, err := buildLine(path)
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		files = append(files, testFile{file: filepath.ToSlash(relative), dir: filepath.Dir(path), name: name, line: line, tags: tags})
+		return nil
+	})
+	return files, err
+}
+
+// buildLine is the //go:build line of the Go file at path, read with go/build/constraint, and the
+// tags it names; a file with // +build lines alone has them joined by "; ", and "" none.
+func buildLine(path string) (string, []string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	var plus []string
+	var exprs []constraint.Expr
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if !constraint.IsGoBuild(line) && !constraint.IsPlusBuild(line) {
+			continue
+		}
+		expr, err := constraint.Parse(line)
+		if err != nil {
+			return "", nil, fmt.Errorf("%s: %v", path, err)
+		}
+		if constraint.IsGoBuild(line) {
+			return line, exprTags(expr), nil
+		}
+		plus, exprs = append(plus, line), append(exprs, expr)
+	}
+	var tags []string
+	for _, expr := range exprs {
+		tags = append(tags, exprTags(expr)...)
+	}
+	slices.Sort(tags)
+	return strings.Join(plus, "; "), slices.Compact(tags), nil
+}
+
+// exprTags are the tags expr names, sorted.
+func exprTags(expr constraint.Expr) []string {
+	var tags []string
+	var walk func(constraint.Expr)
+	walk = func(expr constraint.Expr) {
+		switch expr := expr.(type) {
+		case *constraint.TagExpr:
+			tags = append(tags, expr.Tag)
+		case *constraint.NotExpr:
+			walk(expr.X)
+		case *constraint.AndExpr:
+			walk(expr.X)
+			walk(expr.Y)
+		case *constraint.OrExpr:
+			walk(expr.X)
+			walk(expr.Y)
+		}
+	}
+	walk(expr)
+	slices.Sort(tags)
+	return slices.Compact(tags)
+}
+
+// targets are the GOOS and GOARCH values go tool dist list names, and its pairs in its order.
+type targets struct {
+	os, arch map[string]bool
+	pairs    []string
+}
+
+// releaseTag is a Go release's build tag, go1.N.
+var releaseTag = regexp.MustCompile(`^go1\.[0-9]+$`)
+
+// distList is go tool dist list's targets.
+func distList() (*targets, error) {
+	output, err := exec.Command("go", "tool", "dist", "list").Output()
+	if err != nil {
+		return nil, err
+	}
+	t := &targets{os: map[string]bool{}, arch: map[string]bool{}}
+	for _, pair := range strings.Fields(string(output)) {
+		goos, goarch, ok := strings.Cut(pair, "/")
+		if !ok {
+			return nil, fmt.Errorf("go tool dist list printed %q, which is no GOOS/GOARCH pair", pair)
+		}
+		t.os[goos], t.arch[goarch] = true, true
+		t.pairs = append(t.pairs, pair)
+	}
+	return t, nil
+}
+
+// isTarget reports whether tag is a target tag, which a run meets through GOOS and GOARCH, or
+// through the toolchain, rather than through -tags: a GOOS or GOARCH, unix, cgo, gc, gccgo, a
+// go1.N release tag or a goexperiment. tag. race is -race's, and every other tag a feature tag.
+func (t *targets) isTarget(tag string) bool {
+	switch tag {
+	case "unix", "cgo", "gc", "gccgo":
+		return true
+	}
+	return t.os[tag] || t.arch[tag] || releaseTag.MatchString(tag) || strings.HasPrefix(tag, "goexperiment.")
+}
+
+// testRuns are the builds -tests reads the test files under (dispatch://INFRA-8447/comment/
+// cc32878e-6002-435d-8e5e-6adad0220be2, A and C). On linux/amd64, which CI runs: one with no
+// feature tag, one for each feature tag the files' build lines name, and one with -race, under
+// CGO_ENABLED=1, for the race and !race files. Then, for each file none of those builds, one on
+// the first pair of targetOrder and of go tool dist list's under which it builds with no feature
+// tag or with one of the feature tags it names, under CGO_ENABLED=0. The base tags join the tags
+// of each run that has a feature tag, and of the -race run; a run with no feature tag is made both
+// with no tag, for the files a base tag's absence selects, and with the base tags alone, as CI's
+// go test is. cgo is the census's own CGO_ENABLED.
+func testRuns(files []testFile, t *targets, baseTags []string, cgo bool) []testRun {
+	var features []string
+	for _, f := range files {
+		for _, tag := range f.tags {
+			if !t.isTarget(tag) && tag != "race" {
+				features = append(features, tag)
+			}
+		}
+	}
+	slices.Sort(features)
+	features = slices.Compact(features)
+	var runs []testRun
+	add := func(added ...testRun) {
+		for _, r := range added {
+			if !slices.ContainsFunc(runs, func(run testRun) bool { return run.String() == r.String() }) {
+				runs = append(runs, r)
+			}
+		}
+	}
+	tagged := func(goos, goarch, feature, cgo string) []testRun {
+		if feature == "" {
+			made := []testRun{{goos: goos, goarch: goarch, cgo: cgo}}
+			if len(baseTags) > 0 {
+				made = append(made, testRun{goos: goos, goarch: goarch, tags: slices.Clone(baseTags), cgo: cgo})
+			}
+			return made
+		}
+		tags := []string{feature}
+		for _, tag := range baseTags {
+			if tag != feature {
+				tags = append(tags, tag)
+			}
+		}
+		return []testRun{{goos: goos, goarch: goarch, tags: tags, cgo: cgo}}
+	}
+	add(tagged(firstTestRun.goos, firstTestRun.goarch, "", "")...)
+	for _, feature := range features {
+		add(tagged(firstTestRun.goos, firstTestRun.goarch, feature, "")...)
+	}
+	add(testRun{goos: firstTestRun.goos, goarch: firstTestRun.goarch, tags: slices.Clone(baseTags), race: true, cgo: "1"})
+	onLinux := slices.Clone(runs)
+	pairs := slices.Clone(targetOrder)
+	for _, pair := range t.pairs {
+		if !slices.Contains(pairs, pair) && pair != firstTestRun.goos+"/"+firstTestRun.goarch {
+			pairs = append(pairs, pair)
+		}
+	}
+	for _, f := range files {
+		if slices.ContainsFunc(onLinux, func(r testRun) bool { return r.builds(f.dir, f.name, cgo) }) {
+			continue
+		}
+		candidates := []string{""}
+		for _, tag := range f.tags {
+			if slices.Contains(features, tag) {
+				candidates = append(candidates, tag)
+			}
+		}
+	found:
+		for _, pair := range pairs {
+			goos, goarch, _ := strings.Cut(pair, "/")
+			for _, feature := range candidates {
+				made := tagged(goos, goarch, feature, "0")
+				if slices.ContainsFunc(made, func(r testRun) bool { return r.builds(f.dir, f.name, false) }) {
+					add(made...)
+					break found
+				}
+			}
+		}
+	}
+	return runs
+}
+
+// testInventory reads the module's test files under each of testRuns' builds. It returns the
+// union of their TEST lines, each once, and for each test file a run reads, `READ <file> <run>`,
+// naming the first run that read it, and for each the walk finds that no run reads, `UNREAD
+// <file> <build line>`, with each error a run that builds the file met on its package. A run
+// decides only for the test files of the packages it builds: another package's error in it reads
+// or leaves unread no file of the rest.
+func (c *census) testInventory(baseTags []string, requests map[string]string, stderr io.Writer) ([]site, []string) {
+	files, err := testFilesOf(c.dir)
+	if err != nil {
+		c.unknownf("find the test files of %s: %v", c.dir, err)
+		return nil, nil
+	}
+	t, err := distList()
+	if err != nil {
+		c.unknownf("go tool dist list: %v", err)
+		return nil, nil
+	}
+	cgoEnabled := exec.Command("go", "env", "CGO_ENABLED")
+	cgoEnabled.Dir = c.root
+	cgo, err := cgoEnabled.Output()
+	if err != nil {
+		c.unknownf("go env CGO_ENABLED: %v", err)
+		return nil, nil
+	}
+	defaultCgo := strings.TrimSpace(string(cgo)) == "1"
+	runs := testRuns(files, t, baseTags, defaultCgo)
+
+	var sites []site
+	printed := map[string]bool{}
+	readBy := map[string]string{}
+	failures := map[string][]string{}
+	for i, r := range runs {
+		listing := c
+		if i > 0 {
+			listing = &census{root: c.root, module: c.module, dir: c.dir, fset: c.fset, goarch: r.goarch, seen: map[string]bool{}}
+			listing.list(r.listArgs(), r.environ())
+		}
+		read, failed := map[string]bool{}, map[string]bool{}
+		runSites := listing.readTests(requests, func(file string) { read[file] = true }, func(file string, err error) {
+			failed[file] = true
+			failures[file] = append(failures[file], r.String()+": "+oneLine(err.Error()))
+		})
+		for _, s := range runSites {
+			if !printed[s.text] {
+				printed[s.text] = true
+				sites = append(sites, s)
+			}
+		}
+		for _, f := range files {
+			switch {
+			case read[f.file]:
+				if readBy[f.file] == "" {
+					readBy[f.file] = r.String()
+				}
+			case !failed[f.file] && r.builds(f.dir, f.name, defaultCgo):
+				why := "go list built no test package of it"
+				if i > 0 && len(listing.unknown) > 0 {
+					why = strings.Join(listing.unknown, "; ")
+				}
+				failures[f.file] = append(failures[f.file], r.String()+": "+why)
+			}
+		}
+	}
+
+	var lines []string
+	unread := 0
+	for _, f := range files {
+		if run := readBy[f.file]; run != "" {
+			lines = append(lines, fmt.Sprintf("READ %s %s", f.file, run))
+			continue
+		}
+		unread++
+		line := fmt.Sprintf("UNREAD %s %s", f.file, cmp.Or(f.line, "(no build line)"))
+		if why := failures[f.file]; len(why) > 0 {
+			line += " (" + strings.Join(why, "; ") + ")"
+		}
+		lines = append(lines, line)
+	}
+	slices.SortFunc(lines, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.Fields(a)[1], strings.Fields(b)[1]), cmp.Compare(a, b))
+	})
+	names := make([]string, len(runs))
+	for i, r := range runs {
+		names[i] = r.String()
+	}
+	fmt.Fprintf(stderr, "census: %d test runs (%s) read %d of %d test files, %d unread\n", len(runs), strings.Join(names, "; "), len(files)-unread, len(files), unread)
+	return sites, lines
+}
+
+// readTests are the TEST lines of the _test.go files of every package of c's listing, its test
+// variant and its external test package each type-checked in the world of its test binary. read
+// is called with each test file of a variant that type-checks clean, and failed with each test
+// file of a variant that go list or the type check finds an error in, and the error.
+func (c *census) readTests(requests map[string]string, read func(file string), failed func(file string, err error)) []site {
 	var sites []site
 	isTest := func(file string) bool { return strings.HasSuffix(file, "_test.go") }
 	for _, p := range c.packages {
-		variants := c.variants[p.ImportPath]
 		var own, external *listedPackage
 		overlay := map[string]string{}
-		for _, v := range variants {
+		for _, v := range c.variants[p.ImportPath] {
 			overlay[withoutVariant(v.ImportPath)] = v.Export
 			switch withoutVariant(v.ImportPath) {
 			case p.ImportPath:
@@ -847,29 +1287,72 @@ func (c *census) testSites(requests map[string]string) []site {
 				external = v
 			}
 		}
-		if own == nil && len(p.TestGoFiles) > 0 || external == nil && len(p.XTestGoFiles) > 0 {
-			c.unknownf("%s: go list -test built no test package of its _test.go files", p.ImportPath)
-		}
 		var world *world
 		for _, v := range []*listedPackage{own, external} {
-			if v == nil || !slices.ContainsFunc(v.GoFiles, isTest) {
+			if v == nil {
 				continue
 			}
-			c.listErrors(v)
-			if world == nil {
-				world = c.newWorld(overlay)
+			var tests []string
+			for _, name := range v.GoFiles {
+				if isTest(name) {
+					tests = append(tests, c.relative(filepath.Join(v.Dir, name)))
+				}
 			}
-			files := v.GoFiles
-			if v == own {
-				files = nonTestFiles(v)
+			if len(tests) == 0 {
+				continue
 			}
-			checked := c.typeCheck(v, withoutVariant(v.ImportPath), files, world.importer(v.ImportMap, nil))
-			if checked != nil {
-				sites = append(sites, c.natsSites(checked, requests, "TEST ", isTest)...)
+			err := variantError(v)
+			var result *checked
+			if err == nil {
+				if world == nil {
+					world = c.newWorld(overlay)
+				}
+				files := v.GoFiles
+				if v == own {
+					files = nonTestFiles(v)
+				}
+				result, err = c.check(v, withoutVariant(v.ImportPath), files, world.importer(v.ImportMap, nil))
+			}
+			for _, file := range tests {
+				if err != nil {
+					failed(file, fmt.Errorf("%s: %w", v.ImportPath, err))
+				} else {
+					read(file)
+				}
+			}
+			if err == nil {
+				sites = append(sites, c.natsSites(result, requests, "TEST ", isTest)...)
 			}
 		}
 	}
 	return sites
+}
+
+// variantError is the first error go list reports for v or for one of its dependencies, with how
+// many more there are; nil for none.
+func variantError(v *listedPackage) error {
+	var errs []string
+	if v.Error != nil {
+		errs = append(errs, v.Error.Err)
+	}
+	for _, e := range v.DepsErrors {
+		errs = append(errs, e.Err)
+	}
+	switch len(errs) {
+	case 0:
+		return nil
+	case 1:
+		return errors.New(errs[0])
+	}
+	return fmt.Errorf("%s (and %d more errors)", errs[0], len(errs)-1)
+}
+
+// relative is file, an absolute path, relative to the module's directory, with slashes.
+func (c *census) relative(file string) string {
+	if relative, err := filepath.Rel(c.dir, file); err == nil && filepath.IsLocal(relative) {
+		file = relative
+	}
+	return filepath.ToSlash(file)
 }
 
 // helperCalls are the CALL and LEFT lines of checked's calls of the request helpers and, when

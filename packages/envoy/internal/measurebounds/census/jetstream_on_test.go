@@ -41,7 +41,7 @@ func TestEveryLegacyContextIsBuiltInJetStreamOn(t *testing.T) {
 	builtInJetStreamOn := false
 	var problems []string
 	for _, s := range censusSites(t, root) {
-		if s.kind == "VALUE" && s.callee != legacyContextBuildValue || s.kind != "VALUE" && s.callee != legacyContextBuild {
+		if s.prefix != "" || s.kind == "VALUE" && s.callee != legacyContextBuildValue || s.kind != "VALUE" && s.callee != legacyContextBuild {
 			continue
 		}
 		if reason, ok := unwrappedBuilder(path.Dir(s.file)); ok {

@@ -700,23 +700,35 @@ func TestTheCensusFindsEachRequestSiteOf4278sTable(t *testing.T) {
 	}
 }
 
-// censusSite is one REQ, LOCAL or VALUE line of the census, with the named function that holds it.
+// censusSite is one REQ, LOCAL or VALUE line of the census, with the named function that holds it;
+// prefix is its extra first field, TEST or LEFTOUT, "" for none.
 type censusSite struct {
-	text, kind, file string
-	line             int
-	callee, function string
+	text, prefix, kind, file string
+	line                     int
+	callee, function         string
 }
 
 // censusSites are the REQ, LOCAL and VALUE lines of the census of root, each with the named
 // function that holds it, as census -callers names it; it fails the test unless the census exits 0.
 func censusSites(t *testing.T, root string) []censusSite {
 	t.Helper()
+	return sitesOf(t, root, censusLines(t, root))
+}
+
+// sitesOf are the REQ, LOCAL and VALUE lines of lines, the census of root, TEST and LEFTOUT ones
+// among them, each with the named function of root's file that holds it.
+func sitesOf(t *testing.T, root string, lines []string) []censusSite {
+	t.Helper()
 	var sites []censusSite
 	functions := map[string][]*ast.FuncDecl{}
 	fset := token.NewFileSet()
-	for _, line := range censusLines(t, root) {
+	for _, line := range lines {
 		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] == "SKIP" {
+		prefix := ""
+		if len(fields) == 4 && (fields[0] == "TEST" || fields[0] == "LEFTOUT") {
+			prefix, fields = fields[0], fields[1:]
+		}
+		if len(fields) != 3 || fields[0] != "REQ" && fields[0] != "LOCAL" && fields[0] != "VALUE" {
 			continue
 		}
 		file, number, _ := strings.Cut(fields[1], ":")
@@ -742,7 +754,7 @@ func censusSites(t *testing.T, root string) []censusSite {
 				function = declName(decl)
 			}
 		}
-		sites = append(sites, censusSite{text: line, kind: fields[0], file: file, line: at, callee: fields[2], function: function})
+		sites = append(sites, censusSite{text: line, prefix: prefix, kind: fields[0], file: file, line: at, callee: fields[2], function: function})
 	}
 	return sites
 }
