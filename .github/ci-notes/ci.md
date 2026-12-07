@@ -884,6 +884,11 @@ through the same assertTheExtractIsTheGuidesBlock), the step-variant way back's
 the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
 
+## text_checks: No label term, only the every-job one
+
+The checks whose subject is text, in a job with no database (text-checks): no label term, only
+the every-job one, since it is one of the cheapest jobs of ci.yaml.
+
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
 
 `go test -tags memory ./cmd/dispatch`.
@@ -1164,6 +1169,11 @@ tarball, and packages/proof-editor/proof-sdk-*.tgz, the file itself. Beside it:
 .github/scripts/ci-fault-proxy.py, the program that drives the install, and the
 two files that hold the job: ci.yaml, which carries its `if:`, and the called
 file its steps live in.
+
+## broker_client: The secrets broker's TypeScript client
+
+The secrets broker's TypeScript client, which packages/envoy-client's broker credential
+imports. It has no build: its consumers read its sources through the workspace.
 
 ## envoy_client: The Envoy client's job (envoy-client)
 
