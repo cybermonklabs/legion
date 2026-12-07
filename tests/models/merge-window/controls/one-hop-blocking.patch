@@ -1,0 +1,9 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -309,5 +309,4 @@
+     val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersOf(f, cs, x))
+       .union(if (rule.blockedBy) blockedByLendersOf(f, x) else Set()))
+-    val sources = PRS.fold(PRS.mapBy(x => Set(x)), (acc, _) =>
+-      PRS.mapBy(x => acc.get(x).union(acc.get(x).map(y => lends.get(y)).flatten())))
++    val sources = PRS.mapBy(x => Set(x).union(lends.get(x)))
+     PRS.mapBy(x => maximalRanks(rule, sources.get(x).map(v => f.prs.get(v).rank)))

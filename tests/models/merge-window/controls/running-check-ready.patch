@@ -1,0 +1,7 @@
+--- a/tests/models/merge-window/merge_window.qnt
++++ b/tests/models/merge-window/merge_window.qnt
+@@ -139,3 +139,3 @@
+   // Every required check has passed at p's head: checks read at an older head show none passed at this one.
+-  pure def checksPassed(p: PullRequest): bool = p.checksHead == p.head and REQUIRED.forall(c => checkResult(p, c) == "passed")
++  pure def checksPassed(p: PullRequest): bool = p.checksHead == p.head and REQUIRED.forall(c => Set("passed", "running").contains(checkResult(p, c)))
+   // A required check failed, at whatever head the checks were read: GitHub's rule for its merge queue.
