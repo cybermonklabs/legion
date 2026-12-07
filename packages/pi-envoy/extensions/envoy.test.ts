@@ -120,7 +120,7 @@ import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/en
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
@@ -2935,7 +2935,6 @@ describe("envoy OMP extension", () => {
         broker.trade
       );
       const { accepts, agent, context, fixture, inputs, replies } = session;
-      const boundMs = timeLeft();
       broker.watch();
       jest.useFakeTimers();
       setSystemTime(new Date(confirmedAt + 250));
@@ -2959,9 +2958,7 @@ describe("envoy OMP extension", () => {
         expect(existsSync(join(cwd, "ran"))).toBe(false);
 
         jest.advanceTimersByTime(1);
-        await turnsUntil(() => replies.length > 0, "the expired shell's reply without a return", {
-          boundMs,
-        });
+        await turnsUntil("the expired shell's reply without a return", () => replies.length > 0);
         expect(Date.now()).toBe(confirmedAt + 60_000);
         expect(replies).toEqual([
           {
@@ -2978,9 +2975,8 @@ describe("envoy OMP extension", () => {
         ]);
         expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         await turnsUntil(
-          () => readLateCommandReceipt(process.env, address)?.state === "answered",
           "Pi to record the confirmed refusal before the session returns",
-          { boundMs }
+          () => readLateCommandReceipt(process.env, address)?.state === "answered"
         );
 
         jest.advanceTimersByTime(1);
@@ -2990,11 +2986,10 @@ describe("envoy OMP extension", () => {
         resumed.push(frame(), `${inbox}.returned`);
         resumed.push(frame(body, `${slug}-copy`), `${inbox}.copy`);
         await turnsUntil(
+          "both expired shell frames to settle",
           () =>
             answers(`${inbox}.returned`).includes("done") &&
-            answers(`${inbox}.copy`).includes("done"),
-          "both expired shell frames to settle",
-          { boundMs }
+            answers(`${inbox}.copy`).includes("done")
         );
         expect(accepts).toHaveLength(1);
         expect(replies).toHaveLength(1);
@@ -9683,8 +9678,8 @@ console.log(JSON.stringify(args));
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // The wait's one bound is the row's deadline, read before the clock is held.
-      const boundMs = Math.floor(timeLeft());
+      // The wait ends at the row's deadline (`turnsUntil`), read in real time while the clock is
+      // held.
       jest.useFakeTimers();
       // The start's first open waits out its 50 ms bound for an answer the connection never
       // gives, which marks the connection and starts the background confirmation's sleep. The
@@ -9695,8 +9690,7 @@ console.log(JSON.stringify(args));
           startReturned = true;
         }
       );
-      await turnsUntil(() => startReturned, "the start to return", {
-        boundMs,
+      await turnsUntil("the start to return", () => startReturned, {
         turn: async () => {
           await settle();
           jest.advanceTimersByTime(10);
@@ -9755,8 +9749,8 @@ console.log(JSON.stringify(args));
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // Each wait's one bound is the row's deadline, read before the clock is held.
-      const boundMs = Math.floor(timeLeft());
+      // Each wait ends at the row's deadline (`turnsUntil`), read in real time while the clock is
+      // held.
       jest.useFakeTimers();
       // The clock moves 10 ms at a time, with the turns of the real event loop the stand-ins
       // answer on between, until the start returns: its first open waits out its 50 ms bound for
@@ -9771,13 +9765,12 @@ console.log(JSON.stringify(args));
         await settle();
         jest.advanceTimersByTime(10);
       };
-      await turnsUntil(() => startReturned, "the start to return", { boundMs, turn: tenMs });
+      await turnsUntil("the start to return", () => startReturned, { turn: tenMs });
       await started;
 
       // The loop is running: it asks again every delay while the connection answers nowhere.
       natsState.flushes.length = 0;
-      await turnsUntil(() => natsState.flushes.length > 0, "the background confirmation's ask", {
-        boundMs,
+      await turnsUntil("the background confirmation's ask", () => natsState.flushes.length > 0, {
         turn: tenMs,
       });
 
@@ -9788,8 +9781,7 @@ console.log(JSON.stringify(args));
       const stopping = stop().finally(() => {
         stopped = true;
       });
-      await turnsUntil(() => stopped, "the session's shutdown to return", {
-        boundMs,
+      await turnsUntil("the session's shutdown to return", () => stopped, {
         turn: tenMs,
       });
       await stopping;
@@ -17869,7 +17861,7 @@ console.log(JSON.stringify(args));
       // The message, Dispatch's answers and the command itself still run on the real event loop
       // (`@legion/test-fixtures/fake-clock`). On the real clock a 1,000 ms limit decided this row:
       // a shell that starts later than that is stopped before it has printed anything. The one
-      // wait's bound is the row's deadline, read before the clock is held.
+      // wait ends at the row's deadline (`turnsUntil`), read in real time while the clock is held.
       test("stops a command past its limit and says when, keeping what it printed", async () => {
         const command =
           "!printf early; : > printed;" +
@@ -17878,7 +17870,6 @@ console.log(JSON.stringify(args));
           accept: () => ({ accepted: true, body: command }),
           limitMs: 1_000,
         });
-        const boundMs = Math.floor(timeLeft());
         const moments = [
           "the command's mark that it printed",
           "the command's answer to a ping 1 ms short of its limit",
@@ -17887,8 +17878,7 @@ console.log(JSON.stringify(args));
         jest.useFakeTimers();
         try {
           agent.push(directDispatchEnvelope("steer", "shell-command-stopped"));
-          await turnsUntil(() => replies.length > 0, "the reply to the command", {
-            boundMs,
+          await turnsUntil("the reply to the command", () => replies.length > 0, {
             state: () => `waiting for ${moments[taken] ?? "the reply after its limit"}`,
             each: () => {
               if (taken === 0 && existsSync(join(work, "printed"))) {
@@ -17928,7 +17918,6 @@ console.log(JSON.stringify(args));
           accept: (count) => ({ accepted: true, body: count === 1 ? "!sleep 600" : "!printf hi" }),
           limitMs: 1_000,
         });
-        const boundMs = Math.floor(timeLeft());
         let limited = false;
         jest.useFakeTimers();
         try {
@@ -17936,8 +17925,7 @@ console.log(JSON.stringify(args));
           agent.push(
             directDispatchEnvelope("steer", "shell-command-busy-2", { messageID: NEXT_MESSAGE_ID })
           );
-          await turnsUntil(() => replies.length >= 2, "the replies to both commands", {
-            boundMs,
+          await turnsUntil("the replies to both commands", () => replies.length >= 2, {
             state: () => (limited ? "the first's limit had passed" : "the second had no reply"),
             each: () => {
               if (limited || !replies.some((reply) => reply.path.includes(NEXT_MESSAGE_ID))) return;

@@ -18,14 +18,13 @@ the four files whose rows take far longer than the rest once they set no guard o
 `dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
 `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before the guard of the command
 that runs it, with a failure that names what it waited for, and it cannot read a row's own number.
-A wait on Bun's fake clock (`turnsUntil`) gives up after 30 s of real time unless its row says
-otherwise, so each guard is longer than that, and the first is 45000 ms rather than twice its
-slowest row. `package.json`'s `"//"` note gives the readings each guard was sized on, and names the
-rows that keep a guard of their own: those of the files the envoy-session-stall job runs with a
-bare `bun test <file>`, a row whose `turnsUntil` waits together outlast the command's guard, the
-files whose `setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that
-keep the guard they had before #4437 and hold no shared wait. No row's own guard is shorter than
-a shared wait inside it. Each says why beside its number.
+A wait on Bun's fake clock (`turnsUntil`) ends before that guard too, at the row's deadline, read
+in real time while the fake clock stands still. `package.json`'s `"//"` note gives the readings
+each guard was sized on, and names the rows that keep a guard of their own: those of the files the
+envoy-session-stall job runs with a bare `bun test <file>`, the files whose
+`setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the
+guard they had before #4437 and hold no shared wait. No row's own guard is shorter than a shared
+wait inside it. Each says why beside its number.
 
 Bun reads the guard from the command line alone. `bunfig.toml` has no `[test] timeout` key, a
 preload that calls `jest.setTimeout` governs the first test file of a run only, and
