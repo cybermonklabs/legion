@@ -53,7 +53,7 @@ type ownership struct {
 
 type ownerJudge interface {
 	check(relation) error
-	createRelation(action string, kind pg.ObjectType, name relation, ifNotExists bool) (bool, error)
+	createRelation(action string, kind pg.ObjectType, name relation, mode createMode) (bool, error)
 	checkOwner(action, kind string, object relation, owner string) error
 	checkRoutineSequences(sqltree.FunctionName) error
 	objectChange(string, pg.ObjectType, relation) error
@@ -68,10 +68,12 @@ func (w migrationJudge) check(rel relation) error {
 	if rel.name == "" {
 		return fmt.Errorf("cannot read the statement's table target")
 	}
-	switch owner := w.relationOwner(rel); {
-	case owner.kind == pg.ObjectType_OBJECT_TABLE:
+	switch owner := w.relationAt(rel); {
+	case owner.split != nil:
+		return owner.disagreement("write or alter", objectKind(owner.kind), rel)
+	case owner.kind == pg.ObjectType_OBJECT_TABLE && owner.owner != "":
 		return w.checkOwner("write or alter", "table", rel, owner.owner)
-	case owner.kind != 0:
+	case owner.kind != 0 && owner.kind != pg.ObjectType_OBJECT_TABLE:
 		// A write to a view runs rules and INSTEAD OF triggers whose writes the check does not read,
 		// and a statement that renames or drops a table cannot name a view or a sequence.
 		return fmt.Errorf("cannot attribute write or alter %s %q to one owner: it is not a table", objectKind(owner.kind), rel)
@@ -81,15 +83,40 @@ func (w migrationJudge) check(rel relation) error {
 	return fmt.Errorf("table %q has no owner record and is not created by this migration", rel)
 }
 
+// createMode is what a statement that creates a relation does where a relation already holds the
+// name.
+type createMode uint8
+
+const (
+	// createNew fails: CREATE with neither IF NOT EXISTS nor OR REPLACE, and the new name of a rename
+	// or a move.
+	createNew createMode = iota
+	// createIfNotExists leaves that relation as it is: CREATE … IF NOT EXISTS.
+	createIfNotExists
+	// createOrReplace changes that relation: CREATE OR REPLACE.
+	createOrReplace
+)
+
+// ifNotExistsMode is the createMode of a CREATE statement with or without IF NOT EXISTS.
+func ifNotExistsMode(ifNotExists bool) createMode {
+	if ifNotExists {
+		return createIfNotExists
+	}
+	return createNew
+}
+
 // createRelation checks a statement that creates a relation of kind (a table, a view, a materialized
-// view or a sequence) named name, or gives a relation that name. A name that a relation already
-// holds stays that relation's: the relation of the same kind that ownerOf reads, else the relation
-// that relationOwner reads, else an index or a sequence that the history holds live. With IF NOT
-// EXISTS, the statement leaves that relation as it is and is judged as a change of it. Without, it
-// may re-create or replace a relation of the same kind, which only that relation's owner may do, and
-// it cannot take the name of a relation of another kind. createRelation remembers the relation that
-// the statement creates and reports whether it creates one.
-func (w migrationJudge) createRelation(action string, kind pg.ObjectType, name relation, ifNotExists bool) (bool, error) {
+// view or a sequence) named name, or gives a relation that name, and remembers the relation that it
+// creates; it reports whether it creates one. A relation that relationAt reads under the name, or an
+// index or a sequence that the history holds live there, holds the name. Under createIfNotExists, the
+// statement leaves what holds the name as it is and is judged as a change of it. Under
+// createOrReplace, it changes a relation of the same kind, which only that relation's owner may do.
+// Under createNew, PostgreSQL fails the statement where a relation holds the name, so wherever it
+// runs it makes a new relation, and an earlier added file of the pull request may have freed the
+// name, which the shipped history cannot show: the statement reads the name as relationIn reads it
+// with no history. Only the owner of a relation of the same kind may create that relation again. No
+// statement takes the name of a relation of another kind.
+func (w migrationJudge) createRelation(action string, kind pg.ObjectType, name relation, mode createMode) (bool, error) {
 	if name.name == "" {
 		return false, fmt.Errorf("cannot read the statement's table target")
 	}
@@ -97,9 +124,11 @@ func (w migrationJudge) createRelation(action string, kind pg.ObjectType, name r
 		// A catalog-qualified name can be another name of any relation, so it names no new one.
 		return false, listedDiagnostic(w.checkOwner(action, objectKind(kind), name, ""), kind)
 	}
-	held := relationOwnership{w.ownerOf(kind, name), registryKind(kind)}
-	if held.owner == "" {
-		held = w.relationOwner(name)
+	var held relationOwnership
+	if mode == createNew {
+		held = w.relationIn(nil, 0, name)
+	} else {
+		held = w.relationAt(name)
 	}
 	for _, object := range [...]pg.ObjectType{indexObject, sequenceObject} {
 		if held.kind == 0 && w.liveObject(object, name) {
@@ -108,10 +137,12 @@ func (w migrationJudge) createRelation(action string, kind pg.ObjectType, name r
 	}
 	switch {
 	case held.kind == 0:
-	case ifNotExists:
+	case mode == createIfNotExists:
 		return false, w.changeHeld("create if not exists", name, held)
-	case held.kind != registryKind(kind):
+	case held.split == nil && registryKind(held.kind) != registryKind(kind):
 		return false, fmt.Errorf("cannot %s %s %q: %s %q holds the name", action, objectKind(kind), name, objectKind(held.kind), name)
+	case mode == createOrReplace:
+		return false, w.changeHeld(action, name, held)
 	default:
 		if err := w.changeHeld(action, name, held); err != nil {
 			return false, err
@@ -121,61 +152,119 @@ func (w migrationJudge) createRelation(action string, kind pg.ObjectType, name r
 	return true, nil
 }
 
-// changeHeld checks a change of the relation held, which holds name: by the owner that this
-// migration, the records or the owner files give it, or, for an index or a sequence that only the
-// history holds, by the owner of the relation that the history binds it to.
+// changeHeld checks a change of what holds name: the relation held, or an index or a sequence that
+// only the history holds there, which objectChange checks.
 func (w migrationJudge) changeHeld(action string, name relation, held relationOwnership) error {
-	if held.owner == "" {
+	if held.owner == "" && held.split == nil && (held.kind == indexObject || held.kind == sequenceObject) {
 		return w.objectChange(action, held.kind, name)
 	}
-	return listedDiagnostic(w.checkOwner(action, objectKind(held.kind), name, held.owner), held.kind)
+	return w.checkHeld(action, name, held)
 }
 
-// relationOwnership is the owner of a relation and the relation's kind.
+// checkHeld refuses action on the relation name unless the migration's owner owns it; owner is the
+// owner and the kind read for it.
+func (w migrationJudge) checkHeld(action string, name relation, owner relationOwnership) error {
+	kind := objectKind(owner.kind)
+	err := owner.disagreement(action, kind, name)
+	if err == nil {
+		err = w.checkOwner(action, kind, name, owner.owner)
+	}
+	return listedDiagnostic(err, owner.kind)
+}
+
+// relationOwnership is the owner of a relation and the relation's kind. Where the base and head
+// histories give the relation two owners, it has no owner, and split holds the base's and the head's
+// readings.
 type relationOwnership struct {
 	owner string
 	kind  pg.ObjectType // OBJECT_TABLE, OBJECT_VIEW, OBJECT_MATVIEW or OBJECT_SEQUENCE; zero for no known relation.
+	split *[2]relationOwnership
+}
+
+// oneOwner gives the owner on which the base's and the head's readings of one relation agree, with
+// the head's kind. Where they disagree, the relation has no owner, and its kind is the head's, or the
+// base's where the head reads no relation.
+func oneOwner(base, head relationOwnership) relationOwnership {
+	if base.owner == head.owner {
+		return head
+	}
+	split := relationOwnership{kind: head.kind, split: &[2]relationOwnership{base, head}}
+	if split.kind == 0 {
+		split.kind = base.kind
+	}
+	return split
+}
+
+// disagreement refuses action on object, of kind, where the base and head histories give the relation
+// that object is or belongs to two owners; it is nil where they agree.
+func (o relationOwnership) disagreement(action, kind string, object relation) error {
+	if o.split == nil {
+		return nil
+	}
+	return fmt.Errorf("cannot attribute %s %s %q to one owner: the base and head histories disagree (base: %s; head: %s)",
+		action, kind, object, o.split[0].reading(), o.split[1].reading())
+}
+
+// reading names one history's reading of a relation in a refusal.
+func (o relationOwnership) reading() string {
+	switch {
+	case o.kind == 0:
+		return "no relation"
+	case o.owner == "":
+		return objectKind(o.kind) + " with no owner"
+	}
+	return fmt.Sprintf("%s owned by %q", objectKind(o.kind), o.owner)
 }
 
 // relationKinds are the kinds of relation that this migration remembers and the records and owner
-// files name, in the order in which a statement that does not say its target's kind reads them.
+// files name, in the order in which relationIn reads them.
 var relationKinds = [...]pg.ObjectType{pg.ObjectType_OBJECT_TABLE, pg.ObjectType_OBJECT_VIEW, sequenceObject}
 
-// relationOwner reads the owner and the kind of a relation that a statement names without saying
-// its kind, as a write, ALTER TABLE, GRANT and COMMENT ON TABLE do. A relation that this migration
-// created is its owner's, of the kind of the statement that created it. Any other name is a table
-// where a record names it, else a view where an owner file lists it, else a free sequence where an
-// owner file lists it, each read at the head and then at the base. A catalog-qualified name can be
-// another name of any relation, so it has no owner.
-func (w *ownership) relationOwner(rel relation) relationOwnership {
-	if rel.name == "" || rel.catalog != "" {
+// relationIn reads the owner and the kind of the relation named name in the history h, where slot is
+// the slot of h that holds it, or zero; a nil h holds no relation. A relation that this migration
+// created and has not dropped is the migration owner's, of the kind of the statement that created it,
+// or of the slot's kind where the two have one registryKind, as a view and a materialized view do. A
+// relation whose creation h holds has the slot's kind, and the owner that the records and owner files
+// give a relation of that kind and name, else the one that they give the public name that a move out
+// of public kept. Any other name is a table where a record names it, else a view where an owner file
+// lists it, else a free sequence where an owner file lists it, each read at the head and then at the
+// base. A catalog-qualified name can be another name of any relation, so it has no owner.
+func (w *ownership) relationIn(h *objectHistory, slot int, name relation) relationOwnership {
+	if name.name == "" || name.catalog != "" {
 		return relationOwnership{}
 	}
-	for _, kind := range relationKinds {
-		if w.created[tableObjectName{kind, rel}] {
-			return relationOwnership{w.owner, kind}
-		}
+	var held historyTable
+	if h != nil {
+		held = h.tables[slot]
 	}
 	for _, kind := range relationKinds {
-		if owner := w.declared(kind, rel); owner != "" {
-			return relationOwnership{owner, kind}
+		if w.created[tableObjectName{kind, name}] {
+			if registryKind(held.kind) == kind {
+				kind = held.kind
+			}
+			return relationOwnership{owner: w.owner, kind: kind}
+		}
+	}
+	if held.known() {
+		owner := w.declared(held.kind, name)
+		if owner == "" {
+			owner = w.declared(held.kind, held.publicName)
+		}
+		return relationOwnership{owner: owner, kind: held.kind}
+	}
+	for _, kind := range relationKinds {
+		if owner := w.declared(kind, name); owner != "" {
+			return relationOwnership{owner: owner, kind: kind}
 		}
 	}
 	return relationOwnership{}
 }
 
-// relationOwnerAs reads the owner of a relation that a statement names as kind. A view, a
-// materialized view or a sequence has the owner of an object of that kind and name; a table, a kind
-// that ALTER TABLE, GRANT and COMMENT ON TABLE also take for another relation, is read as
-// relationOwner reads it.
-func (w *ownership) relationOwnerAs(kind pg.ObjectType, rel relation) relationOwnership {
-	if !viewObject(kind) && kind != sequenceObject {
-		return w.relationOwner(rel)
-	}
-	if owner := w.ownerOf(kind, rel); owner != "" {
-		return relationOwnership{owner, kind}
-	}
-	return relationOwnership{}
+// relationAt reads the owner and the kind of the relation that name holds at this point of the file:
+// relationIn's readings of it in the base's and the head's history, as oneOwner combines them.
+func (w *ownership) relationAt(name relation) relationOwnership {
+	base, head := w.history.base, w.history.head
+	return oneOwner(w.relationIn(base, base.slot(name), name), w.relationIn(head, head.slot(name), name))
 }
 
 func (w migrationJudge) checkOwner(action, kind string, object relation, owner string) error {
@@ -190,22 +279,26 @@ func (w migrationJudge) checkOwner(action, kind string, object relation, owner s
 
 // tableChange checks a change to object, which is the relation table or a member of it.
 func (w *writeReader) tableChange(action, kind string, object, table relation) error {
-	return w.checkRelation(action, kind, object, table, w.relationOwner(table))
+	return w.checkRelation(action, kind, object, table, w.relationAt(table))
 }
 
 // relationChange checks a change to the relation name, which the statement names as kind.
 func (w *writeReader) relationChange(action string, kind pg.ObjectType, name relation) error {
-	return w.checkRelation(action, objectKind(kind), name, name, w.relationOwnerAs(kind, name))
+	return w.checkRelation(action, objectKind(kind), name, name, w.relationAt(name))
 }
 
 // checkRelation refuses a change to object unless the migration's owner owns table, the relation that
-// object is or belongs to; owner is the owner and the kind read for table. A refusal names a relation
-// by its kind.
+// object is or belongs to; owner is relationAt's reading of table. A refusal names a relation by its
+// kind.
 func (w *writeReader) checkRelation(action, kind string, object, table relation, owner relationOwnership) error {
 	if object == table && owner.kind != 0 {
 		kind = objectKind(owner.kind)
 	}
-	return relationDiagnostic(w.checkOwner(action, kind, object, owner.owner), object, table, owner.kind)
+	err := owner.disagreement(action, kind, object)
+	if err == nil {
+		err = w.checkOwner(action, kind, object, owner.owner)
+	}
+	return relationDiagnostic(err, object, table, owner.kind)
 }
 
 // relationDiagnostic names the relation, of the given kind, that holds the object a refusal names.
@@ -254,34 +347,25 @@ func objectKind(kind pg.ObjectType) string {
 func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object relation) error {
 	kindName := objectKind(kind)
 	if kind == sequenceObject {
-		if owner := w.ownerOf(sequenceObject, object); owner != "" {
-			return listedDiagnostic(w.checkOwner(action, kindName, object, owner), kind)
+		if owner := w.relationAt(object); owner.kind == sequenceObject {
+			return w.checkHeld(action, object, owner)
 		}
 	}
 	key := tableObjectName{kind, object}
-	before := w.history.base.tables[w.history.base.objects[key].table]
-	after := w.history.head.tables[w.history.head.objects[key].table]
-	oldOwner, newOwner := w.historyOwner(before), w.historyOwner(after)
-	if oldOwner.owner == newOwner.owner && (before.name == after.name || newOwner.owner == w.owner) {
-		return relationDiagnostic(w.checkOwner(action, kindName, object, newOwner.owner), object, after.name, newOwner.kind)
+	base, head := w.history.base, w.history.head
+	beforeSlot, afterSlot := base.objects[key].table, head.objects[key].table
+	before, after := base.tables[beforeSlot], head.tables[afterSlot]
+	oldOwner, newOwner := w.relationIn(base, beforeSlot, before.name), w.relationIn(head, afterSlot, after.name)
+	owner := oneOwner(oldOwner, newOwner)
+	if owner.split == nil && (before.name == after.name || owner.owner == w.owner) {
+		return relationDiagnostic(w.checkOwner(action, kindName, object, owner.owner), object, after.name, owner.kind)
 	}
-	if oldOwner.owner == newOwner.owner {
+	if owner.split == nil {
 		return fmt.Errorf("%w (on table %q in the base history and %q in the head history)",
-			w.checkOwner(action, kindName, object, newOwner.owner), before.name, after.name)
+			w.checkOwner(action, kindName, object, owner.owner), before.name, after.name)
 	}
 	return fmt.Errorf("cannot attribute %s %s %q to one owner: base and head bindings disagree (base table %q, owner %q; head table %q, owner %q)",
 		action, kindName, object, before.name, oldOwner.owner, after.name, newOwner.owner)
-}
-
-// historyOwner reads the owner of a relation that a history holds as the relation of a member, by
-// the kind of the statement that created it, as relationOwnerAs reads it; a relation whose creation
-// the history does not hold is read as relationOwner reads it. It reads the owner of the relation's
-// name, else of the public name that a move out of public kept.
-func (w migrationJudge) historyOwner(table historyTable) relationOwnership {
-	if owner := w.relationOwnerAs(table.kind, table.name); owner.owner != "" {
-		return owner
-	}
-	return w.relationOwnerAs(table.kind, table.publicName)
 }
 
 func (w migrationJudge) liveObject(kind pg.ObjectType, name relation) bool {
@@ -311,7 +395,7 @@ func (w migrationJudge) checkChildren(action, kind string, object, parent relati
 				if !child.known() {
 					return fmt.Errorf("cannot attribute %s %s %q: cannot read partition %q of table %q", action, kind, object, child.name, parent)
 				}
-				owner := w.historyOwner(child)
+				owner := w.relationIn(history, edge.child, child.name)
 				if err := relationDiagnostic(w.checkOwner(action, kind, object, owner.owner), object, child.name, owner.kind); err != nil {
 					return err
 				}
@@ -329,11 +413,11 @@ func (w migrationJudge) checkChildren(action, kind string, object, parent relati
 }
 
 func (w *writeReader) triggerChange(action string, trigger, table, function relation) error {
-	owner := w.relationOwner(table)
+	owner := w.relationAt(table)
 	// A trigger on a table runs its function, so the function's owner may change it. A view's INSTEAD
 	// OF trigger makes the view's writes, which belong to the view's owner. A catalog-qualified name
-	// can name any table.
-	if !viewObject(owner.kind) && table.catalog == "" && w.ownerOf(pg.ObjectType_OBJECT_FUNCTION, function) == w.owner {
+	// can name any table, and a relation that the base and head histories give two owners has none.
+	if !viewObject(owner.kind) && owner.split == nil && table.catalog == "" && w.ownerOf(pg.ObjectType_OBJECT_FUNCTION, function) == w.owner {
 		return nil
 	}
 	return w.checkRelation(action, "trigger", trigger, table, owner)
@@ -570,7 +654,7 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage, mode sqlMode) er
 	case *pg.AlterPolicyStmt:
 		return w.tableChange("alter", "policy", relation{name: n.PolicyName}, relationOf(n.Table))
 	case *pg.RefreshMatViewStmt:
-		return w.changeListed("refresh", pg.ObjectType_OBJECT_MATVIEW, relationOf(n.Relation), false)
+		return w.relationChange("refresh", pg.ObjectType_OBJECT_MATVIEW, relationOf(n.Relation))
 	case *pg.GrantStmt:
 		return w.grant(n)
 	case *pg.AlterTableMoveAllStmt:

@@ -14,7 +14,7 @@ func (w *writeReader) createTable(n *pg.CreateStmt) error {
 			return err
 		}
 	}
-	_, err := w.createRelation("create", pg.ObjectType_OBJECT_TABLE, relationOf(n.Relation), n.IfNotExists)
+	_, err := w.createRelation("create", pg.ObjectType_OBJECT_TABLE, relationOf(n.Relation), ifNotExistsMode(n.IfNotExists))
 	return err
 }
 
@@ -79,7 +79,7 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 	case typeObject(n.Objtype):
 		return w.changeListed(action, n.Objtype, table, false)
 	case tableObject(n.Objtype), n.Objtype == sequenceObject:
-		owner := w.relationOwnerAs(n.Objtype, table)
+		owner := w.relationAt(table)
 		err := w.checkRelation(action, objectKind(n.Objtype), table, table, owner)
 		if err == nil && recurse && owner.kind == pg.ObjectType_OBJECT_TABLE && n.Relation.GetInh() {
 			err = w.checkChildren("alter", "table", table, table, false)
@@ -300,7 +300,7 @@ func (w *writeReader) createIndex(n *pg.IndexStmt) error {
 
 func (w *writeReader) createSequence(n *pg.CreateSeqStmt) error {
 	name := relationOf(n.Sequence)
-	creates, err := w.createRelation("create", sequenceObject, name, n.IfNotExists)
+	creates, err := w.createRelation("create", sequenceObject, name, ifNotExistsMode(n.IfNotExists))
 	if err != nil || !creates {
 		return err
 	}
@@ -322,7 +322,9 @@ func (w *writeReader) alterSequence(n *pg.AlterSeqStmt) error {
 		}
 		w.forget(sequenceObject, name) // The sequence now belongs to its table.
 	} else if ownership {
-		return w.changeListed("remove OWNED BY from", sequenceObject, name, true)
+		// OWNED BY NONE makes the sequence free, so it takes its name as a new free sequence does.
+		_, err := w.createRelation("remove OWNED BY from", sequenceObject, name, createNew)
+		return err
 	}
 	return nil
 }
@@ -437,31 +439,33 @@ func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
 }
 
 // moveRelation checks a rename or a schema change of the relation from, which the statement names as
-// kind. A view or a free sequence moves as moveListed says. A table, or a relation of no known kind,
-// is checked as a change of its old name and takes its new name as createRelation says.
+// kind: a view or a free sequence as a change of it, and a table, or a relation of no known kind, as
+// a write of it. The relation takes its new name as finishListedMove says.
 func (w *writeReader) moveRelation(action string, kind pg.ObjectType, from, to relation) error {
-	listed := w.relationOwnerAs(kind, from).kind
-	if listed == 0 && viewObject(kind) {
-		listed = kind // The refusal names the view that the statement names.
+	owner := w.relationAt(from)
+	moved := owner.kind
+	if moved == 0 && viewObject(kind) {
+		moved = kind // The refusal names the view that the statement names.
 	}
-	if !viewObject(listed) && listed != sequenceObject {
-		if err := w.check(from); err != nil {
-			return err
-		}
-		w.forget(pg.ObjectType_OBJECT_TABLE, from)
-		_, err := w.createRelation(action, pg.ObjectType_OBJECT_TABLE, to, false)
+	var err error
+	if viewObject(moved) || moved == sequenceObject {
+		err = w.checkRelation(action, objectKind(moved), from, from, owner)
+	} else {
+		moved, err = pg.ObjectType_OBJECT_TABLE, w.check(from)
+	}
+	if err != nil {
 		return err
 	}
-	return w.moveListed(action, listed, from, to)
+	return w.finishListedMove(action, moved, from, to)
 }
 
 // moveIndexOrSequence checks a rename or a schema change of an index or sequence. A free sequence
-// moves as moveListed says.
+// takes its new name as finishListedMove says.
 func (w *writeReader) moveIndexOrSequence(action string, kind pg.ObjectType, from, to relation) error {
 	if err := w.objectChange(action, kind, from); err != nil {
 		return err
 	}
-	if kind == sequenceObject && w.ownerOf(sequenceObject, from) != "" {
+	if kind == sequenceObject && w.relationAt(from).kind == sequenceObject {
 		return w.finishListedMove(action, sequenceObject, from, to)
 	}
 	return nil
@@ -482,7 +486,7 @@ func (w *writeReader) drop(n *pg.DropStmt) error {
 		var err error
 		switch {
 		case viewObject(n.RemoveType):
-			err = w.changeListed("drop", n.RemoveType, objectRelation(target, false), false)
+			err = w.relationChange("drop", n.RemoveType, objectRelation(target, false))
 		case tableObject(n.RemoveType):
 			table := objectRelation(target, false)
 			err = w.check(table)

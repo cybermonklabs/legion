@@ -32,7 +32,7 @@ type objectBinding struct {
 // historyTable is a relation that the history holds. kind is the kind of the statement that created
 // it, a table, a view or a materialized view, which a rename or a move keeps; it is zero where the
 // history holds no statement that created it. publicName is the last name it had in public, which a
-// move out of public keeps: the owner of that name owns the relation's members there too.
+// move out of public keeps: the owner of that name owns the relation there, and its members.
 type historyTable struct {
 	name, publicName relation
 	kind             pg.ObjectType
@@ -260,6 +260,14 @@ func (h *objectHistory) table(name relation) int {
 		h.tables = append(h.tables, entry)
 	}
 	return id
+}
+
+// slot returns the slot of the relation that h holds live under name, or zero; a nil h holds none.
+func (h *objectHistory) slot(name relation) int {
+	if h == nil {
+		return 0
+	}
+	return h.names[name]
 }
 
 // create records a statement that creates the relation name, of kind: a table, a view or a

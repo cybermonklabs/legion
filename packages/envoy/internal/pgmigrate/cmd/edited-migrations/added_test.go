@@ -8,10 +8,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -371,15 +373,15 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"drop index of foreign renamed table", renamed, renamed, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
 		{"comment on index of own moved table", moved, moved, "issues", `comment on index archive.retained_index is 'x';`, ""},
 		{"reset sequence of foreign moved table", moved, moved, "platform", `alter sequence archive.obsolete_id_seq restart;`, ownedOn(`alter sequence "archive.obsolete_id_seq"`, "issues", "archive.issues")},
-		// The owner files list a view under its public name only, so a materialized view moved out of
-		// public has no owner. An index on it keeps the owner of the public name, as a moved table's does.
+		// The owner files list a view under its public name only: a materialized view moved out of
+		// public, and an index on it, keep the owner of the public name, as a moved table does.
 		{"comment on index of listed materialized view moved out of public", movedView, movedView, "graph", `comment on index archive.graph_edges_idx is 'x';`, ""},
-		{"create index on listed materialized view moved out of public", movedView, movedView, "graph", `create index on archive.graph_edges (id);`, `cannot attribute create index on table "archive.graph_edges" to one owner`},
-		{"create index on another owner's materialized view moved out of public", movedView, movedView, "issues", `create index on archive.graph_edges (id);`, `cannot attribute create index on table "archive.graph_edges" to one owner`},
-		{"refresh listed materialized view moved out of public", movedView, movedView, "graph", `refresh materialized view archive.graph_edges;`, `cannot attribute refresh materialized view "archive.graph_edges" to one owner`},
-		{"refresh another owner's materialized view moved out of public", movedView, movedView, "issues", `refresh materialized view archive.graph_edges;`, `cannot attribute refresh materialized view "archive.graph_edges" to one owner`},
-		{"comment on listed materialized view moved out of public", movedView, movedView, "graph", `comment on materialized view archive.graph_edges is 'x';`, `cannot attribute comment on materialized view "archive.graph_edges" to one owner`},
-		{"comment on another owner's materialized view moved out of public", movedView, movedView, "issues", `comment on materialized view archive.graph_edges is 'x';`, `cannot attribute comment on materialized view "archive.graph_edges" to one owner`},
+		{"create index on listed materialized view moved out of public", movedView, movedView, "graph", `create index on archive.graph_edges (id);`, ""},
+		{"create index on another owner's materialized view moved out of public", movedView, movedView, "issues", `create index on archive.graph_edges (id);`, `owner "issues" cannot ` + ownedBy(`create index on materialized view "archive.graph_edges"`, "graph")},
+		{"refresh listed materialized view moved out of public", movedView, movedView, "graph", `refresh materialized view archive.graph_edges;`, ""},
+		{"refresh another owner's materialized view moved out of public", movedView, movedView, "issues", `refresh materialized view archive.graph_edges;`, `owner "issues" cannot ` + ownedBy(`refresh materialized view "archive.graph_edges"`, "graph")},
+		{"comment on listed materialized view moved out of public", movedView, movedView, "graph", `comment on materialized view archive.graph_edges is 'x';`, ""},
+		{"comment on another owner's materialized view moved out of public", movedView, movedView, "issues", `comment on materialized view archive.graph_edges is 'x';`, `owner "issues" cannot ` + ownedBy(`comment on materialized view "archive.graph_edges"`, "graph")},
 		{"dropped table name is reused without changing the old binding", renamed + `drop table issues; create table obsolete (id int);`, renamed + `drop table issues; create table obsolete (id int);`, "platform", `drop index retained_index;`, ownedOn(`drop index "retained_index"`, "issues", "issues")},
 		{"index ownership differs between histories", baseIndex, foreignIndex, "issues", `drop index fixture_idx;`, `cannot attribute drop index "fixture_idx" to one owner: base and head bindings disagree (base table "issues", owner "issues"; head table "events", owner "platform")`},
 		{"index agrees across a replaced migration", baseIndex, baseIndex + `select 1;`, "issues", `drop index fixture_idx;`, ""},
@@ -446,7 +448,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"create rule on graph_edges", "graph", `create rule scratch as on insert to graph_edges do instead nothing;`, `create rule "scratch"`, ` (on view "graph_edges")`},
 		{"drop rule on graph_edges", "graph", `drop rule if exists scratch on graph_edges;`, `drop rule "scratch"`, ` (on view "graph_edges")`},
 		{"enable rule on graph_edges", "graph", `alter table graph_edges enable rule scratch;`, `alter view "graph_edges"`, ""},
-		{"create index on graph_rollup", "graph", `create index scratch on graph_rollup (key);`, `create index "scratch"`, ` (on view "graph_rollup")`},
+		{"create index on graph_rollup", "graph", `create index scratch on graph_rollup (key);`, `create index "scratch"`, ` (on materialized view "graph_rollup")`},
 		{"set view option", "graph", `alter view graph_edges set (security_invoker = true);`, `alter view "graph_edges"`, ""},
 		{"reset view option", "graph", `alter view graph_edges reset (security_invoker);`, `alter view "graph_edges"`, ""},
 		{"comment on view", "graph", `comment on view graph_edges is 'edges';`, `comment on view "graph_edges"`, ""},
@@ -514,7 +516,7 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"copy into a view", `-- owner: graph
 			copy graph_edges from stdin;`, `cannot attribute write or alter view "graph_edges" to one owner: it is not a table`},
 		{"insert into a materialized view", `-- owner: graph
-			insert into graph_rollup values ('x');`, `cannot attribute write or alter view "graph_rollup" to one owner: it is not a table`},
+			insert into graph_rollup values ('x');`, `cannot attribute write or alter materialized view "graph_rollup" to one owner: it is not a table`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &fixture, row.sql, row.refusal)
@@ -546,10 +548,10 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 				`owner "`+row.base+`" cannot `+ownedBy(row.change, "issues")+row.suffix)
 		})
 	}
-	// The head hands graph_edges over from graph's owner file to a table record of issues. A statement
-	// that names a view reads the view lists, where only the base names graph_edges, under graph. A
-	// statement that does not say whether it names a table or a view reads the records first, where the
-	// head names issues' table: so a later added file of issues may create that table and write it
+	// The head hands graph_edges over from graph's owner file to a table record of issues, but the
+	// shipped history still holds graph's view graph_edges. A statement on the name reads that
+	// relation, graph's view, whatever kind of relation the statement names. The hand-over to issues
+	// happens in a later added file, whose plain create table judges the new table by the records
 	// (TestALaterAddedFileCreatesATableOfAViewNameAnEarlierOneFrees).
 	handOver := fixture
 	handOver.ViewOwners = maps.Clone(fixture.ViewOwners)
@@ -564,9 +566,8 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"drop a handed-over view", `drop view graph_edges;`, "graph", "issues", `drop view "graph_edges"`, ""},
 		{"rename a handed-over view", `alter view graph_edges rename to old_graph_edges;`, "graph", "issues", `rename view "graph_edges"`, ""},
 		{"move a handed-over view", `alter view graph_edges set schema archive;`, "graph", "issues", `set schema of view "graph_edges"`, ""},
-		{"create a trigger on a handed-over name", `create trigger scratch instead of insert on graph_edges for each row execute function issues_search();`, "issues", "graph", `create trigger "scratch"`, ` (on table "graph_edges")`},
-		{"grant on a handed-over name", `grant select on graph_edges to public;`, "issues", "graph", `grant on table "graph_edges"`, ""},
-		{"write a handed-over name", `insert into graph_edges values ('x');`, "issues", "graph", `write or alter table "graph_edges"`, ""},
+		{"create a trigger on a handed-over name", `create trigger scratch instead of insert on graph_edges for each row execute function issues_search();`, "graph", "issues", `create trigger "scratch"`, ` (on view "graph_edges")`},
+		{"grant on a handed-over name", `grant select on graph_edges to public;`, "graph", "issues", `grant on view "graph_edges"`, ""},
 	} {
 		t.Run(row.name+" under "+row.owner, func(t *testing.T) {
 			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &handOver, "-- owner: "+row.owner+"\n"+row.sql, "")
@@ -576,13 +577,21 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 				`owner "`+row.other+`" cannot `+ownedBy(row.change, row.owner)+row.suffix)
 		})
 	}
-	// An index has the owner of the relation that the shipped history builds it on, read by the kind of
-	// the statement that created that relation. Here the history holds graph's materialized view
-	// graph_edges and its index graph_edges_idx, and the head records a table graph_edges of issues:
-	// the index keeps the view's owner, which only the base's view list names.
+	for _, owner := range []string{"graph", "issues"} {
+		t.Run("write a handed-over name under "+owner, func(t *testing.T) {
+			checkTestMigrationWithBase(t, fixtureHistory, &fixture, &handOver, "-- owner: "+owner+"\ninsert into graph_edges values ('x');",
+				`cannot attribute write or alter view "graph_edges" to one owner: it is not a table`)
+		})
+	}
+	// The history holds graph's materialized view graph_edges and its index graph_edges_idx, and the
+	// head records a table graph_edges of issues. The materialized view has the owner that the base's
+	// view list gives it, and so has each index on it, whether the history holds the index or the file
+	// creates it: an index that a file creates and then changes is judged under that one owner.
 	viewIndexHistory := loadTestMigrations(t, map[string]string{"0001_listed.up.sql": `create table issues (key text); create materialized view graph_edges as select key from issues; create index graph_edges_idx on graph_edges (key);`})
 	for _, row := range []ownedRow{
 		{"comment on the index of a materialized view the head converts to another owner's table", `comment on index graph_edges_idx is 'x';`, "graph", "issues", `comment on index "graph_edges_idx"`, ` (on materialized view "graph_edges")`},
+		{"create an index on a materialized view the head converts to another owner's table, and comment on it", `create index foo on graph_edges (key); comment on index foo is 'x';`, "graph", "issues", `create index "foo"`, ` (on materialized view "graph_edges")`},
+		{"create an index on a materialized view the head converts to another owner's table, and drop it", `create index foo on graph_edges (key); drop index foo;`, "graph", "issues", `create index "foo"`, ` (on materialized view "graph_edges")`},
 	} {
 		t.Run(row.name+" under "+row.owner, func(t *testing.T) {
 			checkTestMigrationWithBase(t, viewIndexHistory, &fixture, &handOver, "-- owner: "+row.owner+"\n"+row.sql, "")
@@ -592,21 +601,243 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 				`owner "`+row.other+`" cannot `+ownedBy(row.change, row.owner)+row.suffix)
 		})
 	}
-	// The other way round: the base records graph_edges as a table of issues, which the base history
-	// holds, and the head lists graph's view of that name, which the head history holds. ALTER VIEW
-	// names a view, which only the head's view list names; ALTER TABLE does not say, and reads the
-	// records first, where only the base names issues' table.
+	// The other way round: the base history holds graph_edges as a table, which only the base records,
+	// under issues, and the head history holds a view of that name, which only the head's owner file
+	// lists, under graph. The two histories give the relation two owners, so a statement on it is
+	// refused under each owner.
 	tableHistory := loadTestMigrations(t, map[string]string{"0001_listed.up.sql": `create table issues (key text); create table graph_edges (name text);`})
+	for _, row := range []struct{ name, sql, refusal string }{
+		{"rename a view that a base record names", `alter view graph_edges rename to old_graph_edges;`,
+			`cannot attribute rename view "graph_edges" to one owner: the base and head histories disagree (base: table owned by "issues"; head: view owned by "graph")`},
+		{"move a relation that a base record names", `alter table graph_edges set schema archive;`,
+			`cannot attribute set schema of view "graph_edges" to one owner: the base and head histories disagree (base: table owned by "issues"; head: view owned by "graph")`},
+	} {
+		for _, owner := range []string{"graph", "issues"} {
+			t.Run(row.name+" under "+owner, func(t *testing.T) {
+				checkTestMigrationWithHistories(t, tableHistory, fixtureHistory, &handOver, &fixture, "-- owner: "+owner+"\n"+row.sql, row.refusal)
+			})
+		}
+	}
+	// The shipped history moves graph's materialized view graph_rollup, table graph_t and view
+	// graph_edges out of public, and each keeps the owner of its public name. A create … if not exists
+	// or a create or replace of one of them creates nothing new: it is a change of graph's relation,
+	// which stays graph's for the statements after it in the file.
+	movedOut := fixture
+	movedOut.Records = maps.Clone(fixture.Records)
+	movedOut.Records["graph_t"] = tables.Record{Table: "graph_t", Owner: "graph"}
+	movedOutHistory := loadTestMigrations(t, map[string]string{"0001_listed.up.sql": `create table issues (key text);
+		create materialized view graph_rollup as select key from issues;
+		create table graph_t (x int);
+		create view graph_edges as select key as name from issues;
+		alter materialized view graph_rollup set schema archive;
+		alter table graph_t set schema archive;
+		alter view graph_edges set schema archive;`})
 	for _, row := range []ownedRow{
-		{"rename a view that a base record names", `alter view graph_edges rename to old_graph_edges;`, "graph", "issues", `rename view "graph_edges"`, ""},
-		{"move a relation that a base record names", `alter table graph_edges set schema archive;`, "issues", "graph", `write or alter table "graph_edges"`, ""},
+		{"create a moved materialized view if not exists and drop it", `create materialized view if not exists archive.graph_rollup as select 1; drop materialized view archive.graph_rollup;`, "graph", "issues", `create if not exists materialized view "archive.graph_rollup"`, ""},
+		{"create a moved table if not exists and drop it", `create table if not exists archive.graph_t (x int); drop table archive.graph_t;`, "graph", "issues", `create if not exists table "archive.graph_t"`, ""},
+		{"create a moved table if not exists and write it", `create table if not exists archive.graph_t (x int); insert into archive.graph_t values (1);`, "graph", "issues", `create if not exists table "archive.graph_t"`, ""},
+		{"drop a moved materialized view", `drop materialized view archive.graph_rollup;`, "graph", "issues", `drop materialized view "archive.graph_rollup"`, ""},
+		{"drop a moved table", `drop table archive.graph_t;`, "graph", "issues", `write or alter table "archive.graph_t"`, ""},
+		{"replace a moved view", `create or replace view archive.graph_edges as select key as name from issues;`, "graph", "issues", `create or replace view "archive.graph_edges"`, `; the view's owner rewrites it in that migration`},
 	} {
 		t.Run(row.name+" under "+row.owner, func(t *testing.T) {
-			checkTestMigrationWithHistories(t, tableHistory, fixtureHistory, &handOver, &fixture, "-- owner: "+row.owner+"\n"+row.sql, "")
+			checkTestMigrationWithBase(t, movedOutHistory, &movedOut, &movedOut, "-- owner: "+row.owner+"\n"+row.sql, "")
 		})
 		t.Run(row.name+" under "+row.other, func(t *testing.T) {
-			checkTestMigrationWithHistories(t, tableHistory, fixtureHistory, &handOver, &fixture, "-- owner: "+row.other+"\n"+row.sql,
+			checkTestMigrationWithBase(t, movedOutHistory, &movedOut, &movedOut, "-- owner: "+row.other+"\n"+row.sql,
 				`owner "`+row.other+`" cannot `+ownedBy(row.change, row.owner)+row.suffix)
+		})
+	}
+}
+
+// Every rule that judges a relation, or an object on one, reads the relation's owner through
+// relationAt. Each statement kind runs on each shape of relation under each owner, and its verdict
+// must agree with what relationAt reads for that shape: under the owner it reads, no refusal names
+// another owner, and a refusal that names none comes alike under every owner; under any other owner,
+// the verdict is that same refusal, or a refusal that names the owner it reads. A shape that
+// relationAt gives no owner is refused alike under every owner.
+func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
+	t.Parallel()
+	records := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_shapes.up.sql": `
+		create table issues (key text);
+		create view graph_edges as select key as name from issues;
+		create materialized view handed_matview as select key from issues;
+		create table head_t (x int);
+		create table base_t (x int);
+		create table graph_pub (x int);
+		create table graph_t (x int);
+		create materialized view graph_rollup as select key from issues;
+		create table listed_t (x int);
+		create index graph_edges_idx on graph_edges (key);
+		create index handed_matview_idx on handed_matview (key);
+		create index head_t_idx on head_t (x);
+		create index base_t_idx on base_t (x);
+		create index graph_pub_idx on graph_pub (x);
+		create index graph_t_idx on graph_t (x);
+		create index graph_rollup_idx on graph_rollup (key);
+		create index listed_t_idx on listed_t (x);
+		alter table graph_t set schema archive;
+		alter materialized view graph_rollup set schema archive;
+	`})
+	base, head := *records, *records
+	base.Records, head.Records = maps.Clone(records.Records), maps.Clone(records.Records)
+	base.ViewOwners, head.ViewOwners = maps.Clone(records.ViewOwners), maps.Clone(records.ViewOwners)
+	for _, set := range []*tables.Set{&base, &head} {
+		set.Records["graph_pub"] = tables.Record{Table: "graph_pub", Owner: "graph"}
+		set.Records["graph_t"] = tables.Record{Table: "graph_t", Owner: "graph"}
+		set.ViewOwners["graph_rollup"] = "graph"
+		set.ViewOwners["listed_t"] = "graph"
+	}
+	// The head hands graph's view graph_edges and materialized view handed_matview over to tables of
+	// issues; only the head records head_t, and only the base records base_t.
+	base.ViewOwners["handed_matview"] = "graph"
+	delete(head.ViewOwners, "graph_edges")
+	head.Records["graph_edges"] = tables.Record{Table: "graph_edges", Owner: "issues"}
+	head.Records["handed_matview"] = tables.Record{Table: "handed_matview", Owner: "issues"}
+	head.Records["head_t"] = tables.Record{Table: "head_t", Owner: "deploys"}
+	base.Records["base_t"] = tables.Record{Table: "base_t", Owner: "issues"}
+	shapes := []struct {
+		name, relation, kind, index, prefix string
+		created                             bool // The prefix creates the relation, under the file's owner.
+	}{
+		{name: "a view handed over to a table", relation: "graph_edges", kind: "view", index: "graph_edges_idx"},
+		{name: "a materialized view handed over to a table", relation: "handed_matview", kind: "materialized view", index: "handed_matview_idx"},
+		{name: "a relation created in the file", relation: "scratch_t", kind: "table", prefix: "create table scratch_t (x int);", created: true},
+		{name: "a relation that only a head declaration names", relation: "head_t", kind: "table", index: "head_t_idx"},
+		{name: "a relation that only a base declaration names", relation: "base_t", kind: "table", index: "base_t_idx"},
+		{name: "IF NOT EXISTS over an existing relation in public", relation: "graph_pub", kind: "table", index: "graph_pub_idx", prefix: "create table if not exists graph_pub (x int);"},
+		{name: "IF NOT EXISTS over an existing relation outside public", relation: "archive.graph_t", kind: "table", index: "archive.graph_t_idx", prefix: "create table if not exists archive.graph_t (x int);"},
+		{name: "a relation that the history moved out of public", relation: "archive.graph_rollup", kind: "materialized view", index: "archive.graph_rollup_idx"},
+		// relationAt gives no owner to a table that the history holds and only a view list names, and a
+		// rule that read the index's table by the view list would give it one.
+		{name: "a table that only a view list names", relation: "listed_t", kind: "table", index: "listed_t_idx"},
+	}
+	statements := []struct{ name, sql string }{
+		{"insert", "insert into {rel} values (1);"},
+		{"update", "update {rel} set x = 1;"},
+		{"delete", "delete from {rel};"},
+		{"truncate", "truncate {rel};"},
+		{"add a column", "alter table {rel} add column scratch_column int;"},
+		{"rename", "alter table {rel} rename to scratch_renamed;"},
+		{"set schema", "alter table {rel} set schema scratch;"},
+		{"comment", "comment on {kind} {rel} is 'x';"},
+		{"grant", "grant select on {rel} to public;"},
+		{"create an index and comment on it", "create index scratch_idx on {rel} (x); comment on index {schema}scratch_idx is 'x';"},
+		{"create an index and drop it", "create index scratch_idx on {rel} (x); drop index {schema}scratch_idx;"},
+		{"comment on its shipped index", "comment on index {index} is 'x';"},
+		{"create a trigger", "create trigger scratch_trigger after insert on {rel} for each row execute function scratch_trigger_function();"},
+		{"create a policy", "create policy scratch_policy on {rel} using (true);"},
+		{"create a rule", "create rule scratch_rule as on insert to {rel} do instead nothing;"},
+		{"create statistics", "create statistics scratch_statistics on x, y from {rel};"},
+		{"reindex", "reindex table {rel};"},
+		{"cluster", "cluster {rel};"},
+		{"drop", "drop {kind} {rel};"},
+		{"refresh", "refresh materialized view {rel};"},
+		{"create if not exists", "{create if not exists};"},
+	}
+	owners := []string{"graph", "issues", "deploys"}
+	// An ownership refusal names the owner of what the statement changes.
+	ownerRefusal := regexp.MustCompile(`^owner "[^"]+" cannot .*?, owned by "([^"]+)"`)
+	histories, err := readObjectHistories(history, history, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shape := range shapes {
+		t.Run(shape.name, func(t *testing.T) {
+			name := relation{schema: "public", name: shape.relation}
+			schema := ""
+			if s, n, ok := strings.Cut(shape.relation, "."); ok {
+				name, schema = relation{schema: s, name: n}, s+"."
+			}
+			// The owner that relationAt reads for the shape, in a file of each owner.
+			expected := make(map[string]string, len(owners))
+			for _, owner := range owners {
+				state := &ownership{owner: owner, baseSet: &base, headSet: &head, history: histories.clone()}
+				if shape.created {
+					state.remember(pg.ObjectType_OBJECT_TABLE, name)
+					if err := applyMigration(pgmigrate.Migration{Name: "prefix", SQL: shape.prefix}, state.history.base, state.history.head); err != nil {
+						t.Fatal(err)
+					}
+				}
+				expected[owner] = state.relationAt(name).owner
+			}
+			createIfNotExists := "create table if not exists {rel} (x int)"
+			if shape.kind == "materialized view" {
+				createIfNotExists = "create materialized view if not exists {rel} as select 1"
+			}
+			// {create if not exists} holds a {rel}, so it is filled first.
+			fill := func(sql string) string {
+				sql = strings.ReplaceAll(sql, "{create if not exists}", createIfNotExists)
+				return strings.NewReplacer("{rel}", shape.relation, "{kind}", shape.kind, "{schema}", schema, "{index}", shape.index).Replace(sql)
+			}
+			var kinds []string
+			files := make(map[string]string)
+			names := make(map[[2]string]string)
+			for _, statement := range statements {
+				if statement.name == "refresh" && shape.kind != "materialized view" || statement.name == "comment on its shipped index" && shape.index == "" {
+					continue
+				}
+				kinds = append(kinds, statement.name)
+				for _, owner := range owners {
+					file := fmt.Sprintf("%d_shape.up.sql", 20000000000001+len(files))
+					files[file] = "-- owner: " + owner + "\n" + shape.prefix + "\n" + fill(statement.sql)
+					names[[2]string{statement.name, owner}] = testDir + "/" + file
+				}
+			}
+			result := checkAddedMigrations(testDir, history, history, loadTestMigrations(t, files), &base, &head, nil)
+			verdicts := make(map[string]string, len(files))
+			for _, file := range result.paths {
+				verdicts[file] = ""
+			}
+			for _, refusal := range result.refusals {
+				file, message, _ := strings.Cut(refusal.Error(), ": ")
+				verdicts[file] = message
+			}
+			passes := 0
+			for _, kind := range kinds {
+				verdict := func(owner string) string {
+					file := names[[2]string{kind, owner}]
+					got, ok := verdicts[file]
+					if !ok {
+						t.Fatalf("%s under %s: %s has no verdict", kind, owner, file)
+					}
+					return got
+				}
+				for _, owner := range owners {
+					got, want := verdict(owner), expected[owner]
+					switch {
+					case want == "":
+						if first := verdict(owners[0]); got == "" || ownerRefusal.MatchString(got) || got != first {
+							t.Errorf("%s under %s: got %q; relationAt reads no owner, so every owner must get one refusal that names none (%s gets %q)", kind, owner, got, owners[0], first)
+						}
+					case owner == want && got == "":
+						passes++
+					case owner == want:
+						if match := ownerRefusal.FindStringSubmatch(got); match != nil {
+							t.Errorf("%s under %s, the owner that relationAt reads: refused naming %q: %s", kind, owner, match[1], got)
+							continue
+						}
+						for _, other := range owners {
+							if verdict(other) != got {
+								t.Errorf("%s under %s, the owner that relationAt reads: refused with %q, which %s does not get (%q)", kind, owner, got, other, verdict(other))
+							}
+						}
+					default:
+						if match := ownerRefusal.FindStringSubmatch(got); match != nil && match[1] == want {
+							continue
+						}
+						if same := verdict(want); same != "" && !ownerRefusal.MatchString(same) && got == same {
+							continue
+						}
+						t.Errorf("%s under %s: got %q, want a refusal naming %q, the owner that relationAt reads, or the refusal %q that %s gets", kind, owner, got, want, verdict(want), want)
+					}
+				}
+			}
+			if expected[owners[0]] != "" && passes == 0 {
+				t.Errorf("no statement passes under the owner that relationAt reads")
+			}
+			t.Logf("%d statement kinds under %d owners; %d verdicts pass under the owner that relationAt reads", len(kinds), len(owners), passes)
 		})
 	}
 }
@@ -791,9 +1022,10 @@ func TestALaterAddedFileChangesAFreeSequenceAnEarlierOneCreates(t *testing.T) {
 
 // File A of a pull request, under graph, drops, renames or moves graph's view graph_edges, and file B
 // creates a table graph_edges, which the head records under issues while graph's head owner file no
-// longer lists the view. Each file reads an owner by the kind of what it names: file A reads the
-// view's owner from the base's owner file, which alone lists it, and file B reads the table's owner
-// from the head's record. Neither file reads the other, so file B passes with no earlier file too.
+// longer lists the view. File A reads the view that the shipped history holds, whose owner only the
+// base's owner file names. File B's plain create judges the new table, whose owner the head's record
+// names, and its write reads the table that it created. Neither file reads the other, so file B
+// passes with no earlier file too.
 func TestALaterAddedFileCreatesATableOfAViewNameAnEarlierOneFrees(t *testing.T) {
 	t.Parallel()
 	base := loadTestRecords(t)

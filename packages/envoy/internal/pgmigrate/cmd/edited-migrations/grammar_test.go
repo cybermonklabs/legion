@@ -130,7 +130,7 @@ func (grammarJudge) checkChildren(string, string, relation, relation, bool) erro
 	return nil
 }
 
-func (grammarJudge) createRelation(string, pg.ObjectType, relation, bool) (bool, error) {
+func (grammarJudge) createRelation(string, pg.ObjectType, relation, createMode) (bool, error) {
 	return true, nil
 }
 
