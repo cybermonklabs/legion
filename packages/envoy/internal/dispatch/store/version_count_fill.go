@@ -16,9 +16,9 @@ const VersionCountFillBatch = 1000
 
 // FillVersionCounts stores a row of artifact_version_counts (migration 20261203071000) for each
 // artifact that has none, its count of versions, returning how many rows it stored. Boot runs it
-// after Migrate and before the server listens (cmd/dispatch/main.go). An artifact with no row has
-// a count not stored yet, which every reader counts with count(*), so the fill moves no answer: it
-// spares the readers that count.
+// after Migrate and before the server listens (cmd/dispatch/startup_database.go). An artifact
+// with no row has a count not stored yet, which every reader counts with count(*), so the fill
+// moves no answer: it spares the readers that count.
 //
 // Each batch is one insert of up to VersionCountFillBatch rows, each artifact's count(*) of
 // versions, which does nothing for an artifact that has a row by then. A version write stores

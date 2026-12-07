@@ -2188,6 +2188,12 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
       # subscriber route onto the filtered queries.
+      - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
+      - path: ^cmd/dispatch/startup_outbox\.go$ # roles: dispatch://INFRA-7347
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
       - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
@@ -2199,7 +2205,7 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # A file with an import of each kind: dispatch://INFRA-7347 removes the one, and
       # dispatch://INFRA-7349 the other.
-      - path: ^cmd/dispatch/main\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
+      - path: ^cmd/dispatch/boot_config_core\.go$ # roles and envconf: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|envconf|roles)'
       - path: ^internal/dispatch/outbox/publisher\.go$ # roles: dispatch://INFRA-7347; bus: dispatch://INFRA-7349
@@ -2207,6 +2213,21 @@ linters:
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles)'
       # dispatch://INFRA-7349 moves every other bus import and raw handle onto the bus operations
       # Envoy publishes.
+      - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_delivery\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_healthz\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_message_bus\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/startup_state\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/agentstream/agentstream\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

@@ -11,7 +11,7 @@
 -- count(*) (model.KeptVersionCount). No trigger on artifacts gives a new artifact a row: its first
 -- version write stores one. store.FillVersionCounts stores a row for each artifact that has none,
 -- in committed batches at boot, after every migration has run and before the process listens
--- (cmd/dispatch/main.go).
+-- (cmd/dispatch/startup_database.go).
 --
 -- artifact_versions_version_count, which 20261203071001's two statement triggers call, reads each
 -- artifact of the statement's inserted rows, or of its deleted rows that still exists in
