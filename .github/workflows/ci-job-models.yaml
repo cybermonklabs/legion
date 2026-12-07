@@ -339,7 +339,9 @@ jobs:
     # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
     # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
     # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
-    timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] }}
+    # fixture-simulate's limit is set below its run's time for a negative control: the leg must end
+    # with no pass, and the run must fail and name it.
+    timeout-minutes: ${{ fromJSON('{"fixture-simulate":1,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] }}
     env:
       AIRLOCK_MODEL: ${{ github.workspace }}/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
     steps:
