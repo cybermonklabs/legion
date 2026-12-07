@@ -117,11 +117,7 @@ func syntheticDocument(t *testing.T) *Document {
 // readSynthetic is the objects the synthetic read's 200 answer holds.
 func readSynthetic(t *testing.T) []Object {
 	t.Helper()
-	objects, err := syntheticDocument(t).Answer("GET", "/api/v1/threads/{id}", "200")
-	if err != nil {
-		t.Fatalf("Answer: %v", err)
-	}
-	return objects
+	return syntheticAnswers(t)[syntheticRoute+" 200"]
 }
 
 // syntheticAnswers is every answer of the synthetic read that has a body, each named by the route
@@ -143,7 +139,7 @@ func syntheticAnswers(t *testing.T) map[string][]Object {
 // inventory's notation, through every kind of schema, with its tree members and the document
 // members it has, and it enters a recursive shape once at each place: the comment's replies are
 // walked where the thread holds them and not again inside a comment.
-func TestAnswerFindsEachObjectThatHoldsATreeWhereTheAnswerHoldsIt(t *testing.T) {
+func TestAnswersFindEachObjectThatHoldsATreeWhereTheAnswerHoldsIt(t *testing.T) {
 	t.Parallel()
 	var got []Object
 	for _, object := range readSynthetic(t) {
@@ -176,7 +172,7 @@ func TestAnswerFindsEachObjectThatHoldsATreeWhereTheAnswerHoldsIt(t *testing.T) 
 
 // An object that holds no tree is still found, so a part's holder can be looked up where it holds
 // none; a member named trees that holds no object is no tree.
-func TestAnswerFindsAnObjectThatHoldsNoTree(t *testing.T) {
+func TestAnswersFindAnObjectThatHoldsNoTree(t *testing.T) {
 	t.Parallel()
 	objects := readSynthetic(t)
 	node := slices.IndexFunc(objects, func(object Object) bool { return object.Path == "node" })
@@ -188,27 +184,11 @@ func TestAnswerFindsAnObjectThatHoldsNoTree(t *testing.T) {
 	}
 }
 
-// A read the document does not declare, at a status it does not declare or declares with no body,
-// is no answer to walk.
-func TestAnswerRefusesWhatTheDocumentDoesNotDeclare(t *testing.T) {
-	t.Parallel()
-	document := syntheticDocument(t)
-	for _, read := range [][3]string{
-		{"GET", "/api/v1/nothing", "200"},
-		{"POST", "/api/v1/threads/{id}", "200"},
-		{"GET", "/api/v1/threads/{id}", "404"},
-		{"GET", "/api/v1/threads/{id}", "304"},
-	} {
-		if _, err := document.Answer(read[0], read[1], read[2]); err == nil {
-			t.Errorf("Answer(%s %s at %s) found an answer", read[0], read[1], read[2])
-		}
-	}
-}
-
-// Answers walks every answer the read declares with a body, each by its status and as Answer walks
-// it: the 200, the 409 whose anyOf holds an ambiguous id's candidates beside the error, and the
-// default error. The 304, which declares no body, holds nothing to walk; a read the document does
-// not declare has no answers.
+// Answers walks every answer the read declares with a body, each by its status: the 200, the 409
+// whose anyOf holds an ambiguous id's candidates beside the error, and the default error. The 304,
+// which declares no body, holds nothing to walk, and a status the read does not declare (a 404) has
+// no entry; a read the document does not declare, at a path it does not hold or by a method the
+// path does not declare, is refused.
 func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
 	t.Parallel()
 	document := syntheticDocument(t)
@@ -218,9 +198,6 @@ func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
 	}
 	if statuses := slices.Sorted(maps.Keys(answers)); !slices.Equal(statuses, []string{"200", "409", "default"}) {
 		t.Fatalf("Answers walked the statuses %v, want 200, 409 and default", statuses)
-	}
-	if !reflect.DeepEqual(answers["200"], readSynthetic(t)) {
-		t.Errorf("the 200 answer holds\n%+v\nwant what Answer finds\n%+v", answers["200"], readSynthetic(t))
 	}
 	for status, want := range map[string][]Object{
 		"409": {
@@ -247,14 +224,14 @@ func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
 // have cases in those answers, the parts of an ask are held by it, the excerpt is held by the node,
 // and the note is a text of no record.
 func syntheticClasses() Classes {
-	var cases []Case
+	cases := map[Case]bool{}
 	for _, path := range []string{"comment", "comment.ask", "replies[]", "replies[].ask", "page[]", "page.asks[]", "node"} {
-		cases = append(cases, Case{Answer: syntheticRoute + " 200", Path: path, Member: QuestionDocument})
+		cases[Case{Answer: syntheticRoute + " 200", Path: path, Member: QuestionDocument}] = true
 	}
 	for _, path := range []string{"comment", "replies[]"} {
-		cases = append(cases, Case{Answer: syntheticRoute + " 200", Path: path, Member: AskQuestionDocument})
+		cases[Case{Answer: syntheticRoute + " 200", Path: path, Member: AskQuestionDocument}] = true
 	}
-	cases = append(cases, Case{Answer: syntheticRoute + " 409", Path: "candidates[]", Member: QuestionDocument})
+	cases[Case{Answer: syntheticRoute + " 409", Path: "candidates[]", Member: QuestionDocument}] = true
 	parts := []Part{{Path: "excerpt", Holders: []string{"node"}}}
 	for _, ask := range []string{"comment.ask", "replies[].ask", "page[]", "page.asks[]"} {
 		parts = append(parts, Part{Path: ask + ".answer", Holders: []string{ask}}, Part{Path: ask + ".options[]", Holders: []string{ask}})
@@ -264,13 +241,6 @@ func syntheticClasses() Classes {
 		Parts: parts,
 		Own:   map[string]string{"Note.text_tree": "a note of no record", "Note.trees": "the note's trees"},
 	}
-}
-
-// withoutCase is cases without the case of answer at path for member.
-func withoutCase(cases []Case, answer, path, member string) []Case {
-	return slices.DeleteFunc(slices.Clone(cases), func(at Case) bool {
-		return at == Case{Answer: answer, Path: path, Member: member}
-	})
 }
 
 // Each object that holds a tree, in each answer, is in exactly one class; each holder of a part
@@ -294,13 +264,13 @@ func TestCheckFindsEachObjectOutsideTheClassesAndEachStaleEntry(t *testing.T) {
 			answers[ok] = append(answers[ok], Object{Path: "quote", Schema: "Quote", Trees: []string{"body_tree"}})
 		}, []Problem{InNoClass}},
 		{"an object that names its document and has no case", func(c *Classes, _ map[string][]Object) {
-			c.Cases = withoutCase(c.Cases, ok, "replies[]", QuestionDocument)
+			delete(c.Cases, Case{Answer: ok, Path: "replies[]", Member: QuestionDocument})
 		}, []Problem{NoCase}},
 		{"an object that names its quoted ask's document and has no case for it", func(c *Classes, _ map[string][]Object) {
-			c.Cases = withoutCase(c.Cases, ok, "comment", AskQuestionDocument)
+			delete(c.Cases, Case{Answer: ok, Path: "comment", Member: AskQuestionDocument})
 		}, []Problem{NoCase}},
 		{"the candidates of a 409 that no case judges", func(c *Classes, _ map[string][]Object) {
-			c.Cases = withoutCase(c.Cases, conflict, "candidates[]", QuestionDocument)
+			delete(c.Cases, Case{Answer: conflict, Path: "candidates[]", Member: QuestionDocument})
 		}, []Problem{NoCase}},
 		{"a holder that names no document, whose case then names nothing", func(_ *Classes, answers map[string][]Object) {
 			for index := range answers[ok] {
@@ -310,7 +280,7 @@ func TestCheckFindsEachObjectOutsideTheClassesAndEachStaleEntry(t *testing.T) {
 			}
 		}, []Problem{HolderNamesNoDocument, StaleCase}},
 		{"a holder no case judges", func(c *Classes, _ map[string][]Object) {
-			c.Cases = withoutCase(c.Cases, ok, "node", QuestionDocument)
+			delete(c.Cases, Case{Answer: ok, Path: "node", Member: QuestionDocument})
 		}, []Problem{HolderNotCased}},
 		{"a holder the answer does not hold", func(c *Classes, _ map[string][]Object) {
 			c.Parts[0].Holders = []string{"elsewhere"}
@@ -328,13 +298,13 @@ func TestCheckFindsEachObjectOutsideTheClassesAndEachStaleEntry(t *testing.T) {
 			c.Own["Gone.body_tree"] = "gone"
 		}, []Problem{StaleOwn}},
 		{"a case keyed by an answer that holds no object at its path", func(c *Classes, _ map[string][]Object) {
-			c.Cases = append(c.Cases, Case{Answer: ok, Path: "candidates[]", Member: QuestionDocument})
+			c.Cases[Case{Answer: ok, Path: "candidates[]", Member: QuestionDocument}] = true
 		}, []Problem{StaleCase}},
 		{"a case whose object does not have its member", func(c *Classes, _ map[string][]Object) {
-			c.Cases = append(c.Cases, Case{Answer: ok, Path: "excerpt", Member: QuestionDocument})
+			c.Cases[Case{Answer: ok, Path: "excerpt", Member: QuestionDocument}] = true
 		}, []Problem{StaleCase}},
 		{"a case of an answer that is not walked", func(c *Classes, _ map[string][]Object) {
-			c.Cases = append(c.Cases, Case{Answer: syntheticRoute + " 404", Path: "candidates[]", Member: QuestionDocument})
+			c.Cases[Case{Answer: syntheticRoute + " 404", Path: "candidates[]", Member: QuestionDocument}] = true
 		}, []Problem{StaleCase}},
 		{"a tree in a 409 answer that is in no class", func(_ *Classes, answers map[string][]Object) {
 			answers[conflict] = append(answers[conflict], Object{Path: "candidates[].note", Schema: "CandidateNote",
@@ -352,11 +322,10 @@ func TestCheckFindsEachObjectOutsideTheClassesAndEachStaleEntry(t *testing.T) {
 			findings := classes.Check(answers)
 			var problems []Problem
 			for _, finding := range findings {
-				if !slices.Contains(problems, finding.Problem) {
-					problems = append(problems, finding.Problem)
-				}
+				problems = append(problems, finding.Problem)
 			}
 			slices.Sort(problems)
+			problems = slices.Compact(problems)
 			if !slices.Equal(problems, row.want) {
 				t.Errorf("Check found %v, want the problems %v alone", findings, row.want)
 			}

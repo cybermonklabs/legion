@@ -18,8 +18,8 @@ import (
 //  3. It is a text of no comment, ask or message, or one the page draws with no text source, so
 //     that it reads no question map (Own).
 type Classes struct {
-	// Cases are the places the inventory's cases judge the document a text names.
-	Cases []Case
+	// Cases is the set of places the inventory's cases judge the document a text names.
+	Cases map[Case]bool
 	// Parts are the objects of class 2.
 	Parts []Part
 	// Own are the texts of class 3, each a display-tree member of one schema, written
@@ -119,10 +119,6 @@ func (f Finding) String() string {
 // its path, that has its member.
 func (c Classes) Check(answers map[string][]Object) []Finding {
 	var findings []Finding
-	cased := map[Case]bool{}
-	for _, at := range c.Cases {
-		cased[at] = true
-	}
 	usedParts := make([]bool, len(c.Parts))
 	usedOwn := map[string]bool{}
 	for _, answer := range slices.Sorted(maps.Keys(answers)) {
@@ -162,12 +158,12 @@ func (c Classes) Check(answers map[string][]Object) []Finding {
 					Detail: strings.Join(classes, "; ")})
 			case named:
 				for _, member := range []string{QuestionDocument, AskQuestionDocument} {
-					if object.names(member) && !cased[Case{Answer: answer, Path: object.Path, Member: member}] {
+					if object.names(member) && !c.Cases[Case{Answer: answer, Path: object.Path, Member: member}] {
 						findings = append(findings, Finding{Problem: NoCase, Answer: answer, Object: object, Detail: member})
 					}
 				}
 			case part >= 0:
-				findings = append(findings, checkHolders(cased, answer, object, c.Parts[part].Holders, objects)...)
+				findings = append(findings, checkHolders(c.Cases, answer, object, c.Parts[part].Holders, objects)...)
 			case len(unowned) > 0:
 				findings = append(findings, Finding{Problem: InNoClass, Answer: answer, Object: object,
 					Detail: "none of " + strings.Join(unowned, ", ")})
@@ -184,7 +180,7 @@ func (c Classes) Check(answers map[string][]Object) []Finding {
 			findings = append(findings, Finding{Problem: StaleOwn, Detail: entry})
 		}
 	}
-	cases := slices.SortedFunc(maps.Keys(cased), func(a, b Case) int {
+	cases := slices.SortedFunc(maps.Keys(c.Cases), func(a, b Case) int {
 		return cmp.Or(cmp.Compare(a.Answer, b.Answer), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Member, b.Member))
 	})
 	for _, at := range cases {

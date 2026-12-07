@@ -425,19 +425,10 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		for _, advice := range slices.Concat([]any{shape.Advice}, shape.OtherAdvice) {
 			reach(advice, response, nil)
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, route.richRefusals(shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				reach(carried, response, nil)
 			}
-		}
-		if route.decoded() {
-			// The decoder's refusal of an undeclared query key, which every such route answers
-			// (responses).
-			openAPIReach(reflect.TypeFor[queryKeyUnknownBody](), response, nil)
-		}
-		if route.answersAmbiguousID() {
-			// The 409 of an id written short that two items or more carry (responses).
-			openAPIReach(reflect.TypeFor[ambiguousIDError](), response, nil)
 		}
 	}
 	// The default answer every refusal richer than it rides on (responses).
@@ -1790,18 +1781,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	if err != nil {
 		return nil, err
 	}
-	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
-	// and the 409 of an id written short that two items or more carry one more of a route that
-	// resolves such an id, each appended to a clipped copy so that the shape's own slice is never
-	// written.
-	refusals := slices.Clip(shape.Refusals)
-	if route.decoded() {
-		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
-	}
-	if route.answersAmbiguousID() {
-		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
-	}
-	for _, refusal := range refusals {
+	for _, refusal := range route.richRefusals(shape) {
 		if err := add(refusal.Status, refusal.Body); err != nil {
 			return nil, err
 		}
@@ -1833,6 +1813,22 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
 		"not give a richer body writes (writeError).")})
 	return responses, nil
+}
+
+// richRefusals are the refusals richer than errorBody that the route answers (responses): its
+// shape's own (routeShape.Refusals), the decoder's refusal of an undeclared query key at 400 where
+// the decoder reads the route, and the 409 of an id written short that two items or more carry
+// where the route resolves such an id (answersAmbiguousID). The two are appended to a clipped copy
+// so that the shape's own slice is never written.
+func (route apiRoute) richRefusals(shape routeShape) []routeAnswer {
+	refusals := slices.Clip(shape.Refusals)
+	if route.decoded() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
+	}
+	if route.answersAmbiguousID() {
+		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	}
+	return refusals
 }
 
 // advisedAnswer is the schema of an answer that carries body, and where it carries advice beside

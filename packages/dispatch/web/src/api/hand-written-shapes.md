@@ -126,29 +126,16 @@ Each is in `packages/contracts/src/dispatch-api.ts`:
   the five kinds an id prefix is resolved for, which the match list (`ItemMatchList.tsx`) names
   one by one. It declares no field the generated row does not; it is a refinement of it, as
   `MyReplyThreadRow` is of `MyReplyRow`, so a field the Go candidate gains reaches the dashboard
-  through the generated row. `scripts/gen-go.ts` renders the code into Go. Its
-  `first_line_tree` is the display tree of `first_line`, which the server sends beside it under
-  `Dispatch-Trees: 1` as it does for every other stored text the dashboard draws, so the list
-  of candidates draws each line from the server's tree rather than the page's own parse; a
-  document candidate, whose first line is its file's name, has none. `edited_at`, and
-  `deleted_at` with `deleted_by`, are the marks of a candidate comment or message its author
-  edited or deleted, which the match list prints as every other surface prints them, the
-  deleted line in place of the `first_line` the delete cleared. Each is absent on a post that
-  stands unedited, on every other kind, and from a Dispatch older than the fields.
-  `question_document` is the document a `#id` in a candidate's
-  `first_line` resolves against for the caller, null where that text belongs to no document for
-  them, which the match list hands the line's reader as its source's document
-  (`TextSource.document`). An ask, comment or message candidate names its own scope, a document
-  candidate names itself, and a block candidate names the document that holds it, since a block's
-  text is its document's. It is absent only from a Dispatch older than the field, and an ask,
-  comment or message candidate from such a Dispatch then reads its own binding.
+  through the generated row. `scripts/gen-go.ts` renders the code into Go.
 
 ## What is not generated, and is not an exception either
 
-The error **code** strings of a `/api/v1` operation. The `/api/v2` document lists the codes each
-operation can answer, with their statuses (`x-refusal-codes`, which `openAPIOperationCodes` builds
-from the route table), and every code of the version once (`components.x-refusal-codes`); the
-`/api/v1` document lists none, so a `/api/v1` route's codes stay in its prose, and making them
+The error **code** strings of a `/api/v1` operation, and of the `/api/v2` operations that list
+none: the delivery and Legion rows of the INFRA-979 tree, which keep the `/api/v1` shape, and the
+test hooks. Every other `/api/v2` operation lists the codes it can answer, with their statuses
+(`x-refusal-codes`, which `openAPIOperationCodes` builds from the route table), and the `/api/v2`
+document lists every code of the version once (`components.x-refusal-codes`); the `/api/v1`
+document lists none. So those operations' codes stay in their prose, and making them
 machine-readable there is a change to the table's own content, which dispatch://INFRA-1406 puts
 out of scope. The error **bodies** are generated, each refusal richer than `{error, code}`
 included.

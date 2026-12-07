@@ -290,9 +290,6 @@ func scopedReadInventory() []scopedRead {
 	item := func(prefix, name, query string) func(f *scopedReadFixture) string {
 		return func(f *scopedReadFixture) string { return prefix + f.id(name) + query }
 	}
-	short := func(prefix, short, suffix string) func(f *scopedReadFixture) string {
-		return func(f *scopedReadFixture) string { return prefix + short + suffix }
-	}
 	atCut := func(target func(f *scopedReadFixture) string) func(f *scopedReadFixture) string {
 		return func(f *scopedReadFixture) string {
 			separator := "?"
@@ -404,7 +401,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/comments/{id}", form: "at a cut", kinds: comment,
 			target: atCut(item("/api/v1/comments/", "cD2", "")), texts: scopedCommentThread, expect: scopedNames("cD2", "cD2r"), asOf: true},
 		{route: "/api/v1/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
-			target: short("/api/v1/comments/", scopedReadCommentPrefix, ""), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
+			target: fixed("/api/v1/comments/" + scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 		{route: "/api/v1/comments/{id}", form: "a reply to a block", kinds: comment,
 			target: item("/api/v1/comments/", "cBr", ""), texts: scopedReplyBlocks, expect: scopedNames("cD2")},
 		{route: "/api/v1/comments/{id}", form: "a reply to a block of the reserved comment", kinds: comment,
@@ -423,7 +420,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/comments/{id}", form: "with its blocks", kinds: comment,
 			target: item("/api/v2/comments/", "cD2", "?include=blocks"), texts: scopedCommentThreadV2, expect: scopedNames("cD2", "cD2r")},
 		{route: "/api/v2/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
-			target: short("/api/v2/comments/", scopedReadCommentPrefix, ""), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
+			target: fixed("/api/v2/comments/" + scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 
 		// A project document's comments, asks and events, and the candidates of a document id
 		// written short that each refuses.
@@ -432,38 +429,38 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/artifacts/{id}/comments", form: "at a cut", kinds: comment,
 			target: atCut(project("/comments")), texts: scopedArrayOfComments, expect: scopedNames("cP", "cPr"), asOf: true},
 		{route: "/api/v1/artifacts/{id}/comments", form: "a short id", kinds: document, status: http.StatusConflict,
-			target: short("/api/v1/artifacts/", scopedReadDocumentPrefix, "/comments"), texts: scopedDocumentCandidates,
+			target: fixed("/api/v1/artifacts/" + scopedReadDocumentPrefix + "/comments"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 		{route: "/api/v1/artifacts/{id}/asks", kinds: ask, target: project("/asks"),
 			texts: scopedArrayOfAsks, expect: scopedNames("aP", "bp1")},
 		{route: "/api/v1/artifacts/{id}/asks", form: "at a cut", kinds: ask,
 			target: atCut(project("/asks")), texts: scopedArrayOfAsks, expect: scopedNames("aP"), asOf: true},
 		{route: "/api/v1/artifacts/{id}/asks", form: "a short id", kinds: document, status: http.StatusConflict,
-			target: short("/api/v1/artifacts/", scopedReadDocumentPrefix, "/asks"), texts: scopedDocumentCandidates,
+			target: fixed("/api/v1/artifacts/" + scopedReadDocumentPrefix + "/asks"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 		{route: "/api/v1/artifacts/{id}/events", kinds: askAndComment, target: project("/events"),
 			texts: scopedArrayOfEvents, expect: scopedNames("cP", "cPr", "aP")},
 		{route: "/api/v1/artifacts/{id}/events", form: "at a cut", kinds: askAndComment,
 			target: atCut(project("/events")), texts: scopedArrayOfEvents, expect: scopedNames("cP", "aP"), asOf: true},
 		{route: "/api/v1/artifacts/{id}/events", form: "a short id", kinds: document, status: http.StatusConflict,
-			target: short("/api/v1/artifacts/", scopedReadDocumentPrefix, "/events"), texts: scopedDocumentCandidates,
+			target: fixed("/api/v1/artifacts/" + scopedReadDocumentPrefix + "/events"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 		{route: "/api/v2/artifacts/{id}/comments", kinds: comment, target: projectV2("/comments"),
 			texts: scopedItemsOfComments, expect: scopedNames("cP", "cPr", "aPr"), kept: true},
 		{route: "/api/v2/artifacts/{id}/comments", form: "a short id", kinds: document, status: http.StatusConflict,
-			target: short("/api/v2/artifacts/", scopedReadDocumentPrefix, "/comments"), texts: scopedDocumentCandidates,
+			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/comments"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 		{route: "/api/v2/artifacts/{id}/asks", kinds: ask, target: projectV2("/asks"),
 			texts: scopedAskItems, expect: scopedNames("aP", "bp1")},
 		{route: "/api/v2/artifacts/{id}/asks", form: "with threads", kinds: askAndComment,
 			target: projectV2("/asks?include=thread"), texts: scopedAskItems, expect: scopedNames("aP", "aPr", "bp1")},
 		{route: "/api/v2/artifacts/{id}/asks", form: "a short id", kinds: document, status: http.StatusConflict,
-			target: short("/api/v2/artifacts/", scopedReadDocumentPrefix, "/asks"), texts: scopedDocumentCandidates,
+			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/asks"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 		{route: "/api/v2/artifacts/{id}/events", kinds: askAndComment, target: projectV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: scopedNames("cP", "cPr", "aP")},
 		{route: "/api/v2/artifacts/{id}/events", form: "a short id", kinds: document, status: http.StatusConflict,
-			target: short("/api/v2/artifacts/", scopedReadDocumentPrefix, "/events"), texts: scopedDocumentCandidates,
+			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/events"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 
 		// The issue's asks: the list, every state, with threads, the thread page and the list at a
@@ -491,7 +488,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/asks/{id}", form: "at a cut", kinds: askAndComment,
 			target: atCut(item("/api/v1/asks/", "aD2", "")), texts: scopedAskThread, expect: scopedNames("aD2", "aD2r"), asOf: true},
 		{route: "/api/v1/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
-			target: short("/api/v1/asks/", scopedReadAskPrefix, ""), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
+			target: fixed("/api/v1/asks/" + scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
 		{route: "/api/v2/issues/{key}/asks", kinds: ask, target: issueV2("/asks?limit=200"),
 			texts: scopedAskItems, expect: append(slices.Clone(openAsks), "bq2")},
 		{route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
@@ -505,7 +502,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks/{id}", form: "an ask on the reserved document", kinds: ask,
 			target: item("/api/v2/asks/", "aD3", ""), texts: scopedAskThreadV2, expect: scopedNames("aD3")},
 		{route: "/api/v2/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
-			target: short("/api/v2/asks/", scopedReadAskPrefix, ""), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
+			target: fixed("/api/v2/asks/" + scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
 
 		// The issue's messages: the list, the activity pages (every thread, the people's, the
 		// agents'), the list of an issue whose spec is reserved and the list at a cut; one thread of
@@ -546,7 +543,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v1/messages/{id}", form: "at a cut", kinds: message,
 			target: atCut(item("/api/v1/messages/", "mS", "")), texts: scopedMessageThread, expect: scopedNames("mS", "mSr"), asOf: true},
 		{route: "/api/v1/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
-			target: short("/api/v1/messages/", scopedReadMessagePrefix, ""), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
+			target: fixed("/api/v1/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 		{route: "/api/v1/messages/{id}", form: "a reply to a block", kinds: message,
 			target: item("/api/v1/messages/", "mSb", ""), texts: scopedMessageBlocks, expect: scopedNames("mS")},
 		{route: "/api/v2/issues/{key}/messages", kinds: message, target: issueV2("/messages?limit=200"),
@@ -560,7 +557,7 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: message,
 			target: item("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
-			target: short("/api/v2/messages/", scopedReadMessagePrefix, ""), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
+			target: fixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
 		// The Inbox: every open ask, the reader's own, one project's and the Inbox at a cut; its
 		// /api/v2 sibling lists the open asks with their threads, and refuses a source written as a
@@ -1053,13 +1050,13 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 		}
 		documents[version] = document
 	}
-	var cases []answertreetest.Case
+	cases := map[answertreetest.Case]bool{}
 	answers := map[string][]answertreetest.Object{}
 	walked := map[string]bool{}
 	for _, read := range reads {
 		answer := read.key() + " " + strconv.Itoa(read.wantStatus())
 		for _, at := range read.texts {
-			cases = append(cases, answertreetest.Case{Answer: answer, Path: at.place(), Member: at.member()})
+			cases[answertreetest.Case{Answer: answer, Path: at.place(), Member: at.member()}] = true
 		}
 		if walked[read.key()] {
 			continue
