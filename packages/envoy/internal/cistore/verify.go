@@ -202,13 +202,14 @@ func (s *Store) dropRequest(key string, revision uint64) {
 // the stream's leader answers (bus.KeyValue.GetFromLeader): the summary loop gives an episode up
 // on a request gone, and a copy of the bucket behind the request's write could answer it gone. A
 // request another listener wrote since is held too, and an answer to it reaches the older one; a
-// request Dispatch deleted, or one the bucket's MaxAge expired, is not.
+// request Dispatch deleted, or one the bucket's MaxAge expired, is not. The read is bounded by
+// RecordWait on the store's clock (Store.clock).
 func (s *Store) requestHeld(key string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), RecordWait)
+	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
 	kv := s.kv()
-	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
-		return kv.GetFromLeader(ctx, verifyKeyPrefix+"."+key)
+	_, err := kvCall(read, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+		return kv.GetFromLeader(read, verifyKeyPrefix+"."+key)
 	})
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil

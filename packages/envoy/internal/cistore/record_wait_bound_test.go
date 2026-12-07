@@ -22,17 +22,18 @@ import (
 
 // Each read and request of the CI store and its writer that RecordWait bounds arms that bound, 4 s,
 // on the store's clock, and on no other: it is still pending a nanosecond before 4 s, and at 4 s
-// its call takes its timeout path. The subtests are the eight such waits: a held line's read of its
+// its call takes its timeout path. The subtests are the nine such waits: a held line's read of its
 // record (storedAt), the authorization's read of the bucket's stream (ClaimStillHeld), the
 // listings of the read and verify requests (Writer.ReadRequests, Writer.VerifyRequests), an
 // answer's read of the stream (Writer.MarkVerified), and the summary loop's writes of a read
-// request and a verify request and its delete of one (askOwedReads, ask, dropRequest). Each runs on
-// a writer's store, which has no watcher of its own, on a clocktest.Fake, which arms a deadline at
-// its moment plus the duration it is given and moves only when the row moves it; the writer
-// reaches NATS through a proxy (testnats.Proxy), which holds the site's request in flight, so only
-// the bound can end the call. A bound on the real clock, or none, arms nothing on the fake; one of
-// another span arms another deadline; and either fails the subtest at its first reading of what is
-// armed, with its call still held.
+// request and a verify request, its delete of one and its read of whether the bucket still holds
+// one (askOwedReads, ask, dropRequest, requestHeld). Each runs on a writer's store, which has no
+// watcher of its own, on a clocktest.Fake, which arms a deadline at its moment plus the duration it
+// is given and moves only when the row moves it; the writer reaches NATS through a proxy
+// (testnats.Proxy), which holds the site's request in flight, so only the bound can end the call. A
+// bound on the real clock, or none, arms nothing on the fake; one of another span arms another
+// deadline; and either fails the subtest at its first reading of what is armed, with its call still
+// held.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
@@ -154,6 +155,17 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
 			t.Fatalf("the verify request not written leaves the wait %+v, want it kept with no request written, asked at %d", kept, now)
 		}
+	})
+
+	t.Run("requestHeld", func(t *testing.T) {
+		r := newBoundRig(t)
+		// The read is the stream message get of the newest message on the request's subject, which
+		// the stream's leader answers (bus.KeyValue.GetFromLeader).
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
+		r.bound("requestHeld", held, func() error {
+			_, err := r.store().requestHeld(h.key())
+			return err
+		})
 	})
 }
 

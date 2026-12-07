@@ -373,10 +373,11 @@ func (h *harness) startListener() {
 // (cistore.StartSummaryLoop arms it before its pass reports its end); and, armed only inside a
 // running pass, which the move lets go on to its end, the backoff of a claim or a mark that lost a
 // compare-and-swap (cistore.Store.casState) and the RecordWait of each KV call of that pass (its
-// verify and read requests' writes and deletes, a claim's read of the bucket's stream, a held
-// line's read of its record), which a move to it ends only where the call has not answered by
-// then. The channel is taken before the move, so the end that closes it is that pass's: the next
-// one's, or the running one's. A webhook the listener records arms its RecordWait and the backoff
+// verify and read requests' writes and deletes, a verify request's read from the stream's leader,
+// a claim's read of the bucket's stream, a held line's read of its record), which a move to it
+// ends only where the call has not answered by then. The channel is taken before the move, so the
+// end that closes it is that pass's: the next one's, or the running one's. A webhook the listener
+// records arms its RecordWait and the backoff
 // of a write it lost on the same clock (cistore's update), but only while the record is in flight,
 // and no test drives the loop while one is (serve); the reconcile passes' writer arms nothing there
 // (openWriter). And a pass a move set going loses no compare-and-swap, which would leave it in a
