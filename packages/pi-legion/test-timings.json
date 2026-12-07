@@ -38,7 +38,6 @@
     "src/fixture-secrets.test.ts": 54,
     "src/host-stop.test.ts": 1313,
     "src/model-fallback.test.ts": 24,
-    "src/no-cross-import.test.ts": 6,
     "src/shipped-agents.test.ts": 10,
     "src/skills-guard.test.ts": 772,
     "src/stall-abort.test.ts": 9,

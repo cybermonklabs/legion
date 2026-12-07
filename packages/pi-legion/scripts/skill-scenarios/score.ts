@@ -55,7 +55,7 @@ import { z } from "zod";
 // The gate's own names for its rules and the line its refusal opens with, read from the module
 // that writes them, so this rig scores what AskGate actually says. The rigs are not shipped
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
-// (`src/no-cross-import.test.ts`).
+// (the root biome.json's noRestrictedImports override, which covers only extensions/ and src/).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
 import type { TranscriptCall } from "./controller-p0-intake";
 import { ENTRY_HEADER } from "./fetch-spec-sources";

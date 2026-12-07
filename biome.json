@@ -466,6 +466,30 @@
           }
         }
       }
+    },
+    {
+      "includes": [
+        "packages/pi-legion/extensions/**/*.ts",
+        "packages/pi-legion/src/**/*.ts",
+        "!packages/pi-legion/**/*.test.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/pi-envoy", "**/pi-envoy/**"],
+                    "message": "What pi-legion ships (extensions/ and src/, tests aside) imports nothing of the Envoy plugin, by path or by package name: each plugin bundles on its own, so the import would inline a second copy of an Envoy module and of its state. The Legion entry reaches the Envoy plugin through @legion/pi-shared's interface; only tests load the Envoy entry by path."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

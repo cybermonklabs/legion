@@ -1,7 +1,8 @@
-// The rule each plugin's no-cross-import.test.ts runs: nothing a plugin ships imports the sibling
+// The rule pi-envoy's no-cross-import.test.ts runs: nothing a plugin ships imports the sibling
 // plugin's source. Each plugin bundles on its own, so an import of the sibling would inline a copy
 // of its module into this plugin's bundle, where it is a second instance of whatever state the
 // module holds; what both need lives in @legion/pi-shared, which both bundle on purpose.
+// pi-legion's side of the rule is its noRestrictedImports override in the root biome.json.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 

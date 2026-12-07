@@ -14,7 +14,7 @@
 ## Rules
 
 - Code both plugins need goes here.
-  Neither plugin's shipped code imports the other's (`test/cross-imports.ts` is the check).
+  Neither plugin's shipped code imports the other's (pi-envoy's check is `test/cross-imports.ts`, pi-legion's is its `noRestrictedImports` override in the root `biome.json`).
 
 - The Legion modules here read no host type, so each harness stays a thin adapter over them.
 
