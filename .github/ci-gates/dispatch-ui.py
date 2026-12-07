@@ -8,22 +8,22 @@
 # why: .github/ci-notes/ci-job-dispatch-ui.md#why-the-checks-run-as-two-jobs
 DISPATCH_UI_FILE = job_file("dispatch-ui")
 DISPATCH_UI_HARNESS = at("dispatch-ui-harness", "Test dispatch harness", DISPATCH_UI_FILE)
-DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Typecheck dispatch dashboard", DISPATCH_UI_FILE)
-DISPATCH_UI_PROGRAMS = at("dispatch-ui-harness", "Check every TypeScript file is a root of exactly one program", DISPATCH_UI_FILE)
-CENSUS = at("dispatch-ui", "Check the web package's guides and scripts")
+DISPATCH_UI_TYPECHECK = at("dispatch-ui-harness", "Run the dispatch-ui-harness tasks", DISPATCH_UI_FILE)
+DISPATCH_UI_PROGRAMS = DISPATCH_UI_TYPECHECK
+CENSUS = at("dispatch-ui", "Run the dispatch-ui tasks")
 SCRIPTS_GROUP = "`packages/dispatch/web/scripts/census/groups/scripts.ts#WORKFLOW` reads its steps"
 CITING = "`packages/dispatch/web/scripts/census/groups/guidance.ts#citingFiles` lists it, since it"
 GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     # install-zsh sources .github/scripts/ci-tools.sh, which bun_job already lists.
     (".github/actions/install-zsh/**", at("dispatch-ui-harness", "Install zsh", DISPATCH_UI_FILE)),
     ("packages/dispatch/**", f"{DISPATCH_UI_TYPECHECK}, {DISPATCH_UI_PROGRAMS}, test, build, check:classes, check:asset-sizes and check:clones in packages/dispatch"),
-    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Typecheck proof editor')}, {at('dispatch-ui', 'Check proof editor copies')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports` names; {at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')} scans its src for copies of code"),
-    (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
-                             "on a merge group the clone gate runs it for the base its ratchet reads; "
+    ("packages/proof-editor/**", f"{at('dispatch-ui', 'Run the dispatch-ui tasks')} and test; build:web bundles the sources `packages/proof-editor/package.json#exports`; the group's check:clones scans src for copies of code"),
+    (EDITED_MIGRATIONS_BASE, f"{at('dispatch-ui', 'Write the clone comparison base')}: "
+                             "on a pull request and a merge group the preparation runs it for the clone ratchet's base; "
                              "packages/dispatch/web/src/__tests__/clone-gate.test.ts copies it into its merge-group row, "
                              f"and {at('dispatch-ui', 'Test dispatch dashboard')} runs that test"),
     (".github/scripts/fetch-depth-if-shallow.sh",
-     f"{at('dispatch-ui', 'Check the dashboard and the proof editor for new copies of code')}: "
+     f"{at('dispatch-ui', 'Write the clone comparison base')}: "
      "edited-migrations-base.sh fetches the base through it, and the clone gate's test copies it beside that script"),
     (".github/scripts/ci_ts_programs.py", "`packages/dispatch/scripts/check-programs.ts#ciTable` reads its dispatch_ui entries of PROGRAMS with python3, "
                                           f"and {DISPATCH_UI_PROGRAMS} runs that census, which fails unless they are exactly the programs whose files it holds"),
@@ -106,7 +106,7 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
                      "@legion/envoy-client/broker-credential, so this job's program holds envoy-client's sources "
                      "(check-ts-filters.sh measures it)")
   + dispatch_api_types(DISPATCH_UI_TYPECHECK) + bun_job("dispatch-ui")
-  + biome(f"{at('dispatch-ui', 'Check proof editor copies')} formats both sides of each copy with Biome")
+  + biome(f"{at('dispatch-ui', 'Run the dispatch-ui tasks')}: check:proof-editor-copies formats both sides of each copy with Biome")
   + bun_test_run("dispatch-ui", "Test dispatch dashboard"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter dispatch_ui held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),

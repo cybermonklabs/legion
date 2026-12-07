@@ -1,7 +1,7 @@
 # The pi_envoy filter's gate: what job pi-envoy reads.
 GATE = gate("pi_envoy", "pi-envoy", reads=reads(
     (".github/actions/install-tmux/**", at("pi-envoy", "Install tmux")),
-    ("packages/pi-envoy/**", f"{at('pi-envoy', 'Typecheck pi-envoy')}, test and pack in packages/pi-envoy"),
+    ("packages/pi-envoy/**", f"{at('pi-envoy', 'Run the pi-envoy tasks')}, test and pack in packages/pi-envoy"),
     ("packages/pi-shared/src/**", "packages/pi-envoy/tsconfig.json paths @legion/pi-shared/* and include ../pi-shared/src/omp-host.d.ts; the bundle inlines it"),
     ("packages/pi-shared/test/**", "`packages/pi-envoy/extensions/dispatch-first-omp.test.ts#@legion/pi-shared/test/omp-harness`, `packages/pi-envoy/src/skills-guard.test.ts#@legion/pi-shared/test/skills-guard`, `packages/pi-envoy/scripts/prepack.test.ts#@legion/pi-shared/test/skills-guard`"),
     (TEST_FIXTURES_SRC, "packages/pi-envoy's extensions and src tests import @legion/test-fixtures"),
@@ -19,7 +19,7 @@ GATE = gate("pi_envoy", "pi-envoy", reads=reads(
     ("scripts/third-party-notices.ts", "`scripts/pi-plugin-prepack.sh#$root/scripts/third-party-notices.ts` writes dist/THIRD_PARTY_NOTICES with it, for each plugin"),
     ("scripts/e2e/lib/pack-plugin.sh", "`packages/pi-envoy/scripts/prepack.test.ts#the packed tarball` packs with it"),
 ) + envoy_client_dep("packages/pi-envoy/tsconfig.json paths @legion/envoy-client/*; `packages/pi-envoy/extensions/envoy.ts#@legion/envoy-client/` imports")
-  + dispatch_api_types(at("pi-envoy", "Typecheck pi-envoy"))
+  + dispatch_api_types(at("pi-envoy", "Run the pi-envoy tasks"))
   + install_omp("pi-envoy") + bun_job("pi-envoy") + bun_test_run("pi-envoy", "Test pi-envoy"))
 GATE = with_reads(GATE, [
     Read('packages/daemon/internal/prompts/**', "filter pi_envoy held packages/daemon/internal/prompts/** by hand before the filters were computed: it selected 1 file(s) no other read of this gate declares", but=('**/*_test.go',)),

@@ -38,13 +38,21 @@ jobs:
       - uses: ./.github/actions/install-claude-code
       - name: Run bun install --frozen-lockfile
         run: .github/scripts/install-frozen-bun.sh 90
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
-      - name: Lint Claude Envoy plugin
-        run: bun run lint --diagnostic-level=warn --max-diagnostics=none
-        working-directory: packages/claude-envoy
-      - name: Typecheck Claude Envoy plugin
-        run: bun run typecheck
-        working-directory: packages/claude-envoy
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the claude-envoy tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-claude-envoy.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-claude-envoy.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-claude-envoy.json" ci:claude-envoy
       # Nothing commits dist/ or legion/: release.yaml's claude_envoy_build builds them and packs
       # them into the tarball it publishes to npm. So this builds and checks them from the head's
       # source as that job does: packages/claude-envoy/scripts/verify-build.sh.
@@ -118,6 +126,13 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      - name: Keep the claude-envoy mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-claude-envoy
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

@@ -1,6 +1,6 @@
 # The contracts filter's gate: what job contracts reads.
 GATE = gate("contracts", "contracts", reads=reads(
-    ("packages/contracts/**", f"{at('contracts', 'Typecheck contracts')}, test (src/, scripts/gen-go.test.ts) and build in packages/contracts"),
+    ("packages/contracts/**", f"{at('contracts', 'Run the contracts tasks')}, test (src/, scripts/gen-go.test.ts) and build in packages/contracts"),
     ("skills/dispatch-writing-specs/SKILL.md", "`packages/contracts/src/dispatch-tools.test.ts#points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs` checks existsSync(skills/dispatch-writing-specs/SKILL.md)"),
     (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-href-references.json", "`packages/contracts/src/dispatch-href.test.ts#the Go reader's table is the same table`"),
     (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-text-references.json", "`packages/contracts/src/dispatch-text-references.test.ts#the Go reader's text table is the same table`"),

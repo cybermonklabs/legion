@@ -2,7 +2,7 @@
 # unit tests under the race detector: the half of the old envoy-infra-go job a pull request
 # runs (ci-job-envoy-infra-go.yaml's envoy-infra-build job).
 GATE = gate("envoy_infra_build", "envoy-infra-build", runs=[
-    step_run("envoy-infra-build", "Vet envoy-infra, its live-test tags included", "go vet -tags pulumilive,natslive ./...", INFRA, ["./..."],
+    step_run("envoy-infra-build", "check:vet-envoy-infra", "go vet -tags pulumilive,natslive ./...", INFRA, ["./..."],
              tags="pulumilive,natslive", mode="vet"),
 ], exact=[
     # The module but the text checks, which the text-check job runs: the step runs
@@ -18,6 +18,6 @@ GATE = gate("envoy_infra_build", "envoy-infra-build", runs=[
     ]),
     darwin_vet("envoy-infra-build", INFRA_DARWIN_VET, INFRA),
 ], reads=reads(
-    (f"{INFRA}/**", f"{at('envoy-infra-build', 'Check Go formatting')}: gofmt -l . in packages/envoy/infra reads every .go file under it"),
+    (f"{INFRA}/**", f"{at('envoy-infra-build', 'Run the envoy-infra-build tasks')}: check:gofmt-envoy-infra runs gofmt -l . in packages/envoy/infra"),
 ) + setup_go("envoy-infra-build", f"{INFRA}/go.mod") + darwin_vet_reads("envoy-infra-build", INFRA_DARWIN_VET, INFRA)
   + install_gotestsum("envoy-infra-build") + go_test_events("envoy-infra-build"))

@@ -37,12 +37,14 @@ import json
 import os
 import re
 import shutil
+import shlex
 import secrets
 import subprocess
 import sys
 import tempfile
 import threading
 import traceback
+import tomllib
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -1826,6 +1828,87 @@ def script_lines(text: str) -> list:
     return [as_go_test(line) for line in stripped if line and not line.startswith("#")]
 
 
+def mise_invocations(script: str) -> list[str]:
+    """Task names in direct or harness-pool `mise run` commands; never quoted log text."""
+    tasks = []
+    value_flags = {"--report-file", "--jobs", "-j", "--timeout", "--output", "-o"}
+    for line in script.splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if words and words[0] == "exec":
+            words = words[1:]
+        if words and words[0].endswith("/harness-pool.sh") and words[1:2] == ["start"]:
+            words = words[2:]
+            if words[:1] == ["--minutes"]:
+                words = words[2:]
+            words = words[1:]
+        if words[:2] != ["mise", "run"]:
+            continue
+        i = 2
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in value_flags else 1
+        if i == len(words):
+            raise ValueError("mise run names no task")
+        tasks.append(words[i])
+    return tasks
+
+
+@functools.cache
+def mise_task_definitions(root: Path) -> dict:
+    """The head's task definitions, read once per immutable checkout."""
+    return tomllib.loads(read_repository_text(root / "mise.toml")).get("tasks", {})
+
+
+def mise_task_steps(step: dict, root: Path | None = None) -> list[dict]:
+    """Read the head's mise tasks as run steps, each in its own dir, once per invocation."""
+    names = mise_invocations(str(step.get("run", "")))
+    if not names:
+        return []
+    root = REPO if root is None else root
+    tasks = mise_task_definitions(root)
+    found, seen, visiting = [], set(), set()
+
+    def visit(name):
+        if name in visiting:
+            raise ValueError(f"mise.toml: task dependency cycle at {name}")
+        if name in seen:
+            return
+        if name not in tasks:
+            raise ValueError(f"mise.toml: no task {name}")
+        visiting.add(name)
+        task = tasks[name]
+        task = {"run": task} if isinstance(task, (str, list)) else task
+        for dep in task.get("depends", []):
+            visit(dep)
+        visiting.remove(name)
+        seen.add(name)
+        command = task.get("run", [])
+        command = command if isinstance(command, str) else "\n".join(command)
+        if command:
+            found.append({
+                "name": name, "run": command,
+                "working-directory": task.get("dir", "."),
+                "env": {**(step.get("env") or {}), **task.get("env", {})},
+                "shell": task.get("shell"),
+                "_mise_task": True,
+            })
+
+    for name in names:
+        visit(name)
+    return found
+
+
+def mise_job(job: dict) -> dict:
+    """Keep the real group step for citations and read its tasks as additional command steps."""
+    steps = []
+    for step in job.get("steps") or []:
+        steps.append(step)
+        steps.extend(mise_task_steps(step))
+    return dict(job, steps=steps)
+
+
 @functools.lru_cache(maxsize=None)
 def composite_steps(folder: Path) -> tuple:
     """The steps of a composite action in a resolved directory, if present."""
@@ -1850,6 +1933,8 @@ def step_texts(step: dict):
         inner = pending.pop()
         if "run" in inner:
             yield str(inner["run"])
+            for task in mise_task_steps(inner):
+                yield str(task["run"])
         elif (uses := str(inner.get("uses", ""))).startswith("./"):
             normal = os.path.normpath(REPO / uses)
             try:
@@ -2205,16 +2290,22 @@ def exec_wrapped_jobs(gates) -> set:
 def env_reason(document: dict, job: dict, steps: list, exec_wrapped: bool = False) -> str:
     """The first env: block of the workflow, the job or one of the steps that can change what a go
     command compiles (an expression, or a name outside ENV_ALLOWED), or ''. `exec_wrapped` says
-    the steps are run by a ci.yaml job of exec_wrapped_jobs, so the workflow's and the job's env:
-    may set GOFLAGS to GO_CPU_GOFLAGS; a caller that does not say refuses every GOFLAGS, as it is
-    refused for the steps of any job whose gate does not read the wrapper."""
-    blocks = [("the workflow's", document.get("env"), exec_wrapped), ("the job's", job.get("env"), exec_wrapped)]
-    blocks += [(f'step "{step_label(s)}"\'s', s.get("env"), False) for s in steps]
-    for where, env, takes_exec in blocks:
+    the steps are run by a ci.yaml job of exec_wrapped_jobs, so its workflow and job env may
+    set GOFLAGS to GO_CPU_GOFLAGS. Task steps may use -trimpath, which changes recorded paths,
+    not package or test selection; the pinned local-toolchain and source-importer settings
+    below likewise change no selected package or test."""
+    blocks = [("the workflow's", document.get("env"), exec_wrapped, False),
+              ("the job's", job.get("env"), exec_wrapped, False)]
+    blocks += [(f'step "{step_label(s)}"\'s', s.get("env"), False, s.get("_mise_task", False)) for s in steps]
+    for where, env, takes_exec, task_env in blocks:
         if env is not None and not isinstance(env, dict):
             return f"{where} env is an expression"
         for name in env or {}:
-            if name in ENV_ALLOWED or (takes_exec and name == "GOFLAGS" and env[name] == GO_CPU_GOFLAGS):
+            if (name in ENV_ALLOWED or (takes_exec and name == "GOFLAGS" and env[name] == GO_CPU_GOFLAGS)
+                    or (task_env and (
+                        (name == "GOFLAGS" and env[name] == "-trimpath")
+                        or (name == "GOTOOLCHAIN" and env[name] == "local")
+                        or (name == "GOROOT" and env[name] == "{{ exec(command='GOTOOLCHAIN=local go env GOROOT') }}")))):
                 continue
             return f"{where} env sets {name}"
     return ""
@@ -2235,7 +2326,7 @@ def shell_reason(document: dict, job: dict, steps: list) -> str:
         if run_default(holder, "shell") is not None:
             return f"{where} defaults.run.shell is `{run_default(holder, 'shell')}`"
     for step in steps:
-        if step.get("shell") is not None:
+        if step.get("shell") is not None and not (step.get("_mise_task") and step["shell"] == "bash -c"):
             return f'step "{step_label(step)}" runs under shell: `{step["shell"]}`'
     return ""
 
@@ -2305,10 +2396,10 @@ def step_holders(documents: dict) -> list:
     once however many jobs name it; a job of a file several jobs call is listed once per caller
     that runs it, since each caller's gate is held to it."""
     ci = documents[WORKFLOW]
-    units = [(job_id, WORKFLOW, job_id, ci, job or {}) for job_id, job in (ci.get("jobs") or {}).items()]
+    units = [(job_id, WORKFLOW, job_id, ci, mise_job(job or {})) for job_id, job in (ci.get("jobs") or {}).items()]
     for path, callers in workflow_callers(ci).items():
         called = documents.get(path) or {}
-        units += [(owner, path, name, called, called_job or {})
+        units += [(owner, path, name, called, mise_job(called_job or {}))
                   for name, called_job in (called.get("jobs") or {}).items()
                   for owner in called_job_owners(callers, name)]
     return units
@@ -2434,6 +2525,8 @@ def check_script_steps(data, units: list, caller_jobs: dict, inputs_of: dict,
             around |= set(gated_filters(resolve_condition(str(job.get("if", "")), passed)))
         steps = job.get("steps") or []
         for step in steps:
+            if step.get("_mise_task"):
+                continue  # the real group step's expanded texts are checked once, by its citation
             own_if = set(gated_filters(resolve_condition(str(step.get("if", "")), passed)))
             gating = (around | own_if) - {REF_OUTPUT} - set(excluded)
             if not gating:
@@ -2625,6 +2718,8 @@ def check_table(documents: dict, data, files: set, problems: list[Annotation]) -
         for step in job.get("steps") or []:
             if "run" not in step:
                 continue
+            if step.get("_mise_task") and not any(g.job == own and not g.step for g in data.GATES):
+                continue  # an always-run job's ungated tasks have no filter to compute
             script = str(step["run"])
             workdir = step_workdir(holder, job, step)
             entries = [fe for (j, ref), fes in exacts.items() if j == own and step_matches(step, ref) for fe in fes]

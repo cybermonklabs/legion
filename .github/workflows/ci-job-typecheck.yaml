@@ -59,27 +59,31 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
-      # With the e2e tag, vet also compiles the live proofs behind it (the Stage 4a harness,
-      # sandbox/live*_test.go), which a caller runs against a real cluster.
-      - name: Vet the Go daemon, its e2e-tagged live proofs included
-        run: go vet -tags e2e ./...
-        working-directory: packages/daemon
-
-      # The same vet as macOS builds the module: `legion` ships for darwin
-      # (.github/go-release-targets.json), and a file with no build constraint that uses a symbol
-      # only a `//go:build linux` file defines compiles on this runner and nowhere else. The vet
-      # runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
-      # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
-      # One darwin architecture is enough: no file of the module, or of the envoy packages it
-      # imports, tells amd64 from arm64 on darwin.
-      - name: Vet the Go daemon for darwin, its e2e-tagged live proofs included
+      - name: Download the Go modules
+        if: ${{ !cancelled() }}
+        run: go -C packages/daemon mod download
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the typecheck tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
         run: |
-          flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-        working-directory: packages/daemon
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-typecheck.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-typecheck.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-typecheck.json" ci:typecheck
+
+      - name: Keep the typecheck mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-typecheck
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

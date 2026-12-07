@@ -45,22 +45,35 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Check every CI filter matches every file its job reads
-        run: .github/scripts/check-ci-filters.sh
-
-      # testcontainers-go's package init reads every process on the machine at each start of a
-      # binary that links it, so no command and no test binary that starts itself may link it
-      # (the script's header says which binaries those are and why). Here because this job runs
-      # on every change to Go code or a module file and already lists both modules. Unlike the
-      # check above it lists with the module cache go fills as it needs, since a chain through a
-      # third-party package is part of what it reads.
-      - name: Check no command or self-starting test binary links testcontainers-go
+      - name: Download the Go modules
         if: ${{ !cancelled() }}
-        run: .github/scripts/testcontainers_links.py
-
-      - name: Check every workflow file GitHub can read and its size
+        run: |
+          go -C packages/daemon mod download
+          go -C packages/envoy mod download
+          go -C packages/envoy/infra mod download
+          go -C tools mod download
+      - uses: ./.github/actions/install-mise
         if: ${{ !cancelled() }}
-        run: .github/scripts/check-workflow-files.sh
+        with:
+          tools: none
+      - name: Run the ci-filters tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-ci-filters.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-ci-filters.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-ci-filters.json" ci:ci-filters
+
+      - name: Keep the ci-filters mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-ci-filters
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

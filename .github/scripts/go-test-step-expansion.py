@@ -175,7 +175,7 @@ from pathlib import Path
 
 import yaml
 from audited_scripts import Unreadable, names_audited, reading_of
-from ci_filter_coverage import as_go_test, called_workflows, model_test_specs, script_lines, step_workdir
+from ci_filter_coverage import as_go_test, called_workflows, mise_task_steps, model_test_specs, script_lines, step_workdir
 from go_test_step_exceptions import EXCEPTIONS, MODELS_STEP, MODELS_WORKFLOW, Exception_
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -367,7 +367,9 @@ def steps_of(found: dict) -> list[Step]:
     steps = []
     for path, document in found.items():
         for job, body in (document.get("jobs") or {}).items():
-            for index, step in enumerate((body or {}).get("steps", []) or []):
+            commands = [entry for step in (body or {}).get("steps", []) or []
+                        for entry in [step, *mise_task_steps(step, ROOT)]]
+            for index, step in enumerate(commands):
                 script = step.get("run")
                 if not script:
                     continue

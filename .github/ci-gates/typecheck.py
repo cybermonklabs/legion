@@ -1,6 +1,6 @@
 # The typecheck filter's gate: what job typecheck reads.
 GATE = gate("typecheck", "typecheck", runs=[
-    step_run("typecheck", "Vet the Go daemon, its e2e-tagged live proofs included", "go vet -tags e2e ./...", DAEMON, ["./..."],
+    step_run("typecheck", "check:vet-daemon", "go vet -tags e2e ./...", DAEMON, ["./..."],
              tags="e2e", mode="vet"),
 ], exact=[
     darwin_vet("typecheck", DAEMON_DARWIN_VET, DAEMON),

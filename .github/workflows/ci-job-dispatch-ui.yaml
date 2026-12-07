@@ -53,17 +53,30 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
-      # files and git's output only; the header of each group file gives what it fails on.
-      - name: Check the web package's guides and scripts
-        run: bun run census:structure --group guidance --group scripts
-        working-directory: packages/dispatch
-      - name: Typecheck proof editor
-        run: bun run typecheck
-        working-directory: packages/proof-editor
-      - name: Check proof editor copies
-        run: bun run check:copies
-        working-directory: packages/proof-editor
+      # Fetch the clone ratchet's base before tasks run with Git's lazy fetch disabled.
+      - name: Write the clone comparison base
+        id: clone-base
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group') }}
+        timeout-minutes: 3
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the dispatch-ui tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+          MISE_AFFECTED_BASE: ${{ steps.clone-base.outputs.base }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-dispatch-ui.commit"
+          printf '%s\n' "$MISE_AFFECTED_BASE" > "$RUNNER_TEMP/mise-report/ci-dispatch-ui.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-dispatch-ui.json" ci:dispatch-ui
       - name: Test proof editor
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/proof-editor
@@ -114,20 +127,17 @@ jobs:
       - name: Check dispatch dashboard asset sizes
         run: bun run check:asset-sizes
         working-directory: packages/dispatch
-      # `!cancelled()` runs it after an earlier step failed, so it reports beside that failure. Its
-      # 4 minutes are a scan of seconds plus, on a merge group, the 3 minutes the fetch of
-      # edited-migrations-base.sh is allowed, as ci.yaml's base step's is: the gate's ratchet runs
-      # that script there.
-      - name: Check the dashboard and the proof editor for new copies of code
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        run: bun run check:clones
-        working-directory: packages/dispatch
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      - name: Keep the dispatch-ui mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-dispatch-ui
+          path: ${{ runner.temp }}/mise-report/
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -184,20 +194,21 @@ jobs:
           read -ra build <<< "$DISPATCH_TEST_BUILD"
           bun run "${build[@]}"
         working-directory: packages/dispatch
-      - name: Typecheck dispatch dashboard
-        run: bun run typecheck
-        working-directory: packages/dispatch
-      # The census of the programs CI typechecks, packages/dispatch/scripts/check-programs.ts: every
-      # tracked TypeScript file of packages/dispatch and packages/proof-editor is a root file of
-      # exactly one of the dashboard's four programs or the proof editor's, no two tracked files
-      # differ only in their extension, and the dispatch_ui entries of
-      # .github/scripts/ci_ts_programs.py, which it reads with python3, are exactly those programs.
-      # The typecheck above compiles only the files some program holds, so a file that none holds
-      # would pass it unread. The census reads TypeScript's parse of each project file and compiles
-      # nothing, so it takes seconds; it runs after the typecheck, whose failure says more.
-      - name: Check every TypeScript file is a root of exactly one program
-        run: bun run check:programs
-        working-directory: packages/dispatch
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the dispatch-ui-harness tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-dispatch-ui-harness.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-dispatch-ui-harness.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-dispatch-ui-harness.json" ci:dispatch-ui-harness
       # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
       # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
@@ -238,6 +249,12 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      - name: Keep the dispatch-ui-harness mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-dispatch-ui-harness
+          path: ${{ runner.temp }}/mise-report/
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

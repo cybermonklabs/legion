@@ -1,6 +1,6 @@
 # The broker_client filter's gate: what job broker-client reads.
 GATE = gate("broker_client", "broker-client", reads=reads(
-    ("packages/cipher-client/**", f"{at('broker-client', 'Typecheck the broker client')} and test in "
+    ("packages/cipher-client/**", f"{at('broker-client', 'Run the broker-client tasks')} and test in "
                                   "packages/cipher-client; its modules import one another, node:, bun:, the "
                                   "third-party packages its manifest names and @legion/contracts"),
     (CONTRACTS_SRC, "packages/cipher-client/src/token-client.ts imports @legion/contracts/trailing-slash"),
@@ -14,5 +14,5 @@ GATE = gate("broker_client", "broker-client", reads=reads(
     (f"{ENVOY}/internal/cipherclient/testdata/github-actions-token.json", "packages/cipher-client/src/__tests__/github-actions-identity.test.ts reads GitHub's answers as a real run captured them by relative path (FIXTURE) and serves them from its stub GitHub; the Go client's githubactions_test.go reads the same file"),
     (f"{ENVOY}/internal/cipherclient/testdata/machine-identities.json", "packages/cipher-client/src/__tests__/machine-identities.test.ts reads the one list of machine identities by relative path (CORPUS) and holds machineIdentity to it, as the Go suite's machine_identities_test.go holds the Go client to the same file"),
     (f"{ENVOY}/internal/cipher/api/testdata/unreadable-key-set-answers.json", "packages/cipher-client/src/__tests__/stub.ts reads the broker's answers through an unreadable key set by relative path (keySetOutage), which internal/cipher/api's TestTheUnreadableKeySetAnswersAreTheFixture writes from the broker's real server; the retry-loop, renewal and proxy-placeholder rows replay it"),
-) + dispatch_api_types(at("broker-client", "Typecheck the broker client")) + bun_job("broker-client")
+) + dispatch_api_types(at("broker-client", "Run the broker-client tasks")) + bun_job("broker-client")
   + bun_test_run("broker-client", "Test the broker client"))

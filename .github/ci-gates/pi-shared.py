@@ -1,6 +1,6 @@
 # The pi_shared filter's gate: what job pi-shared reads.
 GATE = gate("pi_shared", "pi-shared", reads=reads(
-    ("packages/pi-shared/**", f"{at('pi-shared', 'Typecheck pi-shared')} and test in packages/pi-shared"),
+    ("packages/pi-shared/**", f"{at('pi-shared', 'Run the pi-shared tasks')} and test in packages/pi-shared"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-shared/src/handoff-record.test.ts#fakeLatestHandoff`, imported from @legion/envoy-client/test/fake-dispatch"),
     (CONTRACTS_SRC, "pi-shared and envoy-client import @legion/contracts (contracts exports.bun -> src)"),
@@ -19,7 +19,7 @@ GATE = gate("pi_shared", "pi-shared", reads=reads(
      "`packages/pi-shared/src/git-lock.test.ts#daemonNote` reads it and holds git-lock.ts's copy to it"),
 ) + envoy_client_dep("packages/pi-shared/tsconfig.json paths @legion/envoy-client/errors; src imports "
                      "@legion/envoy-client/* (exports.bun -> src)")
-  + dispatch_api_types(at("pi-shared", "Typecheck pi-shared"))
+  + dispatch_api_types(at("pi-shared", "Run the pi-shared tasks"))
   + install_jj("pi-shared") + bun_job("pi-shared") + bun_test_run("pi-shared", "Test pi-shared"))
 GATE = with_reads(GATE, [
     Read('packages/envoy-client/test/**', "filter pi_shared held packages/envoy-client/test/** by hand before the filters were computed: it selected 10 file(s) no other read of this gate declares"),

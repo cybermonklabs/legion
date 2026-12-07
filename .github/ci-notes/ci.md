@@ -156,6 +156,30 @@ context.
 A sentence below that says a filter "names" a path, or holds an anchor, describes the committed
 file this computation replaced; what a job reads is its gate's, and the filter follows from it.
 
+## The fast check tasks and their reports
+
+Each fast job runs its check tasks through one `mise run --continue-on-error --report-file ... ci:<job>` step.
+The groups and commands are in the head's root `mise.toml`; `check:fast` depends on the check tasks directly, never on a group or on `check:prepare`.
+CI keeps its own tool setup, frozen Bun installs and Go module downloads outside the tasks.
+Each group disables mise's task cache and automatic tool install, and Git's lazy fetch.
+Jobs that already use the harness pool queue their group through that pool and upload reports after its wait.
+
+Each job uploads `mise-report-<job>` under `if: always()`.
+The directory holds `ci-<job>.json`, the task report, `ci-<job>.commit`, from `git rev-parse HEAD`, and `ci-<job>.base`, empty when the group was given no base.
+Lint and dispatch-ui use the merge ref's first parent on a pull request and main's commit under the group on a merge group.
+Envoy-go-build uses its migration-base step's output.
+The other groups set no `MISE_AFFECTED_BASE`.
+
+The filter engine reads a direct or pooled `mise run` as the commands of its tasks in each task's `dir`.
+It follows `depends` recursively with `tomllib`, keeps the group step for citations, and pins Go task commands and directories as it pins Go steps.
+Every filtered job that runs a task reads `mise.toml`, the lock and the mise install inputs.
+An ungated lint task adds no read to the separately gated release-notices build.
+
+For moved checks, the mise report replaces the old gotestsum or Bun wrapper event record.
+The remaining test steps keep their event files and uploads.
+The Go step expansion reads the same recursive task commands, so moving a Go check into a group does not remove it from the once-per-test accounting.
+Pi-legion-build's skills guard is recorded by mise rather than `bun_test_run.py`; the plugin suite's other runs keep their Bun records.
+
 ## Why the filters were one file, and the steps they stood in
 
 History: what the filters file was before the changes job computed its filters. The path the
@@ -528,11 +552,8 @@ workspaces they build in, the target lists, the script holding the loops and the
 notices script it runs per target. Every Go and module file of the repository is in
 it because scripts/go-third-party-notices.sh reads each target's `go list -deps`: a
 new import changes the notices with no module file changed.
-The same filter gates lint's release path check, which runs after that step's module-cache
-restore: it asks `go list -deps` of each legion target as the notices step does, and reads
-release.yaml, release-push.sh and release-build-legion.sh besides, which the filter names for it
-(.github/ci-notes/release.md, "The Go legion's version arguments and the command that prints its
-envoy packages").
+The release-path check now runs in `ci:lint` on every lint run, after the module-cache restore and module downloads.
+It no longer adds reads to the notices filter.
 The filter also holds the Go closure of the Dispatch boundary preparation: `cmd/dispatch-modules`, the packages its patterns name and the proof's extra imports.
 Its reads include the boundary configuration and package list, which the mode script uses to choose `check` or `check --exact`.
 The boundary task, its module preparation and the module-cache restore run on every lint run, not under this filter (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
@@ -773,19 +794,14 @@ format, generated-contract and pmdoc checks, the vet of the module as darwin com
 the edited-migrations check, and the build and pack of the envoy commands,
 with the tests of internal/dispatch/architecture/notes, internal/runnerlog,
 internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report,
-whose one run this is (envoy-go's unit step leaves them out), the architecture-note check over
-this repository's own notes through the composite action
-.github/actions/architecture-check, and the spec-file check over its .dispatch/spec
-through the composite action .github/actions/spec-check. gofmt -l . walks every .go
-file under packages/envoy, and
-the build step (`go build ./cmd/dispatch ./cmd/listener` and listenerwire's four envoy client
-packages, queued in the job's pool right before the listenerwire step so its clients test reads
-from the build cache the export data the build has written) and the darwin vet compile packages of
-that module alone, as the two actions' builds of their commands do.
+whose one run this is (envoy-go's unit step leaves them out), and the architecture-note and spec-file checks over this repository's own .dispatch tree.
+Those two checks are tasks in `ci:envoy-go-build`, running the Go commands directly rather than the composite actions.
+The actions remain available to other callers and have their own harnesses.
+gofmt -l . walks every .go file under packages/envoy.
+The service build and darwin vet compile packages of that module alone.
 
-The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
-fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
-reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
+The job installs Bun and the workspace for check:contracts-go, check:pmdoc-fixtures (including `testdata/engine-answers.json`) and "Compare pmdoc's reading with the browser editor's".
+The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
 read-only engine. Both it and the edited-migrations check take the migration-base step's base
 output. Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head
@@ -804,8 +820,8 @@ against the proof editor's committed upstream declarations, which its filter inc
 
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 
-Those two steps judge the files at the actions' default paths,
-.dispatch/architecture and .dispatch/spec. The pattern names .dispatch whole:
+The architecture-note and spec-file tasks judge .dispatch/architecture and .dispatch/spec, the paths the actions default to.
+The pattern names .dispatch whole:
 main holds no spec file yet, and check-ci-filters.sh refuses a pattern that
 matches no file (its rule 9).
 
@@ -2800,8 +2816,7 @@ An empty `shell` class or a base the clone lacks fails the task rather than pass
 The lint job sets MISE_AFFECTED_BASE to the merge commit's first parent on a pull request and to main's commit under the group on a merge group.
 Its base-fetch step finishes before the pool starts, so the tasks fetch no commit with a depth.
 On a dispatched or scheduled run the base is empty and ShellCheck reads the whole class.
-The daemon API contract check stays a separate pooled command, conditional on `JOB_STATUS` being `success`.
-The census and ShellCheck run through `mise run --continue-on-error ci:lint`, so either task still runs when the other fails.
+The daemon API contract check, census and ShellCheck run inside `mise run --continue-on-error ci:lint`, so one task's failure does not skip another.
 The mise command is queued under `!cancelled()`, so an earlier plain-step failure does not skip it.
 
 ShellCheck runs once per file, in `git ls-files` order, with `--` before the file's name and no more processes at once than the machine has CPUs.
@@ -3197,6 +3212,7 @@ whatever their time, and they come to 1.0 minutes at the 90th percentile
 The job shares ci-job-test.yaml with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as
 that job does (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
+check:changelog-fold runs in this job's group rather than beside check:changelog-fold-orphans in lint, because this job installs changie.
 
 ## The harness pool
 
@@ -3395,6 +3411,7 @@ uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
 the merge queue, where it costs under a second.
+Its check tasks run as the ci:pi-legion-build group before the pack, which rewrites package.json.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 
@@ -3576,11 +3593,9 @@ generated-code checks, the pmdoc fixture check and differential, the vet of the 
 compiles it, the check that no migration a database may have run is edited, and the build and pack
 of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
 internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
-cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
-check over this repository's own .dispatch/architecture through the composite action
-.github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
-composite action .github/actions/spec-check,
-both of which other repositories can call. These come back on every push; the slow half, the
+cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out).
+The architecture-note and spec-file tasks check .dispatch/architecture and .dispatch/spec directly with the Go commands; the composite actions remain available to other repositories.
+These checks come back on every push; the slow half, the
 envoy-go job (the module's unit tests, the container-backed NATS matrix and the integration
 suite), and the script tests, envoy-go-checks, are slow suites
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue). No
@@ -4474,11 +4489,13 @@ module. The tag sets of the darwin vet steps come from .github/scripts/go_build_
 list runs with GOPROXY=off too, over the job's own module cache. A run fails naming each file of
 the tree it changes, a checksum a go command writes into a committed go.work.sum among them, but
 those its mode writes: each workflow ci_job_reads.py's PUSH_WORKFLOWS names for `write`, and the
-filters and the .inputs file beside them for `generate`. The job's next step,
-.github/scripts/testcontainers_links.py, lists the commands and self-starting test binaries of the
-daemon and envoy modules with their third-party packages, so it downloads the modules they need
-into the runner's empty cache: 236 modules, 368 MB of zips and 17 s on a devbox. The job restores
-no cache. It also holds every workflow file to 64,000 bytes and to what GitHub's own parser reads
+filters and the .inputs file beside them for `generate`.
+check:testcontainers-links runs in this job because the job runs on every change to Go code or a module file and already lists both modules.
+Its script, .github/scripts/testcontainers_links.py, lists the commands and self-starting test binaries of the daemon and envoy modules with their third-party packages.
+So the job's module download fills the runner's empty cache before the group runs, and the task, under GOPROXY=off, fetches nothing.
+When the script downloaded what it needed itself, that was 236 modules, 368 MB of zips and 17 s on a devbox.
+The job restores no cache.
+It also holds every workflow file to 64,000 bytes and to what GitHub's own parser reads
 (.github/scripts/check-workflow-files.sh), which .github/workflows/workflow-files.yaml runs a second
 time, in a file small enough to start when this one is too large to.
 

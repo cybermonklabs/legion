@@ -32,9 +32,21 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      - name: Typecheck pi-shared
-        run: bun run typecheck
-        working-directory: packages/pi-shared
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the pi-shared tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-pi-shared.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-pi-shared.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-pi-shared.json" ci:pi-shared
       # src/jj-attribution.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
       - uses: ./.github/actions/install-jj
@@ -61,6 +73,13 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      - name: Keep the pi-shared mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-pi-shared
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

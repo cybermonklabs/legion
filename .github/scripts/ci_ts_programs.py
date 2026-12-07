@@ -39,24 +39,24 @@ def at(job: str, step: str, held_by: str = "") -> str:
 
 # The one step that typechecks the dashboard's four programs, which every entry of theirs names.
 DASHBOARD_TYPECHECK = at("dispatch-ui-harness",
-                         "Typecheck dispatch dashboard (bun run typecheck: bunx tsc -b over packages/dispatch/tsconfig.json)",
+                         "Run the dispatch-ui-harness tasks",
                          "dispatch-ui")
 
 
 PROGRAMS = [
-    ("contracts", "packages/contracts", at("contracts", "Typecheck contracts (bun run typecheck: bunx tsc --noEmit)")),
-    ("envoy_client", "packages/envoy-client", at("envoy-client", "Typecheck Envoy client")),
+    ("contracts", "packages/contracts", at("contracts", "Run the contracts tasks")),
+    ("envoy_client", "packages/envoy-client", at("envoy-client", "Run the envoy-client tasks")),
     # approve-check's session (packages/envoy/scripts/approve/session.ts) runs on envoy-client's
     # credential and Dispatch client, so the job that typechecks envoy-client typechecks it too.
     ("envoy_client", "packages/envoy/scripts/approve",
-     at("envoy-client", "Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)")),
+     at("envoy-client", "Run the envoy-client tasks")),
     ("envoy_go_build", "packages/envoy/internal/dispatch/pmdoc/gen",
-     at("envoy-go-build", "Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)")),
-    ("broker_client", "packages/cipher-client", at("broker-client", "Typecheck the broker client")),
-    ("pi_shared", "packages/pi-shared", at("pi-shared", "Typecheck pi-shared")),
-    ("pi_envoy", "packages/pi-envoy", at("pi-envoy", "Typecheck pi-envoy")),
-    ("pi_legion_build", "packages/pi-legion", at("pi-legion-build", "Typecheck pi-legion", "pi-legion")),
-    ("claude_envoy", "packages/claude-envoy", at("claude-envoy", "Typecheck Claude Envoy plugin")),
+     at("envoy-go-build", "Run the envoy-go-build tasks")),
+    ("broker_client", "packages/cipher-client", at("broker-client", "Run the broker-client tasks")),
+    ("pi_shared", "packages/pi-shared", at("pi-shared", "Run the pi-shared tasks")),
+    ("pi_envoy", "packages/pi-envoy", at("pi-envoy", "Run the pi-envoy tasks")),
+    ("pi_legion_build", "packages/pi-legion", at("pi-legion-build", "Run the pi-legion-build tasks", "pi-legion")),
+    ("claude_envoy", "packages/claude-envoy", at("claude-envoy", "Run the claude-envoy tasks")),
     # The dashboard's step runs `tsc -b` over packages/dispatch/tsconfig.json, a solution that lists
     # no file of its own, so each program it references is an entry: listed alone, a composite
     # program lists its own root files and what it reaches through a package, and not the sources
@@ -67,25 +67,25 @@ PROGRAMS = [
     ("dispatch_ui", "packages/dispatch/web/tsconfig.test.json", DASHBOARD_TYPECHECK),
     ("dispatch_ui", "packages/dispatch/web/tsconfig.scripts.json", DASHBOARD_TYPECHECK),
     ("dispatch_ui", "packages/dispatch/e2e/tsconfig.json", DASHBOARD_TYPECHECK),
-    ("dispatch_ui", "packages/proof-editor", at("dispatch-ui", "Typecheck proof editor (bun run typecheck: bunx tsc --noEmit)")),
-    # The docs site's step runs `bun run typecheck`, whose recipe names a project file of its own
-    # rather than the directory's tsconfig.json.
+    ("dispatch_ui", "packages/proof-editor", at("dispatch-ui", "Run the dispatch-ui tasks")),
+    # check:tsc:docs-site names tsconfig.tools.json explicitly rather than the directory's
+    # tsconfig.json.
     ("docs", "docs/site/tsconfig.tools.json",
-     "docs-site.yaml's build job: Typecheck the docs site (bun run typecheck: tsc --noEmit -p tsconfig.tools.json), "
+     "docs-site.yaml's build job: Run the docs tasks (check:tsc:docs-site), "
      "which ci.yaml's docs job calls"),
-    ("conflicts_script", "scripts/conflicts", at("conflicts-script", "Typecheck the conflict measurement script")),
+    ("conflicts_script", "scripts/conflicts", at("conflicts-script", "Run the conflicts-script tasks")),
     ("tooling_checks", "scripts/dispatch",
-     at("tooling-checks", "Typecheck the Dispatch census script (bunx tsc --noEmit -p scripts/dispatch)", "test")),
+     at("tooling-checks", "Run the tooling-checks tasks", "test")),
     ("tooling_checks", "scripts/tsconfig.guide-layout.json",
-     at("tooling-checks", "Typecheck the semantic line-break scripts (bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json)", "test")),
+     at("tooling-checks", "Run the tooling-checks tasks", "test")),
     ("tooling_checks", "scripts/github-apps",
-     at("tooling-checks", "Typecheck the GitHub App registration script (bunx tsc --noEmit -p scripts/github-apps)", "test")),
+     at("tooling-checks", "Run the tooling-checks tasks", "test")),
     ("tooling_checks", "scripts/sessions",
-     at("tooling-checks", "Typecheck the session message-wait script (bunx tsc --noEmit -p scripts/sessions)", "test")),
+     at("tooling-checks", "Run the tooling-checks tasks", "test")),
     ("tooling_checks", "scripts/approval-eval",
-     at("tooling-checks", "Typecheck the approval-eval statistics (bunx tsc --noEmit -p scripts/approval-eval)", "test")),
+     at("tooling-checks", "Run the tooling-checks tasks", "test")),
     ("tooling_checks", "scripts/e2e/lib",
-     at("tooling-checks", "Typecheck the e2e scripts and their tests (bunx tsc --noEmit -p scripts/e2e/lib)", "test")),
+     at("tooling-checks", "Run the tooling-checks tasks", "test")),
 ]
 
 # The entries a step runs with Bun rather than typechecks: what such a step loads is the entry's

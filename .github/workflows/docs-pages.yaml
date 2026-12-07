@@ -26,6 +26,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/actions/install-mise/**'
       - '.github/actions/setup-bun/**'
       - 'deploy/kubernetes/**'
       - 'docs/site/**'
@@ -43,6 +44,8 @@ on:
       - 'bun.lock'
       - 'go.work'
       - 'go.work.sum'
+      - 'mise.lock'
+      - 'mise.toml'
       - 'package.json'
       - '.github/ci-tools.yaml'
       - '.github/ci-gates/docs.py'

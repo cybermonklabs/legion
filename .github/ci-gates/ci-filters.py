@@ -20,7 +20,7 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                             f"computed from"),
     (".github/scripts/ci_filter_sources.py", "ci_job_reads.py reads the gate files and the //ci: lines through it"),
     (".github/scripts/check-workflow-files.sh",
-     at("ci-filters", "Check every workflow file GitHub can read and its size")),
+     at("ci-filters", "Run the ci-filters tasks")),
     (".github/scripts/postgres-service-settings.sh", "postgres_service_steps.py runs its --command for rule 7, "
                                                      "the command line every Postgres service must carry"),
     (".github/scripts/postgres_service_steps.py", "check-workflow-files.sh imports its rule 7 from it"),

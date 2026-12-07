@@ -6,29 +6,25 @@
 # so each Run's workspace names the module files it reads. No Bun and no database: nothing here
 # starts either.
 #
-# Each of those six steps queues its go test through .github/scripts/harness-pool.sh (pooled), so
-# its run: starts with the pool's path and is outside the simple form check-ci-filters.sh reduces:
-# each step is pinned whole to its pooled text, and its Run is the go test the pool runs, in the
-# step's own directory and environment. The pool's wait step is the verdict on them, so the gate
-# reads the pool (harness_pool_reads).
+# The mise tasks are pinned to their commands and directories. Their group and the tools tests
+# run through the harness pool; its wait is the verdict on both entries.
 
 GATE = gate("text_checks", TEXT_CHECK_JOB, exact=[
     # Each module's text checks, one package in the module's own directory.
-    *[pinned_step(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], module,
-                  pooled(module, TEXT_CHECK_ENTRIES[module],
-                         f"{gotestsum_prefix(TEXT_CHECK_ENTRIES[module])} -count=1 {TEXT_CHECK_PKG}"), [
+    *[task_pin(TEXT_CHECK_JOB, TEXT_CHECK_STEPS[module], module,
+               f"go test -json -count=1 {TEXT_CHECK_PKG}", [
         (module, [TEXT_CHECK_PKG], f"go test -count=1 {TEXT_CHECK_PKG}", {}),
     ]) for module in TEXT_CHECK_MODULES],
     # The static tests by name. A -run moves no closure - the whole package compiles whichever
     # tests the run selects - so the Run is the plain go test of the package, which is why this
     # gate reads everything the API's tests read.
-    pinned_step(TEXT_CHECK_JOB, GUARD_STEP, ENVOY, pooled(ENVOY, "dispatch-api-source-guards", GUARD_SCRIPT), [
+    task_pin(TEXT_CHECK_JOB, GUARD_STEP, ENVOY, GUARD_SCRIPT, [
         (ENVOY, [GUARD_PACKAGE], f"go test -run of the API's source-check tests in {GUARD_PACKAGE}", {}),
     ]),
     # The supervise table's two pure pins by name (SUPERVISE_TABLE_TESTS), which the
     # daemon-go plain step skips: its Run is the plain go test of the package, since the step
     # compiles every test file of internal/supervise whichever two the -run then selects.
-    pinned_step(TEXT_CHECK_JOB, SUPERVISE_TABLE_STEP, DAEMON, pooled(DAEMON, "supervise-table", SUPERVISE_TABLE_SCRIPT), [
+    task_pin(TEXT_CHECK_JOB, SUPERVISE_TABLE_STEP, DAEMON, SUPERVISE_TABLE_SCRIPT, [
         (DAEMON, [f"./{SUPERVISE_TABLE_PACKAGE}/"],
          f"go test -run of the table's two pure pins in {SUPERVISE_TABLE_PACKAGE}", {}),
     ]),

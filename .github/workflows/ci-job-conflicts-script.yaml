@@ -35,12 +35,21 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
-      - name: Lint the conflict measurement script
-        run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/conflicts
-      # scripts/conflicts is no workspace; the root package pins its TypeScript and Bun types.
-      - name: Typecheck the conflict measurement script
-        run: bunx tsc --noEmit -p scripts/conflicts
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the conflicts-script tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-conflicts-script.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-conflicts-script.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-conflicts-script.json" ci:conflicts-script
       # Each row's bound is bun's --timeout, in ms. The slowest row of green job 143029919332 (run
       # 46755317678) took 742 ms (`fix states > classify M1 against a fix after, at, and before its
       # upstream parent`). On the runner of failed job 143022563965 (run 46753311702) each row that
@@ -55,6 +64,13 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      - name: Keep the conflicts-script mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-conflicts-script
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

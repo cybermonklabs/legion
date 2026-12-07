@@ -88,6 +88,7 @@ from typing import NamedTuple
 
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, model_test_specs, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
+from ci_filter_coverage import called_job_owners, mise_invocations
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
 # run and this upload action for each such job. bun_test_record.py defines both paths.
 from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TEST_WRAPPER
@@ -125,11 +126,17 @@ CALLED_JOB_FILE = re.compile(r"\.github/workflows/ci-job-[A-Za-z0-9_-]+\.yaml")
 
 
 @functools.cache
+def workflow_document(path: Path) -> dict:
+    """Parse a workflow once per immutable tree; absolute paths keep trees' caches separate."""
+    return load_repository_yaml(path) or {}
+
+
+@functools.cache
 def called_job_files() -> dict:
     """Each job of ci.yaml that calls a .github/workflows/ci-job-*.yaml file, mapped to that file,
     read once from the ci.yaml of the tree the check runs in, through the check's own reader of a
     job's `uses:` (workflow_callers)."""
-    callers = workflow_callers(load_repository_yaml(REPO / CI) or {})
+    callers = workflow_callers(workflow_document(REPO / CI))
     return {job: path for path, jobs in callers.items() if CALLED_JOB_FILE.fullmatch(path) for job in jobs}
 
 
@@ -142,9 +149,34 @@ def job_file(job: str) -> str:
 
 
 def at(job, step, workflow=""):
-    """A citation of a step, in the file that holds it: the job's own called file, unless the
-    caller names another (at_docs, for the build job ci.yaml's docs job calls)."""
+    """Cite the real CI step; a task command is reached through its job's group step."""
+    if step.startswith(("check:", "gen:")):
+        step = f"Run the {job} tasks"
     return at_in(job, step, workflow or job_file(job))
+
+
+def mise_reads(path, job):
+    """A job's task/install inputs, detected from cached workflow YAML, not by reading TOML."""
+    document = workflow_document(REPO / path) if (REPO / path).is_file() else {}
+    ci = workflow_document(REPO / CI)
+    if path == CI:
+        caller = (document.get("jobs") or {}).get(job) or {}
+        if str(caller.get("uses", "")).startswith("./"):
+            path = caller["uses"].removeprefix("./")
+            document = workflow_document(REPO / path)
+    callers = workflow_callers(ci).get(path, [job])
+    if not any(mise_invocations(str(s.get("run", "")))
+               for name, body in (document.get("jobs") or {}).items()
+               if job in called_job_owners(callers, name) and (path != CI or name == job)
+               for s in (body or {}).get("steps") or []):
+        return ()
+    return (
+        Read("mise.toml", f"{path}: mise run reads the head's task commands and dependencies"),
+        Read("mise.lock", f"{path}: install-mise and mise run read the lock"),
+        Read(".github/actions/install-mise/**", f"{path} installs mise with this action"),
+        Read(".github/scripts/ci-tools.sh", "`.github/actions/install-mise/action.yml#ci_tools_fetch` fetches the pinned mise"),
+        Read(".github/ci-tools.yaml", "`.github/actions/install-mise/action.yml#ci_tools_field` reads the mise pin"),
+    )
 
 
 def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
@@ -160,6 +192,8 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
     envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
     own - declare what they read themselves, CI_SELF among it."""
+    if not step:
+        reads = list(reads) + list(mise_reads(workflow or job_file(job), job))
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -191,6 +225,15 @@ def pinned_step(job, step, workdir, script, runs, workflow=""):
                                          for where, pkgs, what, options in runs])
 
 
+def task_pin(job, task, workdir, script, runs):
+    """Pin a mise task's command, with the group step as its CI citation."""
+    where = at(job, f"Run the {job} tasks")
+    return exact(task, workdir, script, [
+        run(directory, packages, f"{where}: mise task {task}: {what}", **options)
+        for directory, packages, what, options in runs
+    ])
+
+
 def from_dir(workdir, path):
     """`path`, a path from the repository root, as a step whose working directory is `workdir`
     names it: one `..` per part of `workdir` before it, and for the root `path` itself."""
@@ -208,23 +251,9 @@ def darwin_vet_script(workdir):
             'done <<< "$flags"')
 
 
-def darwin_vet(job, step, workdir, pool=None):
-    """A step that vets every package of a module, its tests and every tagged file included, as
-    darwin/arm64 compiles them: the vet each Go module's job runs so that a file compiling on
-    linux alone fails the pull request, not a Mac. The step loops over the tag sets BUILD_TAGS
-    reads off the module's own build constraints, so a command substitution, a loop and GOOS and
-    GOARCH in front of the go command put it outside the simple form: it is pinned whole, with
-    one Run per set the script prints for the module now, each carrying the platform and that
-    set, which makes the closure the one darwin compiles. check-ci-filters.sh's rule 20 then asks
-    go list whether those vets between them pass over any file darwin builds under some tags. When
-    `pool` names a harness-pool entry, the pinned script is wrapped with pooled_script.
-
-    The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans;
-    darwin_vet_reads names both for the gate's `reads`."""
-    script = darwin_vet_script(workdir)
-    if pool is not None:
-        script = pooled_script(workdir, pool, script)
-    return pinned_step(job, step, workdir, script, [
+def darwin_vet(job, task, workdir):
+    """Pin the darwin task's loop and compute one vet closure per tag set."""
+    return task_pin(job, task, workdir, "set -eo pipefail\n" + darwin_vet_script(workdir), [
         (workdir, ["./..."], f"GOOS=darwin GOARCH=arm64 go vet -tags {','.join(tags) or '(none)'} ./...",
          {"tags": ",".join(tags), "mode": "vet", "env": {"GOOS": "darwin", "GOARCH": "arm64"}})
         for tags in tag_sets(Path(workdir), "darwin", "arm64")
@@ -239,9 +268,9 @@ def darwin_vet_reads(job, step, workdir):
 
 
 # The three darwin vet steps, one per Go module that ships for darwin.
-DAEMON_DARWIN_VET = "Vet the Go daemon for darwin, its e2e-tagged live proofs included"
-ENVOY_DARWIN_VET = "Vet envoy for darwin, its tagged tests included"
-INFRA_DARWIN_VET = "Vet envoy-infra for darwin, its live-test tags included"
+DAEMON_DARWIN_VET = "check:vet-daemon-darwin"
+ENVOY_DARWIN_VET = "check:vet-envoy-darwin"
+INFRA_DARWIN_VET = "check:vet-envoy-infra-darwin"
 
 
 def reads(*entries):
@@ -586,7 +615,7 @@ VERIFY_BUILD_STEP = "Build, check and pack the Claude Code plugin as the release
 BUILD_INPUTS_STEP = "Check the Claude Code plugin's build input list covers what the build reads"
 TOOLING_JOB = "tooling-checks"
 CLAUDE_ENVOY_BUILD = reads(
-        ("packages/claude-envoy/**", f"{at('claude-envoy', 'Lint Claude Envoy plugin')}, typecheck, verify-build, test and pack in "
+        ("packages/claude-envoy/**", f"{at('claude-envoy', 'Run the claude-envoy tasks')}, typecheck, verify-build, test and pack in "
                                      f"packages/claude-envoy; {at(TOOLING_JOB, VERIFY_BUILD_STEP)} and {at(TOOLING_JOB, BUILD_INPUTS_STEP)} "
                                      "run scripts/verify-build.sh and tests/build-inputs.test.ts of it"),
         (CONTRACTS_SRC, "packages/claude-envoy/tsconfig.json paths @legion/contracts; bundles import it"),
@@ -631,7 +660,7 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
                                  "for `packages/claude-envoy/src/legion-tool.ts#BUILD` take it when a test imports them, and as the "
                                  "tests' own PLUGIN_CONTRACT takes it"),
         (f"{FIX}/envelope-without-role.json", "`packages/claude-envoy/tests/envelope-role-field.test.ts#envelopeWithoutRole` imports it"),
-        ("packages/pi-shared/test/daemon-state.ts", f"{at('claude-envoy', 'Typecheck Claude Envoy plugin')}: `packages/claude-envoy/tests/legion-tool.test.ts#stateAtPhase` imports it from @legion/pi-shared/test/daemon-state, so tsc compiles it in that program"),
+        ("packages/pi-shared/test/daemon-state.ts", f"{at('claude-envoy', 'Run the claude-envoy tasks')}: `packages/claude-envoy/tests/legion-tool.test.ts#stateAtPhase` imports it from @legion/pi-shared/test/daemon-state, so tsc compiles it in that program"),
         (".agents/plugins/marketplace.json", "`packages/claude-envoy/tests/envoy-channel-server.test.ts#codexMarketplace` imports it"),
         (".claude-plugin/marketplace.json", "`packages/claude-envoy/tests/envoy-channel-server.test.ts#marketplace` imports it"),
         (".github/scripts/release-claude-envoy-check-packed.sh", "packages/claude-envoy/tests/packed-skills.test.ts's test \"the release's "
@@ -727,23 +756,7 @@ def go_notices_runs():
     return out
 
 
-RELEASE_PATHS_STEP = "Check the legion release's version paths cover every package the binary links"
-RELEASE_PATHS_CHECK = ".github/scripts/check-legion-release-paths.sh"
 RELEASE_BUILD_LEGION = ".github/scripts/release-build-legion.sh"
-
-
-def legion_release_paths_runs():
-    """The go list lint's release-path check runs for each legion target: the line is
-    release-build-legion.sh's list mode, which the check runs with -deps over ./cmd/legion, with
-    the environment that script's build gives the target."""
-    started_by = at("lint", RELEASE_PATHS_STEP)
-    out = []
-    for target in targets(GO_TARGETS, "legion"):
-        goos, goarch = target.split("/")
-        out.append(script_run(RELEASE_BUILD_LEGION, 'for_target "$target" go -C packages/daemon list "$@" ./cmd/legion',
-                              started_by, DAEMON, ["./cmd/legion"], mode="build",
-                              env={"CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}))
-    return out
 
 
 # lint prepares the boundary task's modules before mise runs with GOPROXY=off. Its go list
@@ -1589,9 +1602,9 @@ SUPERVISE_TABLE_TESTS = ["TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryS
                          "TestNoTwoEventTypesShareAKind"]
 SUPERVISE_TABLE_PACKAGE = "internal/supervise"
 SUPERVISE_TABLE_SOURCE = f"{DAEMON}/{SUPERVISE_TABLE_PACKAGE}"
-SUPERVISE_TABLE_STEP = "Test the supervise table's two pure pins (no database)"
+SUPERVISE_TABLE_STEP = "check:supervise-table-pins"
 SUPERVISE_TABLE_PATTERN = names_pattern(SUPERVISE_TABLE_TESTS)
-SUPERVISE_TABLE_SCRIPT = f"{gotestsum_prefix('supervise-table')} -count=1 -run {SUPERVISE_TABLE_PATTERN} ./{SUPERVISE_TABLE_PACKAGE}/"
+SUPERVISE_TABLE_SCRIPT = f"go test -json -count=1 -run {SUPERVISE_TABLE_PATTERN} ./{SUPERVISE_TABLE_PACKAGE}/"
 # The skip belongs to the step that would otherwise run these tests, so the two lists are held
 # together here rather than by a reader noticing: the plain legs' step skips them, and this package
 # moved out of the plain legs, into a race leg or the text checks, while these tests stayed here
@@ -2103,11 +2116,11 @@ hold_race_api_restore_leg()
 WEB_FIXTURE_TESTS = ["TestWebDisplayFixture", "TestTheWebFixtureFindsItsFilesFromAnyDirectory"]
 WEB_FIXTURE_PACKAGE = "internal/dispatch/pmdoc"
 WEB_FIXTURE_SOURCE = f"{ENVOY}/{WEB_FIXTURE_PACKAGE}"
-FIXTURE_STEP = "Check the web app's display-tree fixture is up to date"
+FIXTURE_STEP = "check:web-display-fixture"
 WEB_FIXTURE_PATTERN = names_pattern(WEB_FIXTURE_TESTS)
 # The fixture check's `-run` and its `-args --check` are not flags the simple form reduces, and
 # they move no closure: the whole pmdoc package compiles, whichever test the run selects.
-FIXTURE_SCRIPT = f"{gotestsum_prefix('web-display-fixture')} -count=1 -run {WEB_FIXTURE_PATTERN} ./{WEB_FIXTURE_PACKAGE}/ -args --check"
+FIXTURE_SCRIPT = f"go test -json -count=1 -run {WEB_FIXTURE_PATTERN} ./{WEB_FIXTURE_PACKAGE}/ -args --check"
 # pmdoc's readers on tables in a build made without inlining (-gcflags=all=-l), envoy-go-build's
 # step of its own: goldmark builds pmdoc's readers through an interface, which Go's initialization
 # order does not look through, so a reader that copies a variable of pmdoc can be handed nil in
@@ -2729,20 +2742,18 @@ DAEMON_STAMPED_GATE_SCRIPT = (
 # neither, so a cached pass would say nothing about the text as it now stands.
 TEXT_CHECK_JOB = "text-checks"
 TEXT_CHECK_PKG = f"./{TEXT_CHECK_PACKAGE}/"
-# The modules whose text checks the job runs, in the order its steps queue them: each step's
-# name carries the module path and each pool entry's name the path's last part, so the path is
-# written once and both names are built from it.
+# One task per module, each in that module's directory.
 TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
-TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
-TEXT_CHECK_ENTRIES = {module: f"text-{module.rsplit('/', 1)[-1]}" for module in TEXT_CHECK_MODULES}
+TEXT_CHECK_STEPS = {module: f"check:textcheck:{module.removeprefix('packages/').replace('/', '-')}"
+                    for module in TEXT_CHECK_MODULES}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
 # runs its unit tests in one step (.github/ci-gates/text-checks.py).
 TOOLS_TEST_STEP = "Test the tools module"
 # The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
 TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 GUARD_PACKAGE = "./internal/dispatch/api"
-GUARD_STEP = "Test the Dispatch API's source guards (no database)"
-GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "
+GUARD_STEP = "check:dispatch-api-source-guards"
+GUARD_SCRIPT = ("go test -json -count=1 -run "
                 f"'^({'|'.join(sorted(name for names in TEXT_CHECK_TESTS.values() for name in names))})$' "
                 f"{GUARD_PACKAGE}")
 
@@ -2928,22 +2939,32 @@ def go_cpu_reads(job, workflow=""):
 
 
 # The check that no migration a database may have run is edited without its replaces line: a
-# pooled script that builds the command with `go build` and runs the binary against BASE, so
-# pinned whole, and the Run stands for the command it compiles. MIGRATION_BASE_STEP runs
+# task that builds the command with `go build` and runs the binary against MISE_AFFECTED_BASE.
+# Its command is pinned whole, and the Run stands for what it compiles. MIGRATION_BASE_STEP runs
 # EDITED_MIGRATIONS_BASE synchronously first, picks and fetches the base, and writes it to
 # GITHUB_OUTPUT for this check and the pmdoc differential.
 MIGRATION_BASE_STEP = "Write the migration base the edited-migrations check and the pmdoc differential compare with"
-EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edited without its replaces line"
+EDITED_MIGRATIONS_STEP = "check:edited-migrations"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
-EDITED_MIGRATIONS_SCRIPT = "\n".join([
-    'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
-    '"$RUNNER_TEMP/edited-migrations" --base "$BASE"',
-])
+EDITED_MIGRATIONS_SCRIPT = '''base=${MISE_AFFECTED_BASE:-}
+if [ -z "$base" ]; then
+  if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    echo "check:edited-migrations: MISE_AFFECTED_BASE is unset or empty; the comparison is not checked"
+    exit 0
+  fi
+  echo "check:edited-migrations: MISE_AFFECTED_BASE is unset or empty in GitHub Actions" >&2
+  exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+go build -o "$work/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
+"$work/edited-migrations" --base "$base"
+'''
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"
 BASE_IMAGES_STEP = "Read the smoke image's base images"
-FOLD_CHECK_STEP = "Check every changelog fragment renders"
-CHECK_STEP = "Check every CI filter matches every file its job reads"
-TC_LINKS_STEP = "Check no command or self-starting test binary links testcontainers-go"
+FOLD_CHECK_STEP = "Run the tooling-checks tasks"
+CHECK_STEP = "check:ci-filters"
+TC_LINKS_STEP = "Run the ci-filters tasks"
 COPY_STEP = "Copy every image the package does not hold"
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"

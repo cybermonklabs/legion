@@ -367,6 +367,8 @@ check "AUDITED_SCRIPTS names at least one script" "$(is "$([ -n "$pins" ] && ech
 declared=$(cd "$repo" && py 'import ci_job_reads
 print("\n".join(read.glob for gate in ci_job_reads.GATES
                 if gate.filter == "go_test_step_expansion_test" for read in gate.reads))')
+check "the task manifest is among the step-reader harness's declared inputs" \
+  "$(contains "$declared" '^mise.toml$')"
 while IFS=$'\t' read -r path pinned; do
   actual=$(sha256sum "$repo/$path" | cut -d' ' -f1)
   check "$path has its entry's SHA-256 (read the script again, then update its AuditedScript entry in .github/scripts/audited_scripts.py)" \
@@ -476,5 +478,29 @@ check "the same script with an argument list no entry reads is refused by both" 
   "$(contains "$agreement" '^other arguments: refused$')"
 check "the unit legs' xargs form run from the root is refused by both" \
   "$(contains "$agreement" '^xargs from the root: refused$')"
+
+echo "case: mise groups keep moved Go checks in the test expansion"
+found=$(py 'from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as scratch:
+    ex.ROOT = Path(scratch)
+    (ex.ROOT / "mise.toml").write_text("""
+[tasks."ci:checks"]
+depends = ["check:one", "check:two"]
+[tasks."check:one"]
+dir = "packages/envoy"
+run = "go test -json -count=1 ./one"
+[tasks."check:two"]
+dir = "packages/daemon"
+run = "go test -json -count=1 ./two"
+""")
+    for command in ("mise run ci:checks",
+                    ".github/scripts/harness-pool.sh start ci-checks mise run --continue-on-error ci:checks"):
+        document = {"fixture.yaml": {"jobs": {"checks": {"steps": [{"run": command}]}}}}
+        for step in ex.steps_of(document):
+            test, = ex.commands_of(step)
+            print(step.name, step.workdir, *test.packages)')
+check "both forms read both tasks in their own module" \
+  "$(is "$found" $'check:one packages/envoy ./one\ncheck:two packages/daemon ./two\ncheck:one packages/envoy ./one\ncheck:two packages/daemon ./two')"
 
 summary "go-test-step-expansion.py reads a go command behind the variables and wrapper a step writes"

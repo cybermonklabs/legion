@@ -35,9 +35,21 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
-      - name: Typecheck the broker client
-        run: bun run typecheck
-        working-directory: packages/cipher-client
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the broker-client tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-broker-client.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-broker-client.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-broker-client.json" ci:broker-client
       - name: Test the broker client
         run: ../../.github/scripts/bun_test_run.py test bun run test
         working-directory: packages/cipher-client
@@ -47,6 +59,13 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      - name: Keep the broker-client mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-broker-client
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

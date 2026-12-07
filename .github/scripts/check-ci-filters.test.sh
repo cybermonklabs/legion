@@ -467,6 +467,69 @@ print(formal_models(sys.argv[1]))
   exit
 fi
 
+# These cases read tasks as data only: no task command or Go compiler runs.
+mise_tasks() {
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$work" <<'PY'
+import sys
+from pathlib import Path
+from unittest.mock import patch
+import ci_filter_coverage as engine
+
+root = Path(sys.argv[1])
+(root / "mise.toml").write_text("""
+[tasks."ci:fixture"]
+depends = ["check:first", "ci:nested"]
+[tasks."ci:nested"]
+depends = ["check:first", "check:second"]
+[tasks."check:first"]
+dir = "first"
+run = ["go vet ./...", "go test -json -count=1 ./..."]
+[tasks."check:second"]
+dir = "second"
+run = "go test -json -count=1 ./pkg"
+""")
+expected = [
+    ("check:first", "first", "go vet ./...\ngo test -json -count=1 ./..."),
+    ("check:second", "second", "go test -json -count=1 ./pkg"),
+]
+for command in (
+    "mise run ci:fixture",
+    'mise run --continue-on-error --report-file "$RUNNER_TEMP/report.json" ci:fixture',
+    '.github/scripts/harness-pool.sh start ci-fixture mise run --continue-on-error ci:fixture',
+):
+    steps = engine.mise_task_steps({"name": "Run the fixture tasks", "run": command}, root)
+    actual = [(s["name"], s["working-directory"], s["run"]) for s in steps]
+    assert actual == expected, (command, actual)
+    with patch.object(engine, "REPO", root):
+        document = {engine.WORKFLOW: {"jobs": {"fixture": {"steps": [
+            {"name": "Run the fixture tasks", "run": command},
+        ]}}}}
+        units = engine.step_holders(document)
+    virtual = [s for s in units[0][-1]["steps"] if s.get("_mise_task")]
+    assert [(s["name"], s["working-directory"], s["run"]) for s in virtual] == expected
+    print(f"{command}: each recursive task command runs in its own dir")
+assert engine.mise_task_definitions.cache_info().misses == 1, "the manifest was parsed more than once"
+for name, value in (
+    ("GOFLAGS", "-trimpath"),
+    ("GOTOOLCHAIN", "local"),
+    ("GOROOT", "{{ exec(command='GOTOOLCHAIN=local go env GOROOT') }}"),
+):
+    step = {"name": "A workflow step", "env": {name: value}}
+    assert engine.env_reason({}, {}, [step]), f"{name} escaped the workflow-step guard"
+    assert not engine.env_reason({}, {}, [dict(step, _mise_task=True)]), f"{name} refused a mise task"
+PY
+}
+echo "case: direct and pooled mise groups read every recursive task in its dir"
+if mise_tasks; then
+  check "mise groups expand their task commands and directories" true
+else
+  check "mise groups expand their task commands and directories" false
+fi
+if [[ ${1:-} == --mise-only ]]; then
+  summary "mise task expansion"
+  exit
+fi
+
 # Importing ci_job_reads.py walks the repository and runs go list. The cases at the end of this
 # file that read its race walk and its files_but_tests used to ask it fourteen questions, and as
 # fourteen fresh python3 processes, each importing it, they took 66 s of this harness's 115 s in
@@ -550,9 +613,19 @@ def alone_held(root, alone, packages):
     return "held"
 
 
+def mise_owners(root):
+    reads.REPO = Path(root)
+    reads.workflow_document.cache_clear()
+    path = ".github/workflows/shared.yaml"
+    fast = any(r.glob == "mise.toml" for r in reads.mise_reads(path, "fast"))
+    slow = any(r.glob == "mise.toml" for r in reads.mise_reads(path, "slow"))
+    reads.mise_reads(path, "fast")
+    return f"{fast} {slow} {reads.workflow_document.cache_info().misses}"
+
+
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
              "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
-             "formal_models": formal_models}
+             "formal_models": formal_models, "mise_owners": mise_owners}
 
 
 def field():
@@ -6540,22 +6613,21 @@ check "the one name beyond the toolchain's is odatrace" "$(is "$patched" odatrac
 check "and forced-order.sh passes -tags odatrace to go" \
   "$(contains "$(<"$script_dir/../../packages/envoy/scripts/forced-order.sh")" '^flags=(.* -tags odatrace .*)$')"
 
-# The typecheck step's own run text, taken from its workflow, over a module with one tag and a
+# The typecheck task's own run text, taken from mise.toml, over a module with one tag and a
 # file under its negation that does not compile: the script's last set is the one with no tag,
 # and a shell's command substitution drops a trailing empty line, so a transport of bare sets
 # would vet only -tags=feature and pass. The module sits two directories deep, as
-# packages/daemon does, so the step's ../../.github/scripts path reaches the fixture's script.
-echo "case: the typecheck step's own loop vets the file under a negated tag"
+# packages/daemon does, so the task's ../../.github/scripts path reaches the fixture's script.
+echo "case: the typecheck task's own loop vets the file under a negated tag"
 root=$(fixture vet-tags-loop)
 mkdir -p "$root/deep/module"
 printf 'module example.com/deep\n\ngo 1.21\n' > "$root/deep/module/go.mod"
 printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
 printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-job-typecheck.yaml" "$root/step.sh" <<'PY'
-import sys, yaml
-jobs = yaml.safe_load(open(sys.argv[1]))["jobs"].values()
-step = next(s for j in jobs for s in j["steps"] if s.get("name", "").startswith("Vet the Go daemon for darwin"))
-open(sys.argv[2], "w").write(step["run"])
+PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../../mise.toml" "$root/step.sh" <<'PY'
+import sys, tomllib
+task = tomllib.load(open(sys.argv[1], "rb"))["tasks"]["check:vet-daemon-darwin"]
+open(sys.argv[2], "w").write(task["run"])
 PY
 status=0
 loop=$(cd "$root/deep/module" && GOWORK=off bash -e "$root/step.sh" 2>&1) || status=$?
@@ -6566,7 +6638,7 @@ check "and names the file only the set with no tag compiles" "$(contains "$loop"
 
 # No case runs this rule, or any other rule of check-ci-filters.sh, over this repository's own
 # tree: ci.yaml's ci-filters job runs the whole check there (.github/workflows/ci-job-ci-filters.yaml,
-# "Check every CI filter matches every file its job reads"), so such a case would only reach the
+# "Run the ci-filters tasks"), so such a case would only reach the
 # same verdict a second time in the same CI run.
 
 echo "case: a workspace of the root manifest that WORKSPACES does not name"
@@ -8873,6 +8945,29 @@ echo "case: the alone list names a test another unit package declares too"
 check "is refused" "$(contains "$(alone_held '{"a": ["TestShared"]}')" "^RAISED: UNIT_ALONE_TESTS names TestShared, which b declare(s) too, where the legs' -skip would leave it out")"
 echo "case: the alone list names a package no unit leg runs"
 check "is refused" "$(contains "$(alone_held '{"c": ["TestOwn"]}')" '^RAISED: UNIT_ALONE_TESTS names c, which no envoy-go leg of .github/go-legs.yaml runs')"
+
+echo "case: mise inputs belong only to the caller that runs the group"
+mkdir -p "$work/mise-owners/.github/workflows"
+cat > "$work/mise-owners/.github/workflows/ci.yaml" <<'YAML'
+jobs:
+  slow:
+    uses: ./.github/workflows/shared.yaml
+  fast:
+    uses: ./.github/workflows/shared.yaml
+YAML
+cat > "$work/mise-owners/.github/workflows/shared.yaml" <<'YAML'
+jobs:
+  slow:
+    if: inputs.job == 'slow'
+    steps:
+      - run: echo no task
+  fast:
+    if: inputs.job == 'fast'
+    steps:
+      - run: mise run ci:fixture
+YAML
+check "only fast reads mise.toml, and each of the two workflow files was parsed once" \
+  "$(is "$(ask mise_owners "$work/mise-owners")" "True False 2")"
 
 # The header's run recipe, run as the header writes it, from a fixture's root and over a module
 # cache that holds no toolchain, with GOPROXY=off so that go can fetch none. Where the go PATH

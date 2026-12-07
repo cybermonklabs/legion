@@ -8,18 +8,41 @@ The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the
 
 ## Which steps run in the pool, and in which group
 
-lint queues twenty-eight independent check commands through the harness pool, longest first, in two groups.
-Twenty-three are queued after checkout, the `ci-filters` download, Setup Bun, `bun install`, the bun.lock check, the comparison base, the Dispatch module mode and the base's .gitattributes blob.
-The install gives them node_modules, and the bun.lock check finishes rewriting bun.lock before any pooled command reads it.
+lint queues the release-notices build, the citation checker's harness and one mise group.
+Checkout, the `ci-filters` download, Bun's frozen install, the comparison base, the Dispatch module mode and the base's .gitattributes blob finish before those commands start.
 On a pull request the comparison base is the merge commit's first parent; on a merge group it is main's commit under the group.
 The base and mode steps can fetch with a depth, so they finish before the pool starts and cannot contend with another depth fetch for .git/shallow.
-The daemon API contract check is one pooled command, run only while `JOB_STATUS` is `success`; ShellCheck runs separately as a mise task.
-Four commands are queued after setup-go and the `go-notices` restore, since no Go command may write the module cache while the restore extracts into it.
-The citation check's test and check share one command (`&&`, so the check runs only when its test passes).
-Then a plain module-dependency step and the install-mise action prepare the tasks of the root mise.toml.
-One more pooled command runs `mise run --continue-on-error ci:lint`.
+The Go setup and cache restore finish before module downloads or any pooled Go command writes the cache.
+The boundary preparation and install-mise action prepare the tasks of the root mise.toml.
+The group runs `mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-lint.json" ci:lint`.
+The daemon API contract check, the release-path check and all other moved checks run inside that group.
+The release-path check now runs on every lint run, not only when `go_notices` matched.
 The preparations and the mise command run under `!cancelled()`, so an earlier failure does not hide the tasks' results.
-The job's pool wait judges every queued command before "Keep the bun test reports".
+The pool wait judges every queued command before uploads.
+The `mise-report-lint` artifact holds the task report, `ci-lint.commit` and `ci-lint.base`; it replaces the worker-tar and NATS-image checks' Bun event records.
+
+## Why each moved check runs in the lint group, and after which steps
+
+The lint job runs on every change: no `changes` output gates it.
+Several of its check tasks are in its group for that reason.
+check:bun-version and check:playwright-version run on every change rather than only on one that touches a package.
+check:kept-for-one-release runs on every change because a marker of a thing kept for one release can be added or moved in any file.
+check:changelog-fold-orphans refuses a fragment of an unlisted package on every pull request.
+check:dispatch-census-names runs here because a file anywhere in the repository can break its second and fourth rules.
+check:ci-citations runs here because a rename anywhere in the repository can break a citation (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line).
+check:worker-tar and check:nats-image run here, on every change, and in no other job: the test job's bun test of scripts/e2e/lib leaves both files out, and the test job's filter does not select the worker image's tar sources.
+check:ts-filters runs here because the ci-filters job has neither Bun nor node_modules, and because no `changes` output gates this job, so a change anywhere can start it.
+check:image-build-inputs runs here because the image builds run only when a change reaches their inputs (the worker image's in a merge group alone) and after the merge.
+check:legion-release-paths runs here, in a job that holds no credential, and never in the release workflow.
+
+Some tasks need what earlier steps of the job prepare.
+check:ts-filters needs the frozen Bun install for its node_modules, and check:image-build-inputs needs it so that each build resolves its packages.
+check:dispatch-census-names parses imports with the workspace's typescript, so it needs the install too.
+check:ci-citations reads each cited TypeScript and JavaScript file through the typescript package under node_modules, and each cited Go file through go run, so it needs the install and the Go setup.
+check:nats-image builds natsversion's natsfloor and check:legion-release-paths runs go list -deps, so both need the Go setup and the module download.
+The module download runs after the go-notices restore.
+When the release-path check once ran before that restore, it filled the module cache, and tar refused to unpack the entry over each module file it had downloaded (Go makes them read-only), so the restore failed.
+check:daemon-api-contract compares with the base the comparison-base step fetched before the pool started, so the check fetches no commit in the pool.
 
 ## Why every buildx step skips the builder's teardown
 

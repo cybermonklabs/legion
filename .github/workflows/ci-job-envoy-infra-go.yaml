@@ -149,32 +149,26 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('packages/envoy/infra/go.work', 'packages/envoy/infra/go.work.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Check Go formatting
+      - name: Download the Go modules
+        if: ${{ !cancelled() }}
         run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
-            echo "$unformatted"
-            exit 1
-          fi
-        working-directory: packages/envoy/infra
-      - name: Vet envoy-infra, its live-test tags included
-        run: go vet -tags pulumilive,natslive ./...
-        working-directory: packages/envoy/infra
-      # The same vet as macOS compiles the module: its commands ship for darwin
-      # (.github/envoy-infra-targets.json), and a file with no build constraint that uses a symbol
-      # only a `//go:build linux` file defines compiles on this runner and nowhere else. The vet
-      # runs once per tag set .github/scripts/go_build_tags.py reads off the module's own build
-      # constraints, so a file under a tag that lands later, or under a negated one, is vetted too.
-      # One darwin architecture is enough: no file of the module tells amd64 from arm64 on darwin.
-      - name: Vet envoy-infra for darwin, its live-test tags included
+          go -C packages/envoy mod download
+          go -C packages/envoy/infra mod download
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the envoy-infra-build tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
         run: |
-          flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
-          done <<< "$flags"
-        working-directory: packages/envoy/infra
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-envoy-infra-build.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-envoy-infra-build.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-envoy-infra-build.json" ci:envoy-infra-build
       # Every package of the module except internal/textcheck, whose tests are the text-check
       # job's: a change to only what they read must not start this job, and they must not run
       # twice. scripts/race-unit.sh lists the packages, drops that one and runs go test -count=1
@@ -201,6 +195,13 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      - name: Keep the envoy-infra-build mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-envoy-infra-build
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

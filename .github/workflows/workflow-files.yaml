@@ -24,9 +24,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          sparse-checkout: |
+            .github
+            mise.toml
+            mise.lock
+          sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - uses: ./.github/actions/install-mise
+        with:
+          tools: none
 
       # why: .github/ci-notes/workflow-files.md#what-the-check-step-measures-and-with-which-copy-of-the-check
       - name: Check every workflow file GitHub can read and its size
-        run: .github/scripts/check-workflow-files.sh
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: mise run check:workflow-files

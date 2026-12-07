@@ -4,7 +4,7 @@
 # (ci_ts_programs.py); what is declared here is what the program reaches beside the package
 # and what the pack reads.
 GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
-    ("packages/pi-legion/**", f"{at('pi-legion-build', 'Typecheck pi-legion')} and {at('pi-legion-build', 'Pack pi-legion')} in packages/pi-legion"),
+    ("packages/pi-legion/**", f"{at('pi-legion-build', 'Run the pi-legion-build tasks')} and {at('pi-legion-build', 'Pack pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "the typecheck compiles `packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry`, which tsconfig.json includes: both import ../../pi-envoy/extensions/envoy"),
     ("packages/pi-shared/src/**", "packages/pi-legion/tsconfig.json paths @legion/pi-shared/* and include ../pi-shared/src/omp-host.d.ts; the pack's bundle inlines it"),
     ("packages/pi-shared/test/**", "packages/pi-legion/tsconfig.json paths @legion/pi-shared/test/*, and the typecheck compiles `packages/pi-legion/extensions/legion-phase-stall-omp.test.ts#runLegionPane` and `packages/pi-legion/extensions/legion-role-tools-omp.test.ts#toolResultsIn`, which import it"),
@@ -27,12 +27,11 @@ GATE = gate("pi_legion_build", "pi-legion-build", reads=reads(
     ("scripts/sessions/archive.ts", "`packages/pi-legion/scripts/skill-scenarios/rebuild.ts#archivedTranscript` imports it, and the typecheck includes scripts/skill-scenarios/*.ts"),
     ("scripts/sessions/__tests__/archive-stand-in.ts", "`packages/pi-legion/scripts/skill-scenarios/rebuild-session-archive.test.ts#StandInArchive` imports it, and the typecheck includes scripts/skill-scenarios/*.ts"),
     # What the skills' guard reads beside the skills and the package, run by
-    # "Check the skills against their guard": the daemon's prompts, whose skill:// links it
+    # check:skills-guard in the group: the daemon's prompts, whose skill:// links it
     # resolves, and the Legion guides it reads.
-    (f"{DAEMON}/internal/prompts/**/*.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#promptsRoot` is a root of the skill:// links `packages/pi-legion/src/skills-guard.test.ts#skillLinks` reads"),
-    ("docs/site/src/content/docs/legion/concepts.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
-    ("docs/site/src/content/docs/legion/troubleshooting.md", f"{at('pi-legion-build', 'Check the skills against their guard')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
+    (f"{DAEMON}/internal/prompts/**/*.md", f"{at('pi-legion-build', 'Run the pi-legion-build tasks')}: `packages/pi-legion/src/skills-guard.test.ts#promptsRoot` is a root of the skill:// links `packages/pi-legion/src/skills-guard.test.ts#skillLinks` reads"),
+    ("docs/site/src/content/docs/legion/concepts.md", f"{at('pi-legion-build', 'Run the pi-legion-build tasks')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
+    ("docs/site/src/content/docs/legion/troubleshooting.md", f"{at('pi-legion-build', 'Run the pi-legion-build tasks')}: `packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
-  + dispatch_api_types(at("pi-legion-build", "Typecheck pi-legion")) + bun_job("pi-legion-build")
-  + bun_test_run("pi-legion-build", "Check the skills against their guard"))
+  + dispatch_api_types(at("pi-legion-build", "Run the pi-legion-build tasks")) + bun_job("pi-legion-build"))

@@ -123,9 +123,21 @@ jobs:
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
       - run: bun install --frozen-lockfile
-      - name: Typecheck the docs site
-        run: bun run typecheck
-        working-directory: docs/site
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the docs tasks
+        if: ${{ !cancelled() }}
+        env:
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-docs.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-docs.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-docs.json" ci:docs
       # The pages' screenshots are made, not committed (docs/site/media/README.md): Dispatch on
       # the e2e harness, seeded with example data, captured in Chromium.
       - name: Build the Dispatch dashboard the screenshots show
@@ -240,6 +252,12 @@ jobs:
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+      - name: Keep the docs mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-docs
+          path: ${{ runner.temp }}/mise-report/
       # ci.yaml's call only: on a merge-group run whose group this job's own result decides it
       # posts the failing ci-ok at once, and on every other run it posts nothing, the verdict
       # being `.github/workflows/ci.yaml#ci-ok` job's own check run (.github/actions/ci-ok-report says how).

@@ -8,21 +8,11 @@ name: CI job lint
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The lint job's independent checks run through .github/scripts/harness-pool.sh: each of their
-# steps queues its command and returns, the commands run beside each other, no more at once than
-# the runner has cores, and the step "Wait for the script harnesses and judge them" before the
-# uploads and the ci-ok report is their verdict, with each command's log, exit status and wall and
-# CPU seconds in its log and the job summary (.github/ci-notes/ci.md#the-harness-pool; this job's
-# steps, .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
-# Two groups of commands are queued. Before the first: checkout, the changes job's filters,
-# Setup Bun, the install and the bun.lock check, then the comparison base, the Dispatch module
-# mode and the base's .gitattributes blob. The base and mode steps may fetch with a depth, so
-# they finish before any pooled command starts. Before the Go commands: setup-go and the
-# go-notices restore, since no command may write the module cache while the restore extracts
-# into it. After those commands are queued, a plain module-dependency step and install-mise
-# prepare the seven checks of mise.toml, then one pooled `mise run` command runs that list.
-# Both preparation steps and the mise command run under !cancelled(), so an earlier failure
-# does not hide the checks' results.
+# The check tasks run as one pooled mise group. The release-notices build and the citation
+# checker harness remain separate pool entries; the wait judges all three before uploads.
+# Preparation and the mise command run under !cancelled(), so an earlier failure does not hide
+# the checks' results.
+# why: .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -83,19 +73,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      # The frozen install above does not refuse a workspace `version` the lockfile does not hold.
-      # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
-      # difference here is what a reader's own `bun install` would write. A plain step, which ends
-      # before the pool's first command starts: it rewrites bun.lock, which
-      # check-playwright-version.sh and the tree-wide scans below read.
-      - name: Check bun.lock agrees with the workspace manifests
-        run: |
-          bun install --lockfile-only
-          if ! git diff --exit-code bun.lock; then
-            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
-            exit 1
-          fi
 
       # A merge group's base is main's commit under the group, which edited-migrations-base.sh
       # finds and fetches, and not the event's base_sha, the head of the group ahead. It is found
@@ -166,152 +143,6 @@ jobs:
         run: |
           if [[ -n $BASE ]]; then git cat-file -p "$BASE:.gitattributes" > /dev/null; fi
 
-      # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
-      # the step's own directory and environment, beside the others (longest first), and "Wait for
-      # the script harnesses and judge them" is their verdict and prints each one's log. A
-      # multi-line script is the body of a shell function, pooled_<entry>, which the step exports
-      # and queues under `bash -e`, as GitHub runs a step's own script: nothing of it expands before
-      # the pool runs it, and actionlint's ShellCheck reads it as code (ci_job_reads.py's
-      # pooled_script says why).
-      - name: Check image triggers cover every image input
-        env:
-          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
-        run: .github/scripts/harness-pool.sh start check-image-trigger-paths .github/scripts/check-image-trigger-paths.sh
-
-      # Only events with a base to compare with: on a pull request the check reads HEAD's
-      # first parent, and on a merge group it reads main's commit under the group. The base
-      # fetch above finishes before this queues, so the check fetches no commit in the pool.
-      # JOB_STATUS preserves its refusal to run after an earlier step failed.
-      - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
-        env:
-          JOB_STATUS: ${{ job.status }}
-          DAEMON_API_CONTRACT_BASE: ${{ steps.base.outputs.sha }}
-        run: |
-          # shellcheck disable=SC2016 # the pooled bash -c expands these, not this step's shell
-          .github/scripts/harness-pool.sh start daemon-api-contract bash -c 'if [[ $JOB_STATUS == success ]]; then .github/scripts/check-daemon-api-contract.sh; else echo "The daemon API contract check is skipped: the job was $JOB_STATUS, not success, when this command was queued"; fi'
-
-      # After the install, which is what gives it node_modules: it lists each Bun gate's tsc
-      # program with `bunx tsc --listFilesOnly`, and the modules each entry a gate's job runs
-      # loads with `bun build --metafile`, and holds every such file to that gate's filter in the
-      # filters this run's changes job computed, so the TypeScript half of what those filters must
-      # select is derived rather than hand-kept. In this job because the ci-filters job has neither
-      # Bun nor node_modules, and because this one is gated by no `changes` output, so a change
-      # anywhere can start it.
-      - name: Check every Bun gate's filter selects the files its typecheck compiles
-        env:
-          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
-        run: .github/scripts/harness-pool.sh start check-ts-filters .github/scripts/check-ts-filters.sh
-
-      # After the install, which is what lets each build resolve its packages: it builds every
-      # Bun build an image stage runs, with `bun build --metafile` or the build script's own report
-      # of what it read, and holds each file read to the COPY lines above that stage's build. Here
-      # because the image builds run only when a change reaches their inputs (the worker image's in
-      # a merge group alone) and after the merge, and this job runs on every change.
-      - name: Check each image stage copies every file its Bun builds read
-        run: .github/scripts/harness-pool.sh start check-image-build-inputs .github/scripts/check-image-build-inputs.sh
-
-      # The test checks every tracked tar call against tar-options.sh's cases and checks the
-      # worker image's tar sources under packages/daemon/docker/tar, which the test job's filter
-      # does not select. It runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out.
-      - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
-        run: .github/scripts/harness-pool.sh start worker-tar-test .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
-
-      # The names census of the Dispatch web package, whose group is
-      # packages/dispatch/web/scripts/census/groups/names.ts: no production file of its web/src
-      # imports from a __tests__ directory, no file outside packages/dispatch imports its browser
-      # test harness by a relative path rather than through @legion/dispatch-e2e, the harness
-      # imports no source of packages/cipher-client by one, no tracked file but
-      # packages/envoy/docker/Dockerfile names the package's old name, and no other package.json
-      # stands under packages/dispatch. A file anywhere in the repository can break the second and
-      # the fourth, so the census runs here, in the job no filter gates, on every change. After the
-      # install: it parses imports with the workspace's typescript. It reads the tracked files with
-      # git ls-files and git grep from the working tree, so the checkout's depth is enough.
-      - name: Check the names census of the Dispatch web package
-        run: ../../.github/scripts/harness-pool.sh start census-names bun run census:structure --group names
-        working-directory: packages/dispatch
-
-      # The AST half of the editor import rule, which Biome does not see: the whole-tree Biome check
-      # holds `noRestrictedImports` over web/src, and at Biome 2.5.15 that rule reads no
-      # `import("yjs").Doc` type and passes a CommonJS `require("yjs")`, so this check refuses those
-      # and every other import of the editor stack outside features/doc/editor.ts, as
-      # packages/dispatch's `bun run lint` does.
-      - name: Refuse an editor library imported in the dashboard outside its editor widget module
-        run: .github/scripts/harness-pool.sh start check-editor-imports bun packages/dispatch/web/scripts/check-editor-imports.ts
-
-      # This job runs on every change, so the pin check runs on every change rather than only on
-      # one that touches a package.
-      - name: Check every Bun install reads .bun-version
-        run: .github/scripts/harness-pool.sh start check-bun-version .github/scripts/check-bun-version.sh
-
-      # This job runs on every change too, and the gate reads only the tree: bun.lock, the
-      # browser image's Dockerfile and that image's row.
-      - name: Check the browser image's Playwright is the one bun.lock resolves
-        run: .github/scripts/harness-pool.sh start check-playwright-version .github/scripts/check-playwright-version.sh
-
-      - name: Check frozen Bun installs copy every workspace manifest
-        run: .github/scripts/harness-pool.sh start check-bun-workspace-manifests .github/scripts/check-bun-workspace-manifests.sh
-
-      - name: Check every manifest names the one exact zod
-        run: .github/scripts/harness-pool.sh start check-zod-version .github/scripts/check-zod-version.sh
-
-      - name: Check the saved gh help is the worker image's gh
-        run: .github/scripts/harness-pool.sh start check-gh-version .github/scripts/check-gh-version.sh
-
-      - name: Check the gitleaks the release lane fetches is the one the daemon links
-        run: .github/scripts/harness-pool.sh start check-gitleaks-version .github/scripts/check-gitleaks-version.sh
-
-      # why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
-      - name: Check the Azure CLI lock pins requirements.in's versions and records its compile command
-        run: .github/scripts/harness-pool.sh start --minutes 1 check-azure-cli-lock .github/scripts/check-azure-cli-lock.sh
-
-      - name: Check every image a CI job fetches is a row of .github/ci-images.yaml
-        run: .github/scripts/harness-pool.sh start check-ci-images-tree .github/scripts/check-ci-images.sh tree
-
-      - name: Check every tool asset of .github/ci-tools.yaml agrees with its pin
-        run: .github/scripts/harness-pool.sh start check-ci-tools .github/scripts/check-ci-tools.sh
-
-      - name: Check every remote action is pinned to a commit SHA, every setup-go step reads Go from go.dev, and every buildx step skips the builder's teardown
-        run: .github/scripts/harness-pool.sh start check-action-pins .github/scripts/check-action-pins.sh
-
-      - name: Check no current file names the pre-split Oh My Pi plugin
-        run: .github/scripts/harness-pool.sh start check-plugin-names .github/scripts/check-plugin-names.sh
-
-      # A marker of a thing kept for one release can be added or moved in any file, so the check
-      # that holds every marker to packages/dispatch/e2e/acceptance/root-deletes.txt runs here, on
-      # every change. It reads text alone, so no Go test compiles for it.
-      - name: Check every thing kept for one release is listed and marked
-        run: .github/scripts/harness-pool.sh start check-kept-for-one-release .github/scripts/check-kept-for-one-release.sh
-
-      # Biome's own rule refuses the `fireEvent` import under packages/dispatch/web/src, and a file
-      # that needs it keeps one `biome-ignore` naming that file's reasons. The rule reads imports,
-      # so it says nothing about a call added to a file whose exemption is already in place, which
-      # is what a forward merge of main brings: no conflict, no lint error, no type error. This
-      # check asks each call for its own reason instead.
-      - name: Check every fireEvent call of the Dispatch suite carries its own reason
-        run: .github/scripts/harness-pool.sh start check-fireevent-reasons .github/scripts/check-fireevent-reasons.sh
-
-      # The other half of the same rule, for where a reader is. A surface that reads
-      # `window.scrollY` is right only while the page is the box that scrolls, and one that writes
-      # a scroll leaves no record for the landing correction to tell the page's own place-keeping
-      # from the reader, so both go through web/src/features/doc/readers-place.ts. Nothing in the
-      # type system says so: each is one plain line every element offers.
-      - name: Check every reading of a reader's place and every scroll write goes through one module
-        run: .github/scripts/harness-pool.sh start check-readers-place .github/scripts/check-readers-place.sh
-
-      - name: Check the release workflows keep credentials out of jobs that run dependency code
-        run: .github/scripts/harness-pool.sh start check-release-credentials .github/scripts/check-release-credentials.sh
-
-      # Every package whose fragments a release renders is a line of .github/changelog-packages,
-      # which this check reads: a fragment of any other package is rendered nowhere and nothing
-      # would report it, so it is refused here, on every pull request. This step's shell reads the
-      # list when it queues the check, and nothing writes the file.
-      - name: Check every changelog fragment belongs to a listed package
-        run: |
-          # shellcheck disable=SC2046 # the file is the package list, split on purpose
-          .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
-
       # No setup-go cache: the go-notices family below holds the module and build caches.
       # Each later pooled command takes the Go this plain step leaves on PATH, including
       # mise's gofmt and boundary tasks and the install of actionlint from its Go module.
@@ -358,6 +189,14 @@ jobs:
           key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-notices-{0}-{1}-', runner.arch, runner.os) }}
 
+      - name: Download the Go modules
+        if: ${{ !cancelled() }}
+        run: |
+          go -C packages/daemon mod download
+          go -C packages/envoy mod download
+          go -C packages/envoy/infra mod download
+          go -C tools mod download
+
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
       # the build's own GOOS, GOARCH and CGO_ENABLED (release.yaml's legion_build job and
       # release-envoy-listener.yaml, whose targets .github/go-release-targets.json lists for all of
@@ -380,42 +219,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/harness-pool.sh start go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
-      # After the go-notices restore, which runs right after setup-go: it runs `go list -deps
-      # ./cmd/legion` in packages/daemon for each target .github/go-release-targets.json lists for
-      # legion, and holds release.yaml's LEGION_VERSION_ARGS to every package of this repository
-      # those listings print and to the go.work the build reads, so a package the legion binary
-      # comes to link, or the workspace it builds in, is one a change to which releases a legion. A
-      # run of it before the restore filled the module cache, and tar refused to unpack the entry
-      # over each module file it had downloaded (Go makes them read-only), so the restore failed.
-      # Here, in a job that holds no credential, never in the release workflow.
-      #
-      # It runs when the go_notices filter matches, and whenever `changes` did not succeed.
-      # That filter names every Go and module file and the binary's package directories, and
-      # release.yaml, the check and the two scripts it runs too, so a change to any runs it.
-      # The restore now runs on every change for the boundary task, but this check stays gated.
-      - name: Check the legion release's version paths cover every package the binary links
-        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
-        run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh
+      # The check itself is check:ci-citations in ci:lint; its harness stays a test here.
+      - name: Test the citation check
+        run: .github/scripts/harness-pool.sh start ci-citations-test .github/scripts/ci-citations.test.sh
 
-      # The listener and the Legion daemon refuse a nats-server below packages/envoy/natsversion's
-      # floor, so a live proof that starts one, and a script or page that installs one, must name
-      # one the floor takes. The test scans every tracked shell script and every tracked text file
-      # for those, so it runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out. It runs `go build` of natsversion's natsfloor
-      # (nats-image.test.ts), so it stays after the go-notices restore above.
-      - name: Check every NATS server a script starts or installs is one the floor takes
-        run: .github/scripts/harness-pool.sh start nats-image-test .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
-
-      # A citation under .github is one token, a path and a name, never a line: a line number
-      # drifts with every edit of the cited file, and a rename anywhere in the repository can
-      # break a name, so this job, which every change runs, holds them
-      # (.github/ci-notes/ci.md#a-citation-names-a-symbol-never-a-line). One pooled command runs
-      # the check's test and then, only when the test passed, the check.
-      # After the install and setup-go: the check reads each cited TypeScript and JavaScript
-      # file through the typescript package under node_modules, with Bun, and each cited Go file
-      # through go/scanner, with go run.
-      - name: Test the citation check, then check every citation under .github is a token whose file holds its name
-        run: .github/scripts/harness-pool.sh start ci-citations bash -c '.github/scripts/ci-citations.test.sh && .github/scripts/ci_citations.py'
 
       # List the modules before mise runs with GOPROXY=off. patterns supplies the lint's
       # packages; dispatch-modules itself also builds here. prove's planted files import two
@@ -452,6 +259,7 @@ jobs:
           GIT_NO_LAZY_FETCH: '1'
           MISE_AFFECTED_BASE: ${{ steps.lint-base.outputs.base }}
           DISPATCH_MODULES_MODE: ${{ steps.dispatch-modules-mode.outputs.mode }}
+          CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: |
           if [[ -n $MISE_AFFECTED_BASE ]]; then
             echo "MISE_AFFECTED_BASE=$MISE_AFFECTED_BASE"
@@ -459,7 +267,10 @@ jobs:
             echo "MISE_AFFECTED_BASE is unset for this run"
           fi
           echo "DISPATCH_MODULES_MODE=$DISPATCH_MODULES_MODE"
-          .github/scripts/harness-pool.sh start ci-lint mise run --continue-on-error ci:lint
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-lint.commit"
+          printf '%s\n' "$MISE_AFFECTED_BASE" > "$RUNNER_TEMP/mise-report/ci-lint.base"
+          .github/scripts/harness-pool.sh start ci-lint mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-lint.json" ci:lint
 
       # The verdict on the commands the steps above queued in the job's pool: it waits for the last
       # of them, prints each one's log in a group of its own with its wall and CPU seconds, and
@@ -485,14 +296,6 @@ jobs:
         if: cancelled() && steps.harness-wait.outcome == 'skipped'
         run: .github/scripts/harness-pool.sh wait --allow-none --now
 
-      # After the job pool's wait: the worker tar and NATS floor tests run in the pool, and each
-      # writes its report when it ends.
-      - name: Keep the bun test reports
-        if: always()
-        uses: ./.github/actions/bun-test-reports-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
-
       # When each pooled command wrote each line of its log: the pool stamps every line of every
       # command's log with the time it was written, and this keeps that record for 90 days, the
       # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub
@@ -508,6 +311,13 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      - name: Keep the lint mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-lint
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -531,11 +341,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check no file names the private deployment repository, company, internal host or tailnet host
+      - uses: ./.github/actions/install-mise
+        if: ${{ !cancelled() }}
+        with:
+          tools: none
+      - name: Run the private-names tasks
+        if: ${{ !cancelled() }}
         env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+          MISE_TASK_CACHE: 'off'
+          MISE_TASK_RUN_AUTO_INSTALL: 'false'
+          GIT_NO_LAZY_FETCH: '1'
         run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
+          mkdir -p "$RUNNER_TEMP/mise-report"
+          git rev-parse HEAD > "$RUNNER_TEMP/mise-report/ci-private-names.commit"
+          printf '%s\n' '' > "$RUNNER_TEMP/mise-report/ci-private-names.base"
+          mise run --continue-on-error --report-file "$RUNNER_TEMP/mise-report/ci-private-names.json" ci:private-names
+
+      - name: Keep the private-names mise report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mise-report-private-names
+          path: ${{ runner.temp }}/mise-report/
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

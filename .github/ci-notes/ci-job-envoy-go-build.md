@@ -6,20 +6,14 @@ The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the
 
 ## Which steps run in the pool, and in what order
 
-envoy-go-build queues its fifteen independent check, build, vet and test steps through the harness
-pool, each multi-line script the body of an exported shell function, `pooled_<entry>`, that
-`bash -e -c` runs (`.github/scripts/ci_job_reads.py#pooled_script` says why). Each is queued as soon
-as what it needs has run, longest first. The build of the services and of listenerwire's four
-envoy client packages is queued right before the listenerwire tests, whose clients test runs
-`go list -deps -export` over those packages: it reads the export data the build has written to the
-Go build cache, which serves both commands at once, and compiles what the build has not written
-yet. The darwin vet needs a cache restore of its own,
-`go-envoy-darwin-vet`, which runs after the twelve commands that need only the `go-envoy` restore
-are queued: the pool admits in queue order, so none of the twelve waits for that restore, and the
-vet takes a slot once the twelve have theirs. The edited-migrations check and the pmdoc differential
-(`--minutes 3`) are queued after the plain step that runs .github/scripts/edited-migrations-base.sh
-and writes its `base` output. The setup, cache-restore and base steps stay plain steps: each pooled
-command takes the PATH and caches left before it, the base step is the job's one fetch with a depth,
-and a pooled command cannot write `GITHUB_OUTPUT`. The wait comes before the
-`legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy binaries` and the gotestsum
-steps write those files in the pool.
+envoy-go-build queues its check tasks as one mise group, after the Go and Bun setup, frozen Bun install, cache restores, module download and migration-base preparation.
+The group reads the migration-base step's output as `MISE_AFFECTED_BASE`.
+The architecture-note and spec-file tasks run their Go commands directly, in place of this job's composite-action calls and count-output steps.
+The actions remain available to other callers.
+The builds and remaining tests keep their separate pool entries.
+The services build is queued right before the listenerwire tests, whose clients test reads its export data from the shared Go build cache.
+The setup, cache-restore and base steps stay plain steps: each pooled command takes their PATH and caches, and the base step is the job's one fetch with a depth and writes `GITHUB_OUTPUT`.
+The pmdoc differential keeps its three-minute pool bound and reads the same base output.
+The wait judges every entry before the binaries and report uploads.
+The `mise-report-envoy-go-build` artifact holds the task report, `ci-envoy-go-build.commit` and `ci-envoy-go-build.base`.
+It replaces `web-display-fixture.jsonl`; the remaining gotestsum calls keep their event files and upload.
