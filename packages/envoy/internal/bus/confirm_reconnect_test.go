@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -288,17 +289,31 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 }
 
 // An unconfirmed forward the stream never acknowledged is not stored, and says why it is
-// unconfirmed: the listener reports it delivery_failed rather than delivered.
+// unconfirmed: the listener reports it delivery_failed rather than delivered. The forward's window
+// runs on the client's clock (WithClock), a clocktest.Fake the row moves to the window's end once
+// Wait has armed it there: the flush the forward makes first is answered however late a loaded
+// machine lets it, and only the row's move ends the window.
 func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", "")
-	client := &Client{Conn: conn}
+	start := time.Now()
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
+	client := &Client{Conn: conn, clock: fake}
 
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond)
+	const window = 300 * time.Millisecond
+	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window)
 	if err != nil {
 		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
 	}
-	_, err = forward.Wait()
+	waited := make(chan error, 1)
+	go func() {
+		_, err := forward.Wait()
+		waited <- err
+	}()
+	end := start.Add(window)
+	fake.AwaitArmedAt(t, "the forward's wait for the end of its window", end)
+	fake.Set(end)
+	err = testwait.Receive(t, "the unconfirmed forward's wait to end at the end of its window", waited)
 	if !errors.Is(err, ErrPublishUnconfirmed) || !errors.Is(err, ErrForwardNotStored) {
 		t.Fatalf("an unconfirmed forward with no acknowledgement returned %v, want the unconfirmed error wrapped by ErrForwardNotStored", err)
 	}

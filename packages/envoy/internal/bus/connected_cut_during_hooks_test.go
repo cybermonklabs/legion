@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // connectedClearedWithin is how long Connected may go on reading up after the link was cut while
@@ -56,11 +57,7 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	// The first cut: the relay forwards again at once, so nats.go reconnects in place and the
 	// reconnect's run of the hooks blocks in the hook above.
 	proxy.drop()
-	select {
-	case <-running:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the reconnect hooks never ran after the reconnect")
-	}
+	testwait.Receive(t, "the reconnect hooks to run after the reconnect", running)
 	if !client.Connected() {
 		t.Fatal("the client reads disconnected while the reconnect's hooks run on a live connection")
 	}
@@ -70,13 +67,17 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	proxy.delay.Store(int64(time.Minute))
 	cut := time.Now()
 	proxy.drop()
-	for client.Connected() {
-		if took := time.Since(cut); took > connectedClearedWithin {
+	// The wait ends where the client reads the cut, and fails the row as soon as a read finds the
+	// client still connected past connectedClearedWithin.
+	took := testwait.Until(t, "the client to read the cut while its reconnect hooks run", func() (time.Duration, bool) {
+		connected := client.Connected()
+		took := time.Since(cut)
+		if connected && took > connectedClearedWithin {
 			t.Fatalf("the client still reads connected %s after the link was cut while its reconnect hooks run, want the cut read within %s", took.Round(time.Millisecond), connectedClearedWithin)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Logf("the client read the cut %s after it, with the reconnect hooks still running", time.Since(cut).Round(time.Millisecond))
+		return took, !connected
+	})
+	t.Logf("the client read the cut %s after it, with the reconnect hooks still running", took.Round(time.Millisecond))
 
 	// The hooks end and the link comes back: the flag is kept by the callbacks throughout, so the
 	// client reads connected again.

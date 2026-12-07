@@ -54,12 +54,12 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 	return consumers, relay
 }
 
-// ensureFresh creates sessionID's consumer, which the stream does not hold, and reports how long
-// that took: a create reads the stream's state (streamState) for its start.
-func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, error) {
+// ensureFresh creates sessionID's consumer, which the stream does not hold, within ctx, and reports
+// how long that took: a create reads the stream's state (streamState) for its start. A row passes
+// testwait.Context, so the create waits to the test's give-up and the row's bound is the duration
+// it reads, not a span of its own that ends the create.
+func ensureFresh(ctx context.Context, consumers *SessionConsumers, sessionID string) (time.Duration, error) {
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*sessionStreamReadWait)
-	defer cancel()
 	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
 	if err == nil && !start.Created {
 		err = fmt.Errorf("Ensure of a session with no consumer = %+v, want it created", start)
@@ -81,7 +81,7 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 	// bound.
 	consumers, _ := lostStreamRead(t)
 
-	took, err := ensureFresh(consumers, "ses_create_behind_a_lost_read")
+	took, err := ensureFresh(testwait.Context(t), consumers, "ses_create_behind_a_lost_read")
 	if err != nil {
 		t.Fatalf("a create behind a lost stream read: %v", err)
 	}
@@ -103,11 +103,14 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	const burst = 10
 	consumers, relay := lostStreamRead(t)
 
+	ctx := testwait.Context(t)
 	var wg sync.WaitGroup
 	errs := make([]error, burst)
 	took := make([]time.Duration, burst)
 	for i := range burst {
-		wg.Go(func() { took[i], errs[i] = ensureFresh(consumers, fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i)) })
+		wg.Go(func() {
+			took[i], errs[i] = ensureFresh(ctx, consumers, fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i))
+		})
 	}
 	wg.Wait()
 
@@ -131,9 +134,10 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 // a stream with no identity, as the identity, the second read fails this test.
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {
 	t.Parallel()
-	// The keeper puts the stream's identity back every defaultKeepInterval, which would undo the
-	// removal below between the update and the second read, so it runs once an hour here.
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
+	// The keeper puts the stream's identity back at each of its passes, which would undo the
+	// removal below between the update and the second read, so its period runs on a clock nobody
+	// moves (keptOnFake) and no pass comes.
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, keptOnFake())...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

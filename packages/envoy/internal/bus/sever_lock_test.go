@@ -143,7 +143,7 @@ func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
 		peers = append(peers, conn)
 	}
 	ended := make([]bool, dropped)
-	testwait.UntilPolling(t, 50*time.Millisecond, "every dropped socket closed by the garbage collector (the last read is which peers had read the end)", func() ([]bool, bool) {
+	testwait.Until(t, "every dropped socket closed by the garbage collector (the last read is which peers had read the end)", func() ([]bool, bool) {
 		runtime.GC()
 		all := true
 		for i, peer := range peers {

@@ -10,11 +10,13 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldDisconnectLine is a slog handler whose write of the client's first `envoy nats disconnected`
-// line takes hold, as a write that waits on its sink (a file under write-back, a full pipe) does.
-// Every other record returns at once.
+// line takes hold, as a write that waits on its sink (a file under write-back, a full pipe) does: a
+// stand-in's latency, on the clock the waits read (testwait.Pause). Every other record returns at
+// once.
 type heldDisconnectLine struct {
 	hold time.Duration
 	once sync.Once
@@ -24,7 +26,7 @@ func (h *heldDisconnectLine) Enabled(context.Context, slog.Level) bool { return 
 
 func (h *heldDisconnectLine) Handle(_ context.Context, record slog.Record) error {
 	if record.Message == "envoy nats disconnected" {
-		h.once.Do(func() { time.Sleep(h.hold) })
+		h.once.Do(func() { testwait.Pause(h.hold) })
 	}
 	return nil
 }

@@ -210,7 +210,8 @@ func frozenClockClient(t *testing.T, fake *clocktest.Fake) *bus.Client {
 
 // subscribedTo is a subscription to subject on a connection of the row's own to the server at uri
 // (testnats.Connect), closed when the row ends, which the server holds once it returns: the
-// subscription's connection is flushed within the shared wait (testwait.Context).
+// subscription's connection is flushed within the shared wait (testnats.Context, which shows
+// nats.go's flush a deadline even under -timeout 0).
 func subscribedTo(t *testing.T, uri, subject string) *natsgo.Subscription {
 	t.Helper()
 	subscriber := testnats.Connect(t, uri)
@@ -219,7 +220,7 @@ func subscribedTo(t *testing.T, uri, subject string) *natsgo.Subscription {
 	if err != nil {
 		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
-	if err := subscriber.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription to %s: %v", subject, err)
 	}
 	return received

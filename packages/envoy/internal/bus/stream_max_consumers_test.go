@@ -83,9 +83,9 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
 
-		// The start runs with no keeper period of its own, so the keeper's first pass is a
-		// defaultKeepInterval away, 30 seconds, and the cap read below is the start's own write.
-		client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+		// The start's keeper keeps its period on a clock nobody moves (keptOnFake), so no keeper
+		// pass comes, and the cap read below is the start's own write.
+		client, err := ConnectOwningStream([]string{uri}, answered(t, keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -101,14 +101,16 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepInterval(testKeepInterval))...)
+		client, err := ConnectOwningStream([]string{uri}, answered(t, keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
 		t.Cleanup(client.Close)
 
 		// An operator lowers the cap the deployment carries; the client's keeper raises it back
-		// within a period, as it does every other setting this binary owns (keepStream).
+		// within a period, as it does every other setting this binary owns (keepStream). Its period
+		// runs on a fake clock of its own (keptOnFake), which the wait moves to each period the
+		// keeper arms until the cap is back (awaitKeptBy).
 		lowered := deployedStream(t, js).Config
 		lowered.MaxConsumers = streamMaxConsumers / 2
 		down, err := js.UpdateStream(&lowered)
@@ -118,7 +120,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if down.Config.MaxConsumers != streamMaxConsumers/2 {
 			t.Fatalf("the stream's consumer cap after the operator lowered it = %d, want %d", down.Config.MaxConsumers, streamMaxConsumers/2)
 		}
-		awaitKept(t, js, Stream, "the consumer cap over a stream the operator lowered", func(info *nats.StreamInfo) bool {
+		awaitKeptBy(t, []*Client{client}, js, Stream, "the consumer cap over a stream the operator lowered", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 	})
@@ -128,7 +130,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepInterval(testKeepInterval))...)
+		client, err := ConnectOwningStream([]string{uri}, answered(t, keptOnFake())...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -138,7 +140,8 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		// raises only where the server caps it itself. The update carries the -1 this server
 		// answers for a stream that sets none, so the cap the keeper reads is the one a deployment
 		// that never set one leaves, and the pass's own version read is what makes it a cap to
-		// raise (keepPass).
+		// raise (keepPass). The keeper's period runs on a fake clock of its own (keptOnFake), which
+		// the wait moves to each period the keeper arms until the cap is back (awaitKeptBy).
 		unset := deployedStream(t, js).Config
 		unset.MaxConsumers = -1
 		off, err := js.UpdateStream(&unset)
@@ -148,7 +151,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if off.Config.MaxConsumers != -1 {
 			t.Fatalf("the stream's consumer cap after the operator unset it = %d, want the -1 this server answers for a stream with no cap", off.Config.MaxConsumers)
 		}
-		awaitKept(t, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
+		awaitKeptBy(t, []*Client{client}, js, Stream, "the consumer cap over a stream the operator uncapped", func(info *nats.StreamInfo) bool {
 			return info.Config.MaxConsumers == streamMaxConsumers
 		})
 	})

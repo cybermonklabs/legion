@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -108,11 +107,7 @@ func TestALostRequestFailsAtTheReconnectWhileEveryConnectionLineIsHeld(t *testin
 
 	// The client wrote a line through this handler, which holds it until the row's cleanup, so the
 	// read failed while the line was not yet written.
-	select {
-	case <-h.entered:
-	case <-time.After(lostRequestWait):
-		t.Fatalf("the client wrote no line through its logger within %s of the read's failure", lostRequestWait)
-	}
+	testwait.Receive(t, "a line of the client to reach its held handler", h.entered)
 }
 
 // firstLineHeld is a log handler that keeps every record it is handed, in order, and holds the

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,10 +70,22 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 // The subscriber holds notifications.>, so it receives a core publish of any of these topics and
 // the request of a JetStream publish too. The first message it receives must be a control sent
 // after the refusals.
+//
+// The client's clock (WithClock) is a clocktest.Fake the row moves. Its read of the deployed
+// subjects every streamSubjectsRefresh runs there (followDeployedSubjects), so the row reads the
+// narrowed list, and later the restored one, at a refresh it brings itself: once the narrowing or
+// the restore has landed, it waits until the next period is armed on the fake and moves the fake
+// there (refreshDeployedSubjects). The same fake holds the bound of each core publish
+// (publishBound, PublishCoreContext), the step-3 controls' on notifications.lxspec.probe.all and
+// on a role lane among them, which the row wants: nothing moves the fake while a control publish
+// waits, so a control a loaded machine answers late still passes, and one never answered ends at
+// the test's give-up (movedAtTheGiveUp) rather than at 5 s of wall time.
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStreamSubjectsRefresh(100*time.Millisecond))...)
+	start := time.Now()
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -83,7 +96,18 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	handoffTopic := "notifications.legion.infra.agents." + session
 	keptLane := KeptRoleSubject("reviewer")
 
+	// period is the client's next read of the deployed subjects on fake: the first is a
+	// streamSubjectsRefresh after it connected, and each read arms the next one that much after it.
+	period := start.Add(streamSubjectsRefresh)
+	refreshDeployedSubjects := func(what string) {
+		t.Helper()
+		fake.AwaitArmedAt(t, "the client's read of the deployed subjects "+what, period)
+		fake.Set(period)
+		period = period.Add(streamSubjectsRefresh)
+	}
+
 	original := narrowStreamAsTheQuiesce(t, js)
+	refreshDeployedSubjects("after the narrowing")
 	awaitDeployedCapture(t, client, agentTopic, false)
 
 	subscriber := testnats.Connect(t, uri)
@@ -190,6 +214,7 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	if _, err := js.UpdateStream(&original); err != nil {
 		t.Fatalf("restore the stream's subjects: %v", err)
 	}
+	refreshDeployedSubjects("after the restore")
 	awaitDeployedCapture(t, client, agentTopic, true)
 	awaitDeployedCapture(t, client, handoffTopic, true)
 	awaitDeployedCapture(t, client, keptLane, true)

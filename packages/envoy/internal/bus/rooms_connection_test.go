@@ -72,9 +72,11 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	return roomConnectionTest{admin, client, proxy, rooms}
 }
 
+// flushRoomConnection flushes conn to the test's give-up (testnats.Context, which shows nats.go's
+// flush a deadline even under -timeout 0).
 func flushRoomConnection(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 }
 
 func (rig roomConnectionTest) publish(t *testing.T, subject, data string) {
@@ -106,19 +108,17 @@ func (rig roomConnectionTest) replace(t *testing.T, old *nats.Conn) {
 	testwait.Eventually(t, "a replacement connection", func() bool { return rig.client.Connection() != old })
 }
 
+// settledRoomEvents waits until the reconnect hooks have covered every connection event the client
+// has counted (bus.HookCoverage), and returns that count. The client counts an event only at a
+// reconnect, at a connection it installs in place of one that closed, and at a background client's
+// first connection (markHooksDueLocked), and the rig's Connect has returned before a row calls
+// this, so none of them comes before the row cuts or replaces the link: counts that agree are the
+// settled state, read with no span of the row's own.
 func settledRoomEvents(t *testing.T, client *bus.Client) uint64 {
 	t.Helper()
-	var last uint64
-	var since time.Time
-	return testwait.Until(t, "the event and coverage counts to agree for 100 ms", func() (uint64, bool) {
+	return testwait.Until(t, "the reconnect hooks to cover every connection event counted", func() (uint64, bool) {
 		events, covered := bus.HookCoverage(client)
-		now := time.Now()
-		if events != covered {
-			since = time.Time{}
-		} else if since.IsZero() || last != events {
-			last, since = events, now
-		}
-		return events, !since.IsZero() && now.Sub(since) >= 100*time.Millisecond
+		return events, events == covered
 	})
 }
 
@@ -374,8 +374,15 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-			defer cancel()
+			// R10's request must be answered, so it waits to the test's give-up (testnats.Context,
+			// which shows a deadline even under -timeout 0); R11's must end at its own deadline once
+			// its connection is replaced, the row's verdict, so it keeps one.
+			ctx := testnats.Context(t)
+			if row.replace {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+			}
 			type result struct {
 				replies bus.RoomReplies
 				err     error
@@ -419,13 +426,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 				require.Zero(t, got.replies.Read)
 				require.Empty(t, answers)
 			} else {
-				timer := time.NewTimer(2 * time.Second)
-				defer timer.Stop()
-				select {
-				case got = <-end:
-				case <-timer.C:
-					t.Fatal("no reply within 2s of reconnecting in place")
-				}
+				got = testwait.Receive(t, "the reply after reconnecting in place", end)
 				require.NoError(t, got.err)
 				require.Equal(t, 1, got.replies.Read)
 				require.Equal(t, named, testwait.Receive(t, "the named reply", answers))

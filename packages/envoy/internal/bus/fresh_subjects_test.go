@@ -59,10 +59,12 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOp
 // the watcher's connection puts what the server hands it on its subscriptions in the order it was
 // handed. A flush of the watcher proves nothing of the kind: the server hands a read to the
 // JetStream API's queue before it hands it to the watcher, and that queue's goroutines can answer
-// the read, and the watcher's flush come back, before the read reaches the watcher.
+// the read, and the watcher's flush come back, before the read reaches the watcher. The watcher's
+// dial and each take of a counted read wait to the test's give-up (UntilGiveUp, testwait.Context),
+// not a span of the row's own.
 func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	t.Helper()
-	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"))
+	watcher, err := nats.Connect(uri, nats.Name("stream-info-watcher"), nats.Timeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the watcher: %v", err)
 	}
@@ -76,9 +78,10 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
 		t.Fatalf("subscribe to the count's marker %s: %v", marker, err)
 	}
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher's subscriptions: %v", err)
 	}
+	taken := testwait.Context(t)
 	return func() int {
 		t.Helper()
 		conn := client.ConnectedConn()
@@ -94,7 +97,7 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 			t.Fatalf("count the reads: %v", err)
 		}
 		for range pending {
-			if _, err := reads.NextMsg(time.Second); err != nil {
+			if _, err := reads.NextMsgWithContext(taken); err != nil {
 				t.Fatalf("take a counted read: %v", err)
 			}
 		}
@@ -265,11 +268,7 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 		defer close(r1)
 		client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead)
 	}()
-	select {
-	case <-held:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read of the stream's subjects did not reach the moment before it keeps them")
-	}
+	testwait.Receive(t, "the periodic read of the stream's subjects to reach the moment before it keeps them", held)
 
 	addNewerSubject(t, js)
 	if client.AskDeployedSubjects().Uncaptured(context.Background(), topic) {
@@ -281,11 +280,7 @@ func TestASubjectsReadThatEndsAfterALaterOneKeepsTheLaterOnesSubjects(t *testing
 	}
 
 	releaseR1()
-	select {
-	case <-r1:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the periodic read did not end once released")
-	}
+	testwait.Receive(t, "the periodic read to end once released", r1)
 	if kept := client.deployedSubjects.Load(); kept != r2 {
 		t.Fatalf("after the periodic read that started first ended last, the client keeps %v (read %d), not the fresh read's %v (read %d)",
 			kept.subjects, kept.seq, r2.subjects, r2.seq)
@@ -431,8 +426,17 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	client, _ := freshSubjectsClientVia(t, uri, relay.URL())
 	relay.Arm(1)
-	waiting := make(chan bool, 1)
-	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()
+	// judgement is the answer of the judgement that starts the read the relay leaves unanswered,
+	// and when it came.
+	type judgement struct {
+		uncaptured bool
+		at         time.Time
+	}
+	waiting := make(chan judgement, 1)
+	go func() {
+		answer := client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured)
+		waiting <- judgement{uncaptured: answer, at: time.Now()}
+	}()
 	awaitRelaySent(t, relay, 1)
 
 	envelope := contracts.Envelope{
@@ -444,8 +448,9 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 		PayloadSummary: "a topic no stream captures, published while a read of the subjects goes unanswered",
 		TraceID:        "trace-transport-in-flight",
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), publishBound)
-	defer cancel()
+	// The publish waits to the test's give-up, not a bound of the row's own: what the row requires of
+	// how soon it answers is the bound below.
+	ctx := testwait.Context(t)
 	began := time.Now()
 	if _, err := client.PublishReportingDuplicateWithin(ctx, envelope); err != nil {
 		t.Fatalf("publish on %s: %v", uncaptured, err)
@@ -454,20 +459,22 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 		t.Fatalf("the publish on %s took %s, over %s: its transport waited on the unanswered read of the stream's subjects in flight", uncaptured, took.Round(time.Millisecond), bound)
 	}
 	select {
-	case answer := <-waiting:
-		t.Fatalf("the judgement that started the read answered %t before the publish returned; the row needs that read still in flight", answer)
+	case judged := <-waiting:
+		t.Fatalf("the judgement that started the read answered %t before the publish returned; the row needs that read still in flight", judged.uncaptured)
 	default:
 	}
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the stream's subjects were read %d times, want only the one in flight: the publish's transport read them again", sent)
 	}
-	select {
-	case answer := <-waiting:
-		if answer {
-			t.Fatalf("the judgement of %s whose read went unanswered answered uncaptured, on no read made after it asked", uncaptured)
-		}
-	case <-time.After(2 * firstStreamSubjectsRead):
-		t.Fatalf("the judgement of %s did not end within twice the read's own bound of %s", uncaptured, firstStreamSubjectsRead)
+	// The judgement ends at its read's own bound, and the row requires it within twice that bound of
+	// this moment; the wait for it is the shared one, which takes no span of the row's own.
+	waited := time.Now()
+	judged := testwait.Receive(t, "the judgement of "+uncaptured+" whose read went unanswered to end", waiting)
+	if took := judged.at.Sub(waited); took > 2*firstStreamSubjectsRead {
+		t.Fatalf("the judgement of %s did not end within twice the read's own bound of %s: it ended %s after the row began to wait for it", uncaptured, firstStreamSubjectsRead, took.Round(time.Millisecond))
+	}
+	if judged.uncaptured {
+		t.Fatalf("the judgement of %s whose read went unanswered answered uncaptured, on no read made after it asked", uncaptured)
 	}
 }
 

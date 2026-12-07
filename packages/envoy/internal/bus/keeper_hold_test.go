@@ -63,10 +63,11 @@ func startNextPass(t *testing.T, keeper *Client) {
 // is not connected and skips each period, ends the test where the wait gives up, naming what it
 // waited for.
 //
-// A keeper whose period runs on a clocktest.Fake of its own (keptOnFake) runs a pass only when the
-// test moves that clock, and counts each pass before it arms the next period (keep). The wait first
-// waits until such a keeper has armed its next period, so a pass in flight at the call has ended,
-// and reads its count there. Then, at each ask, it reads the keeper's count and moves the clock to
+// Each keeper keeps its period on a clocktest.Fake of its own (keptOnFake; keepClockOf fails the
+// test by name for a keeper on another clock), runs a pass only when the test moves that clock,
+// and counts each pass before it arms the next period (keep). The wait first waits until each
+// keeper has armed its next period, so a pass in flight at the call has ended, and reads its count
+// there. Then, at each ask, it reads each keeper's count and moves that keeper's clock to
 // the period the keeper armed in one step, under one hold of the fake's lock (SetWhen), and moves
 // it only when a period is armed and the count has not yet grown by n. A period armed while that
 // lock is held means the keeper has counted the pass before it, or skipped that tick, and waits for
@@ -76,40 +77,27 @@ func startNextPass(t *testing.T, keeper *Client) {
 // had its armed period fired and has not armed the next one yet (keep), or has stopped; the ask
 // moves nothing. Every pass so counted began after the count the wait first read, and none runs
 // once the wait has returned, where it could undo the test's next write.
-//
-// A keeper on another clock, as the wall clock with WithKeepInterval the keepers of
-// stream_max_consumers_live_test.go keep, runs its passes by itself, and a pass in flight at the
-// call may have read the stream before it, so the wait for such a keeper is for one pass more than
-// n.
 func keeperPasses(t *testing.T, keepers []*Client, n int) {
 	t.Helper()
 	clocks := make([]*clocktest.Fake, len(keepers))
 	from := make([]uint64, len(keepers))
-	want := make([]uint64, len(keepers))
 	for i, keeper := range keepers {
-		want[i] = uint64(n) + 1
-		if keeps, ok := keeper.keepClock.(*clocktest.Fake); ok {
-			keeps.AwaitArmed(t, fmt.Sprintf("the next period of keeper %d of %d, armed once its pass in flight has ended", i+1, len(keepers)), 1)
-			clocks[i], want[i] = keeps, uint64(n)
-		}
+		clocks[i] = keepClockOf(t, keeper)
+		clocks[i].AwaitArmed(t, fmt.Sprintf("the next period of keeper %d of %d, armed once its pass in flight has ended", i+1, len(keepers)), 1)
 		from[i] = keeper.keepPasses.Load()
 	}
 	testwait.Until(t, fmt.Sprintf("each of %d keepers to end %d passes begun after %v had ended", len(keepers), n, from), func() ([]uint64, bool) {
 		ended := make([]uint64, len(keepers))
 		all := true
 		for i, keeper := range keepers {
-			if clocks[i] == nil {
+			clocks[i].SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 				ended[i] = keeper.keepPasses.Load()
-			} else {
-				clocks[i].SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-					ended[i] = keeper.keepPasses.Load()
-					if len(armed) == 0 || ended[i] >= from[i]+want[i] {
-						return now, false
-					}
-					return armed[0], true
-				})
-			}
-			if ended[i] < from[i]+want[i] {
+				if len(armed) == 0 || ended[i] >= from[i]+uint64(n) {
+					return now, false
+				}
+				return armed[0], true
+			})
+			if ended[i] < from[i]+uint64(n) {
 				all = false
 			}
 		}

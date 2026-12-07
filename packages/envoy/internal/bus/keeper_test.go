@@ -22,15 +22,8 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-const (
-	// testKeepInterval is the keeper's period on the wall clock (WithKeepInterval) of the rows of
-	// stream_max_consumers_test.go and stream_max_consumers_live_test.go, which run their passes on
-	// the wall clock. It decides no verdict: those rows wait for what a pass makes (awaitKept) or
-	// count the passes that ended (heldFor, keeperPasses).
-	testKeepInterval = 250 * time.Millisecond
-	// keeperByteLimit is the byte limit of the program whose settings the keeper restores.
-	keeperByteLimit = 2_000_000
-)
+// keeperByteLimit is the byte limit of the program whose settings the keeper restores.
+const keeperByteLimit = 2_000_000
 
 // infoRead is one read of a stream's info: the info, or the error that came instead, so a wait
 // that gives up prints what its last read answered.
@@ -45,14 +38,6 @@ func (r infoRead) String() string { return fmt.Sprintf("%+v (%v)", r.info, r.err
 func readOf(js nats.JetStreamContext, stream string, opts ...nats.JSOpt) infoRead {
 	info, err := js.StreamInfo(stream, opts...)
 	return infoRead{info: info, err: err}
-}
-
-// awaitKept waits until kept reports the stream holds what the keeper restores, and returns its
-// info. It moves no clock (awaitKeptBy with no keepers): it is for a keeper that runs its passes by
-// itself, on the wall clock, and for a fact no keeper pass has to bring.
-func awaitKept(t *testing.T, js nats.JetStreamContext, stream, what string, kept func(*nats.StreamInfo) bool) *nats.StreamInfo {
-	t.Helper()
-	return awaitKeptBy(t, nil, js, stream, what, kept)
 }
 
 // awaitKeptBy waits until kept reports the stream holds what the passes of keepers restore, and
