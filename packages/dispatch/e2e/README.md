@@ -100,6 +100,14 @@ DISPATCH_E2E_EMBEDDER=fake bun run e2e -- --project=chromium --project=iphone se
 The package script `bun run e2e:embedder` builds `@legion/contracts` and the SPA, and then runs `bun run e2e:embedder:run`.
 `e2e:embedder:run` sets `DISPATCH_E2E_EMBEDDER=fake` and runs the `search-tiers` rows in the `chromium` project.
 
+The reset before each row (`resetDatabase`, `e2e/seed.ts`) accounts for every table of the
+schema in one of four groups: the tables its list names and every table whose foreign key
+reaches one of those, directly or through another such table; the store's tables it deletes a
+scenario's rows from; the rows it writes back; and the tables it keeps, each with its reason
+beside its name (`kept`). A migration that adds a table puts it in one of them: the row of
+`e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
+empty table included.
+
 Run the local harness with its isolated database available:
 
 ```bash
@@ -340,6 +348,12 @@ It prints the pair's verdict, and where a retention pair is needed it builds the
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
 `DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
 
+The walk rows also check browser RUM where the run serves it.
+While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.
+On each walk whose page build loads the RUM SDK (A's always, B's once its release holds the SDK's chunk), the walk waits for the real SDK to start the Inbox view, triggers a flush while the page is still open, and checks that its own Dispatch returned the receiver's acknowledgement for that view.
+The receiver refuses a direct browser POST.
+The harness does not enable RUM for the OIDC sign-in test or when B runs a release's server binary.
+
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
@@ -431,18 +445,22 @@ the Agents page paints six hundred sessions inside 100 milliseconds while holdin
 thread under 150 ms, the first load inside both of those bounds of up to twenty taken).
 `chromium-alone` also runs `e2e/agent-workspace-budget.e2e.ts`, which checks the pane and
 subscription budget and times a sleeping conversation's wake.
+`e2e/inbox-dismissed-timing.e2e.ts` measures the median time to the first drawn row with 5,000 dismissed
+threads: at most 1.25 times the median with 250, from eleven loads of each.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
-`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs
-read their own clocks and take the one worker from the command that runs them.
+`e2e/nested-directive.e2e.ts` if the run uses more than one worker. The two workspace specs and
+`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the command.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
 Use `--project=<name>` because the option takes multiple values and would read the file after
 a space as a second project name.
+The Dismissed focus and row-count proof reads no clock.
+Run it on Chromium with `bun run e2e -- --project=chromium e2e/inbox-dismissed-window.e2e.ts --workers=1` and a real Dispatch stack.
 `chromium-bus` runs `e2e/answer-parties.bus.e2e.ts`, the rows whose claim is a delivery the
 server's outbox makes, which runs only for a server that has NATS: an answer reaching each agent
 its text names, an agent the answer named getting the next reply in the ask's thread, and the
@@ -821,6 +839,9 @@ one drag row, which drags a row of the priorities table by its grip and reads th
 The events the engine fires for a socket the server closes right after the handshake, where
 an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
 retired-build row, whose socket Dispatch closes with 4002 as it opens.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`): `search`'s highlight-paint row checks that
 `dispatch-search` paints its light and dark background on text inside a document.
 The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
@@ -959,6 +980,9 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The CSP report the engine sends for a script from an origin the report-only policy does not
+allow: `csp`'s delivery row, which adds such a script element to the page and reads the
+server's count of the report the engine sends to the policy's `report-uri`.
 CSS custom highlight inheritance (`::highlight()`), which Firefox does not inherit from `:root`
 to descendants: `search`'s highlight-paint row checks that `dispatch-search` paints its light
 and dark background on text inside a document.
@@ -1003,8 +1027,9 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
-only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`
-and `agent-workspace-budget.e2e.ts` read their own clocks rather than using that guard.
+only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
+`agent-workspace-budget.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read their own clocks rather
+than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1027,6 +1052,8 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
+`inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
+proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

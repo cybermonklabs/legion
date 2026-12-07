@@ -33,10 +33,7 @@ func retypeBlockID(find, id string) func(*pmdoc.Node) *pmdoc.Node {
 			if node.Type != "paragraph" || pmdoc.TextContent(node) != find {
 				return true
 			}
-			if node.Attrs == nil {
-				node.Attrs = pmdoc.Attrs{}
-			}
-			node.Attrs[pmdoc.BlockIDAttr] = id
+			node.Attrs.BlockID = pmdoc.Some(id)
 			return true
 		})
 		return tree

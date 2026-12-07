@@ -1,5 +1,12 @@
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { type CSSProperties, Fragment, type ReactNode, type Ref, type RefObject } from "react";
+import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  type CSSProperties,
+  createContext,
+  Fragment,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from "react";
 
 import { ViewportAnchor, type ViewportAnchorProps } from "../../features/shell/ViewportAnchor";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -25,17 +32,23 @@ export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
  *  `<tr {...HAND_OFF_CONTAINER}>`. */
 export const HAND_OFF_CONTAINER = { [HAND_OFF_CONTAINER_ATTRIBUTE]: "" } as const;
 
+/** The lines a window draws past each of its edges: the project List's table and the Inbox's
+ *  Dismissed view. */
+export const WINDOW_OVERSCAN = 12;
+
 /** The window over a frame's lines (`useFrameWindow`): TanStack's virtualizer, which says which
  *  lines the box shows, and a few past each of its edges, where each one starts, and how tall all
  *  of them are, measuring each line it has drawn. */
 export type FrameWindow = Virtualizer<HTMLDivElement, Element>;
 
 /**
- * The window over `count` lines that scroll in the box `scroller` holds: the app's one virtualizer.
- * A line counts at `estimateSize(index)` until it has been drawn and measured, keeps its place by
- * `getItemKey(index)` across commits, and is drawn while it stands in the box or among the
- * `overscan` lines past either of its edges. Before the box has measured itself the window takes
- * it to be 1000 px wide and 600 px tall, so the first draw holds the lines such a box shows.
+ * The window over `count` lines that scroll in the box `scroller` holds, one of the app's
+ * virtualizers, all of which are this module's (`useFrameWindow`, `useBoxWindow`,
+ * `usePageWindow`). A line counts at `estimateSize(index)` until it has been drawn and measured,
+ * keeps its place by `getItemKey(index)` across commits, and is drawn while it stands in the box
+ * or among the `overscan` lines past either of its edges. Before the box has measured itself the
+ * window takes it to be 1000 px wide and 600 px tall, so the first draw holds the lines such a
+ * box shows.
  */
 export function useFrameWindow({
   count,
@@ -60,6 +73,49 @@ export function useFrameWindow({
   });
 }
 
+/** What a list window draws its rows with: rows `gap` px apart, each counted at
+ *  `estimateSize(index)` until it is measured and kept by `getItemKey(index)`, drawn while it
+ *  stands in the scroller or among the `overscan` rows past either of its edges, with the list
+ *  `scrollMargin` px down the scroller. */
+interface RowWindowOptions {
+  readonly count: number;
+  readonly estimateSize: (index: number) => number;
+  readonly gap: number;
+  readonly getItemKey: (index: number) => number | string;
+  readonly overscan: number;
+  readonly scrollMargin: number;
+}
+
+/** A list window over rows that scroll in a box of their own (`useBoxWindow`) or in the page
+ *  (`usePageWindow`). */
+export type RowWindow = Virtualizer<HTMLElement, Element> | Virtualizer<Window, Element>;
+
+/** The window over rows that scroll in the box `scroller` holds (`RowWindowOptions`). */
+export function useBoxWindow({
+  scroller,
+  ...options
+}: RowWindowOptions & {
+  readonly scroller: RefObject<HTMLElement | null>;
+}): Virtualizer<HTMLElement, Element> {
+  return useVirtualizer({ ...options, getScrollElement: () => scroller.current });
+}
+
+/** The window over rows that scroll in the page (`RowWindowOptions`). */
+export function usePageWindow(options: RowWindowOptions): Virtualizer<Window, Element> {
+  return useWindowVirtualizer(options);
+}
+
+/** A row a list window draws (`useBoxWindow`, `usePageWindow`): its place among all the loaded
+ *  rows, which its own element announces, and the ref the window measures it by. */
+export interface WindowSlot {
+  readonly count: number;
+  readonly index: number;
+  readonly measure: (node: Element | null) => void;
+}
+
+/** The slot of the row drawn under it, for the row's own element (`InboxRowShell`). */
+export const WindowSlotContext = createContext<WindowSlot | undefined>(undefined);
+
 /** The frame's box, with the caller's own attributes on it: the element the lines scroll in, or,
  *  where they scroll in a box the anchor names (`scroller`) or in the window, the element that
  *  holds them there. A `section`, which its `aria-label` makes a region, or a `div`. */
@@ -69,6 +125,8 @@ type FrameBox = {
   /** The shared control the box is, where it is one (`CONTROL`). */
   readonly "data-control"?: string;
   readonly "data-testid": string;
+  /** The caller's own marks on the box, which its tests and its hand-offs find it by. */
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly style?: CSSProperties;
 } & (
   | { readonly element: "div"; readonly ref: Ref<HTMLDivElement> }
@@ -173,6 +231,7 @@ export function ListFrame(props: ListFrameProps): ReactNode {
   const attributes = {
     "aria-label": box["aria-label"],
     className: box.className,
+    ...box.marks,
     "data-control": box["data-control"],
     "data-list-part": "list-frame",
     "data-testid": box["data-testid"],

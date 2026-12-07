@@ -84,6 +84,9 @@ const SHORT_FORM_UNDER = {
 export interface TimestampProps {
   at: string;
   className?: string;
+  /** The Element Timing name of the `<time>` (`lib/browser-timings.ts`), where a host's first
+   *  content is the age: the Inbox's short row. */
+  elementTiming?: string;
   /** Inside `NoTooltips`, draws the instant itself in brackets after the relative age, for a
    *  time whose clock time a reader weighs (a claim's age decides whether it is stale). Where a
    *  tooltip carries the instant it is not drawn as well: the two say the same thing, and the
@@ -108,6 +111,7 @@ export interface TimestampProps {
 export function Timestamp({
   at,
   className,
+  elementTiming,
   exact = false,
   now,
   shortUnder,
@@ -129,6 +133,7 @@ export function Timestamp({
         className={shownClassName}
         data-list-part="age"
         data-list-form="relative"
+        {...{ elementtiming: elementTiming }}
         {...page?.authorText}
       >
         {at}
@@ -144,6 +149,7 @@ export function Timestamp({
       data-list-part="age"
       data-list-form="relative"
       dateTime={at}
+      {...{ elementtiming: elementTiming }}
       title={tooltips ? date.toLocaleString() : undefined}
       {...page?.authorText}
     >
@@ -165,9 +171,24 @@ export function Timestamp({
 }
 
 /** The ask row's compact age: one native time, with the host's classes and no tick or title. */
-export function CompactAge({ at, className }: { at: string; className?: string }): ReactNode {
+export function CompactAge({
+  at,
+  className,
+  elementTiming,
+}: {
+  at: string;
+  className?: string;
+  /** The Element Timing name of the `<time>` (`TimestampProps`'s `elementTiming`). */
+  elementTiming?: string;
+}): ReactNode {
   return (
-    <time className={className} data-list-part="age" data-list-form="compact" dateTime={at}>
+    <time
+      className={className}
+      data-list-part="age"
+      data-list-form="compact"
+      dateTime={at}
+      {...{ elementtiming: elementTiming }}
+    >
       {compactAgeWords(at)}
     </time>
   );

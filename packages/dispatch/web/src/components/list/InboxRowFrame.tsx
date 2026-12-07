@@ -1,4 +1,4 @@
-import type { FocusEvent, ReactNode } from "react";
+import { type FocusEvent, type ReactNode, useContext } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
@@ -9,6 +9,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
+import { WindowSlotContext } from "./ListFrame";
 import { PriorityTag } from "./priority";
 import { UrgencyBadge } from "./urgency";
 
@@ -41,12 +42,13 @@ export function InboxRowShell({
   id: string;
   onRelease: (() => void) | undefined;
   /** Selects this row, which is what the reading column shows; the short row alone has one. */
-  onSelect: ((id: string) => void) | undefined;
+  onSelect: ((id: string, event?: Event) => void) | undefined;
   /** The turn band the row is drawn in. */
   section: string;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
 }): ReactNode {
+  const slot = useContext(WindowSlotContext);
   const releaseOnFocusOut =
     onRelease === undefined
       ? undefined
@@ -60,13 +62,17 @@ export function InboxRowShell({
        biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
     <li
       aria-current={selected ? "true" : undefined}
+      aria-posinset={slot === undefined ? undefined : slot.index + 1}
+      aria-setsize={slot?.count}
       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
+      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
       data-inbox-section={section}
       data-inbox-selected={selected ? "true" : undefined}
+      data-index={slot?.index}
       data-list-part="inbox-row-frame"
       onBlur={releaseOnFocusOut}
       onClick={
@@ -79,10 +85,11 @@ export function InboxRowShell({
               ) {
                 return;
               }
-              onSelect(id);
+              onSelect(id, event.nativeEvent);
             }
       }
       onPointerLeave={onRelease}
+      ref={slot?.measure}
       tabIndex={-1}
     >
       {children}
@@ -97,14 +104,9 @@ export function InboxRowShell({
  * - Line one, **Title**: the mark checkbox, the kind's icon, what the row is about, and the time
  *   it was last written in. It is one group that never wraps: at any width the title is the one
  *   element that shortens, ending in an ellipsis with its whole text as the title.
- * - Line two, **Marks**: the priority tag, an ask's urgency, and the row's owner, which
- *   truncates; then **Actions**, the row's own controls (a thread's Copy reference and
- *   Dismiss), at the right edge.
- *
- * Every mark and every control is `shrink-0`, so the title and the owner are what shorten and
- * neither the marks, the key nor a control is ever cut. A second line too narrow for Marks at
- * their smallest and the Actions beside them gives way a whole group at a time: the Actions move
- * to a line of their own.
+ * - Line two, **Marks**: the approval mark, priority tag and an ask's urgency. The owner and
+ *   any actions wrap together when the issue key and controls no longer fit next to the marks.
+ *   The title can shorten; the key, marks and controls do not.
  *
  * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
  * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
@@ -115,8 +117,8 @@ export function InboxRowShell({
  * `children` is drawn under those lines.
  */
 export function ShortRowFrame({
-  actions,
   age,
+  approval,
   at,
   check,
   children,
@@ -133,11 +135,11 @@ export function ShortRowFrame({
   title,
   urgency,
 }: {
-  /** The row's own controls, drawn at the right of line two; undefined for a row with none. */
-  actions?: ReactNode;
   /** Which age form reads the row's last-activity instant: `compact` for an ask row,
    *  `relative` for a thread row. */
   age: "compact" | "relative";
+  /** The row's approval mark, the first of line two's Marks; null for a row with none. */
+  approval: ReactNode;
   /** The row's last-activity instant (`rowLastActivityAt`), which its age reads. */
   at: string;
   /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
@@ -151,10 +153,10 @@ export function ShortRowFrame({
   onRelease: (() => void) | undefined;
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
-  onSelect: (id: string) => void;
-  /** The row's owner, the end of line two's Marks group. */
+  onSelect: (id: string, event?: Event) => void;
+  /** The row's owner and any controls that wrap with it. */
   owner: ReactNode;
-  /** The row's priority (`rowPriority`), the first of line two's Marks. */
+  /** The row's priority (`rowPriority`), after the approval mark. */
   priority: PriorityView;
   /** The turn band the row is drawn in. */
   section: string;
@@ -182,25 +184,19 @@ export function ShortRowFrame({
           {kind}
           {title}
           {age === "compact" ? (
-            <CompactAge at={at} className={AGE_CLASS} />
+            <CompactAge at={at} className={AGE_CLASS} elementTiming="inbox-content" />
           ) : (
-            <Timestamp at={at} className={AGE_CLASS} />
+            <Timestamp at={at} className={AGE_CLASS} elementTiming="inbox-content" />
           )}
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6">
-          <div
-            className="flex min-w-0 flex-1 basis-40 items-baseline gap-2"
-            data-inbox-row-context=""
-          >
-            <PriorityTag priority={priority} />
-            <UrgencyBadge urgency={urgency} />
-            {owner}
-          </div>
-          {actions === undefined ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-              {actions}
-            </div>
-          )}
+        <div
+          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
+          data-inbox-row-context=""
+        >
+          {approval}
+          <PriorityTag priority={priority} />
+          <UrgencyBadge urgency={urgency} />
+          <div className="flex min-w-0 grow items-baseline gap-2">{owner}</div>
         </div>
         {text === undefined ? null : (
           <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">

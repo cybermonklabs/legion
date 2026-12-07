@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,48 +17,6 @@ const (
 	beforeBlockGraph        = 120
 	lastBlockGrammarTrigger = 125
 )
-
-// owedItem is one row of block_grammar_owed: an item owed an index with the block grammar.
-type owedItem struct{ kind, id string }
-
-func readOwedItems(t *testing.T, store *Store) map[owedItem]time.Time {
-	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from block_grammar_owed`)
-	if err != nil {
-		t.Fatalf("read block_grammar_owed: %v", err)
-	}
-	defer rows.Close()
-	owed := map[owedItem]time.Time{}
-	for rows.Next() {
-		var item owedItem
-		var at time.Time
-		if err := rows.Scan(&item.kind, &item.id, &at); err != nil {
-			t.Fatalf("scan block_grammar_owed: %v", err)
-		}
-		owed[item] = at
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate block_grammar_owed: %v", err)
-	}
-	return owed
-}
-
-func assertOwedItems(t *testing.T, store *Store, want ...owedItem) map[owedItem]time.Time {
-	t.Helper()
-	owed := readOwedItems(t, store)
-	got := map[owedItem]bool{}
-	for item := range owed {
-		got[item] = true
-	}
-	wanted := map[owedItem]bool{}
-	for _, item := range want {
-		wanted[item] = true
-	}
-	if !reflect.DeepEqual(got, wanted) {
-		t.Fatalf("owed items = %v, want %v", got, wanted)
-	}
-	return owed
-}
 
 // documentBlockVersion reads a document's row of document_block_versions: found, and its indexed
 // version, nil when owed.
@@ -179,21 +136,22 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 'session:s1')
 		returning id::text`)
-	comment := owedItem{"comment", blockComment}
-	assertOwedItems(t, store, comment, owedItem{"ask", blockAsk}, owedItem{"message", blockMessage})
+	const queue = "block_grammar_owed"
+	comment := owedSource{"comment", blockComment}
+	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
 
 	// An edit that writes `#b-` into a text owes it; an edit of another column owes nothing.
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
-	assertOwedItems(t, store, comment, owedItem{"comment", plainComment}, owedItem{"ask", blockAsk}, owedItem{"message", blockMessage})
+	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
 	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'comment' and id = $1`, blockComment); err != nil {
 		t.Fatalf("drain comment: %v", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `update comments set resolved = true where id = $1`, blockComment); err != nil {
 		t.Fatalf("resolve comment: %v", err)
 	}
-	if _, ok := readOwedItems(t, store)[comment]; ok {
+	if _, ok := readOwedIn(t, store, queue)[comment]; ok {
 		t.Fatalf("resolving a comment owed it again, want only a text edit to")
 	}
 
@@ -206,7 +164,7 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update asks set question = question || ' Now.' where id = $1`, blockAsk); err != nil {
 		t.Fatalf("edit ask: %v", err)
 	}
-	if at := readOwedItems(t, store)[owedItem{"ask", blockAsk}]; !at.After(past) {
+	if at := readOwedIn(t, store, queue)[owedSource{"ask", blockAsk}]; !at.After(past) {
 		t.Fatalf("an edited owed ask kept enqueued_at %v, want it moved past %v", at, past)
 	}
 
@@ -273,10 +231,10 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	owed := assertOwedItems(t, store,
-		owedItem{"comment", blockComment}, owedItem{"comment", raced},
-		owedItem{"ask", blockAsk}, owedItem{"message", blockMessage})
-	if at := owed[owedItem{"comment", raced}]; !at.Equal(past) {
+	owed := assertOwedIn(t, store, "block_grammar_owed",
+		owedSource{"comment", blockComment}, owedSource{"comment", raced},
+		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
+	if at := owed[owedSource{"comment", raced}]; !at.Equal(past) {
 		t.Fatalf("the seed moved the raced comment's enqueued_at to %v, want %v kept", at, past)
 	}
 	if version, ok := documentBlockVersion(t, store, doc); !ok || version != nil {

@@ -8,6 +8,21 @@ This package has no release of its own, so nothing renders its changelog entries
 readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
 history before that and stops where the fragments begin.
 
+## Session answers
+
+`@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and
+capped rendering used by automatic-context hosts.
+`renderSessionAnswers(items, options)` returns `{ text, shown }`: the list text, or undefined
+when nothing renders, and the kind/id identities of the items actually printed.
+`sessionAnswersWithinWindow` filters source items, `sessionAnswersWindow` supplies their comparison
+words and window start, and `decodeSessionAnswerWord` reads a serialized word's identity and time.
+
+`readSessionAnswers({ includeSnapshot: true, … })` also returns a `SessionAnswersSnapshot` with
+the source items, render options and actual shown identities.
+An explicit omission at a cut has an empty snapshot that keeps that cut and shows no identities.
+Hosts can remove Stop-withdrawn message ids locally without changing ordinary history reads or
+the shared answer cache.
+
 ## Running the suite
 
 `bun run test` runs two `bun test` commands, each with the row-deadline preload
@@ -395,26 +410,28 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, and `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it;
-each is the real CLI writing to that server, the server's record and the client's sentence
-together. They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in
-`test/`), which holds the real CLI's `docEdit` and `read`, `runAs` (one run of the CLI as the
-session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders,
-published as the Legion daemon publishes them), the person's and the machine's writes, and the
-issue and document a row writes about; each file keeps the constants and the sentences that are
-its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch`
-whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
-control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs
-`DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than skips.
-So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
+role its session holds on the issue, not the role the call names, and what the CLI prints of it,
+and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
+anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
+writing to that server, the server's record and the client's sentence together. They share
+`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
+(one run of the CLI as the session a row names, with its exit status and both streams),
+`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
+person's and the machine's writes, and the issue and document a row writes about; each file keeps
+the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
+`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
+another tree's build for a negative control. A test that uses this stack runs only with
+`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
+the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
-  src/__tests__/result-role.live.test.ts
+  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
 ```
 
 CI runs each in `ci.yaml`'s `envoy-session-stall` job, which is the one lane of this package with
@@ -1984,10 +2001,19 @@ flag of the command moves, is told to move that parent first
 (`dispatch issue-update --issue <PARENT> --status in_progress --include-parent`), then to run the
 reparent again, with `--issue` and `--status` only where the call had them.
 A status change prints the flags of `dispatch issue-update --status` that move the issues.
-Those flags go with `--status` alone, and with `--reason` for done, so a call that also changed
-another field is told to send that change in a call of its own.
+Those flags go with `--status` alone, with `--reason` for done and with `--expected-sequence` for
+another status, so a call that also changed another field is told to send that change in a call
+of its own.
 A reparent refused for a child, against the status it also wrote, is told to run the status change
 first, in a call of its own, and the reparent after it, without `--status`.
+Either way, a call that carried `--expected-sequence` is told that the first of its two calls
+keeps that sequence, and that before the second it reads the issue again, decides the second
+call's changes again from that read (a `--blocked-by` list from that read's `blocked_by`, for
+example), and sends that read's `last_seq` in `--expected-sequence`.
+A fenced reparent after a status change is decided again the same way, so it is not told to keep
+the call's other flags.
+The sequence read again alone would let the second call write what the call decided on the old
+read, a whole `--blocked-by` list among it, over a link another session added between the calls.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
@@ -2336,8 +2362,9 @@ day whose answer carries no `due_date` says the day was not saved and exits 1
 stores, no due date, and says nothing of it.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
-the PATCH. The three flags go with `--status` alone, and with `--reason` beside `done`, which is
-posted first as for every close. The schema refuses them beside any other field,
+the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
+posted first as for every close, and with `--expected-sequence` beside any other status, which
+the status change route reads as the PATCH does. The schema refuses them beside any other field,
 `--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
 before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
 issues under an issue together with it, and the command presents a token: that person does it on

@@ -36,6 +36,7 @@ import {
   HAND_OFF_CONTAINER_ATTRIBUTE,
   ListFrame,
   useFrameWindow,
+  WINDOW_OVERSCAN,
 } from "./list/ListFrame";
 import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
@@ -296,7 +297,7 @@ export function useDataTable<Row>({
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
-    overscan: 12,
+    overscan: WINDOW_OVERSCAN,
     scroller: layout.scrollRef,
   });
 
