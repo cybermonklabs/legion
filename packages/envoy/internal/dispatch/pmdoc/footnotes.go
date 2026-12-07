@@ -372,8 +372,7 @@ func allASCII(value string) bool {
 }
 
 // WithStandInDefinitions is markdown with a stand-in definition of each of labels after it: for
-// each label, a blank line and `[^label]: x`, the label written as the renderer writes one
-// (escapeFootnoteLabel), so every reader reads it back as that label. A reading of it reads each
+// each label, a blank line and the stand-in (writeStandInDefinition). A reading of it reads each
 // call of those labels in markdown as a reference, where markdown read alone reads it as text:
 // the read-back of a run the renderer wrote (parseInlineWithDefinitions) and the display tree of
 // a block's markdown cut out of the document that defines the labels both read markdown so. The
@@ -385,17 +384,28 @@ func WithStandInDefinitions(markdown string, labels []string) string {
 	}
 	size := len(markdown)
 	for _, label := range labels {
-		size += len("\n\n[^]: x") + len(label)
+		size += len("\n\n[^]: ") + len(standInDefinitionText) + len(label)
 	}
 	var full strings.Builder
 	full.Grow(size)
 	full.WriteString(markdown)
 	for _, label := range labels {
-		full.WriteString("\n\n[^")
-		full.WriteString(escapeFootnoteLabel(label))
-		full.WriteString("]: x")
+		full.WriteString("\n\n")
+		writeStandInDefinition(&full, label)
 	}
 	return full.String()
+}
+
+// standInDefinitionText is the text of a stand-in definition (writeStandInDefinition).
+const standInDefinitionText = "x"
+
+// writeStandInDefinition writes to out the stand-in definition of label, `[^label]: x`, the label
+// written as the renderer writes one (escapeFootnoteLabel), so every reader reads it back as that
+// label: a footnote definition holding one paragraph, whose text is standInDefinitionText.
+func writeStandInDefinition(out *strings.Builder, label string) {
+	out.WriteString("[^")
+	out.WriteString(escapeFootnoteLabel(label))
+	out.WriteString("]: " + standInDefinitionText)
 }
 
 // footnoteReferenceParser reads a footnote reference, `[^label]`, or `![^label]` after an image's

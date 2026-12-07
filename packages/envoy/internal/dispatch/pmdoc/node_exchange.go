@@ -5,16 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/util"
 )
 
-// ExchangeFormat names the lossless exchange form of a document, the form a caller asks for
-// explicitly to export a document and import it again with every block's identity: its first line
-// opens with this name. The canonical rendering (Render) is another form, which carries the id of
-// a typed block alone, and neither reader reads the other's: Parse refuses an exchange, whose
+// ExchangeFormat names the exchange form of a document, the form a caller asks for explicitly to
+// export a document and import it again with every block's identity: its first line opens with
+// this name. The canonical rendering (Render) is another form, which carries a typed block's id and
+// Markdown attributes alone, and neither reader reads the other's: Parse refuses an exchange, whose
 // delimiter lines are no typed block's, and ParseExchange refuses canonical Markdown
 // (ErrExchangeFormat).
 //
@@ -33,13 +36,23 @@ import (
 //
 // The header is canonical JSON of the block's attributes but its id (attrs), its id, its kind
 // (ElementKind: a node of the Proof schema or a typed block), its base revision and its type. The
-// body is the text the block owns: a paragraph's or a heading's inline content as the canonical
-// rendering writes a paragraph's (the heading's level is its attribute), a code block's or front
-// matter's text exactly, and nothing for every other block, whose content is its children. One
-// line feed after the body frames it: an empty body is one empty line, and a body ending in line
-// feeds keeps each of them. N is the greater of three and one more than the longest run of colons
-// that opens a line of any body, so no line of a body is a delimiter, whatever it holds; a reader
-// takes N from the first block's opening line.
+// body is the text the block owns (exchangeBodyOf): a paragraph's or a heading's inline content as
+// the canonical rendering writes a paragraph's (the heading's level is its attribute), a code
+// block's or front matter's text exactly, and nothing for every other block, whose content is its
+// children. One line feed after the body frames it: an empty body is one empty line, and a body
+// ending in line feeds keeps each of them. N is the greater of three and one more than the longest
+// run of colons that opens a line of any body, so no line of a body is a delimiter, whatever it
+// holds; a reader takes N from the first block's opening line.
+//
+// So an exchange carries every block, its id and every attribute as the tree holds them, and code
+// and front matter byte for byte, but a paragraph's or a heading's inline content only as its
+// canonical inline projection: what the canonical rendering writes of it (asWritten), which is all
+// ParseExchange reads back. Four distinctions inside such a block do not survive it: a hard break
+// marked isInline, written as a space; a line feed inside a text node, written as a hard break, or
+// as nothing where only white space follows it in its block; adjacent text runs under the same
+// marks, written as one run; and the anchor and record marks, which the rendering does not write
+// (renderedMarkTypes). A tree holding any of them reads back as its projection, which is then
+// written again to the same bytes.
 //
 // Canonical JSON writes object keys in byte order and escapes a string as encoding/json does with
 // HTML escaping off. A reader takes a header only in that spelling, so one exchange has one
@@ -72,7 +85,9 @@ var ErrExchangeDocument = fmt.Errorf("%w: it is another document's", ErrExchange
 
 // ExchangeHeader is what an exchange's first line says of its document: the document's identity
 // and the base transaction the export read it at. Both are its caller's data: ParseExchange
-// compares the document with the one its caller names, and reads the base as written.
+// compares the document with the one its caller names, and reads the base as written. Its fields
+// stand in the byte order of their JSON names, which is the order encoding/json writes them in, so
+// the line is canonical JSON (ExchangeFormat); a field added goes where its name sorts.
 type ExchangeHeader struct {
 	Base     string `json:"base"`
 	Document string `json:"document"`
@@ -102,11 +117,10 @@ type exchangeEnvelopeHeader struct {
 // exchange ExchangeFormat describes, under header. It calls revision once for each block, in
 // document order, with the block's id, and writes what it answers as that block's base revision.
 // Every id, attribute and code or front matter text is written as the tree holds it, and every
-// inline body as the canonical rendering writes that paragraph's text, which writes no anchor mark
-// (renderedMarkTypes). So a tree holding U+0000 or a string that is not UTF-8, which no stored
-// value holds and which canonical JSON and the rendering would write as another character, is
-// refused, as is a block with no id (storedBlockID) or one whose id another block holds. doc
-// itself is not changed.
+// inline body as its block's canonical inline projection (ExchangeFormat). So a tree holding U+0000
+// or a string that is not UTF-8, which no stored value holds and which canonical JSON and the
+// rendering would write as another character, is refused, as is a block with no id (storedBlockID)
+// or one whose id another block holds. doc itself is not changed.
 func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID string) string) (exchange string, err error) {
 	defer recoverPanic(&exchange, &err, "rendering an exchange")
 	if revision == nil {
@@ -203,7 +217,7 @@ func (w *exchangeWriter) collect(block *Node, depth int) error {
 	w.longest = max(w.longest, longestLeadingColons(body))
 	w.size += len(header) + len(body) + 3*depth
 	w.blocks = append(w.blocks, exchangeBlock{header: header, body: body})
-	if ownsText(block.Type) {
+	if exchangeBodyOf(block.Type) != exchangeNoBody {
 		return nil
 	}
 	for _, child := range block.Children {
@@ -214,10 +228,10 @@ func (w *exchangeWriter) collect(block *Node, depth int) error {
 	return nil
 }
 
-// body is the text block owns (ownsText), as its envelope's body writes it.
+// body is the text block owns (exchangeBodyOf), as its envelope's body writes it.
 func (w *exchangeWriter) body(block *Node) (string, error) {
-	switch block.Type {
-	case "paragraph", "heading":
+	switch exchangeBodyOf(block.Type) {
+	case exchangeInlineBody:
 		if len(block.Children) == 0 {
 			return "", nil
 		}
@@ -230,7 +244,7 @@ func (w *exchangeWriter) body(block *Node) (string, error) {
 			return "", r.err
 		}
 		return strings.TrimSuffix(r.b.String(), "\n"), nil
-	case "code_block", "frontmatter":
+	case exchangeTextBody:
 		// Validate holds these to text children, and exchangeTreeError refused the U+0000 that
 		// TextContent reads as U+FFFD, so this is the tree's text byte for byte.
 		return TextContent(block), nil
@@ -254,7 +268,7 @@ func (w *exchangeWriter) write(out *strings.Builder, block *Node, colons string,
 	out.WriteByte('\n')
 	out.WriteString(delimiter)
 	out.WriteString(exchangeChildrenMarker + "\n")
-	if !ownsText(block.Type) {
+	if exchangeBodyOf(block.Type) == exchangeNoBody {
 		for _, child := range block.Children {
 			w.write(out, child, colons, fence+1, next)
 		}
@@ -277,13 +291,19 @@ func (w *exchangeWriter) write(out *strings.Builder, block *Node, colons string,
 // counts them together. Nothing the server writes to read a body, a stand-in definition, is
 // charged.
 //
-// The tree is held to the schema (Validate) and nothing more: whether a write may create what it
-// holds, keep a server attribute or a value it names, or apply the revisions it carries is the
-// writer's to judge, so a staged element this build reads and a server attribute read back as
-// written. A refusal is ErrExchange for the grammar, naming the line, ErrExchangeFormat for a first
-// line that names no exchange, ErrUnknownElement for a block type this build does not know,
-// ErrTooManyElements for a write past its elements, and ErrSchema for a body or a tree outside the
-// schema; it is returned before anything is read further, and nothing it read is returned.
+// Only MaxTreeDepth bounds how deep an exchange's blocks nest, where a Markdown write is also held
+// to maxNesting blocks and maxTypedNesting typed blocks inside one another, so how deep a tree an
+// import takes is the importer's to judge.
+//
+// The tree is held to the schema (Validate), and each built-in block's attributes to the names and
+// shapes its writers give them (exchangeBuiltInAttributes), and nothing more: whether a write may
+// create what it holds, keep a server attribute or a value it names, or apply the revisions it
+// carries is the writer's to judge, so a staged element this build reads and a server attribute
+// read back as written. A refusal is ErrExchange for the grammar, naming the line,
+// ErrExchangeFormat for a first line that names no exchange, ErrUnknownElement for a block type
+// this build does not know, ErrTooManyElements for a write past its elements, and ErrSchema for a
+// body, a built-in block's attribute or a tree outside the schema; it is returned before anything
+// is read further, and nothing it read is returned.
 func ParseExchange(markdown, document string, budget *WriteBudget) (exchange Exchange, err error) {
 	defer recoverPanic(&exchange, &err, "reading an exchange")
 	if budget == nil {
@@ -375,7 +395,7 @@ func (p *exchangeReader) blocks() (*Node, error) {
 	if !ok {
 		return nil, p.refusal("the exchange holds no block, and a document holds one at least")
 	}
-	if colons := leadingColons(line); colons > exchangeLeastColons && strings.HasPrefix(line[colons:], exchangeNodeMarker+" ") {
+	if colons := colonRun(line); colons > exchangeLeastColons && strings.HasPrefix(line[colons:], exchangeNodeMarker+" ") {
 		p.colons = colons - 1
 	} else {
 		return nil, p.refusal("want the first block's opening line, %d colons or more and %q, found %q", exchangeLeastColons+1, exchangeNodeMarker+" ", openingWords(line))
@@ -418,7 +438,7 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 		if !ok {
 			return nil, p.refusal("the %s opened at line %d has no line %q", exchangeBlockName(block), opened, strings.Repeat(":", fence)+exchangeChildrenMarker)
 		}
-		if leadingColons(line) < p.colons {
+		if colonRun(line) < p.colons {
 			continue
 		}
 		if !delimits(line, fence, exchangeChildrenMarker) {
@@ -444,7 +464,7 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 		case delimits(line, fence, ""):
 			return block, nil
 		case p.opens(line, depth+1):
-			if ownsText(block.Type) {
+			if exchangeBodyOf(block.Type) != exchangeNoBody {
 				return nil, p.refusal("the %s opened at line %d holds no blocks: its text is its body", exchangeBlockName(block), opened)
 			}
 			child, err := p.envelope(line, depth+1)
@@ -452,7 +472,7 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 				return nil, err
 			}
 			block.Children = append(block.Children, child)
-		case leadingColons(line) >= p.colons:
+		case colonRun(line) >= p.colons:
 			return nil, p.refusal("%q is no line of the %s opened at line %d: a block it holds opens with %d colons, and it closes with %d", openingWords(line), exchangeBlockName(block), opened, fence+1, fence)
 		default:
 			return nil, p.refusal("%q stands outside every body: between two envelopes stand their delimiter lines alone", openingWords(line))
@@ -463,13 +483,13 @@ func (p *exchangeReader) envelope(opening string, depth int) (*Node, error) {
 // opens reports whether line is the opening line of a block at level depth.
 func (p *exchangeReader) opens(line string, depth int) bool {
 	fence := p.colons + depth
-	return leadingColons(line) == fence && strings.HasPrefix(line[fence:], exchangeNodeMarker+" ")
+	return colonRun(line) == fence && strings.HasPrefix(line[fence:], exchangeNodeMarker+" ")
 }
 
 // delimits reports whether line is fence colons and then rest: a closing line where rest is "",
 // and a children line where rest is the children marker.
 func delimits(line string, fence int, rest string) bool {
-	return leadingColons(line) == fence && line[fence:] == rest
+	return colonRun(line) == fence && line[fence:] == rest
 }
 
 // exchangeBlockName is how a refusal names block: its type and its id.
@@ -479,7 +499,8 @@ func exchangeBlockName(block *Node) string {
 
 // open reads an opening line's header, value, into the block it opens, its attributes those the
 // header names and its id. The header is the block's: its id is no other block's, its type is one
-// of a block the installed manifest declares, and its kind is that type's.
+// of a block the installed manifest declares, its kind is that type's, and a built-in block's
+// attributes are the ones its writers give it (exchangeBuiltInAttributes).
 func (p *exchangeReader) open(value string) (*Node, error) {
 	var header exchangeEnvelopeHeader
 	if err := decodeExchangeJSON(value, &header); err != nil {
@@ -510,27 +531,32 @@ func (p *exchangeReader) open(value string) (*Node, error) {
 	if header.Kind != kind {
 		return nil, p.refusal("a %s is a %s, and its header names kind %q", BlockNoun(header.Type), kind, header.Kind)
 	}
+	if kind == NodeElement {
+		if fault := exchangeAttributeFault(header.Type, header.Attrs); fault != "" {
+			return nil, fmt.Errorf("%w: exchange line %d: %s", ErrSchema, p.line, fault)
+		}
+	}
 	p.ids[header.ID] = p.line
 	p.revisions[header.ID] = header.Revision
 	header.Attrs[BlockIDAttr] = header.ID
 	return &Node{Type: header.Type, Attrs: header.Attrs}, nil
 }
 
-// own gives block the text its envelope's body, starting at line, holds (ownsText), and charges the
-// write the block (charge). Code's or front matter's text is the block's at once. Inline Markdown
-// is read once every envelope is, and that parse weighs the paragraph it reads as, so the block is
-// charged there, a block's weight at least, which is counted as deferred until then; a body of blank
-// lines alone, from which goldmark reads no block, reads as holding nothing and is charged here. A
-// block of any other type owns no text, so its body is empty.
+// own gives block the text its envelope's body, starting at line, holds (exchangeBodyOf), and
+// charges the write the block (charge). Code's or front matter's text is the block's at once.
+// Inline Markdown is read once every envelope is, and the parse that reads it charges the paragraph
+// it reads as, so until then a block's weight is held back for that parse (deferred); a body of
+// blank lines alone, from which goldmark reads no block, reads as holding nothing and is charged
+// here. Any other block owns no text, so its body is empty.
 func (p *exchangeReader) own(block *Node, body string, line int) error {
-	switch block.Type {
-	case "paragraph", "heading":
+	switch exchangeBodyOf(block.Type) {
+	case exchangeInlineBody:
 		if !blankMarkdown(body) {
 			p.inline = append(p.inline, exchangeInline{node: block, body: body, line: line})
 			p.deferred += blockWeight
 			return p.charge(0)
 		}
-	case "code_block", "frontmatter":
+	case exchangeTextBody:
 		if body != "" {
 			block.Children = []*Node{{Type: "text", Text: body}}
 		}
@@ -542,33 +568,24 @@ func (p *exchangeReader) own(block *Node, body string, line int) error {
 	return p.charge(exchangeBlockWeight(block.Type))
 }
 
-// charge spends weight of the write's elements (WriteBudget) on the block whose envelope is read
-// to the line read last, as a parse's weigh charges a node, and refuses the exchange once the write
-// has made more elements than it may, as a parse refuses markdown that does (parseCount.refusal).
-// The weight deferred to the bodies' parses, which each charge their paragraph's block at least,
-// counts toward that bound and is spent by those parses alone, so an exchange of more blocks than
-// the write may make is refused before they are all read, and nothing is charged twice. A budget
-// that counts no elements charges nothing, as it does in a parse (countParse).
+// charge spends weight of the write's elements (elementCount.spend) on the block whose envelope is
+// read to the line read last, holding back the weight deferred to the bodies' parses, and refuses
+// the exchange once that takes the write past its limit.
 func (p *exchangeReader) charge(weight int) error {
 	elements := &p.budget.elements
-	if elements.limit == 0 {
+	if elements.spend(weight, p.deferred) {
 		return nil
 	}
-	elements.made += weight
-	if elements.made+p.deferred <= elements.limit {
-		return nil
-	}
-	return fmt.Errorf("%w: this write's exchange makes more than %d elements, passing that at line %d; %s. Shorten the change, or split the document",
-		ErrTooManyElements, elements.limit, p.line, weights)
+	return elements.tooMany("exchange", "passing that at line", p.line, "")
 }
 
-// exchangeBlockWeight is what a block of type typeName costs the write it is read in, weighed as
-// the markdown that makes it is (elementWeight): a block's weight, and for a table cell what a cell
-// weighs less the paragraph it holds, which is charged as every paragraph is. Markdown's front
-// matter is read apart from goldmark and weighs nothing, and is charged a block's weight here,
-// since an exchange can write any number of it. The block an empty container is read as holding
-// (impliedBlockWeight) is an envelope of its own, and is charged as one. Code and front matter text
-// weighs nothing, as a code block's lines weigh nothing in markdown.
+// exchangeBlockWeight is what reading the envelope of a block of type typeName costs: a block's
+// weight, and for a table cell what a cell weighs less the paragraph it holds, which is charged as
+// every paragraph is. Markdown's front matter is read apart from goldmark and weighs nothing, and
+// is charged a block's weight here, since an exchange can write any number of it. The block an
+// empty container is read as holding (impliedBlockWeight) is an envelope of its own, and is charged
+// as one. Code and front matter text weighs nothing, as a code block's lines weigh nothing in
+// markdown.
 func exchangeBlockWeight(typeName string) int {
 	if typeName == "table_cell" || typeName == "table_header" {
 		return tableCellWeight - blockWeight
@@ -609,17 +626,17 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 
 // readExchangeInline reads body, one paragraph's or heading's inline Markdown starting at line
 // of the exchange and not blank (blankMarkdown), as Parse reads a paragraph, after a stand-in
-// definition of each label of keys it calls, written as WithStandInDefinitions writes one, so a call
-// of a label the document defines reads as a reference, as it does in the document's rendering.
-// The stand-ins open the parsed source as the server's own text (origin.server), so they charge the
-// write nothing, and the paragraph and its inline nodes are charged as markdown's are. Markdown
-// that reads as anything but one paragraph is refused, since a paragraph's text is all a body of
-// inline Markdown holds.
+// definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
+// document defines reads as a reference, as it does in the document's rendering. The stand-ins
+// open the parsed source as the server's own text (origin.server). Markdown that reads as anything
+// but one paragraph is refused, since a paragraph's text is all a body of inline Markdown holds,
+// and so is markdown that a stand-in takes any line of.
 func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
 	for _, label := range labels {
-		standIns.WriteString("[^" + escapeFootnoteLabel(label) + "]: x\n\n")
+		writeStandInDefinition(&standIns, label)
+		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
 	doc, err := parseMarkdown(prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
@@ -642,17 +659,55 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 	if len(own) != 1 || own[0].Type != "paragraph" {
 		return nil, fmt.Errorf("%w: it reads as %s, not as one paragraph's text", ErrSchema, BlockNames(own))
 	}
+	// goldmark continues a definition across blank lines too, so the stand-in can take in a body's
+	// first lines, indented four columns, and leave the rest one paragraph: those lines would be
+	// lost, where the body read alone reads as more than one block.
+	for index, standIn := range doc.Children[:read] {
+		if !standInReadsAsItself(standIn) {
+			return nil, fmt.Errorf("%w: its first lines read as part of the stand-in definition of footnote %q that it is read beside, not as the paragraph's text", ErrSchema, labels[index])
+		}
+	}
 	return own[0].Children, nil
 }
 
-// ownsText reports whether a block of type typeName owns the text its envelope's body holds: a
-// textblock's inline content, or code's or front matter's text. Every other block holds blocks.
-func ownsText(typeName string) bool {
-	switch typeName {
-	case "paragraph", "heading", "code_block", "frontmatter":
-		return true
+// standInReadsAsItself reports whether block, read where a stand-in definition stands
+// (writeStandInDefinition), is that definition and nothing more: a footnote definition holding one
+// paragraph of standInDefinitionText.
+func standInReadsAsItself(block *Node) bool {
+	if block.Type != "footnote_definition" || len(block.Children) != 1 {
+		return false
 	}
-	return false
+	paragraph := block.Children[0]
+	if paragraph.Type != "paragraph" || len(paragraph.Children) != 1 {
+		return false
+	}
+	text := paragraph.Children[0]
+	return text.Type == "text" && text.Text == standInDefinitionText && len(text.Marks) == 0
+}
+
+// exchangeBody is what the body of a block's envelope holds (ExchangeFormat). The writer and the
+// reader both take it from exchangeBodyOf, so a block owns the same text on both sides.
+type exchangeBody int
+
+const (
+	// exchangeNoBody is the body of a block whose content is its children's envelopes: empty.
+	exchangeNoBody exchangeBody = iota
+	// exchangeInlineBody is a textblock's inline content, as the canonical rendering writes a
+	// paragraph's.
+	exchangeInlineBody
+	// exchangeTextBody is code's or front matter's text, byte for byte.
+	exchangeTextBody
+)
+
+// exchangeBodyOf is what the body of a block of type typeName holds.
+func exchangeBodyOf(typeName string) exchangeBody {
+	switch typeName {
+	case "paragraph", "heading":
+		return exchangeInlineBody
+	case "code_block", "frontmatter":
+		return exchangeTextBody
+	}
+	return exchangeNoBody
 }
 
 // exchangeKind is the kind of element (ElementKind) the installed manifest declares typeName as, a
@@ -667,6 +722,129 @@ func exchangeKind(typeName string) (ElementKind, bool) {
 		return NodeElement, true
 	}
 	return "", false
+}
+
+// exchangeAttribute is the shape of one attribute of a built-in block: holds reports whether a
+// value, as JSON reads it, has the shape, and want says the shape as a refusal names it.
+type exchangeAttribute struct {
+	holds func(value any) bool
+	want  string
+}
+
+// exchangeBuiltInAttributes is, by type, each attribute a built-in block holds besides its id, in
+// the shape its two writers give it: the parser (parseBlock, parseList, parseListItem,
+// parseTableRow) and the browser editor, whose schema declares it (displayNodeDefaults) and which
+// alone writes some of its values, such as an ordered item's label and type, a heading's slug and
+// a column's width. A built-in block of a type it does not name holds no attribute but its id. The
+// canonical rendering writes several of these values as they are, so each shape is one it writes
+// back as the block alone: a heading's level is the number of its marker's #s, one to six; a code
+// block's language is the rest of its opening fence's line; and an ordered list's first number is
+// written in the nine digits at most that both parsers read as a list's first number.
+var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
+	text := exchangeAttribute{want: "a string", holds: func(value any) bool {
+		_, ok := value.(string)
+		return ok
+	}}
+	flag := exchangeAttribute{want: "true or false", holds: func(value any) bool {
+		_, ok := value.(bool)
+		return ok
+	}}
+	span := exchangeAttribute{want: "a whole number of 1 or more", holds: func(value any) bool {
+		return wholeNumberIn(value, 1, math.MaxFloat64)
+	}}
+	cell := map[string]exchangeAttribute{
+		"alignment": {want: "null or a string", holds: func(value any) bool {
+			_, ok := value.(string)
+			return ok || value == nil
+		}},
+		"colspan": span,
+		"colwidth": {want: "null or a list of numbers", holds: func(value any) bool {
+			widths, ok := value.([]any)
+			if !ok {
+				return value == nil
+			}
+			for _, width := range widths {
+				if _, number := width.(float64); !number {
+					return false
+				}
+			}
+			return true
+		}},
+		"rowspan": span,
+	}
+	return map[string]map[string]exchangeAttribute{
+		"heading": {
+			"id": text,
+			"level": {want: "a whole number from 1 to 6", holds: func(value any) bool {
+				return wholeNumberIn(value, 1, 6)
+			}},
+		},
+		"code_block": {
+			"language": {want: "null or a string of one line", holds: func(value any) bool {
+				language, ok := value.(string)
+				return ok && !strings.ContainsAny(language, "\n\r") || value == nil
+			}},
+		},
+		"bullet_list": {"spread": flag},
+		"ordered_list": {
+			"order": {want: "a whole number from 0 to 999999999", holds: func(value any) bool {
+				return wholeNumberIn(value, 0, 999_999_999)
+			}},
+			"spread": flag,
+		},
+		"list_item": {
+			"checked": {want: "null, true or false", holds: func(value any) bool {
+				_, ok := value.(bool)
+				return ok || value == nil
+			}},
+			"label":    text,
+			"listType": text,
+			"spread":   flag,
+		},
+		"table_header": cell,
+		"table_cell":   cell,
+		"footnote_definition": {
+			"label": {want: "a string that is not empty", holds: func(value any) bool {
+				label, ok := value.(string)
+				return ok && label != ""
+			}},
+		},
+	}
+}()
+
+// wholeNumberIn reports whether value, as JSON reads a number, is a whole number from least to
+// most.
+func wholeNumberIn(value any, least, most float64) bool {
+	number, ok := value.(float64)
+	return ok && number == math.Trunc(number) && least <= number && number <= most
+}
+
+// exchangeAttributeFault says how attrs, the attributes but the id that an exchange's header gives
+// a built-in block of type typeName, break exchangeBuiltInAttributes: the first of them, in byte
+// order, that the block holds no attribute of, or holds in another shape; "" where none does.
+func exchangeAttributeFault(typeName string, attrs Attrs) string {
+	declared := exchangeBuiltInAttributes[typeName]
+	held := true
+	for name, value := range attrs {
+		if attribute, ok := declared[name]; !ok || !attribute.holds(value) {
+			held = false
+			break
+		}
+	}
+	if held {
+		return ""
+	}
+	for _, name := range slices.Sorted(maps.Keys(attrs)) {
+		attribute, ok := declared[name]
+		if !ok {
+			return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), name)
+		}
+		if !attribute.holds(attrs[name]) {
+			value, _ := exchangeJSON(attrs[name])
+			return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(string(value)), name, attribute.want)
+		}
+	}
+	return ""
 }
 
 // exchangeTreeError refuses doc, a valid tree, where a block has no id of its own or shares one
@@ -789,20 +967,11 @@ func decodeExchangeJSON(text string, into any) error {
 	return nil
 }
 
-// leadingColons is how many colons open line.
-func leadingColons(line string) int {
-	count := 0
-	for count < len(line) && line[count] == ':' {
-		count++
-	}
-	return count
-}
-
 // longestLeadingColons is the longest run of colons that opens a line of text.
 func longestLeadingColons(text string) int {
 	longest := 0
 	for line := range strings.SplitSeq(text, "\n") {
-		longest = max(longest, leadingColons(line))
+		longest = max(longest, colonRun(line))
 	}
 	return longest
 }

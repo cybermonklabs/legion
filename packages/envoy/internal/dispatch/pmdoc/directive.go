@@ -196,7 +196,8 @@ func colonLine(line string) int {
 	return len(line)
 }
 
-func colonRun(line []byte) int {
+// colonRun is how many colons open line.
+func colonRun[Line string | []byte](line Line) int {
 	count := 0
 	for count < len(line) && line[count] == ':' {
 		count++
@@ -255,7 +256,7 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 // a caller outside the document parser - QuestionBlocks, which scans a stored version's
 // lines for its question blocks - reads a line with it rather than with a grammar of its own.
 func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
-	colons := colonRun([]byte(line))
+	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
 	}
