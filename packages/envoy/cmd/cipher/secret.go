@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
@@ -341,6 +342,13 @@ func keyName(c byte) string {
 // outlasts the broker's window, and hands readSecretValue the moment it ends. Tests shorten it.
 var valueReadWindow = policy.PendingValueWindow
 
+// promptClock is the clock of a create's value window and of the prompt's value deadline: the
+// window's start (runCreate), the refusal of a value read whole after its deadline
+// (readSecretValue), the bound of a piped value's read (readAllBy), and the prompt's reads of the
+// deadline and the timer that wakes it there (readHiddenAtTerminal). Tests swap it for a
+// clocktest fake; production never sets it.
+var promptClock = clock.Real()
+
 // errNoForeground is readHidden's answer when its process group is orphaned while it waits in the
 // background (the shell that started it has gone): no shell can ever hand it the terminal, so it
 // refuses before showing anything rather than waiting forever.
@@ -485,7 +493,7 @@ func readSecretValue(name, pipeTo string, deadline time.Time, stderr io.Writer) 
 	// The prompt reads on through a paste, and through what follows the line, however long that
 	// takes, so a value can come whole only after the deadline: it did not come in time, and a
 	// create stores no value once the broker has stopped holding its secret as waiting for one.
-	if !deadline.IsZero() && !time.Now().Before(deadline) {
+	if !deadline.IsZero() && !promptClock.Now().Before(deadline) {
 		return "", valueTimedOut(pipeTo)
 	}
 	if !utf8.ValidString(value) {
@@ -533,12 +541,12 @@ func readAllBy(r io.Reader, deadline time.Time) ([]byte, error) {
 		data, err := io.ReadAll(r)
 		done <- read{data, err}
 	}()
-	timer := time.NewTimer(time.Until(deadline))
+	timer := promptClock.NewTimer(deadline.Sub(promptClock.Now()))
 	defer timer.Stop()
 	select {
 	case got := <-done:
 		return got.data, got.err
-	case <-timer.C:
+	case <-timer.C():
 		return nil, errValueTimedOut
 	}
 }

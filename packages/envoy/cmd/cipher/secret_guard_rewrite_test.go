@@ -308,6 +308,16 @@ type sdkServer struct {
 	attempts map[string]int
 }
 
+// noBackoffRetryer is the SDK's standard retryer with no pause between attempts: its attempts
+// (retry.DefaultMaxAttempts) and the errors it retries stay the SDK's defaults, so a test's own
+// Secrets Manager client tries a call as often as the SDK's default retryer would, and waits out
+// no backoff between the tries.
+func noBackoffRetryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+	})
+}
+
 // startSDKServer serves script over local and answers a real SDK client for it, with no backoff
 // between retries.
 func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secretsmanager.Client, *sdkServer) {
@@ -387,9 +397,7 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 	sm := secretsmanager.New(secretsmanager.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL),
 		Credentials: credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "not-a-secret", ""),
-		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
-			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
-		}),
+		Retryer:     noBackoffRetryer(),
 	})
 	return sm, st
 }
@@ -561,7 +569,7 @@ func TestTheUncheckedLineFollowsOnlyALandedWrite(t *testing.T) {
 // the `secret show` that reads them, and claims nothing about what the requesters tag holds, which
 // is that writer's. The broker is asked to reread once, since the removal landed.
 func TestARewriteGCPRefusesForARaceSaysAnotherWriterChangedTheTags(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
+	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)

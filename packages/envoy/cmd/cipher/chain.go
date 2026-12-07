@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -76,9 +77,9 @@ type signerSource struct {
 
 // signerChain is the chain for a process whose key directory is dir, in R4's order. passOver is
 // whether its sign-in source passes over a sign-in this machine cannot renew (signInPassedOver):
-// every walk but renew's, whose contract is to report the enrollment the broker no longer holds
-// (exit 76) and never to act as another session in its place. The same walks keep a sign-in they
-// sign as renewed (keepSignIn), saying on stderr, unless it is nil, where they cannot.
+// every walk but renew's, which never acts as another session in place of the one it finds. The
+// same walks keep a sign-in they sign as renewed (keepSignIn), saying on stderr, unless it is nil,
+// where they cannot.
 func signerChain(dir string, passOver bool, stderr io.Writer) []signerSource {
 	return []signerSource{keyDirSource(dir), signInSource(passOver, stderr), helperSource(), machineChainSource()}
 }
@@ -200,7 +201,7 @@ func keyDirSource(dir string) signerSource {
 	build := func(context.Context) (string, Signer, error) {
 		keyPath := filepath.Join(dir, keyFile)
 		if !exists(keyPath) {
-			if freshMarker(dir) {
+			if freshMarker(clock.Real(), dir) {
 				return "", nil, fmt.Errorf("%s holds %s and no key.pem yet: the launcher that wrote it is still enrolling this process", keyDirName(), pendingMarker)
 			}
 			return "", nil, absent("no key.pem in %s (a launcher puts one there for a box or a pod)", keyDirName())
@@ -346,7 +347,7 @@ func signInPassedOver(ctx context.Context, record cipherclient.SignInRecord, key
 // broken, so a process in one of its sessions stops rather than act as the machine.
 func helperSource() signerSource {
 	find := func() (string, error) {
-		answer := probeHelper()
+		answer := probeHelper(clock.Real())
 		switch {
 		case !answer.there:
 			if _, named := helperSocket(); named {

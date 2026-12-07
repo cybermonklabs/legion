@@ -2,18 +2,22 @@
 // real extension, in a process of its own (`test/relay-session-process.ts`), opens the socket for
 // its session with that session's broker token, takes its relay subject on it, and opens no live
 // view, since the socket carries no agent stream and refuses that subject
-// (`subject_not_granted`); and a session whose own relay subject the listener refuses is told why.
-// The socket and the broker are one stand-in (`@legion/envoy-client/test/relay-socket-stand-in`),
-// which this process runs and reads.
+// (`subject_not_granted`); a session whose own relay subject the listener refuses is told why; and
+// each reopen of the socket begins a new epoch, which reaches the Legion entry's taker as a NATS
+// reconnect's does. The socket and the broker are one stand-in
+// (`@legion/envoy-client/test/relay-socket-stand-in`), which this process runs and reads.
 import { expect, test } from "bun:test";
-import { readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   standInDeliverSubject,
   startRelaySocketStandIn,
 } from "@legion/envoy-client/test/relay-socket-stand-in";
+import type { EnvoyTaskSignal } from "@legion/pi-shared/interface";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
+import { until } from "@legion/test-fixtures/wait";
 import { runRelaySession } from "../test/relay-session-report";
 
 const tempDir = temporaryDirectories("pi-envoy-relay-socket");
@@ -107,6 +111,70 @@ test("a relay subject the listener refuses is told naming why", async () => {
       throw new Error(`the session was never told it receives nothing: ${JSON.stringify(report)}`);
     }
     expect(told[0]).toContain(refusal);
+  } finally {
+    server.stop();
+  }
+});
+
+// A session on the relay socket is relayed no task frame: only an edge listener serves the socket,
+// and an edge listener runs no task relay. A reopen of the socket takes the subject again on the
+// new socket and begins a new epoch, whose first registration answer the Legion entry's taker is
+// told of, as it is of a NATS reconnect's.
+test("a reopen of the relay socket takes the relay subject again and tells the Legion entry's taker a new epoch", async () => {
+  const server = startRelaySocketStandIn();
+  try {
+    const home = tempDir();
+    const tokenFile = join(home, "token");
+    writeFileSync(tokenFile, `${fixtureSecret("proj")}\n`);
+    const signalFile = join(home, "task-signals.jsonl");
+    const reporting = runRelaySession({
+      session: SESSION,
+      cwd: import.meta.dir,
+      env: {
+        PATH: process.env.PATH,
+        TMPDIR: process.env.TMPDIR,
+        HOME: home,
+        ENVOY_CONFIG_FILE: join(home, "envoy.json"),
+        ENVOY_URL: server.url,
+        ENVOY_INBOUND: "listener",
+        AGENT_SECRETS_URL: server.url,
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+      },
+      taskSignals: { file: signalFile, count: 2 },
+    });
+    // The process's failure ends the wait below rather than leaving it to its deadline.
+    let failed: unknown;
+    reporting.catch((error: unknown) => {
+      failed = error;
+    });
+    // The signals the session's taker has taken so far, read from the file the process appends
+    // each to as it comes; a line still being written is not read yet (`completeLines`). The taker
+    // runs in the session's own process, so the file is polled: no event of it reaches this one.
+    const epoch: EnvoyTaskSignal = { kind: "epoch", session: SESSION };
+    expect(
+      await until("the first epoch to reach the taker", () => {
+        if (failed !== undefined) throw failed;
+        const signals: EnvoyTaskSignal[] = existsSync(signalFile)
+          ? completeLines(readFileSync(signalFile, "utf8")).map((line) => JSON.parse(line))
+          : [];
+        return signals.length >= 1 ? signals : undefined;
+      })
+    ).toEqual([epoch]);
+
+    // The listener is stopping: the socket opens again at once and takes the subject again. The
+    // session sends that sub before its new epoch, which its registration's answer can tell before
+    // the stand-in has read the sub, so the test waits for the stand-in to read it.
+    server.close(1012, "listener_stopping");
+    const report = await reporting;
+    expect(report.signals).toEqual([epoch, epoch]);
+    await until("the stand-in to read the reopened socket's sub", () => server.subs.length >= 2);
+    expect(server.upgrades.filter((upgrade) => upgrade.status === 101)).toHaveLength(2);
+    expect(server.subs).toEqual([
+      { session: SESSION, subject: standInDeliverSubject(SESSION) },
+      { session: SESSION, subject: standInDeliverSubject(SESSION) },
+    ]);
+    expect(server.refusedPublishes).toEqual([]);
   } finally {
     server.stop();
   }

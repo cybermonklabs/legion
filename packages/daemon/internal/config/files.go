@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/fileerr"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // DeploymentInstructionsFile is the copy of the operator's instructions every pane's prompt reads,
@@ -338,21 +341,65 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	contents, err := os.ReadFile(hook.PromptFile)
+	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped, os.ReadFile)
+	return string(words), err
+}
+
+// ReadRolePrompt is the words of the prompt_file of role, a role of `roles` (Role.PromptFile),
+// read and refused as ReadHookPrompt reads and refuses a hook's, under the key
+// `roles.<name>.prompt_file`: the role's name has passed the role grammar, so the key names it.
+// Boot reads it beside the hooks' (internal/daemon's readBoot), and so `legion config check` and
+// `legion probe-boot` do too.
+func ReadRolePrompt(role Role) ([]byte, error) {
+	return readPromptFile(definedRolePromptField(role.Name), role.PromptFile, role.promptUnshaped, os.ReadFile)
+}
+
+func definedRolePromptField(role claim.Role) string {
+	return rolesKey + "." + string(role) + ".prompt_file"
+}
+
+// readPromptFile is the words of the prompt file at path, which key names, refused naming key and
+// path when the file is missing, unreadable, or blank; where unshaped (the file writes the path in
+// no path's shape, pathShape), the refusal names key and why in fileerr's words (unreadable), never
+// the path. It is the one reader of hook and role prompt files.
+func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, error)) ([]byte, error) {
+	contents, err := read(path)
 	switch {
-	case err != nil && hook.promptUnshaped:
-		return "", unreadable(key, err)
+	case err == errPromptNotRegular && unshaped:
+		return nil, fmt.Errorf("%s names a file that could not be read: %w", key, err)
+	case err != nil && unshaped:
+		return nil, unreadable(key, err)
 	case err != nil:
-		return "", fmt.Errorf("%s %s could not be read: %w", key, hook.PromptFile, err)
+		return nil, fmt.Errorf("%s %s could not be read: %w", key, path, err)
 	}
-	words := strings.TrimSpace(string(contents))
+	words := bytes.TrimSpace(contents)
 	switch {
-	case words != "":
+	case len(words) != 0:
 		return words, nil
-	case hook.promptUnshaped:
-		return "", fmt.Errorf("%s names a file that is empty", key)
+	case unshaped:
+		return nil, fmt.Errorf("%s names a file that is empty", key)
 	}
-	return "", fmt.Errorf("%s %s is empty", key, hook.PromptFile)
+	return nil, fmt.Errorf("%s %s is empty", key, path)
+}
+
+var errPromptNotRegular = errors.New("not a regular file")
+
+// readRegularPromptFile follows symlinks but does not wait for a writer on a named pipe.
+// Check and read the same descriptor so the source cannot change type between those operations.
+func readRegularPromptFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errPromptNotRegular
+	}
+	return io.ReadAll(f)
 }
 
 // WriteVariantInstructions writes the copy of contents ReadVariantInstructions answered (or, for
@@ -396,4 +443,36 @@ func variantCopyNamed(experiment string, variant Variant) string {
 		return field
 	}
 	return variantNamed(experiment, variant.Name)
+}
+
+// rolePromptsDir holds the daemon's copy of each role prompt file, one `<name>.md` per role.
+const rolePromptsDir = "role-prompts"
+
+// RolePromptCopy is the daemon's copy of the prompt file of a built-in step role or a role the
+// deployment defines. The two cannot collide: `roles` reserves every built-in name, and role
+// names cannot hold `/`. WriteRolePrompt writes this copy, and the role's launch reads it.
+func RolePromptCopy(stateDir string, name claim.Role) string {
+	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
+}
+
+// WriteRolePrompt writes the words read from a role's prompt file at RolePromptCopy, with a
+// blank line before them and a newline after. The blank line starts a new paragraph after
+// mechanics/headless.md when a launch joins the parts byte for byte (runtime.ComposePrompt).
+// Boot writes the copy before the first pane opens, and the daemon writes it again whenever a
+// launch reads an edited file. The copy is replaced whole (writeAtomically), so a launch composing
+// its prompt while it is written reads the old copy or the new one, never half of one. A failure
+// names the role and the os error's cause alone (osCause), as writeFailure's does: an os
+// error repeats its path, and the temporary file writeAtomically renames onto the copy has
+// a new name at each try, whose random digits can hold a token's run (writeFailure's
+// reason).
+func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
+	target := RolePromptCopy(stateDir, name)
+	err := os.MkdirAll(filepath.Dir(target), 0o700)
+	if err == nil {
+		err = writeAtomically(target, "\n"+string(words)+"\n")
+	}
+	if err != nil {
+		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))
+	}
+	return nil
 }

@@ -4,15 +4,17 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
+import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
+import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { takesTypedText } from "../../shell/keymap";
+import { takesText } from "../../shell/keymap";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -137,7 +139,7 @@ export function OpenedRecord({
   const focused = useRef<HTMLLIElement>(null);
   // Once, as the record opens: the view keys a record by its id, so another record mounts anew.
   useLayoutEffect(() => {
-    article.current?.scrollIntoView({ block: "nearest" });
+    if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
   }, []);
   const closed = issue.closed_at !== null;
@@ -257,10 +259,10 @@ export function OpenedRecord({
         // A `MentionComposer` box takes Escape on its own form and marks it handled, so the
         // page's keys never hear it: the record takes the caret out here, and marks the press
         // handled so the page's Escape does not close the record on it as well. A field holds
-        // the caret where it takes typed text as the page's keys read it (`takesTypedText`), so
+        // the caret where it takes typed text as the page's keys read it (`takesText`), so
         // Escape on a checkbox or a button is the page's.
-        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
-        if (!(event.target instanceof HTMLElement) || !takesTypedText(event.target)) return;
+        if (event.key !== "Escape" || inputMethodKey(event)) return;
+        if (!(event.target instanceof HTMLElement) || !takesText(event.target)) return;
         event.preventDefault();
         event.target.blur();
       }}

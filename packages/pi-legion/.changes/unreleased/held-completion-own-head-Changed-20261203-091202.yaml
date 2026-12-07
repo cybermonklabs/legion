@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that the daemon also refuses the
+    implementer's completion of implementing `HANDOFF_NO_PULL_REQUEST` when the open pull request
+    on `legion/<issue>` stands at another head than the completion's commit, and what the
+    implementer does then. When that head holds its commit, it stands on the head
+    (`jj -R "$LEGION_WORKSPACE" git fetch`, then
+    `jj -R "$LEGION_WORKSPACE" new legion/<issue>@origin`), writes the handoff with `head` set to it
+    and completes again. When its commit is newer, GitHub did not move the pull request onto the
+    push: it carries the pull request with an empty commit of its own, pushes it and completes at
+    that new `@-`.
+time: 2026-12-03T09:12:02Z
+custom:
+    Issue: held-completion-own-head

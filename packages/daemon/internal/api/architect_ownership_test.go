@@ -51,7 +51,7 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 			parent := grandchild.parent
 			if err := records.PutIssue(context.Background(), tx, record.Issue{
 				Key: grandchild.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: grandchild.key, Parent: &parent,
-				Phase: grandchild.at, Status: grandchild.status,
+				Phase: grandchild.at, Status: grandchild.status, DispatchStatus: grandchild.status,
 			}); err != nil {
 				return err
 			}
@@ -60,8 +60,9 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record the grandchildren: %v", err)
 	}
-	view := func(key, status, parent string) dispatch.Issue {
-		issue := dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Status: status}
+	// Each issue stands at its own Dispatch sequence, which the routes write it at.
+	view := func(key, status, parent string, seq int64) dispatch.Issue {
+		issue := dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Status: status, LastSeq: seq}
 		if parent != "" {
 			issue.Parent = &parent
 		}
@@ -69,10 +70,10 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	}
 	statuses.issues = map[string]dispatch.Issue{}
 	for _, issue := range []dispatch.Issue{
-		view(root, "in_progress", ""), view(own, "in_progress", root), view(sibling, "in_progress", root),
-		view(ownTriage, "triage", own), view(ownRunning, "in_progress", own), view(ownDone, "done", own),
-		view(siblingTriage, "triage", sibling), view(siblingRunning, "in_progress", sibling), view(siblingDone, "done", sibling),
-		view(foreign, "backlog", ""),
+		view(root, "in_progress", "", 3), view(own, "in_progress", root, 4), view(sibling, "in_progress", root, 5),
+		view(ownTriage, "triage", own, 6), view(ownRunning, "in_progress", own, 7), view(ownDone, "done", own, 8),
+		view(siblingTriage, "triage", sibling, 9), view(siblingRunning, "in_progress", sibling, 10), view(siblingDone, "done", sibling, 11),
+		view(foreign, "backlog", "", 12),
 	} {
 		statuses.issues[issue.Key] = issue
 	}
@@ -102,16 +103,17 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		running     = answer{http.StatusConflict, "CHILD_RUNNING"}
 	)
 	// call makes architect's request of the route on issue and checks its answer: an applied call
-	// writes the route's one status for issue, and a refused one applies no fact and writes nothing.
+	// writes the route's one status for issue, at the sequence Dispatch showed it at, and a refused
+	// one applies no fact and writes nothing.
 	call := func(architect liveClaim, on route, issue string, want answer) {
 		t.Helper()
-		factsBefore, writesBefore := len(facts.recorded()), len(statuses.writes)
+		factsBefore, writesBefore, seq := len(facts.recorded()), len(statuses.writes), statuses.issues[issue].LastSeq
 		recorder := h.request(http.MethodPost, on.path, on.body(architect.grant(t), issue), nil)
 		if want == applied {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("%s of %s by the architect of %s = %d %s, want 200", on.op, issue, architect.issue, recorder.Code, recorder.Body)
 			}
-			if got := statuses.writes[writesBefore:]; !reflect.DeepEqual(got, []statusWrite{{issue: issue, status: on.writes}}) {
+			if got := statuses.writes[writesBefore:]; !reflect.DeepEqual(got, []statusWrite{{issue: issue, status: on.writes, seq: seq}}) {
 				t.Fatalf("%s of %s by the architect of %s wrote %#v to Dispatch, want %s only", on.op, issue, architect.issue, got, on.writes)
 			}
 			return
@@ -167,8 +169,8 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	call(rootArchitect, rerun, siblingDone, applied)
 
 	want := []statusWrite{
-		{issue: ownTriage, status: "todo"}, {issue: ownDone, status: "todo"},
-		{issue: siblingTriage, status: "todo"}, {issue: siblingDone, status: "todo"},
+		{issue: ownTriage, status: "todo", seq: 6}, {issue: ownDone, status: "todo", seq: 8},
+		{issue: siblingTriage, status: "todo", seq: 9}, {issue: siblingDone, status: "todo", seq: 11},
 	}
 	if !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want only the applied calls' %#v", statuses.writes, want)

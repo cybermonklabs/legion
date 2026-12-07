@@ -31,8 +31,8 @@
  *  which runs the same rows against the real harness, writes each row's HAR normalised
  *  (e2e/stub/recording.ts) and each row's scene beside it under `e2e/__recordings__/`.
  *
- *  What a stubbed row may assert, and what it may not, is `packages/dispatch/README.md`, "The
- *  stubbed layer". The short of it: a row that writes and then reads its own write does not
+ *  What a stubbed row may assert, and what it may not, is `packages/dispatch/e2e/stub/README.md`,
+ *  "The stubbed layer". The short of it: a row that writes and then reads its own write does not
  *  belong here, because the recording answers the refetch with the state recorded before the
  *  write and the row would pass while proving nothing.
  */
@@ -40,6 +40,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
+import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
@@ -77,7 +78,7 @@ async function answerTheBuildPoll(page: Page): Promise<void> {
  *  is accepted rather than refused: a page whose live socket keeps failing shows its reconnecting
  *  state, which is a state no stubbed row means to assert. */
 async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket("**/ws/live", (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     socket.onMessage((sent) => {
       if (typeof sent !== "string") return;
       let frame: LiveClientFrame;

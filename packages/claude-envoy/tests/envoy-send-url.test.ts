@@ -31,9 +31,6 @@ const command = path.join(import.meta.dir, "..", "bin", "envoy-send.ts")
 beforeEach(rowStarted)
 setDefaultTimeout(ROW_GUARD_MS)
 
-/** Runs envoy-send against `url` as the listener the session's envoy.json names, with `preload`
- *  given to Bun first where set. `ended` is how it ended: its exit code, or the signal that ended
- *  it. */
 async function send(
   url: string,
   preload?: string,

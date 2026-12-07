@@ -146,5 +146,6 @@ jobs:
       attestations: write
       issues: read
       pull-requests: read
+    # No `secrets:`: ci.yaml reads GITHUB_TOKEN alone, which it receives anyway, and a pull request
+    # can change ci.yaml.
     uses: ./.github/workflows/ci.yaml
-    secrets: inherit

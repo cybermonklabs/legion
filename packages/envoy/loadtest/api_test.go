@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"syscall"
@@ -16,7 +17,6 @@ import (
 	"time"
 )
 
-// timeoutErr is a net.Error that timed out, as a dial or the client's deadline reports it.
 type timeoutErr struct{}
 
 func (timeoutErr) Error() string   { return "i/o timeout" }
@@ -28,6 +28,8 @@ func TestConnFailureOfClassifiesByWhetherTheRequestGotAConnection(t *testing.T) 
 	reset := &net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}
 	dialTimeout := &net.OpError{Op: "dial", Net: "tcp", Err: timeoutErr{}}
 	clientTimeout := fmt.Errorf("Get \"http://x\": %w", context.DeadlineExceeded)
+	readTimeout := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	wrappedReadTimeout := &url.Error{Op: "Get", URL: "http://x", Err: fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout)}
 	for _, c := range []struct {
 		name            string
 		err, connectErr error
@@ -43,6 +45,7 @@ func TestConnFailureOfClassifiesByWhetherTheRequestGotAConnection(t *testing.T) 
 		{"unexpected EOF on the connection", io.ErrUnexpectedEOF, nil, true, connReset},
 		{"client timeout waiting for the response", clientTimeout, nil, true, responseTimeout},
 		{"net timeout reading the response", timeoutErr{}, nil, true, responseTimeout},
+		{"read timeout wrapped by the transport's read loop", wrappedReadTimeout, nil, true, responseTimeout},
 	} {
 		if got := connFailureOf(c.err, c.connectErr, c.gotConn); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -141,7 +144,6 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 		t.Fatalf("the connection names itself %q, want a reused one's idle time, which a failed request's line carries", second.conn)
 	}
 
-	// A request that never got a connection says so rather than naming one.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

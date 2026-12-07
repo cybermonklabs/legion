@@ -242,14 +242,18 @@ func CheckKind(k Kind) error {
 		}
 	}
 	for _, v := range k.Variables {
-		if !shellName(v) {
+		if !ShellName(v) {
 			return fmt.Errorf("variables names %q, which is no shell variable name", v)
 		}
 	}
 	return nil
 }
 
-func shellName(v string) bool {
+// ShellName reports whether v is a shell variable name: an ASCII letter or _, then ASCII letters,
+// digits and _. It is the rule a kind's variables are held to (CheckKind), and the rule the
+// client holds a run's NAME=VARIABLE to, so a VARIABLE a run gives meets the rule the variables a
+// release names meet.
+func ShellName(v string) bool {
 	if v == "" {
 		return false
 	}
@@ -417,6 +421,16 @@ func prefixOK(prefix, path string) bool {
 		return false
 	}
 	return len(path) == len(prefix) || strings.HasSuffix(prefix, "/") || path[len(prefix)] == '/'
+}
+
+// PathUnder reports whether r's decoded path equals prefix or is under it at a slash boundary.
+// It rejects ambiguous paths and method overrides even when the kind and profile have no allow.
+func PathUnder(prefix string, r *Request) bool {
+	return prefixOK(prefix, r.Path) &&
+		!hasDotSegment(r.Path) && !hasEmptySegment(r.Path) &&
+		!hasEncodedSlash(r.RawPath) && !hasBackslash(r.RawPath) &&
+		!hasDotSegmentParameter(r.Path) && !hasDoubleEncoding(r.Path) &&
+		!hasMethodOverride(r) && !hasMethodOverrideParameter(r.Query)
 }
 
 // Covers reports whether old covers row by the conservative cover rule, which may refuse a row

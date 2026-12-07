@@ -17,7 +17,9 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -148,24 +150,20 @@ var narrowingRows = map[string]narrowingRow{
 // configuration last.
 func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.Policy = newPolicyListing(t,
-			[]exchange.AccountEntry{
-				{Account: account, Project: project, Person: person},
-				{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
-				{Account: otherAccount, Project: otherProject, Person: otherPerson},
-				{Account: personlessAccount, Session: personlessSession},
-			},
-			[]exchange.ReadEntry{{Account: readAccount, Service: readService, Session: readSession}},
-			[]exchange.WorkflowEntry{
-				{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
-				{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
-			},
-			nil,
-			exchange.GoogleEntry{Account: signInMachine, Service: signInFleet},
-			exchange.GoogleEntry{Account: pinnedMachine, Service: pinnedFleet, Project: project, Person: person})
-		adjust(c)
-	})
+	return newSignInFixtureWith(t, adjust, listingWithReads(
+		[]kubernetes.AccountEntry{
+			{Account: account, Project: project, Person: person},
+			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+			{Account: otherAccount, Project: otherProject, Person: otherPerson},
+			{Account: personlessAccount, Session: personlessSession},
+		},
+		[]kubernetes.ReadEntry{{Account: readAccount, Service: readService, Session: readSession}},
+		[]github.WorkflowEntry{
+			{Repository: repository, Workflow: workflow, Ref: ref, Project: project, Person: person},
+			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
+		},
+		google.GoogleEntry{Account: signInMachine, Service: signInFleet},
+		google.GoogleEntry{Account: pinnedMachine, Service: pinnedFleet, Project: project, Person: person}))
 }
 
 // personTrade is a person's sign-in trade on signInMachine, with fresh tokens of both halves.
@@ -246,7 +244,7 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 	t.Helper()
 	switch kind {
 	case "person-sign-in":
-		issuer, subject := oidc.CanonicalIssuer(f.google.URL()), "109"+person
+		issuer, subject := oidc.CanonicalIssuer(f.googleIssuer.URL()), "109"+person
 		if answer.AccountIssuer != issuer || answer.AccountSubject != subject {
 			t.Errorf("the sign-in's token answers the account %q %q, want %q %q, the account its person token named",
 				answer.AccountIssuer, answer.AccountSubject, issuer, subject)
@@ -269,8 +267,20 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 // each row that names no kind. Every problem is collected first and the test fails once, naming
 // each of them.
 func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
+	t.Parallel()
 	// GetClient reads nothing of the store's own state: the two clients are the code's.
-	client, err := (&oauthstore.Store{}).GetClient(context.Background(), oauthwire.ExchangeClientID)
+	// The exchange client may present the subject token types this broker's identity providers
+	// register, which the provider tells the store at boot (oauth.New, oauthstore.Store
+	// .ExchangeTypes). A reader of that list says the same thing first, with every provider
+	// registered: a store told of none accepts the broker's own access token alone, and the walk
+	// below would read one type and call every row of narrowingRows unreachable.
+	registry, err := identities{}.build()
+	if err != nil {
+		t.Fatalf("the identity registry of every provider: %v", err)
+	}
+	store := &oauthstore.Store{}
+	store.ExchangeTypes(registry.TokenTypeNames())
+	client, err := store.GetClient(context.Background(), oauthwire.ExchangeClientID)
 	if err != nil {
 		t.Fatalf("GetClient(%s): %v", oauthwire.ExchangeClientID, err)
 	}
@@ -327,6 +337,7 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 // word, and no answer holds approve. The token answer names the scope it holds and no launcher
 // credential. A machine login's trade that names a cut is held to its own golden answer.
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	type kindCase struct{ answer, kind, cut string }
 	var cases []kindCase
@@ -386,6 +397,7 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 // not RFC 3339, and the zero time, which would read as no cut at all, with or without an offset,
 // are each refused 400 invalid_request naming as_of, and no token is stored in either table.
 func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	row := narrowingRows["pod-entry"]
 	for _, c := range []struct{ name, cut, want string }{
@@ -423,6 +435,7 @@ func TestATradeThatAsksForReadWithACutCarriesIt(t *testing.T) {
 // its token as the subject may still ask for read, alone or beside machine, and narrows; asking
 // for approve, alone or beside read, is invalid_scope and mints nothing.
 func TestTheMachineLoginTradeMayAskForRead(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	row := narrowingRows["machine-login"]
 	for _, scope := range []string{oauthwire.ScopeRead, oauthwire.ScopeRead + " " + oauthwire.Scope, oauthwire.Scope + " " + oauthwire.ScopeRead} {
@@ -465,8 +478,11 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 // that sees it, and is refused naming the project with a check that does not; an entry naming no
 // project mints while Dispatch cannot be asked, logging the unchecked mint for each trade; a
 // person's trade naming a project with no check configured is refused naming the setting. A
-// read-named token stored with no list of projects introspects not live, as a named one does.
+// read-named token stored with no list of projects introspects not live, as a named one does. Only
+// the subtest that reads the log changes the default logger, so the other four run beside each
+// other once the test's own body, that subtest included, has returned.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
+	// Not parallel: logtest.SetDefault
 	row := narrowingRows["pod-entry"]
 	both := func(t *testing.T, f *signInFixture, trade func() narrowingTrade) (map[string]any, int, map[string]any) {
 		t.Helper()
@@ -476,17 +492,22 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		return plain, readStatus, read
 	}
 	t.Run("an entry naming a project mints with no check and with one that sees it", func(t *testing.T) {
-		for _, access := range []*fakeAccess{nil, newFakeAccess()} {
-			f := newNarrowingFixture(t, func(c *oauth.Config) {
-				if access != nil {
-					c.Exchange.Projects = access
-				}
-			})
+		t.Parallel()
+		t.Run("with no check", func(t *testing.T) {
+			t.Parallel()
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
 			_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 			f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeReadNamed, []string{project})
-		}
+		})
+		t.Run("with a check that sees it", func(t *testing.T) {
+			t.Parallel()
+			f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.Projects = newFakeAccess() })
+			_, status, body := both(t, f, func() narrowingTrade { return row.trade(t, f) })
+			f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeReadNamed, []string{project})
+		})
 	})
 	t.Run("an entry naming a project its person cannot see is refused naming it", func(t *testing.T) {
+		t.Parallel()
 		access := newFakeAccess()
 		access.sees[person] = []string{"PRIV"}
 		f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
@@ -498,10 +519,9 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		down := newFakeAccess()
 		down.kinds[person] = projectaccess.MemberRestricted
 		down.down = true
-		f := newNarrowingFixture(t, func(c *oauth.Config) {
-			c.Exchange.Policy = newPolicy(t, []exchange.AccountEntry{{Account: account, Person: person}}, nil, exchange.GoogleEntry{Account: signInMachine, Service: signInFleet})
+		f := newSignInFixtureWith(t, func(c *oauth.Config) {
 			c.Exchange.Projects = down
-		})
+		}, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
 		f.registers(t, account, "pod-uid-public", "public-session-1")
 		_, status, body := both(t, f, func() narrowingTrade {
 			return narrowingTrade{form: exchangeForm(f.podToken(t, "pod-uid-public", nil), oauthwire.SubjectTokenTypeKubernetes, "public-session-1"), key: newKey(t)}
@@ -512,6 +532,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		}
 	})
 	t.Run("a person's trade naming a project with no check is refused naming the setting", func(t *testing.T) {
+		t.Parallel()
 		f := newNarrowingFixture(t, func(*oauth.Config) {})
 		_, status, body := both(t, f, func() narrowingTrade {
 			tr := narrowingRows["machine-login"].trade(t, f)
@@ -521,6 +542,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "BROKER_PROJECT_ACCESS_URL")
 	})
 	t.Run("a narrowed named token stored with no list of projects is not live", func(t *testing.T) {
+		t.Parallel()
 		f := newNarrowingFixture(t, func(*oauth.Config) {})
 		plain, _, read := both(t, f, func() narrowingTrade { return row.trade(t, f) })
 		for _, table := range []string{"oauth_access_tokens", "oauth_narrowed_access_tokens"} {
@@ -544,6 +566,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 // 400, mints nothing and writes no row in either table. The library refuses a client that trades
 // its own tokens, and every one of these is the exchange client's.
 func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	mint := func(kind, scope, cut string) (string, *ecdsa.PrivateKey) {
 		tr := narrowingRows[kind].trade(t, f)
@@ -586,15 +609,16 @@ func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
 // expires_at and its answer's expires_in all end no later than the subject, though the access
 // lifetime is fifteen minutes.
 func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
+	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
 	expires := func(claims map[string]any, at time.Time) { claims["exp"] = at.Unix() }
 	googleToken := func(t *testing.T, account, audience, sub string, at time.Time, extra map[string]any) string {
 		claims := map[string]any{
-			"iss": f.google.URL(), "sub": sub, "aud": audience, "iat": time.Now().Add(-time.Minute).Unix(), "exp": at.Unix(),
+			"iss": f.googleIssuer.URL(), "sub": sub, "aud": audience, "iat": time.Now().Add(-time.Minute).Unix(), "exp": at.Unix(),
 			"email": account, "email_verified": true,
 		}
 		maps.Copy(claims, extra)
-		return f.google.Mint(t, f.googleKey, claims)
+		return f.googleIssuer.Mint(t, f.googleKey, claims)
 	}
 	for _, c := range []struct {
 		name  string

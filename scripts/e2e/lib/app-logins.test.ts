@@ -84,7 +84,7 @@ const app = (id: string, command = `cat ${join(dir, `release-${id}.json`)}`) =>
   `    app_id: "${id}"\n    token_command: ${JSON.stringify(command)}`;
 /** The `github_apps` entry of an App proved from its key: its id and a private_key_command that
  * reads that App's PEM out of a file of this test's own, the `cat --` shape
- * lib/github-apps.sh writes under --token-dir. */
+ * lib/github-apps.sh writes under --key-dir. */
 const keyApp = (id: string, command = `cat -- ${join(dir, `key-${id}.pem`)}`) =>
   `    app_id: "${id}"\n    private_key_command: ${JSON.stringify(command)}`;
 
@@ -651,6 +651,38 @@ describe("app-logins.ts", () => {
     expect(stderr).toContain("both github_apps roles are the App example-review[bot]");
   });
 
+  // The daemon's own setting for a test deployment that runs one App in both roles, as the Claude
+  // Code test deployment's proxy route does (lib/github-apps.sh, write_github_apps --proxy). App 202
+  // holds contents and checks at write, as Legion's own implement App does on GitHub, so both roles'
+  // write checks pass and the one-App rule alone decides each run: the setting takes one login for
+  // both roles, and a block that sets it false, or not at all, is refused as above.
+  test("two roles on one App are taken where github_apps sets one_app_for_both_roles: true, and refused where it does not", async () => {
+    const oneApp = (setting: string) => {
+      const path = join(dir, `legion-${++configs}.yaml`);
+      writeFileSync(
+        path,
+        `project: ACME\ngithub_apps:\n  implement:\n${app("202")}\n  review:\n${app("202")}\n${setting}`
+      );
+      return path;
+    };
+    const taken = await run(oneApp("  one_app_for_both_roles: true\n"));
+    expect(taken.stderr).toBe("");
+    expect(taken.code).toBe(0);
+    expect(JSON.parse(taken.stdout)).toEqual({
+      implement: "example-review[bot]",
+      review: "example-review[bot]",
+    });
+    holdsNoToken(taken.stdout);
+    for (const setting of ["", "  one_app_for_both_roles: false\n"]) {
+      const refused = await run(oneApp(setting));
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toContain(
+        "both github_apps roles are the App example-review[bot]: the workflow needs two, unless github_apps.one_app_for_both_roles is true"
+      );
+    }
+  });
+
   test("--roles reads only the roles it names, and refuses one it does not know", async () => {
     const path = join(dir, `legion-${++configs}.yaml`);
     writeFileSync(path, `github_apps:\n  implement:\n${app("101")}\n`);
@@ -861,7 +893,7 @@ describe("app-logins.ts", () => {
 });
 
 describe("read_app_logins", () => {
-  test("gives each role its App's login as GitHub answered it, and GraphQL the bare slug", async () => {
+  test("gives each role its App's login as GitHub answered it", async () => {
     const roles = [
       "implementer",
       "merger",
@@ -873,19 +905,19 @@ describe("read_app_logins", () => {
     ];
     const { code, stdout, stderr } = await readAppLogins(
       config(app("101"), app("202")),
-      `for role in ${roles.join(" ")}; do echo "$role $(role_app "$role") $(role_app_slug "$role")"; done`
+      `for role in ${roles.join(" ")}; do echo "$role $(role_app "$role")"; done`
     );
     expect(stderr).toBe("");
     expect(code).toBe(0);
     const answers = stdout.split("\n").filter((line) => roles.includes(line.split(" ")[0]));
     expect(answers).toEqual([
-      "implementer example-implement[bot] example-implement",
-      "merger example-implement[bot] example-implement",
-      "planner example-review[bot] example-review",
-      "tester example-review[bot] example-review",
-      "reviewer example-review[bot] example-review",
-      "architect example-review[bot] example-review",
-      "controller example-review[bot] example-review",
+      "implementer example-implement[bot]",
+      "merger example-implement[bot]",
+      "planner example-review[bot]",
+      "tester example-review[bot]",
+      "reviewer example-review[bot]",
+      "architect example-review[bot]",
+      "controller example-review[bot]",
     ]);
   });
 

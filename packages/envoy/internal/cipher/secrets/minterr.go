@@ -18,9 +18,10 @@ import (
 // its source's binding, whatever its own name.
 // Type is the secret's type tag, which the HTTP minters count their attempts under
 // (broker_mint_attempts_total).
-// GitHub is a github-app profile's scope in effect for this release, which only the github-app
-// minter reads and every other type leaves nil; that minter refuses a request without one, since
-// every GitHub App token the broker mints is a profile's (policy.ReasonGitHubAppNoProfile).
+// GitHub is a github-app profile's or access word's scope in effect for this release, which only
+// the github-app minter reads and every other type leaves nil; that minter refuses a request
+// without one, since every GitHub App token the broker mints is a profile's or access word's
+// (policy.ReasonGitHubAppByName).
 // GoogleScopes is a google-service-account secret's scopes as the whole OAuth scope URLs
 // policy.Secret.ScopeURLs answers (a profile's google.scopes, or else its source's scopes tag),
 // and nil both for such a secret that names no scopes and for every other type; the
@@ -77,22 +78,27 @@ type GitHubScope struct {
 	Repositories []string
 	// Permissions are the profile's, before the cut: each GitHub App permission and its level.
 	Permissions map[string]string
-	// Value is githubname.ValueInstallations or githubname.ValueToken: today's JSON of one entry
-	// per account, or the bare token of the one account in effect.
+	// Value is githubname.ValueInstallations (a JSON entry per account), githubname.ValueToken
+	// (the bare token of the one account in effect), or githubname.ValueApp (the App's own
+	// JSON Web Token, which is not scoped to an installation).
 	Value string
 }
 
 // Minted is one minted token: the value a release hands over, and when it stops working, zero
 // when the type's upstream does not say. The airlock's proxy mints again five minutes before
-// Expires, so no call starts on a token about to end. LeftOut is, for each account a github-app
-// profile's token was minted for, every entry the cut to what its installation holds left out of
-// the profile's permissions, sorted: "<permission>" for a permission the installation holds none
-// of, and "<permission>:<level>" for one it holds at a lower level, which was asked for in place
-// of the higher one. It is nil when the cut left nothing out, and for every other type.
+// Expires, so no call starts on a token about to end. Accounts is every account a github-app or
+// github-installations profile's token was minted for, lowercased as LeftOut's keys are, sorted
+// and each once; it is nil for every other type. LeftOut is, for each of those accounts, every
+// entry the cut to what its installation holds left out of the profile's permissions, sorted:
+// "<permission>" for a permission the installation holds none of, and "<permission>:<level>" for
+// one it holds at a lower level, which was asked for in place of the higher one. An account whose
+// cut left nothing out is not in it, and it is nil when the cut left nothing out on any account,
+// and for every other type.
 type Minted struct {
-	Value   string
-	Expires time.Time
-	LeftOut map[string][]string
+	Value    string
+	Expires  time.Time
+	Accounts []string
+	LeftOut  map[string][]string
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the
@@ -171,8 +177,8 @@ var ErrMintSeveralInstallations = fmt.Errorf("%w: the profile releases one accou
 // client matches "has no installation on" in those words (packages/daemon's appauth).
 var ErrMintNoInstallation = fmt.Errorf("%w", ErrMintRefused)
 
-// MintErrorClass names the class err wraps, for the broker's log line: "stored-value",
-// "refused", "narrowing", "binding", "upstream", or "unknown" for an error that wraps none.
+// MintErrorClass names the class err wraps, for the broker's log line: "stored-value", "refused",
+// "narrowing", "binding", "upstream", or "unknown" for an error that wraps none.
 func MintErrorClass(err error) string {
 	switch {
 	case errors.Is(err, ErrMintStoredValue):

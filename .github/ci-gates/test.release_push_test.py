@@ -4,7 +4,10 @@ GATE = harness("release_push_test", "Test release scripts", f"{SCRIPTS}/release-
     (f"{SCRIPTS}/gh-read.sh", "`.github/scripts/release-push.sh#)/gh-read.sh`: restart, release and release-section source it for that "
                               "helper, which their gh calls go through; the stub gh answers them"),
     (f"{SCRIPTS}/release-bump.sh", "`.github/scripts/release-push.sh#prev_version`: its `version` command runs it on the previous version, and the version cases read its refusals"),
-    (NOTICES_LOOPS, "release-push.test.sh's go-release-notices.sh case symlinks it into a fixture and runs it over an empty list"),
+    (NOTICES_LOOPS, "release-push.test.sh's go-release-notices.sh cases symlink it into a fixture and run it over an empty list, "
+                    "and over legion targets with a stub go"),
+    (RELEASE_BUILD_LEGION, "release-push.test.sh's go-release-notices.sh cases symlink it beside that script, which runs its "
+                           "link mode for each legion target"),
     (".github/workflows/release.yaml", "release-push.test.sh's worker_image_release and legion archive check cases read "
                                        "those steps out of it and run them"),
     (".github/workflows/release-envoy-listener.yaml",

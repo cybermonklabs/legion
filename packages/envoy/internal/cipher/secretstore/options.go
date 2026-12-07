@@ -7,7 +7,6 @@ import "fmt"
 // field whose zero value is the store's production default. A store's OpenWriter takes its own
 // from WriterOptions.Stores by its ID (OptionsFor).
 type StoreOptions interface {
-	// StoreID is the ID of the store these options are for (Backend.ID).
 	StoreID() string
 }
 

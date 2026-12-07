@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -149,6 +150,33 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
+// listAnswer is the return of one VerifyWatch.list call run on a goroutine of its own.
+type listAnswer struct {
+	listed []contracts.CIVerifyRequest
+	err    error
+}
+
+// listWhileStalled lists requests through kv while its first scan stalls, cancelling the listing
+// once waits has armed that scan's idle wait, and fails t if the listing answered without an error.
+// It returns that idle wait so the caller can advance the clock and fire it.
+func listWhileStalled(t *testing.T, requests *VerifyWatch, kv bus.KeyValue, waits *fakeWaits) fakeWait {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	done := make(chan listAnswer, 1)
+	go func() {
+		listed, err := requests.list(ctx, kv)
+		done <- listAnswer{listed: listed, err: err}
+	}()
+	idle := waits.idle(t, 1)
+	cancel()
+	got := testwait.Receive(t, "the listing over the stalled scan to return", done)
+	if got.err == nil {
+		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", got.listed)
+	}
+	return idle
+}
+
 // While every scan of the watch of the verify requests stalls, the watch reads the bucket again
 // and again, each re-read a new watch that the server serves by walking the stream from its oldest
 // verify message. Those re-reads back off: after each scan's idle timeout, the n-th re-read waits
@@ -159,7 +187,7 @@ func (c *fakeClock) advance(d time.Duration) {
 func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	openVerifyingStore(t, conn)
+	openVerifyingStore(t, conn, verifyFake())
 	base := dispatchWriter(t, conn).store.kv()
 	stalled := &stalledScans{KeyValue: base.WatchHandle()}
 	waits := &fakeWaits{}
@@ -167,11 +195,7 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	requests := newVerifyWatch(t)
 	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if listed, err := requests.list(ctx, bus.NewKeyValue(base.Legacy(), stalled, base.Streams())); err == nil {
-		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", listed)
-	}
+	listWhileStalled(t, requests, bus.NewKeyValue(base.Legacy(), stalled, base.Streams()), waits)
 
 	var rereads []time.Duration
 	for n := 1; n <= 3; n++ {
@@ -202,11 +226,12 @@ func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 	url := testnats.URL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	st := writeVerifyRequest(t, openVerifyingStore(t, conn), strings.Repeat("b", 40))
+	s := openVerifyingStore(t, conn, verifyFake())
+	st := writeVerifyRequest(t, s, strings.Repeat("b", 40))
 	requests := newVerifyWatch(t)
-	// The listing's clock starts now, so the request the bucket stored is younger than its MaxAge
-	// throughout, and no listing forgets it.
-	start := time.Now()
+	// The listing's clock starts at the moment the bucket stored the request, so the request is
+	// younger than its MaxAge throughout, and no listing forgets it.
+	start := verifyRequestStored(t, s.kv(), st)
 	now := start
 	requests.now = func() time.Time { return now }
 	// on is a writer's handle on a connection of its own, which the test closes to end the watcher
@@ -217,9 +242,7 @@ func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 		return c, dispatchWriter(t, c).store.kv()
 	}
 	listOn := func(kv bus.KeyValue) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, err := requests.list(ctx, kv)
+		_, err := requests.list(testwait.Context(t), kv)
 		return err
 	}
 	ended := func(c *natsgo.Conn) {
@@ -256,9 +279,7 @@ func TestAListingMakesAnEndedWatchAgainAtOnceThenByTheBackoff(t *testing.T) {
 
 	second, secondKV := on()
 	now = start.Add(35 * time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	listed, err := requests.list(ctx, secondKV)
+	listed, err := requests.list(testwait.Context(t), secondKV)
 	if err != nil {
 		t.Fatalf("the listing that made the watcher again on a live connection answered %v; want it to wait for the read it began and list the request", err)
 	}

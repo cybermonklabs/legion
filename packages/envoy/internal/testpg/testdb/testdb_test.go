@@ -2,6 +2,7 @@ package testdb
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // plantedPart is the first part of a password that holds an unescaped '#'. url.Parse ends the
@@ -21,11 +24,8 @@ import (
 // port, quoting this part, in the error it wraps too.
 const plantedPart = "plantedfirstpart"
 
-// unparsableDSN is a DSN whose password is plantedPart, a '#' and more, unescaped.
 const unparsableDSN = "postgres://u:" + plantedPart + "#rest@db.example:5432/postgres"
 
-// fatalRecorder is a testing.TB whose Fatal and Fatalf record what they were given and end the
-// goroutine that called them, as testing.T's do; every other method is the test's own.
 type fatalRecorder struct {
 	testing.TB
 	messages []string
@@ -104,9 +104,6 @@ func TestADatabaseURLDropsOnlyTheQuerysDatabasePairs(t *testing.T) {
 	}
 }
 
-// A pair DatabaseURL is given replaces every pair of its key the server's query held, whatever
-// that pair's escapes, and follows the pairs it keeps; the others stay byte for byte. Control:
-// keep the server's pairs of a key set names, and the row's search_path appears twice.
 func TestADatabaseURLsSetPairsReplaceTheServersOfTheirKey(t *testing.T) {
 	t.Parallel()
 	server, err := url.Parse("postgres://u@h:5432/postgres?search_path=public&options=-c%20work_mem%3D7MB&pool_max_conns=9&se%61rch_path=other")
@@ -220,8 +217,187 @@ func TestADatabaseOnRunsWithoutJIT(t *testing.T) {
 	}
 }
 
-// jitOn is the jit setting conn's session runs with and where it comes from (pg_settings), or two
-// empty strings, with t failed, when it cannot be read.
+func TestOnlyExplicitAdminPoolCallsReuseConnections(t *testing.T) {
+	raw := withPairs(testServer(t), "connect_timeout=1")
+	pool, err := OpenAdminPool(raw)
+	if err != nil {
+		t.Fatalf("open the test's admin pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	dsn := DatabaseOn(t, raw, "", "testdb_admin_observer")
+	ctx := testwait.Context(t)
+	observer, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to the test's observer database: %v", err)
+	}
+	t.Cleanup(func() { observer.Close(context.Background()) })
+
+	// Each drop leaves its unique statement on the same idle backend.
+	var previous int
+	for _, row := range []string{"first", "second"} {
+		var name string
+		if !t.Run(row+" pooled database", func(t *testing.T) {
+			db := pool.DatabaseOn(t, "", "testdb_admin_shared")
+			parsed, err := url.Parse(db)
+			if err != nil {
+				t.Fatal("the shared clone's URL does not parse")
+			}
+			name = strings.TrimPrefix(parsed.Path, "/")
+		}) {
+			return
+		}
+		var pid int
+		statement := dropStatement(name)
+		if err := observer.QueryRow(ctx, "select pid from pg_stat_activity where query = $1", statement).Scan(&pid); err != nil {
+			t.Fatalf("find the shared admin connection that dropped %s: %v", name, err)
+		}
+		if previous != 0 && pid != previous {
+			t.Fatalf("shared admin backend changed from %d to %d", previous, pid)
+		}
+		previous = pid
+	}
+	if got := pool.pool.Stat().AcquireCount(); got != 4 {
+		t.Fatalf("two pooled databases acquired %d connections; want one acquire for create and alter and one for drop per database", got)
+	}
+
+	if !t.Run("direct database on the same URL", func(t *testing.T) {
+		DatabaseOn(t, raw, "", "testdb_admin_direct")
+	}) {
+		return
+	}
+	if got := pool.pool.Stat().AcquireCount(); got != 4 {
+		t.Fatalf("plain DatabaseOn changed the admin pool's acquire count from 4 to %d", got)
+	}
+
+	role, err := NewDatabaseName("testdb_admin_role")
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := rand.Text()
+	roleSQL := pgx.Identifier{role}.Sanitize()
+	if _, err := observer.Exec(ctx, "create role "+roleSQL+" login createdb password '"+password+"'"); err != nil {
+		t.Fatalf("create the temporary login %s: %v", role, err)
+	}
+	dropRole := func() {
+		if _, err := observer.Exec(context.Background(), "drop role if exists "+roleSQL); err != nil {
+			t.Errorf("drop the temporary login %s: %v", role, err)
+		}
+	}
+	t.Cleanup(dropRole)
+	var roleOID uint32
+	if err := observer.QueryRow(ctx, "select oid from pg_roles where rolname = $1", role).Scan(&roleOID); err != nil {
+		t.Fatalf("read the temporary login's OID: %v", err)
+	}
+
+	admin, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the observer database's URL does not parse")
+	}
+	admin.User = url.UserPassword(role, password)
+	if !t.Run("temporary admin login", func(t *testing.T) {
+		DatabaseOn(t, admin.String(), "", "testdb_admin_temporary")
+	}) {
+		return
+	}
+	dropRole()
+	// PostgreSQL can still have the backend after the role's name is gone. Match its OID.
+	last := "no count read"
+	testwait.Until(t, "no Postgres connections for the dropped login "+role, func() (string, bool) {
+		var count int
+		if err := observer.QueryRow(ctx, "select count(*) from pg_stat_activity where usesysid = $1", roleOID).Scan(&count); err != nil {
+			if ctx.Err() != nil {
+				return last, false
+			}
+			t.Fatalf("count the temporary login's connections: %v", err)
+		}
+		last = fmt.Sprintf("%d connections", count)
+		return last, count == 0
+	})
+}
+
+// A prefix with a capital names one database from DatabaseOn's create to its cleanup's drop, made
+// directly or through an AdminPool: its URL connects, with jit = off from the database, and once
+// the test that made it has ended, neither its name nor that name in lowercase is on the server.
+// Control: write the name bare in the create and the alter, which Postgres folds to lowercase, and
+// the URL names no database and the drop of the quoted name leaves the lowercase one, which this
+// test reports and then drops.
+func TestADatabaseOnWithAMixedCasePrefixIsTheOneItsCleanupDrops(t *testing.T) {
+	t.Parallel()
+	admin := testServer(t)
+	ctx := testwait.Context(t)
+	observer, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatalf("connect to the test server: %v", err)
+	}
+	t.Cleanup(func() { observer.Close(context.Background()) })
+	// The prefix is this run's own, so this cleanup drops each database the test made, under its
+	// name or that name in lowercase, and no other run's. It is registered before any database is
+	// made, so a DatabaseOn whose own cleanup misses its database still leaves none behind.
+	prefix, err := NewDatabaseName("testdb_MixedCase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		dropCtx, cancel := DropContext(t)
+		defer cancel()
+		var made []string
+		if err := observer.QueryRow(dropCtx, "select array_agg(datname::text) from pg_database where starts_with(lower(datname), lower($1))", prefix+"_").Scan(&made); err != nil {
+			t.Errorf("list the databases this test made: %v", err)
+			return
+		}
+		for _, name := range made {
+			if err := Drop(dropCtx, observer, name); err != nil {
+				t.Errorf("drop %s, which this test made: %v", name, err)
+			}
+		}
+	})
+	pool, err := OpenAdminPool(admin)
+	if err != nil {
+		t.Fatalf("open the test's admin pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	for _, row := range []struct {
+		name     string
+		database func(t *testing.T) string
+	}{
+		{"direct", func(t *testing.T) string { return DatabaseOn(t, admin, "", prefix) }},
+		{"admin pool", func(t *testing.T) string { return pool.DatabaseOn(t, "", prefix) }},
+	} {
+		// The row is a child that is not parallel, so t.Run returns once the child's cleanup,
+		// DatabaseOn's drop, has run.
+		var name string
+		t.Run(row.name, func(t *testing.T) {
+			database := row.database(t)
+			parsed, err := url.Parse(database)
+			if err != nil {
+				t.Fatal("the test database's URL does not parse")
+			}
+			name = strings.TrimPrefix(parsed.Path, "/")
+			if name == strings.ToLower(name) {
+				t.Fatalf("control: the database's name %s has no capital, so this row proves nothing", name)
+			}
+			conn, err := pgx.Connect(ctx, database)
+			if err != nil {
+				t.Fatalf("connect to the database %s: %v", name, err)
+			}
+			defer conn.Close(context.Background())
+			if setting, source := jitOn(t, conn); setting != "off" || source != "database" {
+				t.Errorf("the database %s runs with jit = %s, from the %s; want off, set on the database (WithoutJIT)", name, setting, source)
+			}
+		})
+		if name == "" {
+			continue
+		}
+		var left []string
+		if err := observer.QueryRow(ctx, "select array_agg(datname::text) from pg_database where datname = any($1)", []string{name, strings.ToLower(name)}).Scan(&left); err != nil {
+			t.Fatalf("read pg_database: %v", err)
+		}
+		if len(left) > 0 {
+			t.Errorf("%s: once the test that made %s ended, pg_database still holds %s", row.name, name, strings.Join(left, " and "))
+		}
+	}
+}
+
 func jitOn(t *testing.T, conn *pgx.Conn) (setting, source string) {
 	t.Helper()
 	if err := conn.QueryRow(context.Background(), `select setting, source from pg_settings where name = 'jit'`).Scan(&setting, &source); err != nil {

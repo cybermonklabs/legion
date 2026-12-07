@@ -14,7 +14,7 @@ import (
 // breaks. A pause keeps the pod, so its wake task says the workspace is as the role left it.
 func TestTheReleasesWakeTaskNeverSaysUnpushedWorkWasKept(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeBackstop, pods.WakeDelivery} {
+	for _, kind := range []string{pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakeDelivery} {
 		task := WakeTask(kind, "its detail", StoppedByRelease)
 		if !strings.Contains(task, WorkspaceAfterRelease) {
 			t.Errorf("WakeTask(%s) after a release = %q, want it to say %q", kind, task, WorkspaceAfterRelease)

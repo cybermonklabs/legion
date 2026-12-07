@@ -115,13 +115,15 @@ export interface RequestCredential {
    */
   identity?(presented: Readonly<Record<string, string>>): string | undefined;
   /**
-   * The route a review takes where this credential is a person's sign-in on this machine: a
-   * placeholder of Cipher's proxy for the person's approve capability, traded for at this call,
-   * and how to reach that proxy (`ApproveRoute`). Dispatch takes the approve power from every
-   * token a box holds, so a person approves from a box only through the proxy, which swaps a
-   * token the broker mints and keeps for the placeholder (`DispatchClient`'s `reviewArtifact`).
-   * It answers undefined where the credential trades no person, the machine's own identity, whose
-   * review Dispatch refuses as it always has. A bearer has none: a personal token holds its own
+   * The route a review takes where this credential is a person's sign-in on this machine and
+   * the session's traded token lacks `approve`: a placeholder of Cipher's proxy for the person's
+   * approve capability, traded for at this call, and how to reach that proxy (`ApproveRoute`).
+   * If the broker serves no approve capability, it refuses that trade and no review is sent.
+   * The proxy swaps a token the broker mints and keeps for the placeholder
+   * (`DispatchClient`'s `reviewArtifact`). It answers undefined when the traded token holds
+   * `approve`, so the review goes straight to Dispatch with that token. It also answers
+   * undefined where the credential trades no person, the machine's own identity, whose review
+   * Dispatch refuses as it always has. A bearer has none: a personal token holds its own
    * scopes and goes to Dispatch directly.
    */
   approveRoute?(signal?: AbortSignal): Promise<ApproveRoute | undefined>;

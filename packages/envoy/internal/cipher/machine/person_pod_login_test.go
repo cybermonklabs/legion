@@ -1,6 +1,6 @@
 // person_pod_login_test.go drives TokenLogin for an account that BROKER_POD_OPERATORS maps to a
 // person. A token of that account bound to a pod logs in with the person as the credential's
-// operator, so the credential is a person's pod login (enroll.PersonPodLogin). Every other token
+// operator, so the credential is a person's pod login (enroll.Service.PersonPodLogin). Every other token
 // login has no operator: a token bound to no pod, an account that the setting does not map, and a
 // daemon account that BROKER_EXCHANGE_ACCOUNTS maps to a person. The setting is read at each
 // login, so the next login of the same pod writes the operator that the setting gives then.
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -60,7 +61,7 @@ func personPodTokenLogin(t *testing.T, svc *Service, account, podUID, service st
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now()
-	svc.Enroll.Pod = fakeTokens{claims: enroll.AccountClaims{Subject: account, PodUID: podUID, IssuedAt: now, Expiry: now.Add(time.Hour)}}
+	svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{Subject: account, PodUID: podUID, IssuedAt: now, Expiry: now.Add(time.Hour)}}
 	key, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +93,7 @@ func personPodTokenLogin(t *testing.T, svc *Service, account, podUID, service st
 
 // wantOperator fails t unless cred, the credential of what, carries the operator want. want ""
 // is no operator, which is a null operator column. A credential that carries a person must also
-// be a person's pod login (enroll.PersonPodLogin).
+// be a person's pod login (enroll.Service.PersonPodLogin).
 func wantOperator(t *testing.T, what string, cred enroll.Credential, want string) {
 	t.Helper()
 	if want == "" {
@@ -104,14 +105,14 @@ func wantOperator(t *testing.T, what string, cred enroll.Credential, want string
 	if cred.Operator == nil || *cred.Operator != want {
 		t.Fatalf("%s: credential %s carries operator %q (\"\" is none); want %q", what, cred.ID, deref(cred.Operator), want)
 	}
-	if !enroll.PersonPodLogin(cred) {
-		t.Fatalf("%s: credential %s (operator %q, subject %q) is not a person's pod login (enroll.PersonPodLogin)", what, cred.ID, want, deref(cred.Subject))
+	if !(&enroll.Service{Subjects: identities(t)}).PersonPodLogin(cred) {
+		t.Fatalf("%s: credential %s (operator %q, subject %q) is not a person's pod login (enroll.Service.PersonPodLogin)", what, cred.ID, want, deref(cred.Subject))
 	}
 }
 
 // TestPersonPodTokenLoginWritesThePersonAsOperator pins that a token of a mapped account bound to
 // a pod logs in with the person as the credential's operator. The credential names the account
-// and that pod, and it is a person's pod login (enroll.PersonPodLogin).
+// and that pod, and it is a person's pod login (enroll.Service.PersonPodLogin).
 func TestPersonPodTokenLoginWritesThePersonAsOperator(t *testing.T) {
 	svc := newPersonPodFixture(t)
 	account, cred := personPodTokenLogin(t, svc, adaPodAccount, adaPodUID, adaLoginService)
