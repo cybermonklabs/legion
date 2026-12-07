@@ -176,11 +176,11 @@ func (w *watcher) finish(t testing.TB, key any) {
 	end := time.Now()
 	if !read {
 		// A spent bound's give-up prints no stacks where an earlier give-up of the binary did.
-		Print(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
+		printStacks(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
 			t.Name(), clockOf(end)))
 		return
 	}
-	Print(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
+	printStacks(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
 		t.Name(), clockOf(end), end.Sub(now).Round(time.Millisecond)))
 }
 

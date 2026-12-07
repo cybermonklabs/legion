@@ -23,7 +23,7 @@
 // lock. After the failure of any wait here that gives up, Receive's included, the test's output
 // carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
 // not given up before it: the waiting goroutine's, then those its test started, bounded
-// (goroutineStacks). A wait with a failure text of its own that takes its bound from Bounded,
+// (shared.Fail). A wait with a failure text of its own that takes its bound from Bounded,
 // Remaining or Context gets the same stacks, read at that bound's end and printed when its test
 // fails (watchBound).
 //

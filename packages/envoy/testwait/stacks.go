@@ -139,9 +139,9 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	return line + dumpStacks(t.Name(), when, goroutinetest.Traces()), true
 }
 
-// Print writes stacks to t's output, beside t's own log. go test -json files each line under t,
-// and go test without -v prints them with t's failure.
-func Print(t testing.TB, stacks string) {
+// printStacks writes stacks to t's output, beside t's own log. go test -json files each line under
+// t, and go test without -v prints them with t's failure.
+func printStacks(t testing.TB, stacks string) {
 	_, _ = io.WriteString(t.Output(), stacks)
 }
 
@@ -159,7 +159,7 @@ func Fail(t testing.TB, text string, wait Wait) {
 	defer func() {
 		if t.Failed() {
 			MarkExplicit(t)
-			Print(t, Diagnostics(t, wait))
+			printStacks(t, Diagnostics(t, wait))
 		}
 	}()
 	t.Fatalf("%s", text)
@@ -281,10 +281,6 @@ type groupKey struct {
 }
 
 const groupIDs = 20
-
-func goroutineStacks(name string, traces []string) string {
-	return dumpStacks(name, "as the wait gave up", traces)
-}
 
 func dumpStacks(name, when string, traces []string) string {
 	goroutines := ownTraces(traces)

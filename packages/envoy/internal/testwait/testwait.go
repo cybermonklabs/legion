@@ -47,7 +47,7 @@
 // copies them while it holds that object's lock. After the failure of a test's wait that gave up,
 // at the margin (gaveUp) or at Eventually's own end, the test's output carries the goroutine stacks
 // as the wait gave up, the dump Go's alarm would print had the wait not given up before it: the
-// waiting goroutine's, then those its test started, bounded (goroutineStacks). A wait that began
+// waiting goroutine's, then those its test started, bounded (shared.Fail). A wait that began
 // past its end did not wait, so its failure is collateral: it prints a line that says so and names
 // the longest completed testwait wait recorded so far, or says none is recorded yet, and the stacks
 // after that line only where no give-up of the binary has printed them yet (shared.Diagnostics).
@@ -570,12 +570,6 @@ func nextQuestion(paced, expired <-chan time.Time) {
 	case <-paced:
 	case <-expired:
 	}
-}
-
-// expiry is a channel that receives once the moment GiveUpAt names for t has passed, nil (which
-// never receives) under -timeout 0, and the function that releases its timer.
-func expiry(t testing.TB) (<-chan time.Time, func() bool) {
-	return expiryAt(GiveUpAt(t))
 }
 
 // expiryAt is a channel that receives once end has passed, nil (which never receives) when there

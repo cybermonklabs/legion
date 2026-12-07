@@ -863,7 +863,7 @@ func TestNoDeadlineChild(t *testing.T) {
 	if end, ok := MainGiveUpAt(); ok {
 		t.Errorf("under -timeout 0 a wait in TestMain gives up at %v, want never", end)
 	}
-	expired, stop := expiry(t)
+	expired, stop := expiryAt(GiveUpAt(t))
 	stop()
 	if expired != nil {
 		t.Errorf("under -timeout 0 a wait has a timer to give up on, want none")

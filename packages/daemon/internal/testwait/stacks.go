@@ -17,8 +17,6 @@ func diagnostics(t testing.TB, what string, started, end time.Time, spent bool, 
 	return shared.Diagnostics(t, shared.Wait{What: what, Began: started, End: end, Spent: spent, EndDescription: endDescription})
 }
 
-func printStacks(t testing.TB, stacks string) { shared.Print(t, stacks) }
-
 // fail fails t with text through t.Fatalf and, once t has failed, prints wait's diagnostics after
 // that line (shared.Fail).
 func fail(t testing.TB, text string, wait shared.Wait) {

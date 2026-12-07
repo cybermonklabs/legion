@@ -181,7 +181,7 @@ func TestTheStacksPrintTheWaitingTestsGoroutinesFirstAndNoOtherTests(t *testing.
 		trace(21, "select", 20, "example.otherTestsWorker"),
 		trace(30, "select", 99, "example.leftByAnEndedRequest"),
 	}
-	got := goroutineStacks("TestWaits/sub", dump)
+	got := dumpStacks("TestWaits/sub", "as the wait gave up", dump)
 	if want := "testwait: TestWaits/sub: the goroutine stacks as the wait gave up: 11 goroutines: the waiting one, 5 this test started, 1 whose creator is no longer running, 2 of the test binary, and 2 other running tests started, which are not printed\n"; !strings.HasPrefix(got, want) {
 		t.Errorf("the stacks open\n%.300s\nwant the line\n%s", got, want)
 	}
@@ -214,7 +214,7 @@ func TestGoroutinesOfOneStackPrintItOnce(t *testing.T) {
 	for id := 6; id < 9; id++ {
 		dump = append(dump, trace(id, fmt.Sprintf("select, %d minutes", id), 5, "example.worker"))
 	}
-	got := goroutineStacks("TestWaits", dump)
+	got := dumpStacks("TestWaits", "as the wait gave up", dump)
 	if n := strings.Count(got, "example.worker("); n != 1 {
 		t.Errorf("the stacks print the worker's frame %d times, want once:\n%s", n, got)
 	}

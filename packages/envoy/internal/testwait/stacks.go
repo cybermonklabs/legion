@@ -12,8 +12,6 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-func printStacks(t testing.TB, stacks string) { shared.Print(t, stacks) }
-
 // fail fails t with text through t.Fatalf and, once t has failed, prints wait's diagnostics after
 // that line (shared.Fail).
 func fail(t testing.TB, text string, wait shared.Wait) {
