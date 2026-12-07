@@ -4,12 +4,14 @@
 package kvchunktest
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -136,7 +138,9 @@ func Generations(keys []string) []string {
 
 // HeadFailing is a bucket handle whose writes of one key fail as a connection lost under them
 // does, so a write of that key's record stops between its chunks and its head: the crash of a
-// writer at that step, which stores nothing more.
+// writer at that step, which stores nothing more. A store sends that write under its caller's
+// context (bus.KeyValue.CreateWithin, UpdateWithin, PutWithin), through the bucket's jetstream
+// handle, so a test installs the handle's jetstream twin too (Watching).
 type HeadFailing struct {
 	natsgo.KeyValue
 	Key string
@@ -163,9 +167,46 @@ func (kv *HeadFailing) Update(key string, value []byte, revision uint64) (uint64
 	return kv.KeyValue.Update(key, value, revision)
 }
 
+// Watching wraps inner, the bucket's jetstream handle, so that its writes of kv.Key fail as the
+// legacy handle's do: a test installs both (bus.NewKeyValue(failing, failing.Watching(inner),
+// streams)).
+func (kv *HeadFailing) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return headFailingJetStream{KeyValue: inner, failing: kv}
+}
+
+// headFailingJetStream is HeadFailing's jetstream twin.
+type headFailingJetStream struct {
+	jetstream.KeyValue
+	failing *HeadFailing
+}
+
+func (j headFailingJetStream) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if key == j.failing.Key {
+		return 0, natsgo.ErrConnectionClosed
+	}
+	return j.KeyValue.Put(ctx, key, value)
+}
+
+func (j headFailingJetStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == j.failing.Key {
+		return 0, natsgo.ErrConnectionClosed
+	}
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j headFailingJetStream) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == j.failing.Key {
+		return 0, natsgo.ErrConnectionClosed
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
 // ChunkFailing is a bucket handle whose write of the FailAt-th chunk and every chunk after it fails
 // as a connection lost under them does, a crash between two chunks, when FailAt is above 0. Before
-// each chunk write it runs Before, when set, which a case uses to move the store's clock.
+// each chunk write it runs Before, when set, which a case uses to move the store's clock. A store
+// sends each chunk's create under its caller's context (bus.KeyValue.CreateWithin), through the
+// bucket's jetstream handle, so a test installs the handle's jetstream twin too (Watching), and
+// the chunks count as one through either.
 type ChunkFailing struct {
 	natsgo.KeyValue
 	Before  func()
@@ -174,14 +215,44 @@ type ChunkFailing struct {
 }
 
 func (kv *ChunkFailing) Create(key string, value []byte) (uint64, error) {
-	if kvchunk.IsChunkKey(key) {
-		kv.written++
-		if kv.Before != nil {
-			kv.Before()
-		}
-		if kv.FailAt > 0 && kv.written >= kv.FailAt {
-			return 0, natsgo.ErrConnectionClosed
-		}
+	if err := kv.chunkWritten(key); err != nil {
+		return 0, err
 	}
 	return kv.KeyValue.Create(key, value)
+}
+
+// chunkWritten counts a create of key, through this handle or its jetstream twin, when key is a
+// chunk's, runs Before, and answers the lost connection from the FailAt-th chunk on.
+func (kv *ChunkFailing) chunkWritten(key string) error {
+	if !kvchunk.IsChunkKey(key) {
+		return nil
+	}
+	kv.written++
+	if kv.Before != nil {
+		kv.Before()
+	}
+	if kv.FailAt > 0 && kv.written >= kv.FailAt {
+		return natsgo.ErrConnectionClosed
+	}
+	return nil
+}
+
+// Watching wraps inner, the bucket's jetstream handle, so that its chunk creates count with the
+// legacy handle's and fail from the same FailAt-th chunk on: a test installs both
+// (bus.NewKeyValue(failing, failing.Watching(inner), streams)).
+func (kv *ChunkFailing) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return chunkFailingJetStream{KeyValue: inner, failing: kv}
+}
+
+// chunkFailingJetStream is ChunkFailing's jetstream twin.
+type chunkFailingJetStream struct {
+	jetstream.KeyValue
+	failing *ChunkFailing
+}
+
+func (j chunkFailingJetStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := j.failing.chunkWritten(key); err != nil {
+		return 0, err
+	}
+	return j.KeyValue.Create(ctx, key, value, opts...)
 }

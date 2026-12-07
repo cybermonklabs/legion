@@ -1,16 +1,16 @@
 package store
 
-// A write through a bucket handle given its caller's context (bus.KeyValue.Within) goes through the
-// handle's jetstream handle, not its legacy one, and every write of the registries takes that
+// A write through a bucket handle given its caller's context (bus.KeyValue.CreateWithin,
+// UpdateWithin, PutWithin, DeleteWithin, and so DeleteAt's and DeleteAtRead's deletes) goes through
+// the handle's jetstream handle, not its legacy one, and every write of the registries takes that
 // route. So a test that injects a fault into a write injects it into both: each legacy wrapper
 // below that holds a write fault has a jetstream twin holding the same fault over the wrapper's own
 // state, and every handle a test builds over such a wrapper takes the twin as its jetstream handle
-// (watchHandleFor).
+// (withTwin, useKV and swapRoleBucketHandle, through watchHandleFor).
 
 import (
 	"context"
 	"errors"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -30,20 +30,34 @@ type watchingKV interface {
 	watching(inner jetstream.KeyValue) jetstream.KeyValue
 }
 
-// watchingTwin is a wrapper of another package with a jetstream twin, testnats.RacedKeyValue
-// among them: its method is exported, since an unexported one is no method of another package's
-// type.
+// watchingTwin is a wrapper of another package with a jetstream twin, testnats.RacedKeyValue and
+// kvchunktest's HeadFailing and ChunkFailing among them: its method is exported, since an
+// unexported one is no method of another package's type.
 type watchingTwin interface {
 	Watching(inner jetstream.KeyValue) jetstream.KeyValue
 }
 
-// watchHandleFor is inner wrapped in kv's jetstream twin when kv has one, and inner otherwise.
+// twinned is the jetstream handle watchHandleFor installs beside a wrapper with a twin: the twin,
+// over own, the jetstream handle it was installed over.
+type twinned struct {
+	jetstream.KeyValue
+	own jetstream.KeyValue
+}
+
+// watchHandleFor is the jetstream handle to install beside kv in place of inner, the one installed
+// now: kv's twin over inner when kv has one, and inner otherwise. A twin an earlier swap installed
+// is taken off first (twinned), since kv replaces that swap's wrapper: a test that puts another
+// wrapper over the bucket's own legacy handle, or that handle back, would otherwise keep the
+// earlier wrapper's fault on the jetstream handle.
 func watchHandleFor(kv any, inner jetstream.KeyValue) jetstream.KeyValue {
+	if earlier, ok := inner.(twinned); ok {
+		inner = earlier.own
+	}
 	switch twin := kv.(type) {
 	case watchingKV:
-		return twin.watching(inner)
+		return twinned{KeyValue: twin.watching(inner), own: inner}
 	case watchingTwin:
-		return twin.Watching(inner)
+		return twinned{KeyValue: twin.Watching(inner), own: inner}
 	}
 	return inner
 }
@@ -129,14 +143,6 @@ func (j *failingJS) Put(ctx context.Context, key string, value []byte) (uint64, 
 	return j.KeyValue.Put(ctx, key, value)
 }
 
-func (j *failingJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	j.kv.creates++
-	if j.kv.failCreateAt == j.kv.creates {
-		return 0, j.kv.err
-	}
-	return j.KeyValue.Create(ctx, key, value, opts...)
-}
-
 func (j *failingJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	j.kv.updates++
 	if j.kv.failUpdateAt == j.kv.updates {
@@ -170,22 +176,24 @@ func (j *afterRoleWriteJS) Update(ctx context.Context, key string, value []byte,
 	return revision, err
 }
 
-func (kv *racingCreateKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &racingCreateJS{KeyValue: inner, kv: kv}
+func (kv *racingWriteOverNoEntry) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &racingWriteOverNoEntryJS{KeyValue: inner, kv: kv}
 }
 
-type racingCreateJS struct {
+// racingWriteOverNoEntryJS is racingWriteOverNoEntry's jetstream twin: its writes over no entry
+// count with the wrapper's, and the first runs beforeFirstWrite and is answered the refusal the
+// jetstream handle answers such a write, jetstream.ErrKeyExists, which bus.KeyValue reads as
+// nats.ErrKeyExists.
+type racingWriteOverNoEntryJS struct {
 	jetstream.KeyValue
-	kv *racingCreateKeyValue
+	kv *racingWriteOverNoEntry
 }
 
-func (j *racingCreateJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	j.kv.creates++
-	if j.kv.creates == 1 {
-		j.kv.beforeFirstCreate()
-		return 0, natsgo.ErrKeyExists
+func (j *racingWriteOverNoEntryJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if revision == 0 && j.kv.racing() {
+		return 0, jetstream.ErrKeyExists
 	}
-	return j.KeyValue.Create(ctx, key, value, opts...)
+	return j.KeyValue.Update(ctx, key, value, revision)
 }
 
 func (kv *racingDeleteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
@@ -206,37 +214,27 @@ func (j *racingDeleteJS) Delete(ctx context.Context, key string, opts ...jetstre
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
-func (kv *interleavingPutKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &interleavingPutJS{KeyValue: inner, kv: kv}
+func (kv *interleavingWriteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &interleavingWriteJS{KeyValue: inner, kv: kv}
 }
 
-type interleavingPutJS struct {
+// interleavingWriteJS is interleavingWriteKeyValue's jetstream twin: the writes that land through
+// it count with the wrapper's, and the first runs afterFirstWrite.
+type interleavingWriteJS struct {
 	jetstream.KeyValue
-	kv *interleavingPutKeyValue
+	kv *interleavingWriteKeyValue
 }
 
-func (j *interleavingPutJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	j.kv.puts++
-	revision, err := j.KeyValue.Put(ctx, key, value)
-	if err != nil {
-		return 0, err
-	}
-	if j.kv.puts == 1 {
-		j.kv.afterFirstPut()
-	}
-	return revision, nil
+func (j *interleavingWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	return j.kv.wrote(j.KeyValue.Put(ctx, key, value))
 }
 
-func (j *interleavingPutJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	j.kv.puts++
-	written, err := j.KeyValue.Update(ctx, key, value, revision)
-	if err != nil {
-		return 0, err
-	}
-	if j.kv.puts == 1 {
-		j.kv.afterFirstPut()
-	}
-	return written, nil
+func (j *interleavingWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	return j.kv.wrote(j.KeyValue.Create(ctx, key, value, opts...))
+}
+
+func (j *interleavingWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.kv.wrote(j.KeyValue.Update(ctx, key, value, revision))
 }
 
 func (kv *endedContextRoleKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
@@ -347,23 +345,17 @@ func (kv *sweepRoleKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyVal
 	return &sweepRoleJS{KeyValue: inner, kv: kv}
 }
 
+// sweepRoleJS is sweepRoleKeyValue's jetstream twin: its deletes count with the wrapper's, run its
+// hook, take its delay and its failures (sweepRoleKeyValue.deleting). The delay is the wrapper's
+// own, which stands in for the round trip a deployed bucket's call pays and an in-process server
+// does not: the sweep rows' subject is what a deregistration costs the bucket.
 type sweepRoleJS struct {
 	jetstream.KeyValue
 	kv *sweepRoleKeyValue
 }
 
 func (j *sweepRoleJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	kv := j.kv
-	kv.mu.Lock()
-	kv.deletes[key]++
-	kv.deleteTotal++
-	first := kv.deleteTotal == 1
-	kv.mu.Unlock()
-	if first && kv.beforeFirstDelete != nil {
-		kv.beforeFirstDelete(key)
-	}
-	time.Sleep(kv.delay)
-	if err := kv.failDelete[key]; err != nil {
+	if err := j.kv.deleting(key); err != nil {
 		return err
 	}
 	return j.KeyValue.Delete(ctx, key, opts...)
@@ -383,4 +375,231 @@ func (j *countedJS) Update(ctx context.Context, key string, value []byte, revisi
 		return 0, errClaimWriteFailed
 	}
 	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv *beforeDeleteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &beforeDeleteJS{KeyValue: inner, kv: kv}
+}
+
+// beforeDeleteJS is beforeDeleteKeyValue's jetstream twin: before runs once, ahead of the first
+// delete through either handle.
+type beforeDeleteJS struct {
+	jetstream.KeyValue
+	kv *beforeDeleteKeyValue
+}
+
+func (j *beforeDeleteJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if before := j.kv.before; before != nil {
+		j.kv.before = nil
+		before()
+	}
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
+func (kv *conflictingInterestKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &conflictingInterestJS{KeyValue: inner, kv: kv}
+}
+
+// conflictingInterestJS is conflictingInterestKV's jetstream twin: before each create or update
+// the other writer writes the key through the legacy handle, and the write counts with the
+// wrapper's.
+type conflictingInterestJS struct {
+	jetstream.KeyValue
+	kv *conflictingInterestKV
+}
+
+func (j *conflictingInterestJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	j.kv.writes++
+	j.kv.race(key)
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j *conflictingInterestJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.writes++
+	j.kv.race(key)
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv *countedUpdates) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &countedUpdatesJS{KeyValue: inner, kv: kv}
+}
+
+// countedUpdatesJS is countedUpdates' jetstream twin: each update records the revision it is
+// fenced on with the wrapper's.
+type countedUpdatesJS struct {
+	jetstream.KeyValue
+	kv *countedUpdates
+}
+
+func (j *countedUpdatesJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.mu.Lock()
+	j.kv.last = append(j.kv.last, revision)
+	j.kv.mu.Unlock()
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv deleteFailingKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return deleteFailingJS{KeyValue: inner, kv: kv}
+}
+
+// deleteFailingJS is deleteFailingKeyValue's jetstream twin: a delete of the wrapper's key times
+// out.
+type deleteFailingJS struct {
+	jetstream.KeyValue
+	kv deleteFailingKeyValue
+}
+
+func (j deleteFailingJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if key == j.kv.key {
+		return natsgo.ErrTimeout
+	}
+	return j.KeyValue.Delete(ctx, key, opts...)
+}
+
+func (kv headRefusingKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return headRefusingJS{KeyValue: inner, kv: kv}
+}
+
+// headRefusingJS is headRefusingKeyValue's jetstream twin: a create or update of the wrapper's key
+// is refused with errStorageRefused.
+type headRefusingJS struct {
+	jetstream.KeyValue
+	kv headRefusingKeyValue
+}
+
+func (j headRefusingJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == j.kv.key {
+		return 0, errStorageRefused
+	}
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j headRefusingJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == j.kv.key {
+		return 0, errStorageRefused
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv *racingHeadKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &racingHeadJS{KeyValue: inner, kv: kv}
+}
+
+// racingHeadJS is racingHeadKeyValue's jetstream twin: race runs once, just before the first
+// compare-and-swap of the wrapper's key through either handle.
+type racingHeadJS struct {
+	jetstream.KeyValue
+	kv *racingHeadKeyValue
+}
+
+func (j *racingHeadJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == j.kv.key && !j.kv.raced {
+		j.kv.raced = true
+		j.kv.race()
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv stopRefusingKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return stopRefusingJS{KeyValue: inner, kv: kv}
+}
+
+// stopRefusingJS is stopRefusingKeyValue's jetstream twin: an update of the wrapper's key is
+// refused with bus.ErrTooLarge.
+type stopRefusingJS struct {
+	jetstream.KeyValue
+	kv stopRefusingKeyValue
+}
+
+func (j stopRefusingJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == j.kv.key {
+		return 0, bus.ErrTooLarge
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv *writingAfterDeleteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &writingAfterDeleteJS{KeyValue: inner, kv: kv}
+}
+
+// writingAfterDeleteJS is writingAfterDeleteKeyValue's jetstream twin: once a delete of the
+// wrapper's key through either handle has landed, after runs, once.
+type writingAfterDeleteJS struct {
+	jetstream.KeyValue
+	kv *writingAfterDeleteKeyValue
+}
+
+func (j *writingAfterDeleteJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	err := j.KeyValue.Delete(ctx, key, opts...)
+	if err == nil && key == j.kv.key && j.kv.after != nil {
+		j.kv.after()
+		j.kv.after = nil
+	}
+	return err
+}
+
+func (kv *lateKeyWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &lateKeyWriteJS{KeyValue: inner, kv: kv}
+}
+
+// lateKeyWriteJS is lateKeyWrite's jetstream twin: late runs once, before the first write of the
+// wrapper's key through either handle reaches the bucket. A write through the jetstream handle is
+// sent under its caller's context (bus.KeyValue.UpdateWithin), so a write its caller gave up on
+// before nats.go sent it is never sent: a write that lands late is one already on the wire when its
+// caller gave up. So the first write of the key, the one late overtakes, is sent under a context
+// its caller's end does not end (context.WithoutCancel), as a write on the wire goes on.
+type lateKeyWriteJS struct {
+	jetstream.KeyValue
+	kv *lateKeyWrite
+}
+
+func (j *lateKeyWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	return j.KeyValue.Put(j.sent(ctx, key), key, value)
+}
+
+func (j *lateKeyWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	return j.KeyValue.Create(j.sent(ctx, key), key, value, opts...)
+}
+
+func (j *lateKeyWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	return j.KeyValue.Update(j.sent(ctx, key), key, value, revision)
+}
+
+// sent runs the wrapper's hook for a write of key (lateKeyWrite.before) and answers the context to
+// send that write under: ctx, but for the first write of the wrapper's key, which is on the wire
+// while late runs, and so goes on when its caller's context ends.
+func (j *lateKeyWriteJS) sent(ctx context.Context, key string) context.Context {
+	overtaken := key == j.kv.key && j.kv.writes == 0
+	j.kv.before(key)
+	if overtaken {
+		return context.WithoutCancel(ctx)
+	}
+	return ctx
+}
+
+func (kv *returnedKeyWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &returnedKeyWriteJS{lateKeyWriteJS: &lateKeyWriteJS{KeyValue: inner, kv: kv.lateKeyWrite}, returned: kv}
+}
+
+// returnedKeyWriteJS is returnedKeyWrite's jetstream twin: lateKeyWrite's twin that also closes
+// returned once the first write of the wrapper's key through either handle has come back from the
+// bucket. Without it, returnedKeyWrite would take lateKeyWrite's watching, which closes nothing.
+type returnedKeyWriteJS struct {
+	*lateKeyWriteJS
+	returned *returnedKeyWrite
+}
+
+func (j *returnedKeyWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	defer j.returned.back(key)
+	return j.lateKeyWriteJS.Put(ctx, key, value)
+}
+
+func (j *returnedKeyWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	defer j.returned.back(key)
+	return j.lateKeyWriteJS.Create(ctx, key, value, opts...)
+}
+
+func (j *returnedKeyWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	defer j.returned.back(key)
+	return j.lateKeyWriteJS.Update(ctx, key, value, revision)
 }

@@ -1,15 +1,15 @@
 package main
 
-// The registries' bucket writes are given their caller's context (bus.KeyValue.Within), which sends
-// them through the handle's jetstream handle rather than its legacy one. So each legacy wrapper
-// below that holds a write fault has a jetstream twin holding the same fault over the wrapper's own
-// state, and the swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV) install its
-// twin as the handle's jetstream handle.
+// The registries' bucket writes a caller can give up on are given that caller's context
+// (bus.KeyValue.CreateWithin, UpdateWithin, PutWithin, DeleteWithin), which sends them through the
+// handle's jetstream handle rather than its legacy one. So each legacy wrapper below that holds a
+// write fault has a jetstream twin holding the same fault over the wrapper's own state, and the
+// swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV, raceInterestWrites) install
+// its twin as the handle's jetstream handle (watchHandleFor).
 
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -20,10 +20,24 @@ type watchingKV interface {
 	watching(inner jetstream.KeyValue) jetstream.KeyValue
 }
 
-// watchHandleFor is inner wrapped in kv's jetstream twin when kv has one, and inner otherwise.
+// twinned is the jetstream handle watchHandleFor installs beside a wrapper with a twin: the twin,
+// over own, the jetstream handle it was installed over.
+type twinned struct {
+	jetstream.KeyValue
+	own jetstream.KeyValue
+}
+
+// watchHandleFor is the jetstream handle to install beside kv in place of inner, the one installed
+// now: kv's twin over inner when kv has one, and inner otherwise. A twin an earlier swap installed
+// is taken off first (twinned), since kv replaces that swap's wrapper: a test that puts the
+// bucket's own legacy handle back (delayRoleBucketCalls) would otherwise keep the earlier wrapper's
+// fault on the jetstream handle.
 func watchHandleFor(kv any, inner jetstream.KeyValue) jetstream.KeyValue {
+	if earlier, ok := inner.(twinned); ok {
+		inner = earlier.own
+	}
 	if twin, ok := kv.(watchingKV); ok {
-		return twin.watching(inner)
+		return twinned{KeyValue: twin.watching(inner), own: inner}
 	}
 	return inner
 }
@@ -52,18 +66,16 @@ func (kv *sweepRouteRoleKV) watching(inner jetstream.KeyValue) jetstream.KeyValu
 }
 
 // sweepRouteRoleJS is sweepRouteRoleKV's jetstream twin: its deletes count with the wrapper's and
-// take its delay.
+// take the wrapper's own delay (sweepRouteRoleKV.deleting), which stands in for the round trip a
+// deployed bucket's call pays and an in-process server does not: what a request costs the bucket
+// is the sweep rows' subject.
 type sweepRouteRoleJS struct {
 	jetstream.KeyValue
 	kv *sweepRouteRoleKV
 }
 
 func (j *sweepRouteRoleJS) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	j.kv.mu.Lock()
-	j.kv.deletes[key]++
-	j.kv.deleteTotal++
-	j.kv.mu.Unlock()
-	time.Sleep(sweepRouteCallDelay)
+	j.kv.deleting(key)
 	return j.KeyValue.Delete(ctx, key, opts...)
 }
 
@@ -110,4 +122,63 @@ func (j stalledSessionEntryJS) Update(ctx context.Context, key string, value []b
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
+}
+
+func (kv racedSessionKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return racedSessionJS{KeyValue: inner, kv: kv}
+}
+
+// racedSessionJS is racedSessionKV's jetstream twin: before each create or update the other writer
+// stores its registration through the legacy handle, so the write's expected revision is stale.
+type racedSessionJS struct {
+	jetstream.KeyValue
+	kv racedSessionKV
+}
+
+func (j racedSessionJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	j.kv.race(key)
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j racedSessionJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.race(key)
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv racedInterestKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return racedInterestJS{KeyValue: inner, kv: kv}
+}
+
+// racedInterestJS is racedInterestKV's jetstream twin: before each create or update after the ones
+// spared, counted down with the wrapper's, the other writer stores its row through the legacy
+// handle, so the write's expected revision is stale.
+type racedInterestJS struct {
+	jetstream.KeyValue
+	kv racedInterestKV
+}
+
+func (j racedInterestJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	j.kv.race(key)
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j racedInterestJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.race(key)
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv racedRoleKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return racedRoleJS{KeyValue: inner, kv: kv}
+}
+
+// racedRoleJS is racedRoleKV's jetstream twin: before each update another session's claim is
+// stored through the legacy handle, so the claim's expected revision is stale.
+type racedRoleJS struct {
+	jetstream.KeyValue
+	kv racedRoleKV
+}
+
+func (j racedRoleJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.race(key)
+	return j.KeyValue.Update(ctx, key, value, revision)
 }

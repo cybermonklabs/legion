@@ -123,6 +123,16 @@ func (kv *sweepRoleKeyValue) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	if err := kv.deleting(key); err != nil {
+		return err
+	}
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// deleting counts a delete of key through this handle or its jetstream twin (sweepRoleJS), runs
+// beforeFirstDelete ahead of the first, delays it by delay, and answers the failure failDelete
+// names for key, nil for none.
+func (kv *sweepRoleKeyValue) deleting(key string) error {
 	kv.mu.Lock()
 	kv.deletes[key]++
 	kv.deleteTotal++
@@ -134,10 +144,7 @@ func (kv *sweepRoleKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error 
 		kv.beforeFirstDelete(key)
 	}
 	time.Sleep(kv.delay)
-	if err := kv.failDelete[key]; err != nil {
-		return err
-	}
-	return kv.KeyValue.Delete(key, opts...)
+	return kv.failDelete[key]
 }
 
 // totals is how many Gets and Deletes the role bucket has taken through this handle.

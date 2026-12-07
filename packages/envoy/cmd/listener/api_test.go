@@ -1200,11 +1200,14 @@ func (kv stalledReadKV) NewestFromLeader(ctx context.Context, key string) (nats.
 // while it reads the field (SessionRegistry.following): stopping the watcher first does not wait
 // for an apply already past its generation check, and that apply still reads the field after
 // the swap (review 5911599468 of cybermonklabs/legion#4087 made that interleaving with a delay).
-// delivery is as swapSessionHandle takes it.
+// delivery is as swapSessionHandle takes it. A write sessions sends under its caller's context
+// goes through the bucket's jetstream handle, so the wrapper's jetstream twin is installed there
+// when it has one (watchHandleFor).
 func swapSessionBucket(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, wrap func(nats.KeyValue) nats.KeyValue) {
 	t.Helper()
 	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(wrap(old.Legacy()), old.WatchHandle(), old.Streams())
+		wrapped := wrap(old.Legacy())
+		return bus.NewKeyValue(wrapped, watchHandleFor(wrapped, old.WatchHandle()), old.Streams())
 	})
 }
 

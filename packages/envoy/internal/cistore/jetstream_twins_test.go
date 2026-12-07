@@ -1,9 +1,10 @@
 package cistore
 
-// The store's writes go through bucket handles given their caller's context (bus.KeyValue.Within),
-// which send them through the handle's jetstream handle rather than its legacy one. So each legacy
-// wrapper below that holds a write fault has a jetstream twin holding the same fault over the
-// wrapper's own state, and useKV takes the twin as the handle's jetstream handle.
+// The store's writes that a caller can give up on go through bucket handles given that caller's
+// context (bus.KeyValue.CreateWithin, UpdateWithin, PutWithin, DeleteWithin), which send them
+// through the handle's jetstream handle rather than its legacy one. So each legacy wrapper below
+// that holds a write fault has a jetstream twin holding the same fault over the wrapper's own state,
+// and useKV takes the twin as the handle's jetstream handle (watchHandleFor).
 
 import (
 	"context"
@@ -17,10 +18,24 @@ type watchingKV interface {
 	watching(inner jetstream.KeyValue) jetstream.KeyValue
 }
 
-// watchHandleFor is inner wrapped in kv's jetstream twin when kv has one, and inner otherwise.
+// twinned is the jetstream handle watchHandleFor installs beside a wrapper with a twin: the twin,
+// over own, the jetstream handle it was installed over.
+type twinned struct {
+	jetstream.KeyValue
+	own jetstream.KeyValue
+}
+
+// watchHandleFor is the jetstream handle to install beside kv in place of inner, the one installed
+// now: kv's twin over inner when kv has one, and inner otherwise. A twin an earlier swap installed
+// is taken off first (twinned), since kv replaces that swap's wrapper: a test that puts another
+// wrapper over the bucket's own legacy handle, or that handle back, would otherwise keep the
+// earlier wrapper's fault on the jetstream handle.
 func watchHandleFor(kv any, inner jetstream.KeyValue) jetstream.KeyValue {
+	if earlier, ok := inner.(twinned); ok {
+		inner = earlier.own
+	}
 	if twin, ok := kv.(watchingKV); ok {
-		return twin.watching(inner)
+		return twinned{KeyValue: twin.watching(inner), own: inner}
 	}
 	return inner
 }

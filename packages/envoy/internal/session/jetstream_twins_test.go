@@ -1,13 +1,18 @@
 package session
 
-// A write through a bucket handle given its caller's context (bus.KeyValue.Within) goes through the
-// handle's jetstream handle, not its legacy one, so a test that injects a fault into a write
-// injects it into both: each legacy wrapper below that holds a write fault has a jetstream twin
-// that holds the same fault, sharing the wrapper's state, and useKV installs the twin beside it.
+// A write through a bucket handle given its caller's context (bus.KeyValue.CreateWithin,
+// UpdateWithin, PutWithin, DeleteWithin, and so DeleteAt's and DeleteAtRead's deletes) goes through
+// the handle's jetstream handle, not its legacy one, and every write a caller can give up on takes
+// that route. So a test that injects a fault into a write injects it into both: each legacy
+// wrapper below that holds a write fault has a jetstream twin that holds the same fault over the
+// wrapper's own state, and each swap that installs the wrapper (useKV, useKnownKV) installs the twin
+// as the handle's jetstream handle (watchHandleFor).
 
 import (
 	"context"
+	"errors"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -17,20 +22,34 @@ type watchingKV interface {
 	watching(inner jetstream.KeyValue) jetstream.KeyValue
 }
 
-// watchingTwin is a wrapper of another package with a jetstream twin, testnats.RacedKeyValue
-// among them: its method is exported, since an unexported one is no method of another package's
-// type.
+// watchingTwin is a wrapper of another package with a jetstream twin, testnats.RacedKeyValue and
+// kvchunktest's HeadFailing and ChunkFailing among them: its method is exported, since an
+// unexported one is no method of another package's type.
 type watchingTwin interface {
 	Watching(inner jetstream.KeyValue) jetstream.KeyValue
 }
 
-// watchHandleFor is inner wrapped in kv's jetstream twin when kv has one, and inner otherwise.
+// twinned is the jetstream handle watchHandleFor installs beside a wrapper with a twin: the twin,
+// over own, the jetstream handle it was installed over.
+type twinned struct {
+	jetstream.KeyValue
+	own jetstream.KeyValue
+}
+
+// watchHandleFor is the jetstream handle to install beside kv in place of inner, the one installed
+// now: kv's twin over inner when kv has one, and inner otherwise. A twin an earlier swap installed
+// is taken off first (twinned), since kv replaces that swap's wrapper: a test that puts another
+// wrapper over the bucket's own legacy handle, or that handle back, would otherwise keep the
+// earlier wrapper's fault on the jetstream handle.
 func watchHandleFor(kv any, inner jetstream.KeyValue) jetstream.KeyValue {
+	if earlier, ok := inner.(twinned); ok {
+		inner = earlier.own
+	}
 	switch twin := kv.(type) {
 	case watchingKV:
-		return twin.watching(inner)
+		return twinned{KeyValue: twin.watching(inner), own: inner}
 	case watchingTwin:
-		return twin.Watching(inner)
+		return twinned{KeyValue: twin.Watching(inner), own: inner}
 	}
 	return inner
 }
@@ -47,37 +66,40 @@ type delayingJS struct {
 }
 
 func (j *delayingJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
-	return j.kv.wrote(key)(j.KeyValue.Put(ctx, key, value))
+	revision, err := j.KeyValue.Put(ctx, key, value)
+	return j.kv.wrote(key, revision, err)
 }
 
 func (j *delayingJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	return j.kv.wrote(key)(j.KeyValue.Create(ctx, key, value, opts...))
+	revision, err := j.KeyValue.Create(ctx, key, value, opts...)
+	return j.kv.wrote(key, revision, err)
 }
 
 func (j *delayingJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
-	return j.kv.wrote(key)(j.KeyValue.Update(ctx, key, value, revision))
+	written, err := j.KeyValue.Update(ctx, key, value, revision)
+	return j.kv.wrote(key, written, err)
 }
 
-func (kv *interleavingSessionPutKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &interleavingSessionPutJS{KeyValue: inner, kv: kv}
+func (kv *interleavingSessionWriteKeyValue) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &interleavingSessionWriteJS{KeyValue: inner, kv: kv}
 }
 
-// interleavingSessionPutJS is interleavingSessionPutKeyValue's jetstream twin: the entry writes
-// that land through it count with the wrapper's, and the first runs afterFirstPut.
-type interleavingSessionPutJS struct {
+// interleavingSessionWriteJS is interleavingSessionWriteKeyValue's jetstream twin: the writes that
+// land through it count with the wrapper's, and the first runs afterFirstWrite.
+type interleavingSessionWriteJS struct {
 	jetstream.KeyValue
-	kv *interleavingSessionPutKeyValue
+	kv *interleavingSessionWriteKeyValue
 }
 
-func (j *interleavingSessionPutJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+func (j *interleavingSessionWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
 	return j.kv.wrote(j.KeyValue.Put(ctx, key, value))
 }
 
-func (j *interleavingSessionPutJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+func (j *interleavingSessionWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
 	return j.kv.wrote(j.KeyValue.Create(ctx, key, value, opts...))
 }
 
-func (j *interleavingSessionPutJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+func (j *interleavingSessionWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	return j.kv.wrote(j.KeyValue.Update(ctx, key, value, revision))
 }
 
@@ -129,3 +151,135 @@ func (j *raceOnFirstUpdateJS) Update(ctx context.Context, key string, value []by
 	j.kv.beforeUpdate()
 	return j.KeyValue.Update(ctx, key, value, revision)
 }
+
+func (kv *raceOnFirstWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &raceOnFirstWriteJS{KeyValue: inner, kv: kv}
+}
+
+// raceOnFirstWriteJS is raceOnFirstWrite's jetstream twin: its puts and updates count with the
+// wrapper's, and before runs just before the first.
+type raceOnFirstWriteJS struct {
+	jetstream.KeyValue
+	kv *raceOnFirstWrite
+}
+
+func (j *raceOnFirstWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	j.kv.first()
+	return j.KeyValue.Put(ctx, key, value)
+}
+
+func (j *raceOnFirstWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.first()
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (kv *conflictingSessionKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &conflictingSessionJS{KeyValue: inner, kv: kv}
+}
+
+// conflictingSessionJS is conflictingSessionKV's jetstream twin: before each create or update the
+// other writer writes the key through the legacy handle, and the write counts with the wrapper's.
+type conflictingSessionJS struct {
+	jetstream.KeyValue
+	kv *conflictingSessionKV
+}
+
+func (j *conflictingSessionJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	j.kv.writes++
+	j.kv.race(key)
+	return j.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (j *conflictingSessionJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	j.kv.writes++
+	j.kv.race(key)
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (writesRefused) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return writesRefusedJS{KeyValue: inner}
+}
+
+// writesRefusedJS is writesRefused's jetstream twin: it refuses every put, create and update with
+// errWriteRefused, and its reads are the bucket's jetstream handle's.
+type writesRefusedJS struct{ jetstream.KeyValue }
+
+func (writesRefusedJS) Put(context.Context, string, []byte) (uint64, error) {
+	return 0, errWriteRefused
+}
+
+func (writesRefusedJS) Create(context.Context, string, []byte, ...jetstream.KVCreateOpt) (uint64, error) {
+	return 0, errWriteRefused
+}
+
+func (writesRefusedJS) Update(context.Context, string, []byte, uint64) (uint64, error) {
+	return 0, errWriteRefused
+}
+
+// watching is the twin of the handle leaderSilent embeds (watchHandleFor): a method of that
+// handle's type is no method of leaderSilent, which embeds it as a nats.KeyValue, so
+// leaderSilent{writesRefused{…}} refuses every write through the jetstream handle too. Its own
+// fault, the leader's reads, stays on the legacy handle, where bus.KeyValue reads it
+// (bus.LeaderReads).
+func (l leaderSilent) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return watchHandleFor(l.KeyValue, inner)
+}
+
+func (kv *lateSessionWrite) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &lateSessionWriteJS{KeyValue: inner, kv: kv}
+}
+
+// lateSessionWriteJS is lateSessionWrite's jetstream twin: late runs before the first write of key
+// through it reaches the bucket, and answers carries what the bucket answered each write of key,
+// counted with the wrapper's. A write through the jetstream handle is sent under its caller's
+// context (bus.KeyValue.UpdateWithin), so a write its caller abandoned before nats.go sent it is
+// never sent: the write that lands late is one already on the wire when its caller gave up. So the
+// first write of key, the one late overtakes, is sent under a context its caller's end does not
+// end (context.WithoutCancel), and each answer is named as the legacy handle names it
+// (legacyNamed), as bus.KeyValue reads it for its callers.
+type lateSessionWriteJS struct {
+	jetstream.KeyValue
+	kv *lateSessionWrite
+}
+
+func (j *lateSessionWriteJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	sent := j.sent(ctx, key)
+	return j.kv.wrote(key, func() (uint64, error) { return legacyNamed(j.KeyValue.Put(sent, key, value)) })
+}
+
+func (j *lateSessionWriteJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	sent := j.sent(ctx, key)
+	return j.kv.wrote(key, func() (uint64, error) { return legacyNamed(j.KeyValue.Create(sent, key, value, opts...)) })
+}
+
+func (j *lateSessionWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	sent := j.sent(ctx, key)
+	return j.kv.wrote(key, func() (uint64, error) { return legacyNamed(j.KeyValue.Update(sent, key, value, revision)) })
+}
+
+// sent is the context a write of key is sent under: ctx, but for the first write of the wrapper's
+// key, which is already on the wire when late runs, and so goes on when its caller's context ends.
+func (j *lateSessionWriteJS) sent(ctx context.Context, key string) context.Context {
+	if key == j.kv.key && j.kv.writes.Load() == 0 {
+		return context.WithoutCancel(ctx)
+	}
+	return ctx
+}
+
+// legacyNamed answers revision, and err, an answer of the bucket's jetstream handle, as the legacy
+// handle names it beside err itself: a refusal the server sent (a *jetstream.APIError) is also a
+// *nats.APIError of the same status, code and description, which nats.ErrKeyExists matches by its
+// code, as bus.KeyValue reads a jetstream answer for its callers. Its text is err's own.
+func legacyNamed(revision uint64, err error) (uint64, error) {
+	api, ok := errors.AsType[*jetstream.APIError](err)
+	if !ok {
+		return revision, err
+	}
+	return revision, legacyNamedAnswer{errs: []error{err, &natsgo.APIError{Code: api.Code, ErrorCode: natsgo.ErrorCode(api.ErrorCode), Description: api.Description}}}
+}
+
+// legacyNamedAnswer is a jetstream answer, errs[0], beside the legacy error it is (legacyNamed).
+type legacyNamedAnswer struct{ errs []error }
+
+func (e legacyNamedAnswer) Error() string   { return e.errs[0].Error() }
+func (e legacyNamedAnswer) Unwrap() []error { return e.errs }

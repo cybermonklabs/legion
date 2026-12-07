@@ -782,7 +782,9 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 }
 
 // useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on.
+// through the handle's own jetstream one, so the registry writes through kv from here on. A write
+// the registry sends under its caller's context goes through the jetstream handle, so kv's
+// jetstream twin is installed there when kv has one (watchHandleFor).
 //
 // The watcher it replaces is ended rather than stopped before this one takes its place, and the
 // field is written under r.mu: the readers of it on other goroutines - a consume's delivery

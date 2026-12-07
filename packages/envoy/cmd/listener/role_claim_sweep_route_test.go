@@ -113,12 +113,18 @@ func (kv *sweepRouteRoleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func (kv *sweepRouteRoleKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
+	kv.deleting(key)
+	return kv.KeyValue.Delete(key, opts...)
+}
+
+// deleting counts a delete of key through this handle or its jetstream twin (sweepRouteRoleJS)
+// and delays it by sweepRouteCallDelay.
+func (kv *sweepRouteRoleKV) deleting(key string) {
 	kv.mu.Lock()
 	kv.deletes[key]++
 	kv.deleteTotal++
 	kv.mu.Unlock()
 	time.Sleep(sweepRouteCallDelay)
-	return kv.KeyValue.Delete(key, opts...)
 }
 
 // totals is how many Gets and Deletes the role bucket has taken through this handle.

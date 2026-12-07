@@ -386,12 +386,14 @@ func rawKnown(t *testing.T, conn *nats.Conn) nats.KeyValue {
 
 // useKnownKV rebuilds the store's watcher over kv, a wrapper of its bucket handle that watches
 // through the handle's own jetstream one, so the store writes its records through kv from here on.
-// The replaced watcher is stopped first.
+// A write the store sends under its caller's context goes through the jetstream handle, so kv's
+// jetstream twin is installed there when kv has one, and the bucket's own jetstream handle when it
+// has none (watchHandleFor). The replaced watcher is stopped first.
 func useKnownKV(t *testing.T, known *KnownSessions, kv nats.KeyValue) {
 	t.Helper()
 	base := known.watch()
 	base.Stop()
-	known.startWatch(bus.NewKeyValue(kv, base.KV().WatchHandle(), base.KV().Streams()))
+	known.startWatch(bus.NewKeyValue(kv, watchHandleFor(kv, base.KV().WatchHandle()), base.KV().Streams()))
 	if err := known.WaitForCacheReady(context.Background()); err != nil {
 		t.Fatalf("wait for the rebuilt watcher: %v", err)
 	}

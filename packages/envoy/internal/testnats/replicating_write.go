@@ -337,9 +337,9 @@ func replicatedWrongLastSequence(err error) bool {
 }
 
 // Watching wraps inner, the bucket's jetstream handle, so that its conditional writes race as the
-// legacy handle's do and count with them: a handle given its caller's context (bus.KeyValue.Within)
-// writes through the jetstream handle, so a test installs both (bus.NewKeyValue(raced,
-// raced.Watching(inner), streams)).
+// legacy handle's do and count with them: a write given its caller's context
+// (bus.KeyValue.CreateWithin, UpdateWithin, DeleteWithin) goes through the jetstream handle, so a
+// test installs both (bus.NewKeyValue(raced, raced.Watching(inner), streams)).
 func (kv *RacedKeyValue) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &racedJetStream{KeyValue: inner, raced: kv}
 }
