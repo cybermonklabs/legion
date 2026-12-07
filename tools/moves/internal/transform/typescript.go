@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -23,10 +21,6 @@ import (
 // own tsconfig.json, and Bun.resolveSync give it, and a new URL one as WHATWG URLs resolve. It is
 // written again from the file's new directory to its targets' new paths in its own form, and the
 // text written resolves again in the moved tree, which must give exactly those new paths.
-
-// formNewURL is the form of a new URL("s", import.meta.url) specifier, as the bridge names it:
-// WHATWG URL resolution reads its value whole.
-const formNewURL = "new-url"
 
 // specSuffixes are the suffixes of the files the pass reads.
 var specSuffixes = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
@@ -343,13 +337,14 @@ type specPass struct {
 	files   []specFile
 }
 
-// specCase is a specifier sp of file and what resolution gives it. targets are what its value
-// names in the tree, places their new paths, want the sorted set of those, and moves whether a
-// target or the file moves; found is what the value read from the file's new path names in the
-// moved tree. Where the move rewrites it, values are the texts its targets give, and refound is
-// what the one text names in the moved tree.
+// specCase is a specifier sp of file, the index-th of the file's specifiers, and what resolution
+// gives it. targets are what its value names in the tree, places their new paths, want the sorted
+// set of those, and moves whether a target or the file moves; found is what the value read from
+// the file's new path names in the moved tree. Where the move rewrites it, values are the texts
+// its targets give, and refound is what the one text names in the moved tree.
 type specCase struct {
 	file    string
+	index   int
 	sp      tsbridge.Specifier
 	v       specValue
 	targets []specTarget
@@ -369,12 +364,12 @@ func (c *specCase) rewritten() bool {
 
 // query asks for the resolution of value, in c's form, from the file importer of tree: a module
 // specifier's value without its ?… or #… suffix, and a new URL one's whole, which WHATWG URL
-// resolution reads itself.
+// resolution reads itself. The bridge reads c's literal from c's file as the pass parsed it.
 func (c *specCase) query(tree *tsbridge.Tree, importer, value string) tsbridge.Query {
-	if c.sp.Form != formNewURL {
+	if c.sp.Form != tsbridge.FormNewURL {
 		value = parseSpecValue(value).rel
 	}
-	return tsbridge.Query{Root: tree.Root(), Importer: importer, Specifier: value, Form: c.sp.Form}
+	return tsbridge.Query{Root: tree.Root(), Importer: importer, Source: c.file, Index: c.index, Specifier: value, Form: c.sp.Form}
 }
 
 // newSpecPass selects the files of the pass: each file the pass reads (specifierFile) that reads
@@ -406,7 +401,7 @@ func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, co
 	for i, f := range s.files {
 		files[i] = tsbridge.File{Path: f.Path, Source: contents[f.OID]}
 	}
-	parsed, err := b.Parse(files)
+	parsed, err := b.Parse(ctx, files)
 	if err != nil {
 		return nil, err
 	}
@@ -459,7 +454,7 @@ func specCases(file string, src []byte, specs []tsbridge.Specifier) ([]specCase,
 			return nil, fmt.Errorf("the TypeScript bridge gave %s a specifier %q at bytes %d to %d, which is not the file's text there or overlaps the one before", refuse.Path(file), sp.Text, sp.Start, sp.End)
 		}
 		end = sp.End
-		cases[i] = specCase{file: file, sp: sp, v: parseSpecValue(sp.Value)}
+		cases[i] = specCase{file: file, index: i, sp: sp, v: parseSpecValue(sp.Value)}
 	}
 	return cases, nil
 }
@@ -495,7 +490,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 	for k, c := range pending {
 		queries[k] = c.query(tree, c.file, c.sp.Value)
 	}
-	answers, err := b.Resolve(queries)
+	answers, err := b.Resolve(ctx, queries)
 	if err != nil {
 		return err
 	}
@@ -511,7 +506,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 	for k, c := range pending {
 		queries[k] = c.query(tree, newPath(s.moved, c.file), c.sp.Value)
 	}
-	if answers, err = b.Resolve(queries); err != nil {
+	if answers, err = b.Resolve(ctx, queries); err != nil {
 		return err
 	}
 	var again []*specCase
@@ -530,7 +525,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 	if len(again) == 0 {
 		return nil
 	}
-	if answers, err = b.Resolve(queries); err != nil {
+	if answers, err = b.Resolve(ctx, queries); err != nil {
 		return err
 	}
 	for k, c := range again {
@@ -581,9 +576,8 @@ type FileSpecifiers struct {
 // ResolveSpecifiers reads, with the bridge tsbridge.Acquire gives ctx, each file of tree that the
 // pass reads (specifierFile) and selected selects, in path order, and resolves each of its
 // relative specifiers as the pass resolves it in that tree: the pass's own query of it from its
-// file, against the pass's own skeleton of every path of the tree. A resolution's URL names the
-// skeleton's temporary root, so it is given relative to the tree's root instead (treeURL). With
-// no such file it starts no bridge.
+// file, against the pass's own skeleton of every path of the tree. A URL answer's URL is relative
+// to the tree's root. With no such file it starts no bridge.
 func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected func(path string) bool) (_ []FileSpecifiers, err error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -626,7 +620,7 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	for i, e := range read {
 		files[i] = tsbridge.File{Path: e.Path, Source: contents[e.OID]}
 	}
-	parsed, err := b.Parse(files)
+	parsed, err := b.Parse(ctx, files)
 	if err != nil {
 		return nil, err
 	}
@@ -655,7 +649,6 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	if err != nil {
 		return nil, err
 	}
-	root := skel.Root()
 	defer func() {
 		if removeErr := skel.Remove(); removeErr != nil {
 			err = errors.Join(err, removeErr)
@@ -665,39 +658,16 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	for k, c := range pending {
 		queries[k] = c.query(skel, c.file, c.sp.Value)
 	}
-	answers, err := b.Resolve(queries)
+	answers, err := b.Resolve(ctx, queries)
 	if err != nil {
 		return nil, err
 	}
 	k := 0
 	for i := range out {
 		out[i].Resolutions = answers[k : k+len(out[i].Specifiers)]
-		for j := range out[i].Resolutions {
-			out[i].Resolutions[j].URL = treeURL(root, out[i].Resolutions[j].URL)
-		}
 		k += len(out[i].Specifiers)
 	}
 	return out, nil
-}
-
-// treeURL is the file URL u of a path under or beside the skeleton at root, written relative to
-// root as the tree's paths are, its "/" at the end, query and fragment kept:
-// "src/shell/roving.ts#top", "src/shell/" for a directory, "./" for the root itself, and
-// "../x" above it. "" (no URL) stays "", as does any URL that is no file URL.
-func treeURL(root, u string) string {
-	parsed, err := url.Parse(u)
-	if u == "" || err != nil || parsed.Scheme != "file" {
-		return u
-	}
-	rel, err := filepath.Rel(root, filepath.FromSlash(parsed.Path))
-	if err != nil {
-		return u
-	}
-	p := filepath.ToSlash(rel)
-	if strings.HasSuffix(parsed.Path, "/") {
-		p += "/"
-	}
-	return (&url.URL{Path: p, RawQuery: parsed.RawQuery, Fragment: parsed.Fragment}).String()
 }
 
 // name sets c's targets from the targets the APIs resolved its value to in the tree, read from its

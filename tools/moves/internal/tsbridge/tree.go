@@ -3,7 +3,6 @@ package tsbridge
 import (
 	"cmp"
 	"errors"
-	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 )
 
 // ReadsContent reports whether resolution reads the content of the file at path, so that a
@@ -44,11 +45,12 @@ func (b *Bridge) newRoot() string {
 	return filepath.Join(b.dir, "tree-"+strconv.FormatUint(b.trees.Add(1), 10))
 }
 
-// WriteTree writes files under a fresh root, creating each directory once.
+// WriteTree writes files under a fresh root, creating each directory once. Each path must be a
+// clean tree-relative slash path (manifest.CheckPath), which a skeleton can hold under its root.
 func (b *Bridge) WriteTree(files []TreeFile) (*Tree, error) {
 	dirs := map[string]bool{}
 	for _, f := range files {
-		if err := checkPath(f.Path); err != nil {
+		if err := manifest.CheckPath(f.Path); err != nil {
 			return nil, err
 		}
 		for d := path.Dir(f.Path); d != "." && !dirs[d]; d = path.Dir(d) {
@@ -86,7 +88,7 @@ func (t *Tree) Move(moved map[string]string) (*Tree, error) {
 		return nil, errors.New("tsbridge: Move of a tree that was moved or removed")
 	}
 	for from, to := range moved {
-		if err := errors.Join(checkPath(from), checkPath(to)); err != nil {
+		if err := errors.Join(manifest.CheckPath(from), manifest.CheckPath(to)); err != nil {
 			return nil, err
 		}
 	}
@@ -178,13 +180,3 @@ func (t *Tree) Remove() error {
 
 // path is the absolute path of the tree-relative slash path p.
 func (t *Tree) path(p string) string { return filepath.Join(t.root, filepath.FromSlash(p)) }
-
-// checkPath refuses a path that is not a clean tree-relative slash path of a file, which a
-// skeleton could not hold under its root. Any bytes are a path's name, as git's tree holds them:
-// a path need not be valid UTF-8.
-func checkPath(p string) error {
-	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
-		return fmt.Errorf("tsbridge: %q is not a tree-relative slash path", p)
-	}
-	return nil
-}

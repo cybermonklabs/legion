@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
@@ -38,7 +39,7 @@ func acquire(t *testing.T, ctx context.Context) *Bridge {
 // parseOne is the bridge's answer for the one file path holding source.
 func parseOne(t *testing.T, b *Bridge, path, source string) Parsed {
 	t.Helper()
-	parsed, err := b.Parse([]File{{Path: path, Source: []byte(source)}})
+	parsed, err := b.Parse(t.Context(), []File{{Path: path, Source: []byte(source)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,23 +70,27 @@ func diff[T comparable](got, want []T) string {
 	return out.String()
 }
 
-// parseCases are the sources of TestParseForms: one per form, each with the whole list of records
-// the bridge must give for it.
+// deep is a statement whose expression is 20,000 "x" + terms: a binary expression 20,000 levels
+// deep, which a walk that recurses once per level cannot read.
+var deep = "export const s = " + strings.Repeat(`"x" + `, 20000) + "\"x\";\n"
+
+// parseCases are the sources of TestParseForms: one per form, and more, each with the whole list
+// of records the bridge must give for it.
 var parseCases = []struct {
-	form, path, source string
+	name, path, source string
 	want               []Specifier
 }{
 	{
 		// "é" is two bytes and "🚀" four (two UTF-16 code units), so the literal starts at byte 28
 		// where TypeScript's UTF-16 offset is 25. A bare specifier gives no record.
-		form:   "import",
+		name:   "import",
 		path:   "a.ts",
 		source: "// café 🚀\nimport x from \"./a\";\nimport React from \"react\";\n",
 		want:   []Specifier{{Start: 28, End: 33, Form: "import", Text: `"./a"`, Quote: `"`, Value: "./a"}},
 	},
 	{
 		// The second literal's escape decodes: its value is "./a", its text the source's.
-		form:   "export",
+		name:   "export",
 		path:   "b.ts",
 		source: "export * from '../b';\n" + `export { a } from "./\u0061";` + "\n",
 		want: []Specifier{
@@ -96,40 +101,80 @@ var parseCases = []struct {
 	{
 		// A .tsx file parses as TSX: its JSX is no syntax error, and its attribute's string no
 		// specifier.
-		form:   "import-call",
+		name:   "import-call",
 		path:   "c.tsx",
 		source: "const App = () => <div className=\"x\">hi</div>;\nconst lazy = import(`./c`);\n",
 		want:   []Specifier{{Start: 67, End: 72, Form: "import-call", Text: "`./c`", Quote: "`", Value: "./c"}},
 	},
 	{
-		form:   "import-type",
+		name:   "import-type",
 		path:   "d.ts",
 		source: "type T = typeof import(\"./d\");\n",
 		want:   []Specifier{{Start: 23, End: 28, Form: "import-type", Text: `"./d"`, Quote: `"`, Value: "./d"}},
 	},
 	{
-		form:   "import-equals",
+		name:   "import-equals",
 		path:   "e.ts",
 		source: "import e = require(\"./e\");\n",
 		want:   []Specifier{{Start: 19, End: 24, Form: "import-equals", Text: `"./e"`, Quote: `"`, Value: "./e"}},
 	},
 	{
-		form:   "require",
+		name:   "require",
 		path:   "f.js",
 		source: "const fs = require(\"node:fs\");\nconst f = require(\"./f\");\n",
 		want:   []Specifier{{Start: 49, End: 54, Form: "require", Text: `"./f"`, Quote: `"`, Value: "./f"}},
 	},
 	{
-		form:   "new-url",
+		name:   "new-url",
 		path:   "g.ts",
 		source: "const g = new URL(\"./g/\", import.meta.url);\n",
 		want:   []Specifier{{Start: 18, End: 24, Form: "new-url", Text: `"./g/"`, Quote: `"`, Value: "./g/"}},
 	},
 	{
-		form:   "mock-module",
+		name:   "mock-module",
 		path:   "h.test.ts",
 		source: "mock.module(\"./h\", () => ({}));\n",
 		want:   []Specifier{{Start: 12, End: 17, Form: "mock-module", Text: `"./h"`, Quote: `"`, Value: "./h"}},
+	},
+	// A byte that is not UTF-8 decodes to U+FFFD, as TypeScript's ts.sys.readFile decodes it, and
+	// each range still counts the file's own bytes: the records of these four are the ones the Go
+	// lexer at 049e1bb12952 gave.
+	{
+		name:   "a byte that is not UTF-8 before and after an import",
+		path:   "a.ts",
+		source: "// \xff\nimport x from \"./a\";\n// \xfe\n",
+		want:   []Specifier{{Start: 19, End: 24, Form: "import", Text: "\"./a\"", Quote: "\"", Value: "./a"}},
+	},
+	{
+		// A truncated sequence, a surrogate's and an overlong one: each byte range the decoder
+		// replaces gives one U+FFFD or more, which re-encode to more bytes than they replace.
+		name:   "sequences that are not UTF-8 before an import",
+		path:   "b.ts",
+		source: "/* \xE2\x82 \xF0\x9F\x98 \xED\xA0\x80 \xC0\xAF */ import y from './b';\nexport * from \"../c\";\n",
+		want: []Specifier{
+			{Start: 34, End: 39, Form: "import", Text: "'./b'", Quote: "'", Value: "./b"},
+			{Start: 55, End: 61, Form: "export", Text: "\"../c\"", Quote: "\"", Value: "../c"},
+		},
+	},
+	{
+		// TypeScript reads the text after a UTF-8 byte order mark, and the offsets count its 3 bytes.
+		name:   "a byte order mark and a byte that is not UTF-8",
+		path:   "c.ts",
+		source: "\xEF\xBB\xBF// \xff\nimport z from \"./z\";\n",
+		want:   []Specifier{{Start: 22, End: 27, Form: "import", Text: "\"./z\"", Quote: "\"", Value: "./z"}},
+	},
+	{
+		// The literal's range is its 6 bytes, and its text and value hold U+FFFD for the byte.
+		name:   "a byte that is not UTF-8 in a literal",
+		path:   "d.ts",
+		source: "import x from \"./a\xff\";\n",
+		want:   []Specifier{{Start: 14, End: 20, Form: "import", Text: "\"./a\uFFFD\"", Quote: "\"", Value: "./a\uFFFD"}},
+	},
+	{
+		name:   "a deep expression",
+		path:   "deep.ts",
+		source: deep + "import y from \"./y\";\n",
+		want:   []Specifier{{Start: len(deep) + 14, End: len(deep) + 19, Form: "import", Text: `"./y"`, Quote: `"`, Value: "./y"}},
 	},
 }
 
@@ -138,7 +183,7 @@ var parseCases = []struct {
 func TestParseForms(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	for _, tc := range parseCases {
-		t.Run(tc.form, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			got := parseOne(t, acquire(t, ctx), tc.path, tc.source)
 			if len(got.Diagnostics) != 0 {
 				t.Fatalf("Parse(%s) diagnostics %+v, want none", tc.path, got.Diagnostics)
@@ -150,7 +195,7 @@ func TestParseForms(t *testing.T) {
 	}
 	// An empty file, whose Source is nil, has no specifier and no diagnostic.
 	t.Run("empty file", func(t *testing.T) {
-		parsed, err := acquire(t, ctx).Parse([]File{{Path: "empty.ts"}})
+		parsed, err := acquire(t, ctx).Parse(t.Context(), []File{{Path: "empty.ts"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +209,7 @@ func TestParseForms(t *testing.T) {
 		for i, tc := range parseCases {
 			files[i] = File{Path: tc.path, Source: []byte(tc.source)}
 		}
-		parsed, err := acquire(t, ctx).Parse(files)
+		parsed, err := acquire(t, ctx).Parse(t.Context(), files)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,8 +224,7 @@ func TestParseForms(t *testing.T) {
 	})
 }
 
-// A file TypeScript cannot parse gives its parse diagnostics, each at its 1-based line, and a file
-// that is not UTF-8 gives one diagnostic and no specifier.
+// A file TypeScript cannot parse gives its parse diagnostics, each at its 1-based line.
 func TestParseDiagnostics(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	for _, tc := range []struct {
@@ -200,22 +244,103 @@ func TestParseDiagnostics(t *testing.T) {
 			source: "const a = 1;\n\n/* never\nclosed",
 			want:   []Diagnostic{{Line: 4, Message: "'*/' expected."}},
 		},
-		{
-			name:   "not UTF-8",
-			path:   "u.ts",
-			source: "import x from \"./a\";\n\xff\n",
-			want:   []Diagnostic{{Line: 1, Message: "the file is not valid UTF-8"}},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := parseOne(t, acquire(t, ctx), tc.path, tc.source)
 			if !slices.Equal(got.Diagnostics, tc.want) {
 				t.Fatalf("Parse(%s) diagnostics differ:\n%s", tc.path, diff(got.Diagnostics, tc.want))
 			}
-			if tc.name == "not UTF-8" && len(got.Specifiers) != 0 {
-				t.Fatalf("Parse(%s) gave specifiers %+v for a file it cannot decode", tc.path, got.Specifiers)
-			}
 		})
+	}
+}
+
+// A call whose context ended before it sends nothing, and the bridge answers the next call; a
+// call whose context ends while the bridge works ends the bridge, which fails that call and every
+// later one with the context's error, and its stop still removes its directory.
+func TestParseEndsWithItsContext(t *testing.T) {
+	testrepo.RequireBun(t)
+	b, release, err := Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := b.Parse(ended, []File{{Path: "a.ts"}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Parse under a context that ended returned %v, want its error", err)
+	}
+	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
+		t.Fatalf("after a call whose context had ended, the bridge answered %+v, want one specifier", got)
+	}
+	// Each file takes the bridge milliseconds, so the batch is still being answered when the
+	// context ends.
+	files := make([]File, 300)
+	for i := range files {
+		files[i] = File{Path: fmt.Sprintf("f%d.ts", i), Source: []byte(deep)}
+	}
+	ctx, cancelLater := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancelLater()
+	start := time.Now()
+	_, err = b.Parse(ctx, files)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Parse whose context ended while the bridge worked returned %v after %s, want the context's error", err, time.Since(start))
+	}
+	if _, again := b.Parse(t.Context(), []File{{Path: "a.ts"}}); !errors.Is(again, context.DeadlineExceeded) {
+		t.Fatalf("the next Parse returned %v, want the context's error again", again)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(b.Dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the stopped bridge's directory %s is still there (stat: %v)", b.Dir(), err)
+	}
+}
+
+// A cache whose install lost the typescript.js the bridge loads is installed again: the next
+// bridge removes the broken directory, installs it anew and parses.
+func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
+	testrepo.RequireBun(t)
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	b, release, err := Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
+		t.Fatalf("the bridge of the first install answered %+v, want one specifier", got)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	installs, err := filepath.Glob(filepath.Join(cache, "legion-carry", "typescript-*"))
+	if err != nil || len(installs) != 1 {
+		t.Fatalf("the cache holds the installs %q (%v), want one", installs, err)
+	}
+	loaded := filepath.Join(installs[0], "node_modules", "typescript", "lib", "typescript.js")
+	if err := os.Remove(loaded); err != nil {
+		t.Fatal(err)
+	}
+	// A file of the broken install's own, which a new install does not hold.
+	stale := filepath.Join(installs[0], "stale")
+	if err := os.WriteFile(stale, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, release, err = Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
+	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
+		t.Fatalf("the bridge of the new install answered %+v, want one specifier", got)
+	}
+	if _, err := os.Stat(loaded); err != nil {
+		t.Errorf("the new install has no %s: %v", loaded, err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the broken install's %s is still there (stat: %v), so it was not installed anew", stale, err)
 	}
 }
 
@@ -259,7 +384,7 @@ func TestWithSharesOneBridge(t *testing.T) {
 		if _, err := os.Stat(b.Dir()); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the stopped bridge's directory %s is still there (stat: %v)", b.Dir(), err)
 		}
-		if _, err := b.Parse([]File{{Path: "a.ts"}}); err == nil {
+		if _, err := b.Parse(t.Context(), []File{{Path: "a.ts"}}); err == nil {
 			t.Errorf("a stopped bridge answered a parse")
 		}
 	}
@@ -280,11 +405,11 @@ func TestBridgeThatExitsFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.Stop() })
-	_, err = b.Parse([]File{{Path: "a.ts", Source: []byte("import \"./a\";\n")}})
+	_, err = b.Parse(t.Context(), []File{{Path: "a.ts", Source: []byte("import \"./a\";\n")}})
 	if err == nil || !strings.Contains(err.Error(), "exited 1") || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("Parse on a bridge that exits returned %v, want an error naming its exit and its standard error, which names %s", err, missing)
 	}
-	if _, again := b.Parse([]File{{Path: "a.ts"}}); again == nil || again.Error() != err.Error() {
+	if _, again := b.Parse(t.Context(), []File{{Path: "a.ts"}}); again == nil || again.Error() != err.Error() {
 		t.Fatalf("the next Parse returned %v, want the first failure again", again)
 	}
 }

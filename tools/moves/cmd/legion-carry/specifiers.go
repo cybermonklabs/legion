@@ -19,24 +19,22 @@ import (
 )
 
 // specifierLine is one relative specifier as the specifiers command prints it: where it is, what
-// it is, and where the specifier pass resolves it. Tsconfig, ConfigErrors, TypeScript and Bun are
-// set for a module specifier alone, and URL for a new-url one alone; a field that is set is
-// printed even where it is empty, since there "" or [] is the answer.
+// it is, and where the specifier pass resolves it. The fields of its module answer (tsconfig,
+// configErrors, typescript and bun) are printed for a module specifier alone, and the url of its
+// URL answer for a new-url one alone; a field that is set is printed even where it is empty,
+// since there "" or [] is the answer.
 type specifierLine struct {
-	File         string            `json:"file"`
-	Form         string            `json:"form"`
-	Start        int               `json:"start"`
-	End          int               `json:"end"`
-	Text         string            `json:"text"`
-	Quote        string            `json:"quote"`
-	Value        string            `json:"value"`
-	API          string            `json:"api"`
-	Tsconfig     *string           `json:"tsconfig,omitempty"`
-	ConfigErrors *[]string         `json:"configErrors,omitempty"`
-	TypeScript   *[]string         `json:"typescript,omitempty"`
-	Bun          *[]string         `json:"bun,omitempty"`
-	URL          *string           `json:"url,omitempty"`
-	Targets      []tsbridge.Target `json:"targets"`
+	File  string        `json:"file"`
+	Form  tsbridge.Form `json:"form"`
+	Start int           `json:"start"`
+	End   int           `json:"end"`
+	Text  string        `json:"text"`
+	Quote string        `json:"quote"`
+	Value string        `json:"value"`
+	API   string        `json:"api"`
+	*tsbridge.ModuleAnswer
+	*tsbridge.URLAnswer
+	Targets []tsbridge.Target `json:"targets"`
 }
 
 // diagnosticsLine is a file TypeScript cannot parse, with its parse diagnostics.
@@ -152,24 +150,13 @@ func selects(paths []string) func(string) bool {
 
 // newSpecifierLine is the line of the specifier sp of file, which resolves as res.
 func newSpecifierLine(file string, sp tsbridge.Specifier, res tsbridge.Resolution) specifierLine {
-	line := specifierLine{
+	api := "module"
+	if res.URL != nil {
+		api = "url"
+	}
+	return specifierLine{
 		File: file, Form: sp.Form, Start: sp.Start, End: sp.End,
 		Text: sp.Text, Quote: sp.Quote, Value: sp.Value,
-		API: res.API, Targets: nonNil(res.Targets),
+		API: api, ModuleAnswer: res.Module, URLAnswer: res.URL, Targets: res.Targets,
 	}
-	if res.API == "url" {
-		line.URL = &res.URL
-		return line
-	}
-	configErrors, typescript, bun := nonNil(res.ConfigErrors), nonNil(res.TypeScript), nonNil(res.Bun)
-	line.Tsconfig, line.ConfigErrors, line.TypeScript, line.Bun = &res.Tsconfig, &configErrors, &typescript, &bun
-	return line
-}
-
-// nonNil is s, or an empty slice for nil, so JSON prints [] rather than null.
-func nonNil[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
 }
