@@ -409,6 +409,7 @@ packages/envoy:
       - internal/testwait                       # 1 s
       - agentloop                               # 1 s
       - natsversion                             # 1 s
+      - internal/agenttoken
       - internal/oidc/oidctest
       - internal/contracts
       - internal/testtmp

@@ -14,7 +14,8 @@
 // (internal/cipherclient, UnavailableError.RetryAfter), which the legion binary links too,
 // agent-secrets' own calls to the broker (cmd/cipher, apiError.RetryAfter), the broker-token
 // check's introspection (internal/ciphertoken, RetryAfter), Dispatch's switch of a project to
-// private for a count the broker did not answer (internal/dispatch/api, countUnansweredWait) and
+// private for a count the broker did not answer (internal/dispatch/api, countUnansweredWait), the
+// agent-token admission's ask of Dispatch (internal/agenttoken, UnavailableError.RetryAfter) and
 // the edge listener's read of its projects' repositories (cmd/listener, edgeRepositories.read).
 // Each keeps its own fallback for an answer that names no wait. It imports the standard library
 // alone, so no binary that links it links a module more.
