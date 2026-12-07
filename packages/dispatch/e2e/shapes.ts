@@ -123,8 +123,9 @@ export { production10x as "production-10x" };
 
 export const ci: ShapeCounts = resolved({
   ...scaled(censusParts, (count) => Math.max(1, Math.floor(count / 100))),
-  // `block_asks` is the question blocks `A_BLOCKS` that `question-map-load.e2e.ts` writes into its
-  // spec, which takes no count from here: nothing holds the two equal, so change both together.
+  // `question-map-load.e2e.ts` reads this line's other counts, but its spec always holds its own
+  // three question blocks, `A_BLOCKS`; nothing checks that `block_asks`, the question blocks
+  // `dispatch-seed` writes into the subject spec, equals `A_BLOCKS.length`.
   subject_issue: { comments: 24, candidates: 12, asks: 4, block_asks: 3, spec_bytes: 4_096 },
 });
 
