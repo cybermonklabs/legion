@@ -49,57 +49,39 @@ They run on the daily schedule on `main` and on `gh workflow run ci.yaml --ref <
 Each block below is the step of its leg with the same id or name, line for line; run it as the "Run it" section below says.
 
 1. `fixture-simulate`, the simulator part, at a new seed each run.
-   Quint 0.35.0 prints a run's seed only where the run finds a violation, so the step draws the seed itself, prints it and hands it to `--seed`; on one thread, that seed alone replays the run.
-   `--out-itf` writes the run's trace to `fixture-mutex-<seed>.itf.json`, which a failed run keeps as its artifact `fixture-mutex-<seed>`.
-   To replay a run, set `seed` to the seed its log prints in place of the first line.
+   The script's `hold` kind draws the seed, prints it and hands it to `--seed`, since Quint 0.35.0 prints a run's seed only where the run finds a violation; on one thread, that seed alone replays the run.
+   On a violation it prints the states of the run's trace and keeps the trace at `$RUNNER_TEMP/traces/fixture-hold-<seed>.itf.json`, which a failed run keeps as its artifact `fixture-hold-<seed>`.
+   To replay a run, add `--seed <seed>` with the seed its log prints.
 
    ```bash
-   seed=0x$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
-   echo "seed=$seed" >> "$GITHUB_OUTPUT"
-   echo "model fixture at $(git rev-parse HEAD), seed $seed: the hold properties mutex, 200000 samples of 30 steps"
-   quint run --seed="$seed" --max-samples=200000 --max-steps=30 --n-threads=1 --invariants mutex --out-itf "$RUNNER_TEMP/fixture-mutex-$seed.itf.json" tests/models/fixture/fixture.qnt
+   ../../../.github/scripts/quint-check.sh hold fixture.qnt --samples 200000 --steps 30 mutex
    ```
 
-2. `fixture-tlc`, the TLC part, through TLC's own command, since Quint's TLC path keeps no trace and deletes its output.
-   The step transpiles the model with Quint, writes the config `quint verify --backend=tlc` writes, and runs TLC from Apalache's jar with the JVM stack and `-deadlock` that path passes, at `{"workers": 2, "maxHeap": "-Xmx4G"}`.
-   `-dumpTrace json` writes TLC's trace of a violation to `fixture-mutex-tlc.json`, which a failed run keeps as its artifact `fixture-mutex-tlc`.
-   It runs only in CI or in a build Job, after the step "Start the pinned Apalache server", which is the fast job's server start without its bounds file:
+2. `fixture-tlc`, the TLC part, through the script's `tlc` kind, TLC's own command, since Quint's TLC path keeps no trace and deletes its output.
+   The script transpiles the model with Quint, writes a config with one `INVARIANT` line for `mutex`, and runs TLC from Apalache's jar with 2 workers and a 4 GB heap.
+   `-dumpTrace json` writes TLC's trace of a violation to `$RUNNER_TEMP/traces/fixture-hold-tlc.json`, which a failed run keeps as its artifact `fixture-hold-tlc`.
+   It runs only in CI or in a build Job, after the step "Start the pinned Apalache server", whose lines are the fast job's step of that name below:
 
    ```bash
-   (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
-   for _ in $(seq 120); do
-     if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
-     sleep 1
-   done
-   cat "$RUNNER_TEMP/apalache-server.log"
-   echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
-   exit 1
-   ```
-
-   `fixture-tlc`:
-
-   ```bash
-   mkdir -p "$RUNNER_TEMP/fixture-tlc"
-   quint compile --target=tlaplus --invariant mutex tests/models/fixture/fixture.qnt > "$RUNNER_TEMP/fixture-tlc/fixture.tla"
-   printf 'INIT q_init\nNEXT q_step\nINVARIANT q_inv\n' > "$RUNNER_TEMP/fixture-tlc/fixture.cfg"
-   echo "model fixture at $(git rev-parse HEAD): the hold properties mutex in TLC, 2 workers, a 4 GB heap"
-   java -Xmx4G -Xss515m "-Djava.io.tmpdir=$RUNNER_TEMP/fixture-tlc" -cp "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/lib/apalache.jar" tlc2.TLC -deadlock -workers 2 -metadir "$RUNNER_TEMP/fixture-tlc/states" -dumpTrace json "$RUNNER_TEMP/fixture-mutex-tlc.json" "$RUNNER_TEMP/fixture-tlc/fixture.tla"
+   ../../../.github/scripts/quint-check.sh tlc --heap 4G --workers 2 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
    ```
 
 ## Run it
 
 Install the pinned tools as [`tests/models/README.md`](../README.md#run-a-model) says, from the repository root, with `RUNNER_TEMP` and `GITHUB_OUTPUT` set as its step 2 says (CI sets both).
+Then run each block below from this directory, `tests/models/fixture`, the working directory of every step but `lockAgrees`, which runs from the repository root.
 Each block below is the step of the CI job with the same id, line for line.
-The TLC commands (`hold-tlc`, the start of the Apalache server, the TLC half of `bothEntered` and `acquire-without-guard`, and the deep part `fixture-tlc`) run only in CI or in a build Job, since a pod has no JDK.
+The TLC commands (`hold-tlc`, the start of the Apalache server, the TLC half of `bothEntered` and `acquire-without-guard`, and the deep part `fixture-tlc`) run only in CI or in a build Job, since a pod has no JDK: in a pod the `tlc` kind, and `--tlc-fallback` where the simulator gives no verdict, refuse with exit 2, naming what the environment lacks.
+The simulator breaks `not(bothEntered)` and, with the fault applied, `mutex` at the fast bounds, so those two steps pass in a pod too.
 
-A step that needs a trace reads the `status` of Quint's `--out` JSON with `jq`, since Quint exits 1 for a violation and for an error alike: only `violation` passes it.
-Where the simulator gives `ok`, it found no trace, and TLC decides.
-A hold step passes only on `ok`.
+Each Quint step is one call of [`.github/scripts/quint-check.sh`](../../../.github/scripts/quint-check.sh), whose header says what each kind runs and passes on.
+Quint exits 1 for a violation and for an error alike, so the script reads the `status` of Quint's `--out` JSON: `hold` passes only on `ok`, and `violate` only on `violation`.
+Where the simulator gives `violate` an `ok`, it found no trace, and with `--tlc-fallback` TLC decides at the fast bounds, `--heap 2G --workers 1`: the script transpiles the model with the same invariant, which Quint writes as `q_inv`, runs TLC's own command on it, passes only on TLC's exit 12, and keeps TLC's trace at `$RUNNER_TEMP/traces/fixture-violate-<property>-tlc.json`.
+`hold-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0, and keeps TLC's trace of a violation at the path the call gives.
 
-Before the TLC steps, the step "Start the pinned Apalache server and write TLC's fast bounds", which is no check:
+Before the TLC steps, the step "Start the pinned Apalache server", which is no check:
 
 ```bash
-echo '{"workers": 1, "maxHeap": "-Xmx2G"}' > "$RUNNER_TEMP/tlc-fast.json"
 (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
 for _ in $(seq 120); do
   if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
@@ -113,70 +95,42 @@ exit 1
 `typecheck`:
 
 ```bash
-quint typecheck tests/models/fixture/fixture.qnt
+../../../.github/scripts/quint-check.sh typecheck fixture.qnt
 ```
 
 `test`:
 
 ```bash
-quint test --seed=0x51a7 --max-samples=10000 tests/models/fixture/fixture.qnt
+../../../.github/scripts/quint-check.sh test fixture.qnt --seed 0x51a7 --samples 10000
 ```
 
 `hold`:
 
 ```bash
-rm -f "$RUNNER_TEMP/hold.json"
-quint run --seed=0x51a7 --max-samples=10000 --max-steps=12 --n-threads=1 --invariants mutex --out "$RUNNER_TEMP/hold.json" tests/models/fixture/fixture.qnt || true
-status=$(jq -r .status "$RUNNER_TEMP/hold.json")
-echo "quint run --invariants mutex: $status"
-[[ $status == ok ]]
+../../../.github/scripts/quint-check.sh hold fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 mutex
 ```
 
 `bothEntered`:
 
 ```bash
-rm -f "$RUNNER_TEMP/bothEntered.json" "$RUNNER_TEMP/bothEntered-tlc.json"
-quint run --seed=0x51a7 --max-samples=10000 --max-steps=12 --n-threads=1 --invariant 'not(bothEntered)' --out "$RUNNER_TEMP/bothEntered.json" tests/models/fixture/fixture.qnt || true
-status=$(jq -r .status "$RUNNER_TEMP/bothEntered.json")
-echo "quint run --invariant 'not(bothEntered)': $status"
-if [[ $status == ok ]]; then
-  echo "the simulator gave no verdict: no sampled trace reached bothEntered, so TLC decides"
-  quint verify --backend=tlc --invariant 'not(bothEntered)' --tlc-config "$RUNNER_TEMP/tlc-fast.json" --out "$RUNNER_TEMP/bothEntered-tlc.json" tests/models/fixture/fixture.qnt || true
-  status=$(jq -r .status "$RUNNER_TEMP/bothEntered-tlc.json")
-  echo "quint verify --backend=tlc --invariant 'not(bothEntered)': $status"
-fi
-[[ $status == violation ]]
+../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 'not(bothEntered)'
 ```
 
 `acquire-without-guard`:
 
 ```bash
-rm -f "$RUNNER_TEMP/acquire-without-guard.json" "$RUNNER_TEMP/acquire-without-guard-tlc.json"
-git apply tests/models/fixture/faults/acquire-without-guard.patch
-trap 'git apply -R tests/models/fixture/faults/acquire-without-guard.patch' EXIT
-quint run --seed=0x51a7 --max-samples=10000 --max-steps=12 --n-threads=1 --invariant mutex --out "$RUNNER_TEMP/acquire-without-guard.json" tests/models/fixture/fixture.qnt || true
-status=$(jq -r .status "$RUNNER_TEMP/acquire-without-guard.json")
-echo "quint run --invariant mutex, with acquire-without-guard applied: $status"
-if [[ $status == ok ]]; then
-  echo "the simulator gave no verdict: no sampled trace violated mutex, so TLC decides"
-  quint verify --backend=tlc --invariant mutex --tlc-config "$RUNNER_TEMP/tlc-fast.json" --out "$RUNNER_TEMP/acquire-without-guard-tlc.json" tests/models/fixture/fixture.qnt || true
-  status=$(jq -r .status "$RUNNER_TEMP/acquire-without-guard-tlc.json")
-  echo "quint verify --backend=tlc --invariant mutex, with acquire-without-guard applied: $status"
-fi
-[[ $status == violation ]]
+git apply faults/acquire-without-guard.patch
+trap 'git apply -R faults/acquire-without-guard.patch' EXIT
+../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 mutex
 ```
 
 `hold-tlc`:
 
 ```bash
-rm -f "$RUNNER_TEMP/hold-tlc.json"
-quint verify --backend=tlc --invariants mutex --tlc-config "$RUNNER_TEMP/tlc-fast.json" --out "$RUNNER_TEMP/hold-tlc.json" tests/models/fixture/fixture.qnt || true
-status=$(jq -r .status "$RUNNER_TEMP/hold-tlc.json")
-echo "quint verify --backend=tlc --invariants mutex: $status"
-[[ $status == ok ]]
+../../../.github/scripts/quint-check.sh tlc --heap 2G --workers 1 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
 ```
 
-`lockAgrees`:
+`lockAgrees`, from the repository root:
 
 ```bash
 go -C packages/envoy test -count=1 -run '^TestTheLockAgreesWithTheFixtureModel$' -v ./modelreplay/fixturelock

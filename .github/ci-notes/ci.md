@@ -7,9 +7,12 @@ sections say how); the sections after them stood beside that file's filters, in 
 comment blocks stood, and each says why a job reads what its gate in `.github/ci-gates` declares.
 The router's sections follow them. Each `# why:` line of ci.yaml names the section that holds the
 derivation or the record its step, its job or its key rests on. In ci.yaml a comment block of at
-most two lines stays where it is, beside the pattern or the step it is about, until ci.yaml stands
-at the byte limit `.github/scripts/check-workflow-files.sh#LIMIT`: then a derivation of two lines
-moves here too, as that check's refusal says, and its place keeps a `# why:` line. A value's own
+most two lines stays where it is, beside the pattern or the step it is about, unless the section
+its `# why:` line names already holds its text, until ci.yaml stands at the byte limit
+`.github/scripts/check-workflow-files.sh#LIMIT`: then a derivation of two lines moves here too, as
+that check's refusal says, and its place keeps a `# why:` line. A block of three lines or more
+moves here at once, which keeps ci.yaml at most 62,500 bytes, room below that limit for the
+callers of the formal models that join it (#two-jobs-that-call-one-file). A value's own
 arithmetic stays, and so does a comment inside a `run:` body, which is shell and stays with its
 command.
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
@@ -2078,6 +2081,18 @@ through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: wri
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
+
+## The priority-conflicts job's checkout, and its fetch's bound
+
+The priority-conflicts job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it
+sources, the merge-group-entries.sh it runs on a merge group for the group's pull requests, with
+the edited-migrations-base.sh that one runs for main's commit under the group and its fetch helper
+(#the-commit-a-change-is-measured-against), and the ci-ok-report action, so the .github cone is
+the whole checkout it needs.
+
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's
+fetch as the changes job's base step is bounded, so the step's other reads keep the rest of the
+job's timeout-minutes of 10.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -4480,23 +4495,47 @@ empty or refused list fails the step instead of running -run "", which matches e
 
 model-fixture runs the fast check of the fixture Quint model, tests/models/fixture, as the job of
 the same id in .github/workflows/ci-job-models.yaml (#two-jobs-that-call-one-file), which carries
-no `name:`, so its check run is `model-fixture / model-fixture`. Each step is one
-checker command and one check, with an id of its own, and the same command line
-tests/models/fixture/README.md gives: the typecheck, the model's tests, the hold property mutex in
-the simulator, the witness bothEntered as the run of its negation, the planted fault
-acquire-without-guard applied alone and reverted, mutex in TLC, and the replay test of
-packages/envoy/modelreplay/fixturelock. Quint exits 1 for a violation and for an error alike, so a
-step that needs a trace reads the `status` of Quint's `--out` JSON with jq and passes only on
-`violation`, and a hold step passes only on `ok`. Where the simulator gives `ok` to a step that
-needs a trace, the step says the simulator gave no verdict and runs `quint verify --backend=tlc`
-with the same invariant, whose `violation` alone passes it. The simulator runs take the seed 0x51a7,
-10000 samples, 12 steps and one thread, so two runs at one commit give the same verdicts.
+no `name:`, so its check run is `model-fixture / model-fixture`. Each step is one check, with an
+id of its own, and the same line tests/models/fixture/README.md gives: the typecheck, the model's
+tests, the hold property mutex in the simulator, the witness bothEntered as the run of its
+negation, the planted fault acquire-without-guard applied alone and reverted, mutex in TLC, and
+the replay test of packages/envoy/modelreplay/fixturelock. Each Quint step is one call of
+.github/scripts/quint-check.sh from the model's directory, the script every Quint model's steps
+call, whose header says what each kind runs. Quint exits 1 for a violation and for an error
+alike, so the script reads the `status` of Quint's `--out` JSON with jq: a hold step passes only
+on `ok`, and a step that needs a trace only on `violation`. Where the simulator gives `ok` to a
+step that needs a trace, the script says the simulator gave no verdict and, with
+`--tlc-fallback`, runs TLC itself, as its `tlc` kind does, on the module transpiled with the same
+invariant, which Quint writes as `q_inv`: only TLC's exit 12, an invariant broken, passes it, and
+the script keeps TLC's trace of it. It does not go through `quint verify --backend=tlc`, whose
+`--out` reads `violation` for each of TLC's exits 10 to 14, so an assumption or an assertion that
+breaks would pass a step that must find a violation of the invariant. The simulator runs take the
+seed 0x51a7, 10000 samples, 12 steps and one thread, so two runs at one commit give the same
+verdicts.
+
+hold-tlc is the script's `tlc` kind, TLC's own command on the module Quint transpiles, which
+formal-models-deep's fixture-tlc part runs too, and not `quint verify --backend=tlc --invariants`.
+Both pass only where TLC exits 0; the `tlc` kind also prints TLC's output and keeps TLC's trace of
+a violation, where Quint's TLC path prints nothing under `--out` and deletes its output. And a
+change to the script selects this job, which a merge waits for, so a change that breaks the `tlc`
+kind fails its own pull request rather than the next deep run.
+
+Each of the script's TLC runs passes on one exit status of TLC alone, the one for the kind of
+property it checks: 0 for a run that must hold; 12, VIOLATION_SAFETY, for one that must break an
+invariant, the `tlc` kind's `violation` and violate's fallback; and 13, VIOLATION_LIVENESS, for one
+that must break a temporal property, `tlc violation --temporal`. Any other status fails the step,
+13 for an invariant's run and 12 for a temporal property's among them, and the script names it.
+With `--temporal` the config holds one `PROPERTY` line for each property and no `INVARIANT` line, so
+a broken invariant cannot stand for the temporal property, which tests/models/README.md says a
+model with one checks in a step of its own. The fixture has no temporal property, so no step of
+this job passes `--temporal`.
 
 .github/actions/install-model-tools installs Quint, its evaluator, the JRE and Apalache from their
-pinned rows, and puts Quint and the JRE's bin directory on PATH, since Quint runs TLC as the `java`
-PATH finds. A step before the checks starts the pinned `apalache-mc server` on localhost:8822,
-where Quint looks for one before it starts its own, so every transpile of the job shares it, and
-writes TLC's bounds, one worker and a 2 GB heap, to the file `--tlc-config` names.
+pinned rows, and puts Quint and the JRE's bin directory on PATH, since Apalache's server runs as the
+`java` PATH finds. A step before the checks starts the pinned `apalache-mc server` on
+localhost:8822, where Quint looks for one before it starts its own, so every transpile of the job
+shares it. Each TLC run takes one worker and a 2 GB heap, `--heap 2G --workers 1`, which the script
+hands to TLC.
 
 The job runs in no legs. Its checks other than TLC took 7.3 s in a pod, where TLC does not run,
 since no pod holds a JDK; its timeout-minutes is 10, room for the install, the server's start, the
@@ -4560,17 +4599,20 @@ request or merge group runs it, and no verdict, gate or merge waits for it
 (#the-jobs-outside-ci-oks-accounting).
 
 - `fixture-simulate`: the hold properties in Quint's simulator, 200000 samples of 30 steps on one
-  thread, at a seed the step draws from /dev/urandom, prints and hands to `--seed`. Quint 0.35.0
-  prints the seed of a run only where the run finds a violation, so without `--seed` a passing
-  run's log would name no seed; with one thread the seed alone replays the run. `--out-itf` writes
-  the run's trace to `fixture-mutex-<seed>.itf.json`.
-- `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap. The step
-  transpiles the model with `quint compile --target=tlaplus --invariant mutex`, against the pinned
-  Apalache server a step before it starts, writes the config `quint verify --backend=tlc` writes
-  (`INIT q_init`, `NEXT q_step`, `INVARIANT q_inv`), and runs `tlc2.TLC` from Apalache's jar with
-  the JVM stack and `-deadlock` that path passes, and `-dumpTrace json`, which writes TLC's trace of
-  a violation to `fixture-mutex-tlc.json`: Quint's TLC path keeps no trace and deletes its output.
-  TLC exits 0 only where it found no violation.
+  thread, through the `hold` kind of .github/scripts/quint-check.sh with no `--seed`: the script
+  draws a seed from /dev/urandom, prints it and hands it to `--seed`. Quint 0.35.0 prints the seed
+  of a run only where the run finds a violation, so without `--seed` a passing run's log would
+  name no seed; with one thread the seed alone replays the run. On a violation the script prints
+  the states of the run's trace and keeps it at `$RUNNER_TEMP/traces/fixture-hold-<seed>.itf.json`,
+  and it writes the seed and that path to the step's outputs, which the upload reads.
+- `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap, the
+  script's `tlc` kind. It transpiles the model with `quint compile --target=tlaplus --main fixture
+  --invariant true`, against the pinned Apalache server a step before it starts, writes a wrapper
+  module and its config (`INIT q_init`, `NEXT q_step`, `INVARIANT mutex`), and runs `tlc2.TLC`
+  from Apalache's jar with the JVM stack and `-deadlock` that Quint's TLC path passes, and
+  `-dumpTrace json`, which writes TLC's trace of a violation to
+  `$RUNNER_TEMP/traces/fixture-hold-tlc.json`: Quint's TLC path keeps no trace and deletes its
+  output. It passes only on TLC's exit 0, and names any other exit status.
 - `airlock-fuzz`: FuzzAirlock with `go test -fuzz` for 1,800 seconds, from the committed seeds and
   the corpus of `formal-models-fuzz-<os>-<arch>-airlock:` that the leg restores, and saves on main
   after a run that passed (ci-caches.md#the-fuzz-corpus-family). Go writes an input that fails to
@@ -4578,10 +4620,10 @@ request or merge group runs it, and no verdict, gate or merge waits for it
   `airlock-FuzzAirlock-<hash>`.
 
 Each check step prints the model, the commit (`git rev-parse HEAD`), its bounds and, for the
-simulator, the seed before the checker runs, and the checker prints its result. A leg that fails
-uploads its trace as an artifact of the run named like its file: `fixture-mutex-<seed>`,
-`fixture-mutex-tlc`, or `airlock-FuzzAirlock-<hash>`. TLC searches every state, so its trace is
-named by the checker rather than a seed. A failed leg fails the job and so the run, and that
+simulator, the seed before the checker runs, and the result after it. A leg that fails uploads its
+trace as an artifact of the run named like its file: `fixture-hold-<seed>`, `fixture-hold-tlc`, or
+`airlock-FuzzAirlock-<hash>`. TLC searches every state, so its trace is named by the checker
+rather than a seed. A failed leg fails the job and so the run, and that
 failed run is the alert: the Envoy listener publishes each completed workflow run of the default
 branch on a topic of its own
 (`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
@@ -4860,6 +4902,11 @@ header). The deployment's own list is checked on each pull request's head and te
 `private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
+
+pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
+entries ahead of the group's own among them, which merge-group-entries.sh lists with the base
+script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes
+job's base step is bounded. The step fails when any fails.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 

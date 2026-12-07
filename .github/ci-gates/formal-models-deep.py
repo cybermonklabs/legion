@@ -15,6 +15,7 @@ GATE = gate("formal_models_deep", job, exact=[
     )), [(ENVOY, ["./internal/cipher/proxyrules"], "go test -fuzz of FuzzAirlock for its deep fuzz time", {})]),
 ], reads=reads(
     ("tests/models/fixture/**", f"{at(job, simulate)} and {at(job, tlc)} run Quint on the model"),
+    (".github/scripts/quint-check.sh", f"{at(job, simulate)} and {at(job, tlc)} run it"),
     (f"{ENVOY}/internal/cipher/proxyrules/lean/**", f"{at(job, 'Build the airlock model')} builds the model with the "
                                                     f"toolchain its lean-toolchain names, which {at(job, 'elan-cache')} hashes"),
     (".github/actions/install-elan/**", at(job, "./.github/actions/install-elan")),
