@@ -366,3 +366,37 @@ test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a f
   await writeFile(file, `${JSON.stringify({ handled: ["stopped#1"], commands: [], rows: [] })}\n`)
   expect(userTurnState(file, await readUserTurnState(file)).withdrawal("stopped#1")).toBeUndefined()
 })
+
+// A withdrawal stays while its attempt's reservation is held, however many withdrawals come after
+// it: a frame of that attempt can still come back, also after a restart, and must answer the
+// withdrawal again. Once the attempt is settled, its withdrawal is history the bound drops,
+// oldest first.
+test("a withdrawal whose reservation is still held outlives a thousand later withdrawals, also after a restart", async () => {
+  const file = userTurnStateFile(commandState(), "withdrawn-held")
+  const later = Array.from({ length: HANDLED_ATTEMPTS_MAX - 1 }, (_, index): [string, string] => [
+    `later-${index}#1`,
+    "",
+  ])
+  const state = userTurnState(file, {
+    handled: ["held#1"],
+    commands: [],
+    rows: [],
+    receipt_states: [["held#1", "reserved"]],
+    withdrawn: [["held#1", ""], ...later],
+  })
+  // The thousandth later withdrawal takes the record past its bound.
+  await state.withdraw("newest#1", "withdrawn by a stop of turn t9")
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toHaveLength(HANDLED_ATTEMPTS_MAX)
+  const resumed = userTurnState(file, saved)
+  expect(resumed.withdrawal("held#1")).toBe("")
+  expect(resumed.withdrawal("later-0#1")).toBeUndefined()
+  expect(resumed.withdrawal("later-1#1")).toBe("")
+  expect(resumed.withdrawal("newest#1")).toBe("withdrawn by a stop of turn t9")
+  // Settled, the held attempt's withdrawal is the oldest history, and the next withdrawal drops it.
+  await resumed.confirmReceipt("held#1")
+  await resumed.withdraw("after-settling#1", "")
+  const settled = userTurnState(file, await readUserTurnState(file))
+  expect(settled.withdrawal("held#1")).toBeUndefined()
+  expect(settled.withdrawal("after-settling#1")).toBe("")
+})

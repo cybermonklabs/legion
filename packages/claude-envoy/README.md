@@ -875,7 +875,10 @@ New plugins request optional write receipts and send a positive receipt only aft
 An accept with an unresolved commit, a lost committed answer or no stored body authorizes neither a fallback card nor a native turn.
 Claude Code and Codex use the shared acceptance boundary to reject that handoff and leave the frame for listener redelivery.
 Recovery reads the existing acceptance first.
-When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`) and no accept of it is open in this process, the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code.
+Each step that acts on an attempt in this process takes the attempt's one owner first: a frame's accept, a recovery pass's step, each refusal and reply posted on the attempt, a Stop's record and the handoff to the host.
+A recovery pass's step for an attempt another step holds waits its turn without holding up the pass, and stderr says so (`the recovery of attempt <message>#<attempt> waits behind another action on that attempt`) and says again when that step has ended.
+When its turn comes, the step leaves alone an attempt a frame accepted and has not yet handed over, and an attempt another step settled.
+When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
@@ -893,9 +896,10 @@ If the receipt fails after the Envoy frame was acknowledged, startup and heartbe
 This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
 Legacy or null receipt metadata keeps the legacy delivery behavior.
-A Send that a Stop withdrew before Claude Code took it, at the bridge or while it still waited in this server's queue, confirms no write.
+A Send that a Stop withdrew before Claude Code took it, at the bridge, while it still waited in this server's queue, or while its accept was still open, confirms no write.
+The Stop records the withdrawal in the session's turn state at once, whatever the accept answers, and settles the frame and answers the live view only once that record is on disk, so no restart after the answer can write the Send.
 No recovery pass hands it to Claude Code.
-The session's turn state records the withdrawal, also across a restart.
+The record holds across a restart, and stays while the attempt's reservation is held.
 A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
 Where the bridge withdrew the Send, that frame posts the bridge's reason as the refusal.
 

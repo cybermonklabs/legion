@@ -19,7 +19,7 @@ import { type ModStopEvent, type ModStopSession, modSession } from "../src/mod-s
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
@@ -36,7 +36,12 @@ interface Request {
   readonly message?: string
 }
 
-async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>) {
+/** The bridge rig. `withdrawing`, where given, holds each withdrawal's record back from the
+ *  session's turn state until `written` settles, saying `entered` as each one comes. */
+async function bridge(
+  beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>,
+  withdrawing?: { readonly entered: () => void; readonly written: Promise<void> },
+) {
   const socketPath = join(scratch(), "inbox.sock")
   type InboxRequest = { line: Request; answer: (answer: object) => void }
   const requests: InboxRequest[] = []
@@ -79,11 +84,23 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
   const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
     replies.push({ id: delivery.id, ...result })
   }
-  const state = userTurnState(join(scratch(), "turns.json"), {
+  const stateFile = join(scratch(), "turns.json")
+  const recorded = userTurnState(stateFile, {
     handled: [],
     commands: [],
     rows: [],
   })
+  const state: typeof recorded =
+    withdrawing === undefined
+      ? recorded
+      : {
+          ...recorded,
+          withdraw: async (key, reason) => {
+            withdrawing.entered()
+            await withdrawing.written
+            await recorded.withdraw(key, reason)
+          },
+        }
   const router = createUserTurnRouter({
     state,
     sessionId: () => SESSION,
@@ -127,6 +144,7 @@ async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<str
     requests,
     socketPath,
     state,
+    stateFile,
     stop,
     async next(index: number) {
       const request = requests[index]
@@ -309,6 +327,48 @@ test("Stop withdraws a person message still waiting for Dispatch acceptance", as
     await notice
   } finally {
     release.resolve()
+    rig.close()
+  }
+})
+
+// Dispatch marks Not run the messages a Stop's answer names, so the answer goes out only once the
+// session's own record of each withdrawal is on disk: however slow that write, no restart after
+// the answer can find the Send unrecorded and write it.
+test("a Stop's answer waits until its withdrawal is on disk, however slow the record's write", async () => {
+  const acceptance = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  const written = Promise.withResolvers<void>()
+  const rig = await bridge(
+    async () => {
+      acceptance.resolve()
+      await release.promise
+    },
+    { entered: entered.resolve, written: written.promise },
+  )
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery)
+    await acceptance.promise
+    let answered = false
+    const stopped = rig
+      .stop(rig.socketPath, rig.socketPath)
+      .stopTurn(TURN)
+      .then((outcome) => {
+        answered = true
+        return outcome
+      })
+    const stop = await rig.next(0)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    await entered.promise
+    await settled()
+    expect(answered).toBe(false)
+    written.resolve()
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect((await readUserTurnState(rig.stateFile)).withdrawn).toEqual([[`${messageId(1)}#1`, ""]])
+    expect(await sent).toBe("withdrawn")
+  } finally {
+    release.resolve()
+    written.resolve()
     rig.close()
   }
 })

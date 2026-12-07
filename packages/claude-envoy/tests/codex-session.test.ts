@@ -41,6 +41,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
@@ -83,8 +84,9 @@ import {
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { processStarted } from "../src/session-identity"
+import { recoveryEndedLine, recoveryQueuedLine } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
-import { FakeNats, waitFor } from "./channel-session-harness"
+import { FakeNats, settled, waitFor } from "./channel-session-harness"
 import { type CodexServer, codexHomes, startCodexServer } from "./codex-server-process"
 import { FakeNatsServer } from "./fake-nats-server"
 
@@ -1328,6 +1330,227 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   expect(warnings).toEqual([])
 })
 
+// A Send a stopped process accepted and never wrote comes back to a resumed plugin whose hook
+// cannot take it, through its redelivered frame and through a recovery pass. The frame's refusal
+// is one action on the attempt's owner: a pass that comes while that refusal is on its way to
+// Dispatch waits for it, then finds the attempt's outcome held and posts nothing of its own.
+test("a resumed Codex Send its redelivered frame refuses while a recovery pass comes is refused once", async () => {
+  const file = userTurnStateFile(directory, "frame-refusal-then-pass")
+  const died = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
+  await died.handle(key)
+  const state = userTurnState(file, await readUserTurnState(file))
+  const replies: { body?: string; error?: string }[] = []
+  const warnings: string[] = []
+  const lines: string[] = []
+  const posting = Promise.withResolvers<void>()
+  const posted = Promise.withResolvers<void>()
+  let recoveries = 0
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => false, held: () => false },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          throw new Error("a reserved attempt takes no fresh accept")
+        },
+        recoverMessageDelivery: async () => {
+          recoveries++
+          return {
+            body: "stored words",
+            delivery: "steer",
+            message_id: MESSAGE,
+            write_receipt: "pending",
+          }
+        },
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result) => {
+      replies.push(result)
+      if (replies.length > 1) return
+      posting.resolve()
+      await posted.promise
+    },
+    deliver: async () => {
+      throw new Error("a refused Send was queued")
+    },
+    expect: () => {
+      throw new Error("a refused Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: (text) => {
+      warnings.push(text)
+    },
+    log: (text) => {
+      lines.push(text)
+    },
+  })
+  const prepared = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  const refusing = prepared?.handoff()
+  try {
+    await posting.promise
+    await router.recover()
+    expect(lines).toEqual([recoveryQueuedLine({ key })])
+    expect(recoveries).toBe(0)
+  } finally {
+    posted.resolve()
+  }
+  await refusing
+  await until("the waiting recovery's end", () => lines.length === 2)
+  expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
+  expect(recoveries).toBe(0)
+  expect(state.receiptConfirmed(key)).toBe(true)
+  expect(warnings).toEqual([])
+})
+
+// Two frames of one refused Send: the second comes while the first's refusal is on its way. Each
+// refusal is one action on the attempt's owner, so the second waits, finds the attempt's outcome
+// held, and posts nothing.
+test("a Codex Send whose second frame comes while the first frame's refusal is on its way is refused once", async () => {
+  const file = userTurnStateFile(directory, "frame-refusal-twice")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
+  const replies: { body?: string; error?: string }[] = []
+  const posting = Promise.withResolvers<void>()
+  const posted = Promise.withResolvers<void>()
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => false, held: () => false },
+    dispatch: async () => {
+      throw new Error("a refused Send asks Dispatch nothing")
+    },
+    reply: async (_delivery, result) => {
+      replies.push(result)
+      if (replies.length > 1) return
+      posting.resolve()
+      await posted.promise
+    },
+    deliver: async () => {
+      throw new Error("a refused Send was queued")
+    },
+    expect: () => {
+      throw new Error("a refused Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: () => undefined,
+  })
+  const first = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => undefined,
+  )
+  const refusing = first?.handoff()
+  let again: Promise<unknown> | undefined
+  try {
+    await posting.promise
+    const second = await router.prepare(
+      frame("steer", "frame"),
+      () => undefined,
+      () => undefined,
+    )
+    again = Promise.resolve(second?.handoff())
+    await settled()
+    expect(replies).toHaveLength(1)
+  } finally {
+    posted.resolve()
+  }
+  await Promise.all([refusing, again])
+  expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
+  expect(state.receiptConfirmed(key)).toBe(true)
+})
+
+// Between a Send's accept and the end of its queue call the frame owns the attempt's handoff, and
+// the queue call itself is one action on the attempt's owner. A recovery pass that comes while
+// Codex is still taking the Send waits, then finds the attempt the frame's or settled, and queues
+// nothing; a frame of the same Send that comes back meanwhile asks Dispatch nothing until then and
+// queues nothing either. Codex gets the Send once.
+for (const second of ["a recovery pass", "a redelivered frame"] as const) {
+  test(`${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`, async () => {
+    const file = userTurnStateFile(directory, `queue-in-flight-${second}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    const answer = {
+      body: "stored words",
+      delivery: "steer",
+      message_id: MESSAGE,
+      write_receipt: "pending",
+    }
+    const requests: string[] = []
+    const queuing = Promise.withResolvers<void>()
+    const queued = Promise.withResolvers<void>()
+    let deliveries = 0
+    const router = createCodexUserTurnRouter({
+      sessionId: () => "s1",
+      state,
+      nativeAdmission: { ready: () => true, held: () => false },
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => {
+            requests.push("accept")
+            return answer
+          },
+          recoverMessageDelivery: async () => {
+            requests.push("recover")
+            return answer
+          },
+        }) as unknown as DispatchClient,
+      reply: async () => {
+        throw new Error("a queued Send needs no reply")
+      },
+      deliver: async () => {
+        deliveries++
+        if (deliveries > 1) return
+        queuing.resolve()
+        await queued.promise
+      },
+      expect: () => undefined,
+      ask: async () => {
+        throw new Error("a plain Send has no side question")
+      },
+      warn: () => undefined,
+      log: () => undefined,
+    })
+    const prepared = await router.prepare(
+      frame("steer", "frame"),
+      () => undefined,
+      () => undefined,
+    )
+    const handing = prepared?.handoff()
+    let other: Promise<unknown> | undefined
+    try {
+      await queuing.promise
+      other =
+        second === "a recovery pass"
+          ? router.recover()
+          : router
+              .prepare(
+                frame("steer", "frame"),
+                () => undefined,
+                () => undefined,
+              )
+              .then(
+                async (again): Promise<unknown> => await again?.handoff(),
+                (error: unknown) => error,
+              )
+      await settled()
+      expect(requests).toEqual(["accept"])
+    } finally {
+      queued.resolve()
+    }
+    await Promise.all([handing, other])
+    await settled()
+    expect(deliveries).toBe(1)
+  })
+}
+
 // Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
 // Send Codex already wrote, whose receipt never reached Dispatch, is posted as written when
 // Dispatch answers its attempt as settled, by a redelivered frame and by a recovery pass alike, so
@@ -1754,9 +1977,13 @@ test("a Codex Send refused for its hook holds no reservation, and a recovery dur
   expect(state.receiptAttempts()).toEqual([])
 })
 
+// A recovery pass that comes while the Send's own accept is open waits for it: it asks Dispatch
+// nothing meanwhile. Once the accept's answer is lost, its step reads the reservation, and only
+// Dispatch's own final refusal retires it, never a proxy's page.
 test("only Dispatch's own final refusal ends a Codex receipt recovery", async () => {
   const file = userTurnStateFile(directory, "recovery-refused")
   const state = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
   const accepting = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
   let refusal: Error = new DispatchProxyRefusalError(
@@ -1765,7 +1992,9 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
     "a proxy's page",
   )
   let accepts = 0
+  let recoveries = 0
   let queued = 0
+  const lines: string[] = []
   const router = createCodexUserTurnRouter({
     sessionId: () => "s1",
     state,
@@ -1779,6 +2008,7 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
           throw new Error("the accept's answer was lost")
         },
         recoverMessageDelivery: async () => {
+          recoveries++
           throw refusal
         },
       }) as unknown as DispatchClient,
@@ -1794,6 +2024,9 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
       throw new Error("no model")
     },
     warn: () => undefined,
+    log: (text) => {
+      lines.push(text)
+    },
   })
   const preparing = router
     .prepare(
@@ -1805,16 +2038,16 @@ test("only Dispatch's own final refusal ends a Codex receipt recovery", async ()
   try {
     await accepting.promise
     await router.recover()
-    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
-    // Dispatch holds no acceptance yet, and the Send's own accept, still open, can commit one.
-    refusal = new DispatchServiceError("RECOVER_NO_ACCEPTANCE", 409, "not accepted by this session")
-    await router.recover()
-    expect(state.receiptAttempts()).toEqual([`${MESSAGE}#1`])
-    expect(accepts).toBe(1)
+    expect(recoveries).toBe(0)
+    expect(lines).toEqual([recoveryQueuedLine({ key })])
   } finally {
     answered.resolve()
   }
   expect(await preparing).toBeInstanceOf(UserTurnAcceptanceUnresolvedError)
+  await until("the waiting recovery's end", () => lines.length === 2)
+  expect(lines[1]).toBe(recoveryEndedLine({ key }))
+  expect(recoveries).toBe(1)
+  expect(state.receiptAttempts()).toEqual([key])
   refusal = new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found")
   await router.recover()
   expect(state.receiptAttempts()).toEqual([])

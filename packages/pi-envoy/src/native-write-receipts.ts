@@ -7,6 +7,7 @@ import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type AcceptedUserTurnDelivery,
   confirmWrite,
+  type QueuedRecovery,
   recoverReservations,
 } from "@legion/pi-shared/accept-user-turn";
 import {
@@ -26,10 +27,18 @@ const recordSchema = z.object({
   session_id: z.string().min(1),
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
-  state: z.enum(["accepted", "card", "written", "confirmed", "cancelled"]),
+  // `withdrawn`: a Stop withdrew the Send while the plugin still held it, before Oh My Pi had it.
+  state: z.enum(["accepted", "card", "written", "confirmed", "cancelled", "withdrawn"]),
 });
 type NativeRecord = z.infer<typeof recordSchema>;
-const receiptRank = { accepted: 0, card: 1, cancelled: 2, written: 3, confirmed: 4 } as const;
+const receiptRank = {
+  accepted: 0,
+  card: 1,
+  cancelled: 2,
+  withdrawn: 3,
+  written: 4,
+  confirmed: 5,
+} as const;
 interface Receipt {
   readonly address: CommandAddress;
   state: "reserved" | NativeRecord["state"];
@@ -54,6 +63,8 @@ export class NativeWriteReceipts {
       // Dispatch hears of an attempt's native write only once its command outcome is saved.
       readonly outcomeSaved: (address: CommandAddress) => boolean;
       readonly warn: (error: unknown) => void;
+      /** Hears of each recovery step that waits behind another action on its attempt. */
+      readonly queued?: (step: QueuedRecovery) => void;
     }
   ) {}
 
@@ -183,8 +194,37 @@ export class NativeWriteReceipts {
       receipt !== undefined &&
       receipt.state !== "card" &&
       receipt.state !== "cancelled" &&
-      receipt.state !== "confirmed"
+      receipt.state !== "confirmed" &&
+      receipt.state !== "withdrawn"
     );
+  }
+
+  /** Records that a Stop withdrew the Send of `address` while the plugin still held it, before
+   *  Oh My Pi had it, and answers whether it did: a Send Oh My Pi already wrote stays written.
+   *  The private record is on disk when this returns true, before the receipt reads as withdrawn,
+   *  and no later answer of the Send's accept, frame of its attempt or restart hands it to Oh My
+   *  Pi. It throws, leaving the receipt as it was, when that record cannot be written. */
+  withdraw(address: CommandAddress): boolean {
+    const receipt = this.entry(address);
+    if (receipt.state === "written" || receipt.state === "confirmed") return false;
+    if (receipt.state === "withdrawn") return true;
+    const record: NativeRecord = { ...receipt.address, state: "withdrawn" };
+    const file = this.file(receipt.address);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeAtomically(file, `${JSON.stringify(record)}\n`);
+    receipt.state = "withdrawn";
+    receipt.recoverNative = false;
+    receipt.dirty = false;
+    try {
+      this.options.append(record.session_id, NATIVE_WRITE_RECEIPT_ENTRY, record);
+    } catch (error) {
+      this.options.warn(error);
+    }
+    return true;
+  }
+
+  withdrawn(address: CommandAddress): boolean {
+    return this.receipts.get(commandAddressKey(address))?.state === "withdrawn";
   }
 
   keepCard(address: CommandAddress): void {
@@ -199,6 +239,9 @@ export class NativeWriteReceipts {
 
   accepted(address: CommandAddress, accepted: AcceptedUserTurnDelivery): void {
     const receipt = this.entry(address);
+    // A Stop's withdrawal outlasts whatever the Send's accept answered after it.
+    if (receipt.state === "withdrawn") return;
+    if (accepted.receipt !== "unwritten") receipt.recoverNative = false;
     switch (accepted.receipt) {
       case "legacy":
         this.cancel(address);
@@ -223,7 +266,12 @@ export class NativeWriteReceipts {
 
   cancel(address: CommandAddress): void {
     const receipt = this.entry(address);
-    if (receipt.state === "written" || receipt.state === "confirmed") return;
+    if (
+      receipt.state === "written" ||
+      receipt.state === "confirmed" ||
+      receipt.state === "withdrawn"
+    )
+      return;
     receipt.state = "cancelled";
     receipt.recoverNative = false;
     receipt.dirty = true;
@@ -254,7 +302,12 @@ export class NativeWriteReceipts {
 
   seen(address: CommandAddress): void {
     const receipt = this.entry(address);
-    if (receipt.state === "confirmed" || receipt.state === "cancelled") return;
+    if (
+      receipt.state === "confirmed" ||
+      receipt.state === "cancelled" ||
+      receipt.state === "withdrawn"
+    )
+      return;
     receipt.state = "written";
     receipt.recoverNative = false;
     receipt.dirty = true;
@@ -287,12 +340,14 @@ export class NativeWriteReceipts {
     if (receipt.dirty) this.persist(receipt);
     if (receipt.recoverNative) {
       const key = handledAttemptKey(receipt.address.message_id, receipt.address.attempt);
+      // The step reads `recoverNative` when its turn at the attempt's owner comes: a frame of the
+      // attempt may have settled it meanwhile.
       await recoverReservations({
         actorId: receipt.address.session_id,
         dispatch: () => this.options.dispatch(receipt.address.session_id),
         recovery: { kind: "native-only" },
         state: {
-          receiptAttempts: () => [key],
+          receiptAttempts: () => (receipt.recoverNative ? [key] : []),
           retireReservation: () => this.cancel(receipt.address),
           confirmReceipt: async () => {
             receipt.state = "confirmed";
@@ -311,6 +366,7 @@ export class NativeWriteReceipts {
           },
         },
         warn: (_message, error) => this.options.warn(error),
+        ...(this.options.queued === undefined ? {} : { queued: this.options.queued }),
       });
       return;
     }

@@ -275,7 +275,9 @@ Old transcripts with only a tag and a reservation must first recover that exact 
 A refused attempt that kept its card cannot become a user turn through a later frame.
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
 After restart, that handled attempt first uses the dedicated recovery route.
-When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`) and no accept of it is open in this process, the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it.
+Each step that acts on an attempt in this process takes the attempt's one owner first (`actOnAttempt`): a frame's accept, a recovery step, each reply posted on the attempt and the handoff to Pi.
+A recovery step for an attempt another step holds waits its turn without holding up the rest, and the log says so (`a recovery of a person's Send waits behind another action on it`) and says again when it has ended; when its turn comes it leaves alone an attempt a frame accepted and has not yet handed over.
+When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.
@@ -350,9 +352,12 @@ sessions. The request names that turn, so a late request cannot stop the next on
 confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
 that Stop is unavailable.
 
-Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
-ends. A queued follow-up waits for the next turn. You can also send a new message to the same
-session after a stop.
+Stop does not remove messages already in Oh My Pi's queue. A queued Send starts a new turn when
+the stopped turn ends. A queued follow-up waits for the next turn. A Send the plugin still holds,
+because Dispatch has not answered its accept yet, is withdrawn instead: the plugin records the
+withdrawal on disk before the stop's answer names it, Dispatch marks the Send **Not run**, and no
+later answer of its accept, frame of it or restart hands it to Oh My Pi. You can also send a new
+message to the same session after a stop.
 
 ## The live view after a restart
 

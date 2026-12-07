@@ -33,8 +33,10 @@ import { type AcceptedUserTurn, handledAttemptKey, parseAttemptKey } from "./dis
  *   - the attempt recorded as handled **before** Dispatch is asked, so no later frame can make
  *     a fresh accept for it. A definite refusal keeps its card; an unresolved accept keeps its
  *     reservation and leaves the frame for listener redelivery through recovery only, which
- *     makes an ordinary accept of its own only when Dispatch finds no acceptance of the attempt
- *     and no accept of it is open in this process (`openAccepts`). The record is not skipped
+ *     makes an ordinary accept of its own only when Dispatch finds no acceptance of the attempt.
+ *     Every step on an attempt runs as the one action its owner allows at a time
+ *     (`actOnAttempt`), so no accept of the attempt is open in this process while recovery
+ *     reads Dispatch's answer. The record is not skipped
  *     when the accept answers 404: that route answers 404 for a transient database
  *     error too, and forgetting the attempt would let a later forged frame spend it.
  *     The record has one limit: it keys on the attempt
@@ -101,6 +103,16 @@ export type AcceptedUserTurnDelivery = {
     }
 );
 
+/** What `acceptUserTurn` answers a frame with: the accepted delivery, and the frame's claim on the
+ *  attempt's handoff. From the accept's answer until the claim ends, the handoff is this frame's:
+ *  a recovery pass's step or another frame of the attempt that reaches the attempt's owner
+ *  (`actOnAttempt`) leaves the attempt alone. */
+export type FrameUserTurnDelivery = AcceptedUserTurnDelivery & {
+  /** Ends the frame's claim on the attempt's handoff: the host calls it once its handoff has
+   *  ended, or once the frame ends without one. A second call does nothing. */
+  readonly endHandoff: () => void;
+};
+
 export type UserTurnAcceptFrame = Pick<ConsumerFrame, "storedAt" | "receivedAtMonotonicMs">;
 
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
@@ -132,6 +144,10 @@ export interface UserTurnAcceptOptions {
   /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
    *  the attempt for good, or a server without write receipts accepted it. */
   readonly retireReservation: (key: string) => void | Promise<void>;
+  /** Settles once the host is done with the frame, its handoff made or given up: the frame's
+   *  claim on the attempt's handoff (`FrameUserTurnDelivery.endHandoff`) ends then at the
+   *  latest. */
+  readonly handoffEnds?: Promise<unknown> | undefined;
 }
 
 /**
@@ -246,11 +262,75 @@ function isNoAcceptance(error: unknown): boolean {
   );
 }
 
-/** The accepts open in this process, by attempt (`handledAttemptKey`), counting overlaps: while
- *  one is open, Dispatch's "no acceptance" of its attempt says nothing, since that accept can
- *  still commit. Each host process bundles one copy of this module and the rule is about this
- *  process's own accepts, so the record is module state and lives for this process only. */
-const openAccepts = new Map<string, number>();
+/**
+ * The owner of each attempt in this process, by attempt key (`handledAttemptKey`): the actions
+ * queued on the attempt, the one running first. Every path that acts on an attempt takes it:
+ * a frame's accept, fresh or recovered; a recovery pass's step (`/recover`, the unaccepted path's
+ * accept, the settle, the handoff to the host); each refusal and each reply posted on the
+ * attempt; a Stop's withdrawal; and the host's handoff. Under it the path reads the attempt's
+ * state and acts on that state only, so two paths never act on one attempt at once, and a path
+ * that finds the attempt settled by another leaves it alone. It covers one action at a time,
+ * never a wait for something that needs the same attempt (a host's queue, a Stop, a picture, the
+ * person): between a frame's accept and its handoff the frame's claim (`frameHandoffs`) says the
+ * handoff is that frame's, while the owner is free. Each host process bundles one copy of this
+ * module, so the owner is module state and lives for this process only: after a restart the
+ * durable state and Dispatch decide.
+ */
+const attemptQueues = new Map<string, (() => void)[]>();
+
+/** The attempts whose handoff a frame accepted here still owns (`FrameUserTurnDelivery`), each
+ *  with the claim's own token, so that a claim ended after a later frame claimed the attempt
+ *  ends nothing of that frame's. */
+const frameHandoffs = new Map<string, symbol>();
+
+/** An action queued on an attempt's owner (`queueOnAttempt`). */
+export interface AttemptAction<T> {
+  /** Whether the action waits behind another that holds the attempt. */
+  readonly queued: boolean;
+  /** The action's result, once its turn came and it ended. */
+  readonly done: Promise<T>;
+}
+
+/** Queues `act` on the owner of the attempt `key` names: it starts at once when nothing holds the
+ *  attempt, and otherwise once every action queued before it has ended. */
+export function queueOnAttempt<T>(key: string, act: () => T | Promise<T>): AttemptAction<T> {
+  const waiting = attemptQueues.get(key);
+  if (waiting === undefined) {
+    attemptQueues.set(key, []);
+    return { queued: false, done: holdAttempt(key, act) };
+  }
+  const turn = Promise.withResolvers<void>();
+  waiting.push(turn.resolve);
+  return { queued: true, done: turn.promise.then(() => holdAttempt(key, act)) };
+}
+
+/** Runs `act` as the one action on the attempt `key` names (`queueOnAttempt`), waiting its turn. */
+export function actOnAttempt<T>(key: string, act: () => T | Promise<T>): Promise<T> {
+  return queueOnAttempt(key, act).done;
+}
+
+/** Runs `act`, which holds the attempt `key` names, and hands the attempt to the next action. */
+async function holdAttempt<T>(key: string, act: () => T | Promise<T>): Promise<T> {
+  try {
+    return await act();
+  } finally {
+    const next = attemptQueues.get(key)?.shift();
+    if (next !== undefined) next();
+    else attemptQueues.delete(key);
+  }
+}
+
+/** Records that the frame just accepted owns the handoff of the attempt `key` names, until the
+ *  returned function ends the claim or `ends` settles. */
+function claimFrameHandoff(key: string, ends: Promise<unknown> | undefined): () => void {
+  const token = Symbol(key);
+  frameHandoffs.set(key, token);
+  const end = (): void => {
+    if (frameHandoffs.get(key) === token) frameHandoffs.delete(key);
+  };
+  void ends?.then(end, end);
+  return end;
+}
 
 /** The attempts whose unaccepted path this process took and settled: the ordinary accept made
  *  after "no acceptance" answered 200 and that answer was handled, or Dispatch refused it for
@@ -258,21 +338,10 @@ const openAccepts = new Map<string, number>();
  *  after a restart, recovery reads Dispatch again. */
 const unacceptedPathsTaken = new Set<string>();
 
-/** Runs `accept`, an accept of the attempt `key` names, as open in `openAccepts`. */
-async function whileAcceptOpen<T>(key: string, accept: () => Promise<T>): Promise<T> {
-  openAccepts.set(key, (openAccepts.get(key) ?? 0) + 1);
-  try {
-    return await accept();
-  } finally {
-    const open = (openAccepts.get(key) ?? 0) - 1;
-    if (open > 0) openAccepts.set(key, open);
-    else openAccepts.delete(key);
-  }
-}
-
-/** Test seam: `bun test` runs every file in one process, and both records are process-wide. */
+/** Test seam: `bun test` runs every file in one process, and these records are process-wide. */
 export function resetUserTurnAcceptsForTests(): void {
-  openAccepts.clear();
+  attemptQueues.clear();
+  frameHandoffs.clear();
   unacceptedPathsTaken.clear();
 }
 
@@ -327,9 +396,6 @@ type AttemptRecovery =
   /** The unaccepted path's ordinary accept answered. Its caller adds the attempt to
    *  `unacceptedPathsTaken` once it has handled the answer. */
   | { readonly outcome: "unaccepted"; readonly answer: AcceptedMessageDelivery }
-  /** Dispatch holds no acceptance of the attempt while an accept of it is open in this process,
-   *  which can still commit one: the reservation is left to that accept. */
-  | { readonly outcome: "open-accept"; readonly error: unknown }
   /** Dispatch refused the recovery or the unaccepted path's accept for good (`error`), and the
    *  reservation is retired, or `retireFailure` says why it could not be: the refusal stays final
    *  either way, so a frame keeps its card and a pass reports the failure. */
@@ -337,14 +403,14 @@ type AttemptRecovery =
 
 /**
  * The recovery of one reserved attempt, which both a frame of it (`recoveredUserTurn`) and a
- * recovery pass (`recoverReservations`) run. It asks Dispatch to recover this session's
- * acceptance; on Dispatch's "no acceptance" while no accept of the attempt is open in this
- * process, it takes the unaccepted path: one ordinary accept, whose 200 is handled as a
- * recovery's. An attempt whose unaccepted path this process already settled is never recovered
- * again: a frame of it makes that accept directly, and a pass asks Dispatch nothing of it. A
- * final refusal of either request retires the reservation, and a final refusal of the accept also
- * settles the path; a failure to retire leaves the refusal final. Any other failure throws,
- * leaving the reservation to the next frame or pass.
+ * recovery pass (`recoverReservations`) run as their action on the attempt (`actOnAttempt`), so
+ * no accept of the attempt is open in this process meanwhile. It asks Dispatch to recover this
+ * session's acceptance; on Dispatch's "no acceptance" it takes the unaccepted path: one ordinary
+ * accept, whose 200 is handled as a recovery's. An attempt whose unaccepted path this process
+ * already settled is never recovered again: a frame of it makes that accept directly, and a pass
+ * asks Dispatch nothing of it. A final refusal of either request retires the reservation, and a
+ * final refusal of the accept also settles the path; a failure to retire leaves the refusal
+ * final. Any other failure throws, leaving the reservation to the next frame or pass.
  * `beforeFirstSend` is a frame's recipient check, run before each request's first POST.
  */
 async function recoverAttempt(
@@ -371,17 +437,13 @@ async function recoverAttempt(
         if (!isFinalUserTurnRefusal(error, "recover")) throw error;
         return retiredAfter(reservations, key, error);
       }
-      // An accept of the attempt still open here can commit after Dispatch answered.
-      if (openAccepts.has(key)) return { outcome: "open-accept", error };
     }
   }
   try {
-    const answer = await whileAcceptOpen(key, () =>
-      client.acceptMessageDelivery(messageId, attempt, actor, {
-        beforeFirstSend,
-        writeReceipt: "required",
-      })
-    );
+    const answer = await client.acceptMessageDelivery(messageId, attempt, actor, {
+      beforeFirstSend,
+      writeReceipt: "required",
+    });
     return { outcome: "unaccepted", answer };
   } catch (error) {
     // Never unwrap a keyed-write error: even a token refusal can follow a possible commit.
@@ -406,11 +468,25 @@ async function retiredAfter(
   }
 }
 
-/** Reconciles existing reservations only, each through `recoverAttempt`. Once an attempt's
- *  unaccepted path is settled no pass asks for its recovery again: its native write, once seen,
- *  is confirmed directly. Only a final refusal, of the recovery or of the unaccepted path's
- *  accept, retires a reservation; configuration, persistence, confirmation and handoff failures
- *  leave it recoverable. */
+/** An attempt a recovery pass queued its step for behind another action on it
+ *  (`recoverReservations`' `queued`). */
+export interface QueuedRecovery {
+  readonly key: string;
+  readonly messageId: string;
+  readonly attempt: number;
+  /** Settles once the step has had its turn and ended. */
+  readonly ended: Promise<void>;
+}
+
+/** Reconciles existing reservations only, each through `recoverAttempt`. Each attempt's step is
+ *  one action on the attempt's owner (`queueOnAttempt`). A step whose attempt another path holds
+ *  waits its turn without holding up the pass: the pass goes on to the next attempt and returns,
+ *  `queued` hears of the step, and the step reads the attempt's state when its turn comes. A step
+ *  leaves alone an attempt that is no longer reserved, or whose handoff a frame accepted here
+ *  still owns. Once an attempt's unaccepted path is settled no pass asks for its recovery again:
+ *  its native write, once seen, is confirmed directly. Only a final refusal, of the recovery or of
+ *  the unaccepted path's accept, retires a reservation; configuration, persistence, confirmation
+ *  and handoff failures leave it recoverable. Every failure of a step goes to `warn`. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -424,87 +500,136 @@ export async function recoverReservations(options: {
         ) => Promise<void>;
       };
   readonly warn: (messageId: string, error: unknown) => void;
+  /** Hears of each step that waits behind another action on its attempt. */
+  readonly queued?: (step: QueuedRecovery) => void;
 }): Promise<void> {
-  const { state, actorId, dispatch } = options;
+  const { state } = options;
   for (const key of state.receiptAttempts()) {
     const parsed = parseAttemptKey(key);
     if (parsed === undefined) continue;
     const { messageId, attempt } = parsed;
-    if (unacceptedPathsTaken.has(key)) {
-      if (state.nativeWritten(key))
-        await state
-          .settleNativeWrite(key, () => confirmWrite(dispatch, actorId, messageId, attempt))
-          .catch((error: unknown) => options.warn(messageId, error));
+    const step = queueOnAttempt(key, () => recoveryStep(options, key, messageId, attempt));
+    if (!step.queued) {
+      await step.done;
       continue;
     }
-    try {
-      const client = await dispatch();
-      if (client === undefined) continue;
-      const recovery = await recoverAttempt(state, { client, key, messageId, attempt, actorId });
-      if (recovery.outcome === "retired") {
-        if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
-        continue;
-      }
-      if (recovery.outcome === "open-accept") continue;
-      const { answer } = recovery;
-      if (answer.delivery !== "aside" && answer.delivery !== "steer")
-        throw new Error("recovery answered with an invalid delivery mode");
-      const accepted = acceptedDelivery(
-        answer,
-        messageDelivery({
-          id: messageId,
-          attempt,
-          mode: answer.delivery,
-          issueKey: null,
-          body: answer.body,
-        }),
-        dispatch,
-        actorId
-      );
-      if (accepted === undefined)
-        throw new Error("recovery answered without this message's stored body");
-      switch (accepted.receipt) {
-        case "legacy":
-          await state.retireReservation(key);
-          break;
-        case "settled":
-        case "written":
-          await settleReservation(state, key, accepted);
-          break;
-        case "unwritten":
-          if (state.nativeWritten(key)) await state.settleNativeWrite(key, accepted.confirmWrite);
-          else if (options.recovery.kind === "handoff") await options.recovery.handoff(accepted);
-      }
-      if (recovery.outcome === "unaccepted") unacceptedPathsTaken.add(key);
-    } catch (error) {
-      options.warn(messageId, error);
+    options.queued?.({ key, messageId, attempt, ended: step.done });
+  }
+}
+
+/** One attempt's step of a recovery pass (`recoverReservations`), holding the attempt. It never
+ *  rejects: a failure goes to `warn`. */
+async function recoveryStep(
+  options: Parameters<typeof recoverReservations>[0],
+  key: string,
+  messageId: string,
+  attempt: number
+): Promise<void> {
+  const { state, actorId, dispatch } = options;
+  // Another path may have settled the attempt, or accepted it for a frame still on its way.
+  if (frameHandoffs.has(key) || !state.receiptAttempts().includes(key)) return;
+  if (unacceptedPathsTaken.has(key)) {
+    if (state.nativeWritten(key))
+      await state
+        .settleNativeWrite(key, () => confirmWrite(dispatch, actorId, messageId, attempt))
+        .catch((error: unknown) => options.warn(messageId, error));
+    return;
+  }
+  try {
+    const client = await dispatch();
+    if (client === undefined) return;
+    const recovery = await recoverAttempt(state, { client, key, messageId, attempt, actorId });
+    if (recovery.outcome === "retired") {
+      if (recovery.retireFailure !== undefined) options.warn(messageId, recovery.retireFailure);
+      return;
     }
+    const { answer } = recovery;
+    if (answer.delivery !== "aside" && answer.delivery !== "steer")
+      throw new Error("recovery answered with an invalid delivery mode");
+    const accepted = acceptedDelivery(
+      answer,
+      messageDelivery({
+        id: messageId,
+        attempt,
+        mode: answer.delivery,
+        issueKey: null,
+        body: answer.body,
+      }),
+      dispatch,
+      actorId
+    );
+    if (accepted === undefined)
+      throw new Error("recovery answered without this message's stored body");
+    switch (accepted.receipt) {
+      case "legacy":
+        await state.retireReservation(key);
+        break;
+      case "settled":
+      case "written":
+        await settleReservation(state, key, accepted);
+        break;
+      case "unwritten":
+        if (state.nativeWritten(key)) await state.settleNativeWrite(key, accepted.confirmWrite);
+        else if (options.recovery.kind === "handoff") await options.recovery.handoff(accepted);
+    }
+    if (recovery.outcome === "unaccepted") unacceptedPathsTaken.add(key);
+  } catch (error) {
+    options.warn(messageId, error);
   }
 }
 
 /**
  * The stored turn, or undefined for a frame that keeps its card. Unresolved acceptance rejects
- * with UserTurnAcceptanceUnresolvedError: no card or native action, and no wait beyond this call.
- * A frame of an attempt this session holds a reservation of recovers it (`recoveredUserTurn`);
- * any other frame of an attempt not yet handled makes a fresh accept (`freshUserTurn`).
+ * with UserTurnAcceptanceUnresolvedError: no card or native action, and no wait beyond this call
+ * but the attempt's turn at its owner (`actOnAttempt`), which the accept holds throughout. A frame
+ * of an attempt this session holds a reservation of recovers it (`recoveredUserTurn`); any other
+ * frame of an attempt not yet handled makes a fresh accept (`freshUserTurn`). An accepted turn
+ * comes with the frame's claim on the attempt's handoff, taken before the owner lets go; a frame
+ * whose turn finds another frame's claim leaves the attempt to that frame and rejects as
+ * unresolved, saying nothing, so the listener sends it again once that frame is done.
  */
-export async function acceptUserTurn(
+export function acceptUserTurn(
   options: UserTurnAcceptOptions
-): Promise<AcceptedUserTurnDelivery | undefined> {
+): Promise<FrameUserTurnDelivery | undefined> {
   const { rendered } = options;
-  if (!isUserTurnCandidate(rendered)) return undefined;
+  if (!isUserTurnCandidate(rendered)) return Promise.resolve(undefined);
   const { delivery } = rendered;
   const key = handledAttemptKey(delivery.id, delivery.attempt);
+  return actOnAttempt(key, async () => {
+    const accepted = await frameAccept(options, delivery, key);
+    if (accepted === undefined) return undefined;
+    return { ...accepted, endHandoff: claimFrameHandoff(key, options.handoffEnds) };
+  });
+}
+
+/** A frame's accept of the attempt `key` names, holding the attempt (`acceptUserTurn`). A frame
+ *  that would recover an attempt whose handoff another frame still owns leaves it to that frame:
+ *  it rejects as unresolved, saying nothing. A frame of an attempt already handled and holding no
+ *  reservation keeps its card, as any such frame does. */
+function frameAccept(
+  options: UserTurnAcceptOptions,
+  delivery: DispatchDelivery,
+  key: string
+): Promise<AcceptedUserTurnDelivery | undefined> {
   const alreadyHandled = options.handled(key);
   // Reservations outlive bounded handled-marker histories. They authorize no fresh accept but
   // the unaccepted path's.
-  if (options.canRecover(key)) return recoveredUserTurn(options, delivery, key, alreadyHandled);
+  if (options.canRecover(key)) {
+    if (frameHandoffs.has(key)) {
+      return Promise.reject(
+        new UserTurnAcceptanceUnresolvedError(
+          delivery,
+          new Error("another frame of this attempt holds its handoff")
+        )
+      );
+    }
+    return recoveredUserTurn(options, delivery, key, alreadyHandled);
+  }
   if (alreadyHandled) {
     options.warn({ delivery, reason: "handled" });
-    return undefined;
+    return Promise.resolve(undefined);
   }
-  // A fresh accept is open from before its handled marker is written until this call ends.
-  return whileAcceptOpen(key, () => freshUserTurn(options, delivery, key));
+  return freshUserTurn(options, delivery, key);
 }
 
 /**
@@ -599,8 +724,6 @@ async function recoveredUserTurn(
     return unresolved(options, delivery, error);
   }
   switch (recovery.outcome) {
-    case "open-accept":
-      return unresolved(options, delivery, recovery.error);
     case "retired":
       warnUnaccepted(options, delivery, recovery.retireFailure ?? recovery.error);
       return undefined;

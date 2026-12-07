@@ -29,6 +29,10 @@ export interface StopQueueMark {
   /** Releases the marks. `stopped` is undefined where the turn did not stop; where it did, it
    *  holds the ids the stop's own answer named, and the captured messages are withdrawn too. */
   finish(stopped: readonly string[] | undefined): readonly string[]
+  /** Resolves once the session's record of each withdrawal `finish` made is on disk, and never
+   *  rejects. The stop answers only then: Dispatch marks Not run every message the answer names.
+   *  Absent where the mark records nothing. */
+  recorded?(): Promise<void>
 }
 
 export interface ClaudeStop {
@@ -102,6 +106,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
     const waiting = marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    await marked.recorded?.()
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
       const ids = new Set(result.withdrawn)
@@ -280,6 +285,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       if (committed !== undefined) outcome = withdrawalOutcome(committed)
     }
     const waiting = marked.finish(outcome.outcome === "stopped" ? outcome.withdrawn : undefined)
+    await marked.recorded?.()
     if (outcome.outcome === "stopped") {
       outcome = { outcome: "stopped", withdrawn: [...new Set([...outcome.withdrawn, ...waiting])] }
     }

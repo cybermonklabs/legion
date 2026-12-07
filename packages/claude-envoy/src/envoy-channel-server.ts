@@ -92,7 +92,7 @@ import {
   roleHeldBy,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
-import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import { actOnAttempt, isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
   commandRecoveryReply,
   handledAttemptKey,
@@ -326,10 +326,7 @@ type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
   | { readonly settlement: Promise<RelaySettlement> }
 type PreparedChannelHandoff =
-  | {
-      readonly handoff: PreparedUserTurn["handoff"]
-      readonly withdrawn?: () => Promise<void>
-    }
+  | { readonly handoff: PreparedUserTurn["handoff"] }
   | { readonly settle: ReplyOnClose }
 
 interface UserTurnRouting {
@@ -731,15 +728,14 @@ interface WaitingPersonDelivery {
   readonly messageId: string
   readonly lifetime: ChannelDeliveryLifetime
   readonly result: PromiseWithResolvers<ChannelDeliveryResult>
+  /** Records in the session's own record that a Stop withdrew this Send's attempt
+   *  (`UserTurnState.withdraw`), and resolves once the record is on disk. It never rejects: a
+   *  failed record is a stderr line. */
+  readonly recordWithdrawal: () => Promise<void>
   admission?: Promise<"refused" | undefined>
   admitted: boolean
   marks?: Set<Promise<void>>
   withdrawn: boolean
-  /** The frame's prepare, set as the frame is queued: an accepted Send's answer carries the
-   *  record of its withdrawal (`PreparedUserTurn.withdrawn`), which a Stop writes (`finish`).
-   *  `prepareAnswered` says that answer is in. */
-  prepared?: Promise<PreparedChannelHandoff | undefined>
-  prepareAnswered: boolean
 }
 
 /**
@@ -904,8 +900,9 @@ export function createChannelDelivery(input: {
    * run only from a `stopped` answer this server returned to the live view, so a message such an
    * answer named is settled in silence. Any other withdrawal, from a stop line another client of
    * the inbox socket wrote or from a stop whose answer came after this server stopped waiting for
-   * it, is answered on Dispatch with the bridge's reason, as the queue bound is. A stop of this
-   * server's still waiting for its answer is waited out first; each is bounded (`stopTurn`).
+   * it, is answered on Dispatch with the bridge's reason, as the queue bound is, as one action on
+   * the attempt's owner (`actOnAttempt`). A stop of this server's still waiting for its answer is
+   * waited out first; each is bounded (`stopTurn`).
    */
   const bridgeWithdrew = async (
     delivery: DispatchDelivery,
@@ -914,11 +911,13 @@ export function createChannelDelivery(input: {
   ): Promise<"withdrawn" | "refused"> => {
     if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
     if (namedByStops.delete(delivery.id)) return "withdrawn"
-    return await refuse(
-      delivery,
-      recipient,
-      "bridge's withdrawal",
-      `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+    return await actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
+      refuse(
+        delivery,
+        recipient,
+        "bridge's withdrawal",
+        `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
+      ),
     )
   }
 
@@ -979,6 +978,8 @@ export function createChannelDelivery(input: {
     }
   }
 
+  /** Answers a returned command's attempt, as one action on its owner (`actOnAttempt`): the
+   *  command's state, read at that turn, says whether it still needs the answer. */
   const settleReturnedCommand = async (
     state: UserTurnState,
     key: string,
@@ -987,13 +988,15 @@ export function createChannelDelivery(input: {
     refusal?: string,
   ): Promise<RelaySettlement> => {
     try {
-      const posted = await state.settleCommand(key, () =>
-        movedReply(
-          target,
-          {
-            body: commandRecoveryReply(state.command(key), refusal),
-          },
-          recipient,
+      const posted = await actOnAttempt(key, () =>
+        state.settleCommand(key, () =>
+          movedReply(
+            target,
+            {
+              body: commandRecoveryReply(state.command(key), refusal),
+            },
+            recipient,
+          ),
         ),
       )
       return posted ? "done" : "nak"
@@ -1054,7 +1057,7 @@ export function createChannelDelivery(input: {
           ? routing?.router.withdrawalCandidate?.(rendered)
           : undefined
       let entry: WaitingPersonDelivery | undefined
-      if (candidate !== undefined) {
+      if (candidate !== undefined && routing !== undefined) {
         let reserved = 0
         for (const other of reservations) {
           if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
@@ -1063,14 +1066,24 @@ export function createChannelDelivery(input: {
           lifetime.started()
           return refuseFull(candidate, recipient)
         }
+        const key = handledAttemptKey(candidate.id, candidate.attempt)
+        const { state } = routing
         entry = {
           recipient,
           messageId: candidate.id,
           lifetime,
           result: Promise.withResolvers<ChannelDeliveryResult>(),
+          // A replayed withdrawal keeps its first reason.
+          recordWithdrawal: async () => {
+            if (state.withdrawal(key) !== undefined) return
+            await state.withdraw(key, "").catch((error: unknown) => {
+              input.stderr(
+                `envoy-channel: could not record that a Stop withdrew message ${candidate.id} — ${messageFor(error)}\n`,
+              )
+            })
+          },
           admitted: input.unreadPersonMessages === undefined,
           withdrawn: false,
-          prepareAnswered: false,
         }
         waiting.add(entry)
         reservations.add(entry)
@@ -1093,6 +1106,9 @@ export function createChannelDelivery(input: {
           (await movedReply(btw, { error: MOVED_BTW_REFUSAL }, recipient)) ? "done" : "nak",
         )
       }
+      /** Settles once this frame's run has ended: a Send's claim on its attempt's handoff ends
+       *  then at the latest (`UserTurnRouter.prepare`'s `handoffEnds`). */
+      const frameDone = Promise.withResolvers<void>()
       const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
         routing === undefined
           ? undefined
@@ -1134,6 +1150,7 @@ export function createChannelDelivery(input: {
                 startHandoff,
                 frame,
                 guardWrite,
+                frameDone.promise,
               )
               const recorded = turn.then(async (write) => {
                 if (write === undefined && entry !== undefined) {
@@ -1173,7 +1190,9 @@ export function createChannelDelivery(input: {
                   )
                 }
                 if (write?.acceptedKind === "plain" && !write.unconfirmedWrite) {
-                  await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+                  await actOnAttempt(key, () =>
+                    movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient),
+                  )
                 }
                 return "nak"
               })
@@ -1184,14 +1203,6 @@ export function createChannelDelivery(input: {
           () => undefined,
           () => undefined,
         )
-      }
-      if (entry !== undefined && prepared !== undefined) {
-        const reserved = entry
-        reserved.prepared = prepared
-        const answered = (): void => {
-          reserved.prepareAnswered = true
-        }
-        void prepared.then(answered, answered)
       }
       const run = queued<ChannelDeliveryResult>(async () => {
         const write = prepared === undefined ? undefined : await prepared
@@ -1226,6 +1237,10 @@ export function createChannelDelivery(input: {
         list(rendered)
         return true
       })
+      void run.then(
+        () => frameDone.resolve(),
+        () => frameDone.resolve(),
+      )
       if (entry === undefined) return run
       const reservedEntry = entry
       // A withdrawn Send's frame is the Stop's to settle (`finish`), once its record is written.
@@ -1254,6 +1269,7 @@ export function createChannelDelivery(input: {
       }
       if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
       stopsInFlight.add(hold.promise)
+      const records: Promise<void>[] = []
       return {
         async ids() {
           await Promise.allSettled(captured.map((entry) => entry.admission))
@@ -1278,20 +1294,17 @@ export function createChannelDelivery(input: {
             waiting.delete(entry)
             releaseSlot(entry)
             entry.lifetime.started()
-            // An accepted Send's withdrawal is on disk before its frame settles, so a frame of
-            // its attempt that comes back, also after a lost settlement and a restart, answers
-            // the withdrawal again. A Send whose accept is still open settles at once, as it
-            // did: Dispatch has not said yet whether it is this session's turn, and the record
-            // follows that answer. A Send Dispatch did not accept has no record to write.
+            // The withdrawal is recorded now, whatever the Send's accept has answered or will
+            // answer: at once in memory, where every path that would write the Send reads it as
+            // its action on the attempt (`actOnAttempt`), and on disk before the frame settles,
+            // so a frame of its attempt that comes back, also after a lost settlement and a
+            // restart, answers the withdrawal again; the Stop's own answer waits for the same
+            // record (`recorded`). The record takes no turn at the attempt's owner, which an
+            // accept still open holds: it only ever adds the withdrawal.
             const settle = (): void => entry.result.resolve("withdrawn")
-            const record = Promise.resolve(entry.prepared).then((write) =>
-              write !== undefined && "handoff" in write ? write.withdrawn?.() : undefined,
-            )
-            if (entry.prepareAnswered) void record.then(settle, settle)
-            else {
-              settle()
-              void record.catch(() => undefined)
-            }
+            const record = entry.recordWithdrawal()
+            records.push(record)
+            void record.then(settle, settle)
             withdrawn.push(entry.messageId)
           }
           // A stop names at most the person's messages this session holds at the bridge, which
@@ -1303,6 +1316,9 @@ export function createChannelDelivery(input: {
           stopsInFlight.delete(hold.promise)
           hold.resolve()
           return withdrawn
+        },
+        async recorded() {
+          await Promise.all(records)
         },
       }
     },
@@ -3722,6 +3738,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
       sessionId: () => identity.id,
       state,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+      log: (text) => serverStderr(`envoy-channel: ${text}\n`),
       // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
       ...(inbox === undefined ? {} : { inbox: inbox.notification }),
     }

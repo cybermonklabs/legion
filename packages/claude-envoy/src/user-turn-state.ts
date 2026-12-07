@@ -20,12 +20,15 @@
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
 //   - the attempts whose write a Stop withdrew before Claude Code took it, each with the
-//     bridge's reason. A frame of one redelivered after a restart answers the same withdrawal
-//     again rather than writing the Send after its Stop (`./user-turn-router`, `prepare`).
+//     bridge's reason, or "" for a withdrawal the Stop recorded itself, also while the Send's
+//     accept was still open. A frame of one redelivered after a restart answers the same
+//     withdrawal again rather than writing the Send after its Stop (`./user-turn-router`,
+//     `prepare`).
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
-// dropping it would prevent recovery when its session resumes.
+// dropping it would prevent recovery when its session resumes. A withdrawal stays while its
+// attempt's reservation is held, for the same reason: a frame of that attempt can still come back.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { z } from "zod"
@@ -110,7 +113,9 @@ export interface UserTurnState {
     guardStart: (start: () => void) => Promise<void>,
   ): Promise<void>
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
-   *  a queued one and the file records that fact. A replay can retry the same first reply. */
+   *  a queued one and the file records that fact. A replay can retry the same first reply. Each
+   *  caller holds the attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), so
+   *  two settlements of one attempt never post at once. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
   canRecover(key: string): boolean
   /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
@@ -162,7 +167,6 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const hostQueued = new Set(restored.host_queued ?? [])
   const withdrawn = new Map(restored.withdrawn ?? [])
   const confirmingNative = new Map<string, Promise<void>>()
-  const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
@@ -178,13 +182,22 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     commands.set(key, status)
     pruneSettled(commands, "answered")
   }
+  /** The oldest withdrawals past the bound go, each only once its attempt holds no reservation
+   *  a restart still has to settle: a frame of a reserved attempt can still come back. */
+  const pruneWithdrawals = (): void => {
+    for (const key of withdrawn.keys()) {
+      if (withdrawn.size <= HANDLED_ATTEMPTS_MAX) break
+      const reservation = receipts.get(key)
+      if (reservation === undefined || reservation === "confirmed") withdrawn.delete(key)
+    }
+  }
 
   const snapshot = (): string => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
-      ...(withdrawn.size === 0 ? {} : { withdrawn: [...withdrawn].slice(-HANDLED_ATTEMPTS_MAX) }),
+      ...(withdrawn.size === 0 ? {} : { withdrawn: [...withdrawn] }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -251,7 +264,8 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     withdrawal: (key) => withdrawn.get(key),
     withdraw(key, reason) {
-      rememberBoundedEntry(withdrawn, key, reason, HANDLED_ATTEMPTS_MAX)
+      withdrawn.set(key, reason)
+      pruneWithdrawals()
       return write()
     },
     receiptAttempts: () =>
@@ -295,30 +309,24 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
         }),
       )
     },
-    settleCommand(key, reply) {
-      const pending = refusing.get(key)
-      if (pending !== undefined) return pending
-      const refusal = (async () => {
-        const status = commands.get(key)
-        if (status === "started" || status === "answered") return true
-        rememberCommand(key, status === "interrupted" ? status : "queued")
-        // The previous queue write may have failed after recording the receipt in memory.
+    async settleCommand(key, reply) {
+      const status = commands.get(key)
+      if (status === "started" || status === "answered") return true
+      rememberCommand(key, status === "interrupted" ? status : "queued")
+      // The previous queue write may have failed after recording the receipt in memory.
+      await write()
+      if (!(await reply())) return false
+      rememberCommand(key, "answered")
+      const receipt = receipts.get(key)
+      if (receipt !== undefined) receipts.set(key, "confirmed")
+      try {
         await write()
-        if (!(await reply())) return false
-        rememberCommand(key, "answered")
-        const receipt = receipts.get(key)
-        if (receipt !== undefined) receipts.set(key, "confirmed")
-        try {
-          await write()
-        } catch (error) {
-          if (commands.has(key)) commands.set(key, status ?? "queued")
-          if (receipt !== undefined) receipts.set(key, receipt)
-          throw error
-        }
-        return true
-      })().finally(() => refusing.delete(key))
-      refusing.set(key, refusal)
-      return refusal
+      } catch (error) {
+        if (commands.has(key)) commands.set(key, status ?? "queued")
+        if (receipt !== undefined) receipts.set(key, receipt)
+        throw error
+      }
+      return true
     },
     messageOf: (row) => rows.get(row),
     unansweredCommands: () =>

@@ -1328,6 +1328,7 @@ function startCodexThreadRuntime(
             },
             wasWritten: (messageId) => stream?.hasWritten(messageId, state.messageOf) === true,
             warn,
+            log: warn,
           }),
         reopen,
         // Cancel a start still flushing through connection redials when this runtime stops.

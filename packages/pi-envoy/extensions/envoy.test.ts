@@ -865,6 +865,68 @@ describe("the live view's stop", () => {
     expect(answers("second-stop")).toEqual([stopped]);
   });
 
+  // A Stop that comes while a person's Send's accept is still held withdraws that Send: Oh My Pi
+  // does not have it yet, so the plugin holds it. The withdrawal is on disk in the session's own
+  // record before the Stop's answer names it, and both happen while the accept's answer is still
+  // held. Whatever the accept then answers, Dispatch's 200 or a refusal, the Send never reaches the
+  // session, as a turn or as a card, and a frame of its attempt that comes back settles with
+  // nothing handed over.
+  test.each(["200", "a refusal"] as const)(
+    "a Stop while a Send's accept is held withdraws it at once, and it never reaches the session once the accept answers %s",
+    async (answer) => {
+      const accepting = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      const slug = `stop-held-accept-${answer === "200" ? "accepted" : "refused"}`;
+      const { agent, context, fixture, sends } = await bootDirectSession(slug, {
+        abort: () => undefined,
+        accept: async (count) => {
+          if (count > 1) return { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+          accepting.resolve();
+          await answered.promise;
+          return answer === "200"
+            ? { accepted: true, writeReceipt: "pending" }
+            : { code: "ACCEPT_STALE", status: 409 };
+        },
+      });
+      const emit = (name: string, event: unknown = {}) =>
+        fixture.handlers.get(name)?.(event, context);
+      const relay = (subject: string) =>
+        natsState.published
+          .filter((published) => published.subject === subject)
+          .map(({ data }) => new TextDecoder().decode(data));
+      const record = join(
+        sessionDirectory(process.env, session),
+        "native-write-receipts",
+        createHash("sha256").update(`${DIRECT_MESSAGE_ID}#1`).digest("hex")
+      );
+      const inbox = `_INBOX.${slug}`;
+      await watch();
+      await emit("agent_start");
+      const turn = running();
+      agent.push(directDispatchEnvelope("steer", slug), inbox);
+      try {
+        await settled("the Send's accept to reach Dispatch", accepting.promise);
+        await interrupt(turn, "stop-reply");
+        await emit("agent_end");
+        expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+        expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({
+          session_id: session,
+          message_id: DIRECT_MESSAGE_ID,
+          attempt: 1,
+          state: "withdrawn",
+        });
+      } finally {
+        answered.resolve();
+      }
+      await until("the withdrawn Send's frame to settle", () => relay(inbox).includes("done"));
+      expect(sends).toEqual([]);
+      const again = `${inbox}.again`;
+      agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+      await until("the returned frame to settle", () => relay(again).includes("done"));
+      expect(sends).toEqual([]);
+    }
+  );
+
   test("an abort that emits agent_end synchronously answers the held reply", async () => {
     let end: (() => void) | undefined;
     const { emit } = await bootStop("sync-end", { abort: () => end?.() });
