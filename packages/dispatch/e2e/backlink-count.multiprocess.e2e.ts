@@ -692,6 +692,35 @@ async function processBRelayListeners(processB: string): Promise<number> {
   return Number.parseInt(raw, 10) || 0;
 }
 
+/** Waits until `pg_stat_activity` shows a `dispatch-backlink-relay <processB>` backend, and answers
+ *  when the newest one started (`backend_start`), in epoch milliseconds on Postgres's clock: the
+ *  start of process B's relay listening connection, which comes before its LISTEN. */
+async function waitForProcessBRelayBackendStart(processB: string): Promise<number> {
+  const appName = `dispatch-backlink-relay ${processB}`;
+  let startedAt = "";
+  await expect
+    .poll(
+      async () => {
+        startedAt = (
+          await sql(
+            `select (extract(epoch from backend_start) * 1000)::bigint from pg_stat_activity
+             where datname = current_database()
+               and application_name = '${appName.replace(/'/g, "''")}'
+             order by backend_start desc
+             limit 1`
+          )
+        ).trim();
+        return startedAt;
+      },
+      {
+        message: `pg_stat_activity shows no ${appName} backend: process B's relay never listened again`,
+        timeout: 15_000,
+      }
+    )
+    .not.toBe("");
+  return Number.parseInt(startedAt, 10);
+}
+
 /** Waits until process B has an active `dispatch-backlink-relay <processB>` backend listening. */
 async function waitForProcessBRelayListening(processB: string): Promise<number> {
   await expect.poll(() => processBRelayListeners(processB), { timeout: 15_000 }).toBeGreaterThan(0);
@@ -1148,7 +1177,6 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
 
   const today = await openIssuePinnedToB(page, issue, "today");
   const newCtx = await browser.newContext();
-  let hold: RelayHold | undefined;
   let passed = false;
   try {
     const newPage = await newCtx.newPage();
@@ -1165,6 +1193,11 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     const openBefore = socketsBefore.filter((s) => s.open);
     expect(openBefore.length).toBeGreaterThanOrEqual(2);
 
+    // The write goes to the host and its count to the issue: each one's newest event before the
+    // write is a cursor that every event appended to it since stands after.
+    const hostEventsFrom = await newestEventSeq(host);
+    const issueEventsFrom = await newestEventSeq(issue);
+
     const aOffset = logOffset(logs.aPath);
     const bOffset = logOffset(logs.bPath);
     // Each page's own record of its drawing, installed before the write: neither the oracle's
@@ -1173,25 +1206,29 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     await watchCountDrawn(page, countControlSelector("today"), drawnName);
     await watchCountDrawn(newPage, countControlSelector("new"), drawnName);
 
-    // Pause B's next scan after LISTEN so we guarantee the write commits while B's listener is
-    // severed, then terminate B's relay backend in pg_stat_activity.
-    hold = holdRelayScans();
+    // Break B's listener: end its relay backend, then wait until Postgres shows none of B's, so
+    // the old connection is gone before the count commits. B's listener dials again only after
+    // its redial wait (pglisten's RedialBackoff(1): 1 s plus up to 0.5 s), so the write below
+    // lands in the break; the wait looks every 50 ms so that it sees the break early in it.
     const killed = await terminateProcessBRelay(logs.processB);
+    const terminatedAt = Date.now();
     expect(killed, "must terminate process B's backlink relay backend").toBeGreaterThan(0);
+    await expect
+      .poll(() => processBRelayListeners(logs.processB), {
+        intervals: [50],
+        message:
+          "process B's backlink relay backend still stood after its termination, or B's relay listened again before this saw the break",
+        timeout: 15_000,
+      })
+      .toBe(0);
 
-    // Wait for B's relay to reconnect (LISTEN committed) and pause right before scan.
-    const armedRes = await hold.armed;
-    expect(
-      armedRes.status,
-      `PUT ${RELAY_PAUSE} held=true failed: ${armedRes.status} ${armedRes.body}`
-    ).toBe(204);
-
-    // Post a citing comment on process A while B is paused at the break, and wait for A to store.
-    await createComment(
-      host,
-      { body: `c-lag recovery citation to dispatch://${issue}.` },
-      { process: "a" }
-    );
+    // Write the citing link with no event (writeEventlessCitation): no event of the host or the
+    // issue can then make the pages read the issue, so the new count reaches them only through
+    // B's relay. B has no listening connection, so the count's notification reaches nobody there,
+    // and only the relay's scan after B's next LISTEN finds the count. Whichever pass indexed the
+    // comment, its count is such a count.
+    await writeEventlessCitation(host, `c-lag recovery citation to dispatch://${issue}.`);
+    const writeAnswerAt = Date.now();
     corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
     const expectedQ = await corpus.queryQNull(issue);
     expect(expectedQ, `the recovery's citation moved Q(NULL) of ${issue} from ${beforeQ}`).toBe(
@@ -1199,15 +1236,30 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     );
 
     const readProcessALog = logReader(logs.aPath, aOffset);
+    let stored: StoredLine | undefined;
     await expect
-      .poll(() => parseStoredLine(readProcessALog(), issue) !== undefined, { timeout: 15_000 })
+      .poll(
+        () => {
+          stored = parseStoredLine(readProcessALog(), issue);
+          return stored !== undefined;
+        },
+        { timeout: 15_000 }
+      )
       .toBe(true);
+    const { committedAtMs } = stored as StoredLine;
 
-    // Release B's relay scan: time from B listening/scanning again to both open pages drawing,
-    // the later of the two pages' own records.
-    const resumeEpoch = Date.now();
-    await hold.release();
+    // B listening again: its new relay connection, which starts before its LISTEN. A count that
+    // commits after that start may reach B's listener as a notification, and then the scan, the
+    // recovery this case tests, is not what delivers it.
+    const listeningAgainAt = await waitForProcessBRelayBackendStart(logs.processB);
+    expect(
+      committedAtMs,
+      `${issue}'s count committed at ${new Date(committedAtMs).toISOString()} on A, ${committedAtMs - listeningAgainAt} ms after B's new relay connection started at ${new Date(listeningAgainAt).toISOString()}: the count must commit before B's new relay connection starts, or the run does not test the recovery`
+    ).toBeLessThan(listeningAgainAt);
 
+    // The recovery's time runs from B's new connection to both open pages drawing, the later of
+    // the two pages' own records. The connection starts before its LISTEN, so this time is never
+    // shorter than the time from B listening again.
     await Promise.all([
       expect(today.control).toHaveAccessibleName(drawnName, { timeout: 15_000 }),
       expect(newer.control).toHaveAccessibleName(drawnName, { timeout: 15_000 }),
@@ -1216,7 +1268,22 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
       await countDrawnAt(page, drawnName),
       await countDrawnAt(newPage, drawnName)
     );
-    const elapsedMs = drawnAt - resumeEpoch;
+    const elapsedMs = drawnAt - listeningAgainAt;
+    console.log(
+      JSON.stringify({
+        check: "c-lag:recovery:times",
+        committed_at_ms: committedAtMs,
+        drawn_at_ms: drawnAt,
+        issue,
+        listening_again_ms: listeningAgainAt,
+        recovery_ms: elapsedMs,
+        terminated_at_ms: terminatedAt,
+      })
+    );
+    expect(
+      drawnAt,
+      `a page drew ${issue}'s count ${listeningAgainAt - drawnAt} ms before B's new relay connection started: a draw before that start means something other than B's relay delivered the count`
+    ).toBeGreaterThanOrEqual(listeningAgainAt);
 
     // Both pages read the same path. read_elapsed_ms is the last matching GET across both pages.
     await matchAndRecordSample({
@@ -1229,8 +1296,18 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
       logs,
       pageKind: "both",
       run: 1,
-      writeAnswerAtEpochMs: resumeEpoch,
+      writeAnswerAtEpochMs: writeAnswerAt,
     });
+
+    expect(
+      (await eventsAfter(host, hostEventsFrom)).map((ev) => ev.id),
+      `the recovery's eventless write on ${host} must append no event on it`
+    ).toEqual([]);
+    expect(
+      (await eventsAfter(issue, issueEventsFrom)).map((ev) => ev.id),
+      "the recovery's eventless write and count notice must append no event on the issue"
+    ).toEqual([]);
+    await assertNoCountEvent(issue, issueEventsFrom);
 
     // Assert no reload and no browser WebSocket reconnect.
     expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
@@ -1257,13 +1334,8 @@ test("recovery after B's listener breaks draws within 1 s of B listening again, 
     ).toBeLessThanOrEqual(RECOVERY_LIMIT_MS);
     passed = true;
   } finally {
-    // B's relay is let go before the context closes, whichever step failed.
-    await cleanUp(passed, [
-      async () => {
-        await hold?.release();
-      },
-      () => newCtx.close(),
-    ]);
+    // The second context closes whichever step failed.
+    await cleanUp(passed, [() => newCtx.close()]);
   }
 });
 
@@ -1280,6 +1352,11 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
 
   const beforeQ = await corpus.queryQNull(issue);
   await expect(control).toHaveAccessibleName(`Referenced by (${beforeQ})`);
+
+  // The write goes to the host and its count to the issue: each one's newest event before the
+  // write is a cursor that every event appended to it since stands after.
+  const hostEventsFrom = await newestEventSeq(host);
+  const issueEventsFrom = await newestEventSeq(issue);
 
   const aOffset = logOffset(logs.aPath);
   const bOffset = logOffset(logs.bPath);
@@ -1303,11 +1380,14 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
       `PUT ${RELAY_PAUSE} held=true failed: ${holdRes.status} ${holdRes.body}`
     ).toBe(204);
 
-    // Commit a new count on process A while process B stands between LISTEN and its scan.
-    await createComment(
+    // Commit a new count on process A while process B stands between LISTEN and its scan. The
+    // citing link is written with no event (writeEventlessCitation): no event of the host or the
+    // issue can then make the page read the issue, so the count reaches it only through B's
+    // relay, which sends nothing while its scan is held. Whichever pass indexed the comment, its
+    // count is such a count.
+    await writeEventlessCitation(
       host,
-      { body: `c-lag LISTEN-scan boundary citation to dispatch://${issue}.` },
-      { process: "a" }
+      `c-lag LISTEN-scan boundary citation to dispatch://${issue}.`
     );
     corpus.recordDelta(issue, { comment_block_links: 1, mentions: 1 });
     const expectedQ = await corpus.queryQNull(issue);
@@ -1326,6 +1406,10 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
 
     await expect(control).toHaveAccessibleName(drawnName, { timeout: 15_000 });
     const drawnAt = await countDrawnAt(page, drawnName);
+    expect(
+      drawnAt,
+      `the page drew ${issue}'s count ${releaseEpoch - drawnAt} ms before B's held scan was released: a draw before the release means something other than B's relay delivered the count`
+    ).toBeGreaterThanOrEqual(releaseEpoch);
 
     await matchAndRecordSample({
       aOffset,
@@ -1339,6 +1423,15 @@ test("a count at the LISTEN and scan boundary is drawn @corpus", async ({ corpus
       run: 1,
       writeAnswerAtEpochMs: releaseEpoch,
     });
+    expect(
+      (await eventsAfter(host, hostEventsFrom)).map((ev) => ev.id),
+      `the boundary's eventless write on ${host} must append no event on it`
+    ).toEqual([]);
+    expect(
+      (await eventsAfter(issue, issueEventsFrom)).map((ev) => ev.id),
+      "the boundary's eventless write and count notice must append no event on the issue"
+    ).toEqual([]);
+    await assertNoCountEvent(issue, issueEventsFrom);
     expect(await page.evaluate(() => (window as SentinelWindow).__dispatchNoReloadToken)).toBe(
       sentinel
     );
