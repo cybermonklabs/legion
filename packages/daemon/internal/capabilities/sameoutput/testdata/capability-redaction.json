@@ -5,10 +5,7 @@
       "pattern": "url-userinfo",
       "name": "a user and a password",
       "detail": {
-        "parts": [
-          "fetch failed: https",
-          "://user:hunter2@mcp.example/sse (HTTP 401)"
-        ]
+        "parts": ["fetch failed: https", "://user:hunter2@mcp.example/sse (HTTP 401)"]
       },
       "want": "fetch failed: https://***@mcp.example/sse (HTTP 401)"
     },
@@ -271,10 +268,7 @@
       "pattern": "api-key-header",
       "name": "a URL with no at sign after an api-key label, masked whole as the word it is, an at sign after a tab left as it is",
       "detail": {
-        "parts": [
-          "api-key: http",
-          "://u:SECRET\t@h"
-        ]
+        "parts": ["api-key: http", "://u:SECRET\t@h"]
       },
       "want": "api-key: *** @h"
     },
@@ -318,10 +312,7 @@
       "pattern": "api-key-header",
       "name": "a URL with no at sign after an X-Subscription-Token label, masked whole as the word it is, an at sign after a tab left as it is",
       "detail": {
-        "parts": [
-          "x-subscription-token: http",
-          "://u:SECRET\t@h"
-        ]
+        "parts": ["x-subscription-token: http", "://u:SECRET\t@h"]
       },
       "want": "x-subscription-token: *** @h"
     },
@@ -395,10 +386,7 @@
       "pattern": "bearer",
       "name": "a URL with no at sign after the label, masked whole as the word it is, an at sign after a tab left as it is",
       "detail": {
-        "parts": [
-          "Bearer http",
-          "://u:SECRET\t@h"
-        ]
+        "parts": ["Bearer http", "://u:SECRET\t@h"]
       },
       "want": "Bearer *** @h"
     },
@@ -454,10 +442,7 @@
       "pattern": "github-token",
       "name": "a personal access token (ghp_)",
       "detail": {
-        "parts": [
-          "token g",
-          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token ghp_*** expired"
     },
@@ -465,10 +450,7 @@
       "pattern": "github-token",
       "name": "an OAuth token (gho_)",
       "detail": {
-        "parts": [
-          "token g",
-          "ho_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token g", "ho_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token gho_*** expired"
     },
@@ -476,10 +458,7 @@
       "pattern": "github-token",
       "name": "a legacy installation token (ghs_)",
       "detail": {
-        "parts": [
-          "token g",
-          "hs_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token g", "hs_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token ghs_*** expired"
     },
@@ -493,10 +472,7 @@
       "pattern": "github-token",
       "name": "a user-to-server token (ghu_)",
       "detail": {
-        "parts": [
-          "token g",
-          "hu_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token g", "hu_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token ghu_*** expired"
     },
@@ -504,10 +480,7 @@
       "pattern": "github-token",
       "name": "a refresh token (ghr_)",
       "detail": {
-        "parts": [
-          "token g",
-          "hr_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token g", "hr_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token ghr_*** expired"
     },
@@ -572,10 +545,7 @@
       "pattern": "prefixed-token",
       "name": "a model provider key (sk-)",
       "detail": {
-        "parts": [
-          "401 invalid api key s",
-          "k-proj-EXAMPLEkey0123456789abcdefgh"
-        ]
+        "parts": ["401 invalid api key s", "k-proj-EXAMPLEkey0123456789abcdefgh"]
       },
       "want": "401 invalid api key sk-***"
     },
@@ -607,10 +577,7 @@
       "pattern": "prefixed-token",
       "name": "a Google OAuth access token (ya29.)",
       "detail": {
-        "parts": [
-          "google: 401 for y",
-          "a29.a0AfH6SMBexampleToken0123456789abc"
-        ]
+        "parts": ["google: 401 for y", "a29.a0AfH6SMBexampleToken0123456789abc"]
       },
       "want": "google: 401 for ya29.***"
     },
@@ -618,10 +585,7 @@
       "pattern": "prefixed-token",
       "name": "a Slack token (xoxb-)",
       "detail": {
-        "parts": [
-          "slack: invalid_auth (x",
-          "oxb-EXAMPLE-not-a-real-token-0000)"
-        ]
+        "parts": ["slack: invalid_auth (x", "oxb-EXAMPLE-not-a-real-token-0000)"]
       },
       "want": "slack: invalid_auth (xoxb-***)"
     },
@@ -629,10 +593,7 @@
       "pattern": "prefixed-token",
       "name": "a GitLab personal access token (glpat-)",
       "detail": {
-        "parts": [
-          "gitlab: 401 for g",
-          "lpat-EXAMPLEtoken0123456789ab"
-        ]
+        "parts": ["gitlab: 401 for g", "lpat-EXAMPLEtoken0123456789ab"]
       },
       "want": "gitlab: 401 for glpat-***"
     },
@@ -646,10 +607,7 @@
       "pattern": "google-api-key",
       "name": "a Google API key (AIza)",
       "detail": {
-        "parts": [
-          "maps: key A",
-          "IzaSyEXAMPLEkey0123456789abcdefghijklm is invalid"
-        ]
+        "parts": ["maps: key A", "IzaSyEXAMPLEkey0123456789abcdefghijklm is invalid"]
       },
       "want": "maps: key AIza*** is invalid"
     },
@@ -657,10 +615,7 @@
       "pattern": "aws-access-key-id",
       "name": "a long-term key id (AKIA)",
       "detail": {
-        "parts": [
-          "AccessDenied: A",
-          "KIAIOSFODNN7EXAMPLE is not authorized"
-        ]
+        "parts": ["AccessDenied: A", "KIAIOSFODNN7EXAMPLE is not authorized"]
       },
       "want": "AccessDenied: AKIA*** is not authorized"
     },
@@ -668,10 +623,7 @@
       "pattern": "aws-access-key-id",
       "name": "a temporary key id (ASIA)",
       "detail": {
-        "parts": [
-          "session A",
-          "SIAIOSFODNN7EXAMPLE expired"
-        ]
+        "parts": ["session A", "SIAIOSFODNN7EXAMPLE expired"]
       },
       "want": "session ASIA*** expired"
     },
@@ -763,10 +715,7 @@
       "pattern": "cleanup",
       "name": "a GitHub token right after an unterminated ESC [, which reads as a sequence ending in its first letter",
       "detail": {
-        "parts": [
-          "token \u001b[g",
-          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token \u001b[g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token hp_*** expired"
     },
@@ -774,10 +723,7 @@
       "pattern": "cleanup",
       "name": "a GitHub token right after an unterminated C1 sequence",
       "detail": {
-        "parts": [
-          "token g",
-          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token hp_*** expired"
     },
@@ -832,10 +778,7 @@
       "pattern": "cleanup",
       "name": "an AWS key id right after an unterminated ESC [",
       "detail": {
-        "parts": [
-          "AccessDenied: \u001b[A",
-          "KIAIOSFODNN7EXAMPLE is not authorized"
-        ]
+        "parts": ["AccessDenied: \u001b[A", "KIAIOSFODNN7EXAMPLE is not authorized"]
       },
       "want": "AccessDenied: KIA*** is not authorized"
     },
@@ -843,10 +786,7 @@
       "pattern": "cleanup",
       "name": "a provider key right after an unterminated ESC [",
       "detail": {
-        "parts": [
-          "401 invalid api key \u001b[s",
-          "k-proj-EXAMPLEkey0123456789abcdefgh"
-        ]
+        "parts": ["401 invalid api key \u001b[s", "k-proj-EXAMPLEkey0123456789abcdefgh"]
       },
       "want": "401 invalid api key k-***"
     },
@@ -854,10 +794,7 @@
       "pattern": "cleanup",
       "name": "a GitHub token after an unterminated ESC [ with a parameter and a space",
       "detail": {
-        "parts": [
-          "token \u001b[0 g",
-          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-        ]
+        "parts": ["token \u001b[0 g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
       },
       "want": "token ghp_*** expired"
     },
@@ -961,10 +898,7 @@
       "pattern": "cleanup",
       "name": "a colour reset right after a GitHub token",
       "detail": {
-        "parts": [
-          "token g",
-          "hp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"
-        ]
+        "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"]
       },
       "want": "token ghp_*** expired"
     },
@@ -990,10 +924,7 @@
       "pattern": "cleanup",
       "name": "a colour reset inside a provider key",
       "detail": {
-        "parts": [
-          "key s",
-          "k-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET"
-        ]
+        "parts": ["key s", "k-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET"]
       },
       "want": "key sk-***"
     },
@@ -1374,10 +1305,7 @@
       "name": "a token the cut at 1024 bytes would have halved, redacted before the cut",
       "pad": 1000,
       "detail": {
-        "parts": [
-          " g",
-          "hs_EXAMPLEtoken0123456789abcdefghijklmn"
-        ]
+        "parts": [" g", "hs_EXAMPLEtoken0123456789abcdefghijklmn"]
       },
       "want": " ghs_***"
     },
@@ -1393,10 +1321,7 @@
       "name": "a header label the cut leaves without its value, dropped back to the label",
       "pad": 1000,
       "detail": {
-        "parts": [
-          " Authorization: B",
-          "earer abcdefghijklmnopqrstuvwxyz0123456789"
-        ]
+        "parts": [" Authorization: B", "earer abcdefghijklmnopqrstuvwxyz0123456789"]
       },
       "want": " Authorization:"
     },
@@ -1491,10 +1416,7 @@
       "name": "mcp's connection status",
       "row": "mcp",
       "upstream": {
-        "parts": [
-          "failed: A",
-          "KIAIOSFODNN7EXAMPLE is not authorized to invoke the server"
-        ]
+        "parts": ["failed: A", "KIAIOSFODNN7EXAMPLE is not authorized to invoke the server"]
       },
       "credential": "IOSFODNN7EXAMPLE",
       "redacted": "failed: AKIA*** is not authorized to invoke the server"

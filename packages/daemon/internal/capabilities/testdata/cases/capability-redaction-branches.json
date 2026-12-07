@@ -53,10 +53,7 @@
       "input": {
         "row": "mcp",
         "upstream": {
-          "parts": [
-            "failed: A",
-            "KIAIOSFODNN7EXAMPLE is not authorized to invoke the server"
-          ]
+          "parts": ["failed: A", "KIAIOSFODNN7EXAMPLE is not authorized to invoke the server"]
         },
         "credential": "IOSFODNN7EXAMPLE"
       },

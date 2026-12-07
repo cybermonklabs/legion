@@ -7,10 +7,7 @@
       "input": {
         "pattern": "url-userinfo",
         "detail": {
-          "parts": [
-            "fetch failed: https",
-            "://user:hunter2@mcp.example/sse (HTTP 401)"
-          ]
+          "parts": ["fetch failed: https", "://user:hunter2@mcp.example/sse (HTTP 401)"]
         }
       },
       "want": "fetch failed: https://***@mcp.example/sse (HTTP 401)"
@@ -355,10 +352,7 @@
       "input": {
         "pattern": "api-key-header",
         "detail": {
-          "parts": [
-            "api-key: http",
-            "://u:SECRET\t@h"
-          ]
+          "parts": ["api-key: http", "://u:SECRET\t@h"]
         }
       },
       "want": "api-key: *** @h"
@@ -416,10 +410,7 @@
       "input": {
         "pattern": "api-key-header",
         "detail": {
-          "parts": [
-            "x-subscription-token: http",
-            "://u:SECRET\t@h"
-          ]
+          "parts": ["x-subscription-token: http", "://u:SECRET\t@h"]
         }
       },
       "want": "x-subscription-token: *** @h"
@@ -517,10 +508,7 @@
       "input": {
         "pattern": "bearer",
         "detail": {
-          "parts": [
-            "Bearer http",
-            "://u:SECRET\t@h"
-          ]
+          "parts": ["Bearer http", "://u:SECRET\t@h"]
         }
       },
       "want": "Bearer *** @h"
@@ -594,10 +582,7 @@
       "input": {
         "pattern": "github-token",
         "detail": {
-          "parts": [
-            "token g",
-            "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token ghp_*** expired"
@@ -607,10 +592,7 @@
       "input": {
         "pattern": "github-token",
         "detail": {
-          "parts": [
-            "token g",
-            "ho_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token g", "ho_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token gho_*** expired"
@@ -620,10 +602,7 @@
       "input": {
         "pattern": "github-token",
         "detail": {
-          "parts": [
-            "token g",
-            "hs_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token g", "hs_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token ghs_*** expired"
@@ -641,10 +620,7 @@
       "input": {
         "pattern": "github-token",
         "detail": {
-          "parts": [
-            "token g",
-            "hu_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token g", "hu_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token ghu_*** expired"
@@ -654,10 +630,7 @@
       "input": {
         "pattern": "github-token",
         "detail": {
-          "parts": [
-            "token g",
-            "hr_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token g", "hr_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token ghr_*** expired"
@@ -738,10 +711,7 @@
       "input": {
         "pattern": "prefixed-token",
         "detail": {
-          "parts": [
-            "401 invalid api key s",
-            "k-proj-EXAMPLEkey0123456789abcdefgh"
-          ]
+          "parts": ["401 invalid api key s", "k-proj-EXAMPLEkey0123456789abcdefgh"]
         }
       },
       "want": "401 invalid api key sk-***"
@@ -783,10 +753,7 @@
       "input": {
         "pattern": "prefixed-token",
         "detail": {
-          "parts": [
-            "google: 401 for y",
-            "a29.a0AfH6SMBexampleToken0123456789abc"
-          ]
+          "parts": ["google: 401 for y", "a29.a0AfH6SMBexampleToken0123456789abc"]
         }
       },
       "want": "google: 401 for ya29.***"
@@ -796,10 +763,7 @@
       "input": {
         "pattern": "prefixed-token",
         "detail": {
-          "parts": [
-            "slack: invalid_auth (x",
-            "oxb-EXAMPLE-not-a-real-token-0000)"
-          ]
+          "parts": ["slack: invalid_auth (x", "oxb-EXAMPLE-not-a-real-token-0000)"]
         }
       },
       "want": "slack: invalid_auth (xoxb-***)"
@@ -809,10 +773,7 @@
       "input": {
         "pattern": "prefixed-token",
         "detail": {
-          "parts": [
-            "gitlab: 401 for g",
-            "lpat-EXAMPLEtoken0123456789ab"
-          ]
+          "parts": ["gitlab: 401 for g", "lpat-EXAMPLEtoken0123456789ab"]
         }
       },
       "want": "gitlab: 401 for glpat-***"
@@ -830,10 +791,7 @@
       "input": {
         "pattern": "google-api-key",
         "detail": {
-          "parts": [
-            "maps: key A",
-            "IzaSyEXAMPLEkey0123456789abcdefghijklm is invalid"
-          ]
+          "parts": ["maps: key A", "IzaSyEXAMPLEkey0123456789abcdefghijklm is invalid"]
         }
       },
       "want": "maps: key AIza*** is invalid"
@@ -843,10 +801,7 @@
       "input": {
         "pattern": "aws-access-key-id",
         "detail": {
-          "parts": [
-            "AccessDenied: A",
-            "KIAIOSFODNN7EXAMPLE is not authorized"
-          ]
+          "parts": ["AccessDenied: A", "KIAIOSFODNN7EXAMPLE is not authorized"]
         }
       },
       "want": "AccessDenied: AKIA*** is not authorized"
@@ -856,10 +811,7 @@
       "input": {
         "pattern": "aws-access-key-id",
         "detail": {
-          "parts": [
-            "session A",
-            "SIAIOSFODNN7EXAMPLE expired"
-          ]
+          "parts": ["session A", "SIAIOSFODNN7EXAMPLE expired"]
         }
       },
       "want": "session ASIA*** expired"
@@ -981,10 +933,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "token \u001b[g",
-            "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token \u001b[g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token hp_*** expired"
@@ -994,10 +943,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "token g",
-            "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token hp_*** expired"
@@ -1068,10 +1014,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "AccessDenied: \u001b[A",
-            "KIAIOSFODNN7EXAMPLE is not authorized"
-          ]
+          "parts": ["AccessDenied: \u001b[A", "KIAIOSFODNN7EXAMPLE is not authorized"]
         }
       },
       "want": "AccessDenied: KIA*** is not authorized"
@@ -1081,10 +1024,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "401 invalid api key \u001b[s",
-            "k-proj-EXAMPLEkey0123456789abcdefgh"
-          ]
+          "parts": ["401 invalid api key \u001b[s", "k-proj-EXAMPLEkey0123456789abcdefgh"]
         }
       },
       "want": "401 invalid api key k-***"
@@ -1094,10 +1034,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "token \u001b[0 g",
-            "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
-          ]
+          "parts": ["token \u001b[0 g", "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"]
         }
       },
       "want": "token ghp_*** expired"
@@ -1235,10 +1172,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "token g",
-            "hp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"
-          ]
+          "parts": ["token g", "hp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"]
         }
       },
       "want": "token ghp_*** expired"
@@ -1272,10 +1206,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            "key s",
-            "k-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET"
-          ]
+          "parts": ["key s", "k-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET"]
         }
       },
       "want": "key sk-***"
@@ -1781,10 +1712,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            " g",
-            "hs_EXAMPLEtoken0123456789abcdefghijklmn"
-          ]
+          "parts": [" g", "hs_EXAMPLEtoken0123456789abcdefghijklmn"]
         },
         "pad": 1000
       },
@@ -1804,10 +1732,7 @@
       "input": {
         "pattern": "cleanup",
         "detail": {
-          "parts": [
-            " Authorization: B",
-            "earer abcdefghijklmnopqrstuvwxyz0123456789"
-          ]
+          "parts": [" Authorization: B", "earer abcdefghijklmnopqrstuvwxyz0123456789"]
         },
         "pad": 1000
       },

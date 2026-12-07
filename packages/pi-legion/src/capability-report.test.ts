@@ -1213,7 +1213,10 @@ test("the plugin's report has one row per live capability", async () => {
   expect(report.rows.map((row) => row.name)).toEqual([...LIVE_CAPABILITIES]);
   const details = Object.fromEntries(report.rows.map((row) => [row.name, row.detail]));
   for (const [row, upstream] of Object.entries(UPSTREAM)) {
-    expect({ row, detail: details[row] }).toEqual({ row, detail: expect.stringContaining(upstream) });
+    expect({ row, detail: details[row] }).toEqual({
+      row,
+      detail: expect.stringContaining(upstream),
+    });
   }
 
   const sent = { rows: report.rows };
