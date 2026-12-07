@@ -18,38 +18,15 @@ const treeRunVersion = 20261204000400
 // read that block names it.
 const treeRunRelease = "the release that reads the tree's run"
 
-// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the ways back from
-// the tree run's down to the task copies', as a rollback past them runs them. The tree run's runs
-// before every way back below it: the done-by-checks way back's block B drops
-// issues.tree_generation, which the functions the tree run's migration writes read.
+// runTheWaysBackFromTheTreeRunThroughTheTaskCopies runs on conn, newest first, the way back of each
+// migration from the tree run's down to the task copies', as a rollback past them runs them
+// (runTheWaysBackBetween): the chain is read from the migrations, so one that lands between the two
+// joins it with no edit here. The tree run's runs before every way back below it: the
+// done-by-checks way back's block B drops issues.tree_generation, which the functions the tree
+// run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
-	after := ""
-	for _, wayBack := range []struct {
-		version int
-		release string
-	}{
-		{treeRunVersion, treeRunRelease},
-		{deliveryBranchVersion, deliveryBranchRelease},
-		{waitedStartsVersion, waitedStartsRelease},
-		{stepWaitVersion, stepWaitRelease},
-		{taskHeldVersion, taskHeldRelease},
-		{claimSessionAgentVersion, claimSessionAgentRelease},
-		{phaseStepKeyVersion, phaseStepKeyRelease},
-		{migrations.OutboxKinds, outboxKindsRelease},
-		{mergedIntoIssueBaseVersion, "the release that records stacked merges"},
-		{branchRefusalsVersion, branchRefusalsRelease},
-		{pullRequestsByTaskVersion, pullRequestsByTaskRelease},
-		{migrations.TaskCopies, taskCopiesRelease},
-	} {
-		if _, err := conn.run(t, wayBackOf(t, wayBack.version, wayBack.release), ""); err != nil {
-			if after == "" {
-				t.Fatalf("run the way back of %s, the first of them: %v", wayBack.release, err)
-			}
-			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.release, after, err)
-		}
-		after = wayBack.release
-	}
+	runTheWaysBackBetween(t, conn, migrations.TaskCopies-1, treeRunVersion)
 }
 
 // treeRunCredits is each item of carried that design_news_credits counts, as `issue audience`.

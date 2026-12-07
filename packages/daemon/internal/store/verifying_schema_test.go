@@ -22,11 +22,8 @@ import (
 // applies them after every other list, in version order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: of the
 // migrations above it, the outbox kinds' 20261203030347 replaces it and every other writes none.
-// It stands above the merged-new-work migration's 20261201223438, the done-by-checks
-// 20261201223437, the controller publication's 20261201022639, the removal of the merge holds'
-// 20261129041016, the run retros' 20261126164240, the state events' 20261126163320, the merge
-// holds' 20261126110259, the basis seeds' 20261122154643, the design news's 20261119203047 and the
-// merge forward's 20261119003157, which write it too. The outbox kinds' 20261203030347, above
+// It stands above every other migration that writes it (internal/store/migrations'
+// kindCheckWriters names them). The outbox kinds' 20261203030347, above
 // every migration that writes a kind list, puts its list in the table outbox_kinds and replaces
 // the check with a foreign key to that table. So that list is the last word on every shape: it
 // must name every kind 20261201223438 names, which are those of 20261201022639,

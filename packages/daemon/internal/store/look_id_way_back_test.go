@@ -39,11 +39,7 @@ import (
 // OTHER's rows, of the same shapes, stay as they are. A second run changes nothing. The control is
 // the state before the block, which the same reads hold to the fixtures.
 //
-// docs/kubernetes.md carries the same block under "Rolling back the release whose look report gives
-// its look id", and internal/textcheck's TestTheLookIDWayBackIsOneTextInTheHeaderAndTheGuide holds
-// the two to one text. This file reads the header alone, so the guide stays out of this package's
-// CI filter: a test that read the guide would start the whole daemon Go lane on an edit of the
-// guide alone.
+// The block is the last paragraph of the migration's header, and this file reads the header alone.
 func TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

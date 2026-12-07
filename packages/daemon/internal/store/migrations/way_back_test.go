@@ -8,6 +8,33 @@ import (
 	"testing"
 )
 
+// Each embedded migration's header ends with its way back, or with a paragraph that says the
+// migration carries none: WayBack answers it a block or ErrNoWayBack, so a rollback past it has
+// the block to run or knows it runs nothing for it. A header that does neither is a way back
+// missing, and the failure names each such migration by its version and its file, so a new
+// migration that leaves its way back out fails here by name.
+func TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone(t *testing.T) {
+	t.Parallel()
+	all, err := All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	if len(all) == 0 {
+		t.Fatal("no migration is embedded, so this test would pass while reading none")
+	}
+	var missing []string
+	for _, migration := range all {
+		if _, err := wayBack(all, migration.Version); err != nil && !errors.Is(err, ErrNoWayBack) {
+			missing = append(missing, fmt.Sprintf("version %d, %s: %v", migration.Version, migration.Name, err))
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("%d of %d migrations carry no way back in their header and do not say they carry none; end "+
+			"each header with its way back, or with a paragraph that says the migration %s and why:\n%s",
+			len(missing), len(all), noWayBack, strings.Join(missing, "\n"))
+	}
+}
+
 // The way back a migration's header carries is the last paragraph of the header: the "-- " lines
 // after its last blank "--" line, up to the migration's first statement. The prose paragraphs above
 // it are none of it, so the block is the statements an operator runs and nothing else.

@@ -55,9 +55,8 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # plain legs leave out, which are this gate's own, while the text checks are the text-check
     # job's, and a Run saying ./... would keep what only their tests read - docs/kubernetes.md -
     # on this job's filter. Only they read it: the way back checks in internal/daemon, which a
-    # race leg runs, read upgrade_way_back_extract.txt and
-    # upgrade_architect_entry_way_back_extract.txt beside them instead, and internal/textcheck's
-    # way_back_doc_test.go holds those copies to the guide.
+    # race leg runs, read each way back from its migration's header (migrations.WayBack) and no
+    # text of the guide.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON, DAEMON_PLAIN_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_PLAIN_PACKAGES],
          f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins and the "

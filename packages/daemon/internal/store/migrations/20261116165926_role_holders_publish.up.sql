@@ -12,6 +12,10 @@
 -- that migration's twenty-four kinds, which are the kinds the daemon writes, and this one. Its
 -- version stands above 20261114031356 on purpose: Migrate applies every unrecorded migration in
 -- version order, so the list with the higher version is the last word on any database.
+--
+-- It carries no way back: a row of the new kind can stay through a rollback, since an earlier
+-- release puts the kind in no outbox lane and never runs such a row, and the kind check keeps the
+-- name, which refuses nothing that release writes.
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

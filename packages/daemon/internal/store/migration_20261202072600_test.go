@@ -18,23 +18,6 @@ import (
 // to read that block names it.
 const taskCopiesRelease = "the release that gives each task of a plan its branch"
 
-// runTheTaskCopiesWayBack runs the way back of the task copies' release on conn, as a rollback
-// to a release below a migration it stands above runs it before that migration's: of every
-// migration that writes outbox_kind_check, migrations.TaskCopies stands highest and writes it
-// last, and the ways back of a rollback run newest first. Every migration above it writes no
-// outbox_kind_check — the outbox kinds' (runTheOutboxKindsWayBack) replaced the check with a
-// foreign key — so a rollback runs their ways back, newest first, before this one, and the way
-// back of 20261201223438_merged_new_work or of 20261201223437_done_by_checks runs after this one,
-// over the check as this one writes it again. The way back of 20261202072700_pull_requests_by_task,
-// one of those above it, touches only pull_requests and pull_request_settled_heads, and it reads
-// plan_tasks.branch, which this one drops.
-func runTheTaskCopiesWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	if _, err := conn.run(t, wayBackOf(t, migrations.TaskCopies, taskCopiesRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before the way back of every migration below it: %v", taskCopiesRelease, err)
-	}
-}
-
 // refusedBy says whether err is the refusal of a statement by constraint, with the SQLSTATE code.
 func refusedBy(err error, code, constraint string) bool {
 	var pgErr *pgconn.PgError

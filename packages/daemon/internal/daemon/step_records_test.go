@@ -259,7 +259,7 @@ var stepRecordsSeven = []stepWant{
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // newest first: the way back of each migration above the key of a phases row by its step
 // (rollBackAboveTheStepKey), then the key by step's (rollBackStepKey), then the roll forward's as
-// its header carries it (internal/textcheck holds it to docs/kubernetes.md), and every outbox row
+// its header carries it, and every outbox row
 // and every count stands after the last two as it stood before them. The earlier release came
 // before the owner's plan and the outbox kinds too, so the rollback also takes, once this
 // release's reads of the walk's rows are done, newest first (rollBackOwnersPlans), the outbox

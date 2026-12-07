@@ -26,18 +26,6 @@ func refusedForItsKind(err error) bool {
 	return refusedBy(err, "23503", outboxKindKey)
 }
 
-// runTheOutboxKindsWayBack runs the way back of the outbox kinds' release on conn, as a rollback to
-// a release below a migration that writes outbox_kind_check runs it first: migrations.OutboxKinds
-// stands above each of them, and the ways back of a rollback run newest first, so the way back of
-// the task copies (runTheTaskCopiesWayBack) runs after this one, over the check this one writes
-// again from the table's rows.
-func runTheOutboxKindsWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	if _, err := conn.run(t, wayBackOf(t, migrations.OutboxKinds, outboxKindsRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before the way back of every migration below it: %v", outboxKindsRelease, err)
-	}
-}
-
 // withoutTheKindCheck is shape without its line of outbox_kind_check, whose list the way back
 // writes from the table's rows, in the order of their names, so it differs from the list it
 // replaced in its order and in each kind a later migration inserted; the test reads the check's

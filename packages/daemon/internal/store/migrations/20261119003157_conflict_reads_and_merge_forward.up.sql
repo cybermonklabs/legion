@@ -23,6 +23,19 @@
 -- implementing. After a rollback that release runs on the check this file writes, since it has no
 -- migration of its own left to apply, and a list without phase_ended would refuse the first such
 -- row it queues (SQLSTATE 23514), and the transaction of the move that queued it with it.
+--
+-- There is no down file. The release before cannot run a row of the two new kinds, which no lane of
+-- it takes, or clear the two columns, which it never names. So the way back, the one transaction
+-- that closes this header (migrations.WayBack), run with this release's daemon stopped and before
+-- the release before starts, deletes the rows of both kinds and clears both columns. The comments
+-- after this file's statements say what that costs, and give the one statement the roll-forward
+-- after such a rollback takes of its own.
+--
+-- begin;
+-- delete from outbox where kind in ('conflict_confirm', 'merge_forward');
+-- update pull_requests set conflict_read = null, merge_forward = null
+--   where conflict_read is not null or merge_forward is not null;
+-- commit;
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

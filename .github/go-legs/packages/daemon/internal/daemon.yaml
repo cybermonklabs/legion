@@ -1176,6 +1176,7 @@
   - TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight  # 2.0 s
   - TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfThatProject  # 2.4 s
   - TestThePerIssueReadRecordsGitHubsMergeStateForTheHead  # 0.2 s
+  - TestThePhaseEntrysWayBackIsOneTransactionOfElevenStatements  # 0.0 s
   - TestTheProvisioningTokenIsAReadingLease  # 0.2 s
   - TestTheReadJudgesAReviewThatWaitedForTheReviewersSessionAgain  # 1.1 s
   - TestTheReadJudgesEachReviewOnce  # 0.1 s
@@ -1228,7 +1229,6 @@
   - TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse  # 0.5 s
   - TestTheUnreadPodNoticeStatesTheRestatedTerms  # 0.2 s
   - TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames  # 2.0 s
-  - TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide  # 0.0 s
   - TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed  # 2.8 s
   - TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence  # 0.2 s
   - TestTwoBasesOfOneInstallationShareItsHold  # 1.1 s
@@ -1833,7 +1833,6 @@
   - TestTheAddressingTellsAFreshAgentThatItsSessionWasLost  # 0.0 s
   - TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline  # 5.2 s
   - TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened  # 2.1 s
-  - TestTheArchitectEntryUpgradesWayBackBlockIsOneTextInItsHeadersAndTheGuide  # 0.0 s
   - TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt  # 0.3 s
   - TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry  # 0.4 s
   - TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository  # 0.3 s

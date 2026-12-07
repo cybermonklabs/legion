@@ -120,6 +120,36 @@ func runTheWaysBackAbove(t *testing.T, conn *wayBackConn, version int) {
 	}
 }
 
+// runTheWaysBackBetween runs on conn, newest first, the way back of each embedded migration above
+// below and at or below top, as a rollback past them runs them on a store whose newest migration
+// is top (migrations.WaysBackAbove). The chain is read from the migrations the binary ships, so a
+// migration whose version lands between the two joins it with no edit here, and one whose header
+// says it carries no way back has none to run. A chain that would run nothing fails the test, since
+// it would pass while proving nothing.
+func runTheWaysBackBetween(t *testing.T, conn *wayBackConn, below, top int) {
+	t.Helper()
+	chain, err := migrations.WaysBackAbove(below)
+	if err != nil {
+		t.Fatalf("read the ways back above %d: %v", below, err)
+	}
+	after := ""
+	for _, wayBack := range chain {
+		if wayBack.Version > top {
+			continue
+		}
+		if _, err := conn.run(t, wayBack.Block, ""); err != nil {
+			if after == "" {
+				t.Fatalf("run the way back of %s, the newest of those above %d and at or below %d: %v", wayBack.Name, below, top, err)
+			}
+			t.Fatalf("run the way back of %s, which runs after the way back of %s: %v", wayBack.Name, after, err)
+		}
+		after = wayBack.Name
+	}
+	if after == "" {
+		t.Fatalf("no migration above %d and at or below %d carries a way back: the chain ran nothing", below, top)
+	}
+}
+
 // schemaShape is what a daemon reads of a schema: each column with its type, nullability and
 // default, each constraint, each function with its definition, each index, and the versions
 // recorded, each as one line, sorted.
