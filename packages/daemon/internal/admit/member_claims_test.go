@@ -22,6 +22,7 @@ import (
 // claims (record.QuietTrees), so it cannot tell what was read: the tokens do. A read that passed
 // the done child's key would return its claims, its measure the same.
 func TestAdmissionReadsTheClaimsOfTheMemberIssuesAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
