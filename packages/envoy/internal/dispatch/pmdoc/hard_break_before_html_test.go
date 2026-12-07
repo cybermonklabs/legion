@@ -42,6 +42,17 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a comment after a backslash at the top level", "x\\  \n<i>a</i>\n", "<!-- c -->", "x\\\\  \n    <!-- c -->\n", "x\\\\  \n    <!-- c -->\n"},
 		{"a block-level tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "<div>", "x\\\\  \n    <div>\n", "x\\\\  \n    <div>\n"},
 		{"plain text after a backslash at the top level", "x\\  \ny\n", "", "x\\\\  \ny\n", "x\\\\  \ny\n"},
+		// A self-closing tag of a raw name (`script`, `pre`, `style`, `textarea`) is a complete tag of
+		// kind 7 to the engine, but goldmark's block parser, which Go's reader keeps, opens a block of
+		// kind 1 on it (parser/html_block.go, htmlBlockType1OpenRegexp's `/>` alternative), which Go's
+		// reader refuses: so both writers hold it four columns past the paragraph's content too.
+		{"a self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<script/>", "x\\\n    <script/>\n", "x\\\n    <script/>\n"},
+		{"a self-closing pre tag at the top level", "x\\\n<i>a</i>\n", "<pre/>", "x\\\n    <pre/>\n", "x\\\n    <pre/>\n"},
+		{"a self-closing style tag at the top level", "x\\\n<i>a</i>\n", "<style/>", "x\\\n    <style/>\n", "x\\\n    <style/>\n"},
+		{"a self-closing textarea tag at the top level", "x\\\n<i>a</i>\n", "<textarea/>", "x\\\n    <textarea/>\n", "x\\\n    <textarea/>\n"},
+		{"an upper-case self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<SCRIPT/>", "x\\\n    <SCRIPT/>\n", "x\\\n    <SCRIPT/>\n"},
+		{"a self-closing pre tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<pre/>", "- x\\\n      <pre/>\n", "* x\\\n      <pre/>\n"},
+		{"a self-closing script tag in a quote", "> x\\\n> <i>a</i>\n", "<script/>", "> x\\\n>     <script/>\n", "> x\\\n>     <script/>\n"},
 	}
 	trees := make([]*Node, len(rows))
 	docs := make([]string, len(rows))

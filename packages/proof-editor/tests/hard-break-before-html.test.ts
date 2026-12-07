@@ -83,6 +83,15 @@ const rows: readonly (readonly [after: string, where: keyof typeof containers, w
     ["<!-- c -->", "after a backslash at the top level", "x\\\\  \n    <!-- c -->\n"],
     ["<div>", "after a backslash at the top level", "x\\\\  \n    <div>\n"],
     ["y", "after a backslash at the top level", "x\\\\  \ny\n"],
+    // A self-closing tag of a raw name is a complete tag (type 7) to the headless engine, but Go's
+    // reader, which keeps goldmark's block parser, opens a block of type 1 on it and refuses it.
+    ["<script/>", "at the top level", "x\\\n    <script/>\n"],
+    ["<pre/>", "at the top level", "x\\\n    <pre/>\n"],
+    ["<style/>", "at the top level", "x\\\n    <style/>\n"],
+    ["<textarea/>", "at the top level", "x\\\n    <textarea/>\n"],
+    ["<SCRIPT/>", "at the top level", "x\\\n    <SCRIPT/>\n"],
+    ["<pre/>", "in a bullet list item", "* x\\\n      <pre/>\n"],
+    ["<script/>", "in a quote", "> x\\\n>     <script/>\n"],
   ];
 
 for (const [after, where, written] of rows) {
