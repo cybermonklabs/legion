@@ -1226,7 +1226,7 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 // decodes from is.
 //
 // The read is bounded by its connection as RoleClaim's direct get is (bus.BoundedOn): one whose
-// connection is lost before the leader answers fails at the reconnect with
+// connection is lost before the leader answers fails at the drop with
 // bus.ErrRequestLostWithConnection rather than waiting out ctx, since nats.go fails no request its
 // connection drops. A read that did not answer is an error, never the zero claim of a role no
 // record claims.

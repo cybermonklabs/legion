@@ -229,12 +229,12 @@ type SessionConsumers struct {
 // ConnectSessionConsumers opens SessionConsumers on a Client of its own, named
 // "envoy-session-consumers" unless options name it: it connects as Connect does, as the NATS user,
 // through the proxy and under the remote-NATS rule the environment names, reconnects forever, and
-// dials a replacement for a connection nats.go gave up on. A pull (Pull) in progress at a
-// connection event of that client that loses its request -- a reconnect in place, a close, or a
-// connection dialled to replace a closed one -- ends with ErrSessionPullReconnected, and its
-// caller pulls again (SessionPull.take). A disconnect alone ends no pull (connWatch.lostRequest):
-// the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has heard
-// nothing for twice sessionPullHeartbeat.
+// dials a replacement for a connection nats.go gave up on. A pull (Pull) in progress when that
+// client's connection is lost -- nats.go reporting it dropped, a reconnect in place, a close, or
+// a connection dialled to replace a closed one -- ends with ErrSessionPullReconnected, and its
+// caller pulls again (SessionPull.take). A disconnect alone ends the pull, at nats.go's report of
+// it (connWatch.lostRequest), rather than at the reconnect that follows or with
+// ErrSessionPullStalled once it has heard nothing for twice sessionPullHeartbeat.
 //
 // Every consumer this handle creates or updates carries inactiveThreshold, and
 // SessionConsumerInactiveThreshold when that is zero or negative: the listener passes the

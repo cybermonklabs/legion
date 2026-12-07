@@ -19,16 +19,16 @@ import (
 const ensureAfterALostRequest = 2 * time.Second
 
 // The stream's ensure on a connection event (ensureStreamOn, an owning client's first reconnect
-// hook) whose read of the stream is lost with a connection that drops again mid-ensure finishes
-// at the reconnect, and the hooks after it run then too. The relay drops the ensure's
-// STREAM.INFO, so nothing answers it, and then cuts the link. What ends the read is the run's
-// context (whileConnected), which the cut's disconnect ends: that run is superseded, and the run
-// the reconnect brings ensures the stream again on the connection that came back. The row fails
-// only with that context's bound on the ensure's requests, the read limit and its resend
-// (readAgain) removed together.
+// hook) whose read of the stream the drop of a connection that drops again mid-ensure lost ends
+// that read at the drop, and finishes once the connection is back, at the reconnect, and the
+// hooks after it run then too. The relay drops the ensure's STREAM.INFO, so nothing answers it,
+// and then cuts the link. What ends the read is the run's context (whileConnected), which the
+// cut's disconnect ends: that run is superseded, and the run the reconnect brings ensures the
+// stream again on the connection that came back. The row fails only with that context's bound on
+// the ensure's requests, the read limit and its resend (readAgain) removed together.
 // The stream's age, changed behind the client's back, is what the ensure puts back, so the row
 // reads the ensure's end off the stream itself.
-func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *testing.T) {
+func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *testing.T) {
 	// Not parallel: the ensure and its hook must finish within ensureAfterALostRequest (2 s) of
 	// the reconnect it times.
 	uri := testnats.URL(t)

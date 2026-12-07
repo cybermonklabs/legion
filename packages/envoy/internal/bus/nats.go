@@ -58,7 +58,6 @@ type connectOpts struct {
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
 	signalledRecordRead         func(found error)
-	watchWentOn                 func()
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
@@ -699,12 +698,6 @@ type Client struct {
 	// of the request's timeout and its flush it settles first, so the order of the two is the
 	// test's and not the scheduler's.
 	requestExpiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
-	// watchWentOn, when not nil, runs on the goroutine of a connection watch (connWatch.lost,
-	// connWatch.bound) each time a connection event it woke on left its request unlost, once it
-	// has taken the channel it waits on next. It is nil outside tests: a test sets it
-	// (WithWatchWentOn, export_test.go) to land the reconnect that follows a disconnect there,
-	// the moment a watch that took its next channel only after its read of the connection missed.
-	watchWentOn func()
 	// afterPublishTransport, when not nil, runs once PublishTakesJetStream has decided a publish's
 	// transport, with the topic and the decision, on the caller's goroutine. It is nil outside
 	// tests: a test of a program that connects through this package sets it
@@ -1163,7 +1156,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
 		afterCoreSendFlush:          opts.afterCoreSendFlush,
 		signalledRecordRead:         opts.signalledRecordRead,
-		watchWentOn:                 opts.watchWentOn,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,

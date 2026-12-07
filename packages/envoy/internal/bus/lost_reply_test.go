@@ -106,7 +106,9 @@ func requireLostAtTheDrop(t *testing.T, hold *testnats.ReplyHold, client *Client
 	err := testwait.Receive(t, fmt.Sprintf("an answer of the request on %s whose reply the drop lost (want it failed at the drop)", prefix), answered)
 	answeredAt := time.Now()
 	took := answeredAt.Sub(dropped)
-	reconnected := client.Connected()
+	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, which
+	// can run after a loss answered at nats.go's report of the drop (natsReadsConnected).
+	reconnected := natsReadsConnected(client)
 	if !errors.Is(err, ErrRequestLostWithConnection) {
 		t.Fatalf("the request on %s whose reply the drop lost answered %v %s after the drop, want ErrRequestLostWithConnection", prefix, err, took)
 	}
@@ -117,6 +119,18 @@ func requireLostAtTheDrop(t *testing.T, hold *testnats.ReplyHold, client *Client
 		t.Fatalf("the request on %s whose reply the drop lost answered %v only once the client was connected again, want it failed while the client was disconnected", prefix, err)
 	}
 	t.Logf("the request on %s whose reply the drop lost failed %s after the drop and %s after nats.go reported the drop, its own deadline still running and the client still disconnected: %v", prefix, took, report.since(t, answeredAt), err)
+}
+
+// natsReadsConnected reports whether nats.go reads client's connection connected now: the check a
+// row makes that the client is still disconnected when its request or pull answers the loss. It
+// reads nats.go's own status rather than client.Connected, whose flag only the connection's
+// callbacks move (noteConnection), on nats.go's callback goroutine and after nats.go's report of
+// the drop: a request answers the loss at that report (connWatch.life), so the disconnect callback
+// can run after the answer, and Connected would still read the connection up although nothing has
+// reconnected it. A row's hold refuses every reconnect until it is restored, so the read waits for
+// nats.go's connection lock no longer than one refused attempt.
+func natsReadsConnected(client *Client) bool {
+	return client.Connection().Status() == nats.CONNECTED
 }
 
 // A request on a client's connection whose reply the connection's drop lost fails at the drop with
@@ -327,7 +341,9 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	if !errors.Is(err, ErrSessionPullReconnected) {
 		t.Fatalf("the pull whose connection dropped ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
 	}
-	if consumers.client.Connected() {
+	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, which
+	// can run after a loss answered at nats.go's report of the drop (natsReadsConnected).
+	if natsReadsConnected(consumers.client) {
 		t.Fatalf("the pull whose connection dropped ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
 	}
 	t.Logf("the pull whose connection dropped ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)

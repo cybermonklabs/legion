@@ -167,7 +167,11 @@ func requestContext[O any](opts []O) context.Context {
 // never comes, and answers its caller's deadline. The error nats.go gave stays in the chain
 // (reconnectingSend), so a caller that reads it still finds it. An error that is ErrReconnecting
 // already is returned as it is, such as a wait for the connection that ended first
-// (reconnectWaitEnded).
+// (reconnectWaitEnded), and so is a request lost with its connection
+// (ErrRequestLostWithConnection), which reads no state: the loss is known, nats.go having reported
+// the connection dropped, and the request may have reached the server, which ErrReconnecting says
+// no send did. A read of the state then would also wait for nats.go's connection lock, which
+// nats.go holds through the reconnect's handshake, and hold the request past its loss.
 //
 // A nil conn names nats.go's refusal alone and reads no state: connecting would panic on it. The
 // one caller that can pass one is streamRead.wait, which passes its client's connection
@@ -190,7 +194,7 @@ func requestContext[O any](opts []O) context.Context {
 // waits for such a request another call made (streamRead.wait), and the create of a bucket's
 // stream, whose check of the server's version is no request of a context (createBucket).
 func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
-	if err == nil || errors.Is(err, ErrReconnecting) || conn == nil {
+	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
@@ -394,9 +398,9 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
 // (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
 // confirmPublished), a window request's read before its send, which its own deadline bounds
-// (window.observeToSend), a request's read of the connection it watches for a loss
-// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), and the read that
-// names a request's error (namedOn).
+// (window.observeToSend), a request's read of the connection it watches for a loss and its
+// registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
+// RequestCore, RequestOnConnection), and the read that names a request's error (namedOn).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
@@ -418,9 +422,9 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 //     than sendStored's publishes under nats.Context. A send left running could still go out
 //     after its caller was told it did not;
 //   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request,
-//     StartRequestStoredTo), the status listener a request of the client's own registers before
-//     it on a connection nothing follows yet (lifeOf), and the unsubscribe of one a reply answered
-//     (endReplies);
+//     StartRequestStoredTo), the status listener a forward registers before it on a connection
+//     nothing follows yet (lifeOf, StartRequestStoredTo), and the unsubscribe of one a reply
+//     answered (endReplies);
 //   - a legacy JetStream read or stored publish with no context that can end (namedRead,
 //     sendStored), including its read of the connection's state (namedOn);
 //   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's

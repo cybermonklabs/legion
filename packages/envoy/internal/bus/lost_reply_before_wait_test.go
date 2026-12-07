@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package bus
 
 import (
@@ -58,7 +56,7 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 			// The hook runs on Next's goroutine, not the test's, so its wait for the end of the
 			// life the cut ends fails nothing itself (testwait.InHelper) and reports a give-up as
 			// the test's error.
-			if err := testwait.InHelper("the pull's beforeWait hook", "the end of the pull's connection life once the hold was cut", func() bool { return pull.life.Err() != nil }); err != nil {
+			if err := testwait.InHelper("the pull's beforeWait hook", "the end of the pull's connection life once the hold was cut", func() bool { return !lifeCurrent(pull.watch.life) }); err != nil {
 				t.Error(err)
 			}
 		})
@@ -75,6 +73,15 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 		case at = <-dropped:
 			return struct{}{}, true
 		case err := <-answered:
+			// A select chooses at random among the cases that are ready. The hook sends its signal
+			// on Next's goroutine before the pull's wait, so an answer read once the signal was sent
+			// came after that wait began, and is the next step's to read.
+			select {
+			case at = <-dropped:
+				answered <- err
+				return struct{}{}, true
+			default:
+			}
 			t.Fatalf("the pull answered %v before it waited", err)
 		default:
 		}
@@ -86,7 +93,9 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 	if !errors.Is(err, ErrSessionPullReconnected) {
 		t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
 	}
-	if consumers.client.Connected() {
+	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, which
+	// can run after a loss answered at nats.go's report of the drop (natsReadsConnected).
+	if natsReadsConnected(consumers.client) {
 		t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
 	}
 	t.Logf("the pull whose connection dropped before its wait ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)

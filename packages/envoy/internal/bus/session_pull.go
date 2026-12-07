@@ -75,13 +75,15 @@ const (
 // message and no heartbeat, for twice sessionPullHeartbeat.
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
 
-// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request a connection event of the
-// client (Client.ConnectionChanged) lost: a reconnect in place, a close, or a connection dialled
-// to replace a closed one (connWatch.lostRequest). The server drops a pull request with the
-// connection it was sent on, so the pull would hear nothing more for it. A disconnect alone ends
-// no pull: the pull ends at the reconnect that follows, or with ErrSessionPullStalled once it has
-// heard nothing for twice sessionPullHeartbeat.
-var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost when its connection reconnected")
+// ErrSessionPullReconnected ends a pull (SessionPull.Next) whose request the loss of its connection
+// dropped: nats.go's report of the connection dropped - reconnecting, disconnected or closed - or a
+// connection event of the client (Client.ConnectionChanged) that found it lost: a reconnect in
+// place, a close, or a connection dialled to replace a closed one (connWatch). The server drops a
+// pull request with the connection it was sent on, so the pull would hear nothing more for it. A
+// disconnect alone ends the pull, at nats.go's report of it rather than at the reconnect that
+// follows or at the silence of twice sessionPullHeartbeat (ErrSessionPullStalled); its caller
+// pulls again once the connection is back.
+var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost with its connection")
 
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except
 // messages naked back to the server (Release), which arrive in the server's own order unless a
@@ -91,10 +93,11 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 // publish and no API call. The server answers on the pull's own inbox, which holds one
 // subscription.
 type SessionPull struct {
-	// watch follows the connection the pull's requests go out on, through the SessionConsumers'
-	// client's connection events (Client.ConnectionChanged), to tell a request the server still
-	// holds from one a connection event dropped (connWatch.lostRequest). Only Next's goroutine
-	// reads or replaces its channel (take).
+	// watch follows the connection the pull's requests go out on, through nats.go's reports of that
+	// connection's status (connWatch.life) and the SessionConsumers' client's connection events
+	// (Client.ConnectionChanged), to tell a request the server still holds from one the
+	// connection's loss dropped (connWatch.lostRequest). Only Next's goroutine reads or replaces its
+	// channel (take).
 	watch connWatch
 	sub   *nats.Subscription
 	// sessionID is the session whose consumer it pulls; name is the consumer's, next its pull
@@ -116,6 +119,10 @@ type SessionPull struct {
 	clock clock.Clock
 	// wake holds a token once receive has queued a message for Next.
 	wake chan struct{}
+	// beforeWait, when not nil, runs in take once it has read the watch and before it waits, the
+	// moment where a loss that lands is one the wait itself must see. Nothing outside a test sets
+	// it: a test sets it to drop the connection at exactly that moment.
+	beforeWait func()
 	// detachOnce runs the drain of the inbox subscription once and detachErr holds what it ended
 	// with, so that Detach can be called twice -- by a caller that detaches before it naks
 	// messages it holds elsewhere, and by the Release that follows -- and the second call
@@ -157,15 +164,15 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID string) (*Session
 	if err != nil {
 		return nil, err
 	}
-	// The connection is read through a watch (watchConnection), whose channel is taken before the
-	// connection and its reconnect count are read, so the watch misses no event after that take.
-	// An event after the reads ends the pull rather than leaving it waiting on a request the
-	// server dropped, a disconnect at the reconnect that follows it. A reconnect or a replacement
-	// between the take and the reads ends nothing: the reads already found the connection and
-	// count it left, and the request goes out on that connection (connWatch.lost). A close before
-	// the subscribe or the pull's request fails Pull itself. An event after the reads and before
-	// the request, which nats.go then sends on the new connection, ends the pull too: the cost is
-	// one restart at the ack floor, where the cost of missing the event is a stalled relay.
+	// The connection is read through a watch (watchConnection), whose channel and life are taken
+	// before the connection's reconnect count is read, so the watch misses no drop and no event
+	// after that take. A drop or an event after the reads ends the pull rather than leaving it
+	// waiting on a request the server dropped. A reconnect or a replacement between the take and
+	// the reads ends nothing: the reads already found the connection and count it left, and the
+	// request goes out on that connection (connWatch.lost). A close before the subscribe or the
+	// pull's request fails Pull itself. A drop or an event after the reads and before the request,
+	// which nats.go then refuses or sends on the new connection, ends the pull too: the cost is one
+	// restart at the ack floor, where the cost of missing the event is a stalled relay.
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	p := &SessionPull{
@@ -278,8 +285,8 @@ func (p *SessionPull) pull() error {
 
 // Next returns the next message the pull holds, waiting for one until ctx ends. It returns
 // ErrSessionConsumerNotFound once the stream holds no such consumer, ErrSessionPullReconnected
-// once the connection the pull request was sent on reconnected, and ErrSessionPullStalled once
-// the server has sent nothing for twice sessionPullHeartbeat.
+// once the connection the pull request was sent on is lost, and ErrSessionPullStalled once the
+// server has sent nothing for twice sessionPullHeartbeat.
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
@@ -307,10 +314,12 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 }
 
 // take returns the first message the server sent that Next has not read, waiting until one comes,
-// ctx ends, a connection event dropped the pull's request (connWatch.lostRequest), or the server
-// has sent nothing for twice sessionPullHeartbeat on the pull's clock. The messages the server
-// already sent are handed out first: they are the consumer's, not the lost request's, and acking
-// one is a publish like any other.
+// ctx ends, the loss of its connection dropped the pull's request (connWatch), or the server has
+// sent nothing for twice sessionPullHeartbeat on the pull's clock. The messages the server already
+// sent are handed out first: they are the consumer's, not the lost request's, and acking one is a
+// publish like any other. Each pass reads the watch (connWatch.lost) and then waits on the life it
+// read and the next event channel too, so a loss that lands after the read wakes the wait, whose
+// next pass answers it.
 func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 	for {
 		p.mu.Lock()
@@ -329,9 +338,13 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 		if stalled <= 0 {
 			return nil, ErrSessionPullStalled
 		}
+		if p.beforeWait != nil {
+			p.beforeWait()
+		}
 		timer := p.clock.NewTimer(stalled)
 		select {
 		case <-p.wake:
+		case <-p.watch.life:
 		case <-p.watch.changed:
 		case <-timer.C():
 		case <-ctx.Done():
