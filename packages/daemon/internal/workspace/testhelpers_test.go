@@ -45,6 +45,20 @@ func writeExecutable(t *testing.T, path, body string) {
 	}
 }
 
+// writeFiles writes each file of files, by its path under dir, making its directory.
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, body := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 const testInstallationToken = "test-installation-token"
 
 // fetchRequest is the repository cache's fetch request: the cache's volume and the credential

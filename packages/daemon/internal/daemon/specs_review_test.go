@@ -46,7 +46,7 @@ func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
 			return nil
 		},
 	}
-	s := launchSpecs(config.Config{}, &p, quietLogger(), true, nil)
+	s := launchSpecs(config.Config{}, &p, quietLogger(), true, nil, nil)
 	s.stateDir = t.TempDir()
 	env, err := s.reviewerEnvironment(t.Context(), supervise.Claim{}, runtime.SpawnSpec{
 		ReviewHead: "0123456789abcdef0123456789abcdef01234567",
