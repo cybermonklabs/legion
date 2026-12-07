@@ -827,10 +827,9 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 // reads one (documentBlockNode), with its whole text, and found false where who may see no such
 // block. Where the document's block index stands that text is the index's (refs.CurrentBlockText);
 // where it is owed it is the owed version's (owedBlockText), and the block takes the last change
-// the index records for it when it indexes that version (refs.KeepUnchangedVersion), so a read
-// answers the same before and after an index pass that records that version. A block whose node
-// the store holds but which the owed version does not hold - a decision or a reading an earlier
-// version's typed-node pass left standing, where the owed version's write ran none (refs'
+// the index records for it when it indexes that version (refs.KeepUnchangedVersion). A block whose
+// node the store holds but which the owed version does not hold - a decision or a reading an
+// earlier version's typed-node pass left standing, where the owed version's write ran none (refs'
 // writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version
 // the store holds no node of is, where its node alone would answer it with no text.
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {

@@ -1261,17 +1261,19 @@ const BLOCK_INDEX_OWED_RULE =
 /** The node a reasoning tool names under an issue, written once for the tools that name one: the
  *  node a lens looks at and the node a pointer goes out of. Dispatch finds it under the issue
  *  (`FindNodeUnderIssue` in packages/envoy/internal/dispatch/api/node_address.go) and answers one
- *  it does not hold there, or one the caller may not see, as a node that does not exist, but a
- *  block of a document whose block index is owed as 409 BLOCK_INDEX_OWED. The text names that
- *  refusal alone: each tool's description states its rule once (`BLOCK_INDEX_OWED_RULE`). */
+ *  it does not hold there, or one the caller may not see, as a node that does not exist. A block
+ *  of a visible document of the issue whose block index is owed is 409 BLOCK_INDEX_OWED instead,
+ *  but for a decision or a reading the caller may see, which resolves through its node
+ *  (`owedBlock`). The text names that refusal alone: each tool's description states its rule once
+ *  (`BLOCK_INDEX_OWED_RULE`). */
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
   "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
   "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
   "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
   "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND, but a block of a document whose block index is owed is 409 " +
-  "BLOCK_INDEX_OWED";
+  "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
+  "index is owed is 409 BLOCK_INDEX_OWED";
 
 /** How a lens names its kind, written once for dispatch_lens's description and its argument. */
 const LENS_KIND_RULE =

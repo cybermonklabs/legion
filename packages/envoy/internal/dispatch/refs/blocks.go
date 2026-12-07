@@ -640,7 +640,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as
 // OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
-// last change the block-index reconciliation will record for it once it indexes that version, by
+// last change the block-index reconciliation records for it when it indexes that version, by
 // the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
 // block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
 // the row's changed version, that change's time and that version's authors, and belongs to its
@@ -2068,8 +2068,8 @@ type OwedBlock struct {
 // earlier version left it.
 //
 // Where the store holds the block's node that writeStatedBlock admits, and who may see it, the
-// node is built as loadBlockNodes builds a block's, at the owed version: made as the index will
-// record it once it indexes that version (blockFirst.maker): by the authors and at the time of the
+// node is built as loadBlockNodes builds a block's, at the owed version: made as the index records
+// it when it indexes that version (blockFirst.maker): by the authors and at the time of the
 // first version whose text of the block the index recorded (blockFirstVersion), or, where it
 // recorded none, of the owed version, which then first holds the block; last changed by the owed
 // version, with that version's time and authors; belonging to the document at that version; and at
