@@ -45,16 +45,24 @@ func (r *waitRig) readOfAnotherMerge() {
 // sent. Without that ask the change waits for the read again on the backoff of the read it could
 // not count (closeReadAgain), up to an hour out, or for another event that reads its checks. The
 // withdrawal of one of two reported defects leaves the change open in its phase, carrying the
-// other, whether or not a read lands after it.
+// other, whether or not a read lands after it. A change a person parked stays as the park left it
+// (R2): the issue is at done, which works no change (worksOpenChange), so neither the withdrawal of
+// its last defect nor a new version of the Verification document asks for a read of its checks
+// (checksJudged), and a read queued before the park judges nothing when it lands (judgeOpenChange).
+// Without that guard the change ends over the park: the issue moves to verifying, a write of
+// testing is queued over the person's backlog, and the next passing read fails its fact.
 func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		defects []string
 		ends    bool
+		// parked parks the issue with a person's backlog while its change is open.
+		parked bool
 	}{
 		{name: "the last reported defect is withdrawn", defects: []string{"The page is blank after a save."}, ends: true},
 		{name: "one of two reported defects is withdrawn", defects: []string{"The page is blank after a save.", "The save button stays disabled."}},
+		{name: "the last reported defect of a parked change is withdrawn", defects: []string{"The page is blank after a save."}, parked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -79,6 +87,10 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 				return ids
 			}
 			queuedStarts := implementerStarts()
+			if tc.parked {
+				parkedChangeStands(t, rig, defects[0])
+				return
+			}
 			// The outbox ran the entry's close_read row, whose read the rig applied. A read then comes
 			// back while the change is open that the close cannot count, so the change's judge reads
 			// again on the backoff (closeReadAgain), a minute out: no read stands due now when the
@@ -123,6 +135,61 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					changeGeneration, after, got.HoldsStart(queued), queuedStarts, waitRoot)
 			}
 		})
+	}
+}
+
+// parkedChangeStands parks the rig's root with a person's backlog while its change stands in
+// implementing, then withdraws defect, its last reported defect, has a new version of the
+// Verification document come, and lands a read of the checks queued before the park. It fails the
+// test unless the park stands through all three: the root at done with the status backlog and the
+// change still named open, no read asked by the withdrawal or the version, no status write and no
+// start of a worker queued after the park, and each fact applied with no error (the rig's fact).
+func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
+	t.Helper()
+	open := rig.issue(waitRoot)
+	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: open.LastDispatchSeq + 1, Type: "issue.updated", Status: "backlog", Title: open.Title,
+		Rank: open.Rank, ResolvedRepo: waitRepo, ClaimKnown: true, PersonActor: "a-person"})
+	parked := func(when string) {
+		t.Helper()
+		if got := rig.issue(waitRoot); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != changeGeneration || got.NextChange != changeGeneration {
+			t.Fatalf("%s %s stands in %s with status %s at generation %d with change %d open, want it parked at done with backlog and change %d as the park left it",
+				waitRoot, when, got.Phase, got.Status, got.Generation, got.NextChange, changeGeneration)
+		}
+	}
+	parked("after a-person's backlog")
+	// workerStarts is the id of each start row of a worker of the issue, whatever its role.
+	workerStarts := func() []int64 {
+		t.Helper()
+		var ids []int64
+		for _, row := range issueOutboxOf(t, rig.pool, waitRoot, "supervise") {
+			if decodeSupervise(t, row).Op == "start" {
+				ids = append(ids, row.id)
+			}
+		}
+		return ids
+	}
+	statuses, startsAtPark := outboxKindCount(t, rig.pool, waitRoot, record.OutboxKindDispatchStatus), workerStarts()
+	rig.ranOut(waitRoot, string(record.OutboxKindCloseRead))
+
+	rig.withdraw(waitRoot, defect, "same as the merged fix")
+	parked("after the withdrawal of its last defect")
+	if reads := outboxKindCount(t, rig.pool, waitRoot, record.OutboxKindCloseRead); reads != 0 {
+		t.Fatalf("the close_read rows of %s after the withdrawal = %d, want none: an issue at done works no change, so its checks are read for no judge", waitRoot, reads)
+	}
+	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 10}})
+	parked("after a new version of its Verification document")
+	if reads := outboxKindCount(t, rig.pool, waitRoot, record.OutboxKindCloseRead); reads != 0 {
+		t.Fatalf("the close_read rows of %s after the Verification document's version = %d, want none", waitRoot, reads)
+	}
+	// A read the outbox queued before the park, here the change's own read, lands fresh and passing.
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	parked("after a passing read of its checks lands")
+
+	if got := outboxKindCount(t, rig.pool, waitRoot, record.OutboxKindDispatchStatus); got != statuses {
+		t.Fatalf("the status writes of %s queued after the park = %d, want %d: the park stands, and no write of testing goes over the person's backlog", waitRoot, got, statuses)
+	}
+	if got := workerStarts(); !slices.Equal(got, startsAtPark) {
+		t.Fatalf("the worker starts of %s after the park = %v, want only %v: no worker gets a task of a parked change", waitRoot, got, startsAtPark)
 	}
 }
 

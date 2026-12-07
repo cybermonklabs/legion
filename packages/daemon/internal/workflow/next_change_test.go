@@ -50,6 +50,25 @@ func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckRea
 	r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
 }
 
+// observe applies fact, a move of an issue, then records its observation as admission does after
+// the engine (admit's recordObservation, behind the same sequence fence), which the rig's
+// admission stub leaves out: the record takes the status Dispatch shows, so a later move is read
+// against it as in the daemon.
+func (r *waitRig) observe(fact intake.DispatchIssue) {
+	r.t.Helper()
+	r.fact(fact)
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := record.NewStore().Issue(ctx, tx, fact.Key)
+		if err != nil || issue == nil || issue.Outdates(record.EventSeq, fact.Seq) {
+			return err
+		}
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = fact.Status, fact.Status, fact.Seq
+		return r.engine.WriteIssue(ctx, tx, *issue)
+	}); err != nil {
+		r.t.Fatalf("record the observation of %s at sequence %d: %v", fact.Key, fact.Seq, err)
+	}
+}
+
 // defectSeen is one row of defects as these tests read it.
 type defectSeen struct {
 	id         int64

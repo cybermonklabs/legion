@@ -612,7 +612,11 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 
 // judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which
 // stands in a phase of that change and not in verifying: a read of its checks, a withdrawal and a
-// result's event reach it. A check now failed is recorded as a reason (recordCheckReasons) and
+// result's event reach it. An issue at done works no change (worksOpenChange): a person's park
+// during the change leaves it there with the change still named open, and the judge leaves it as
+// the park left it, ending nothing and writing no status, until a request starts the next change
+// (StartRequestedChange). Each way in reaches this judge, a read queued before the park among them.
+// Otherwise a check now failed is recorded as a reason (recordCheckReasons) and
 // joins the change where the change has not passed its last step, so the change's work takes it;
 // one that comes later waits for the change after it. Where the change opened no pull request of
 // its own and each reason it carries is resolved, the change ends (endChange). Otherwise the
@@ -622,6 +626,11 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // backoff, since the change ends only at a fresh read (changeResolved) and no other event need
 // come to read the checks, so without it a change whose last reason is resolved stays open.
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
+	if !worksOpenChange(issue) {
+		e.logOnCommit(ctx, "workflow: the open change of an issue at done is not judged: a park left it", "issue", issue.Key,
+			"phase", issue.Phase, "status", issue.Status, "generation", issue.Generation, "change", issue.NextChange)
+		return nil
+	}
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
 		return err

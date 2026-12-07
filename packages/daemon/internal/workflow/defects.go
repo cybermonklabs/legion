@@ -193,7 +193,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	}
 	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
 		return intake.Result{}, err
-	} else if after != nil && (after.Phase == phase.Verifying || record.OnNextChange(*after)) {
+	} else if after != nil && checksJudged(*after) {
 		if err := e.askCloseRead(ctx, tx, *after); err != nil {
 			return intake.Result{}, err
 		}

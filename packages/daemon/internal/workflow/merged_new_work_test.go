@@ -612,24 +612,6 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		closeMessage(t, rig, waitRoot, request[0], true)
 	})
 
-	// observe applies fact, a move of the child, then records its observation as admission does
-	// after the engine (admit's recordObservation, behind the same sequence fence), which the rig's
-	// admission stub leaves out: the record takes the status Dispatch shows, so a later move is read
-	// against it as in the daemon.
-	observe := func(t *testing.T, rig *waitRig, fact intake.DispatchIssue) {
-		t.Helper()
-		rig.fact(fact)
-		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			child, err := record.NewStore().Issue(ctx, tx, fact.Key)
-			if err != nil || child == nil || child.Outdates(record.EventSeq, fact.Seq) {
-				return err
-			}
-			child.Status, child.DispatchStatus, child.LastDispatchSeq = fact.Status, fact.Status, fact.Seq
-			return rig.engine.WriteIssue(ctx, tx, *child)
-		}); err != nil {
-			t.Fatalf("record the observation of %s at sequence %d: %v", fact.Key, fact.Seq, err)
-		}
-	}
 	// iceboxThenDone is closer's act that ends a request left open on the closed child, after the
 	// event at seq: an icebox, which parks the issue, ends no request and confirms nothing, then a
 	// done, which the daemon takes (doneOnClosed).
@@ -637,8 +619,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		t.Helper()
 		icebox := closedBy(closer, seq+1)
 		icebox.Status, icebox.Type = "icebox", "issue.updated"
-		observe(t, rig, icebox)
-		observe(t, rig, closedBy(closer, seq+2))
+		rig.observe(icebox)
+		rig.observe(closedBy(closer, seq+2))
 	}
 
 	// A person's request that waits for its merge read outlives the move that ends the read: the
@@ -656,7 +638,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			closedChild(t, rig, false)
 			rig.fact(todoBy("person", 2))
 			rig.waitsOn(waitChild, record.RequesterPerson)
-			observe(t, rig, closedBy(tc.closer, 3))
+			rig.observe(closedBy(tc.closer, 3))
 			if read, standing := rig.pendingRead(waitChild); standing {
 				t.Fatalf("the merge read stands after the done (%+v), want it ended", read)
 			}
@@ -700,7 +682,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig.waitsOn(waitChild, record.RequesterPerson)
 		backlog := todoBy("controller", 3)
 		backlog.Status = "backlog"
-		observe(t, rig, backlog)
+		rig.observe(backlog)
 		if read, standing := rig.pendingRead(waitChild); standing {
 			t.Fatalf("the merge read stands after the controller's backlog (%+v), want it ended", read)
 		}
@@ -730,8 +712,8 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig.waitsOn(waitChild, record.RequesterPerson)
 		backlog := todoBy("person", 3)
 		backlog.Status = "backlog"
-		observe(t, rig, backlog)
-		observe(t, rig, todoBy("person", 4))
+		rig.observe(backlog)
+		rig.observe(todoBy("person", 4))
 		if got := rig.issue(waitChild); got.Generation != changeGeneration || got.Phase != phase.Admitted || got.NextChange != 0 || got.NextChanges != 0 {
 			t.Fatalf("%s after a-person's backlog and todo stands at generation %d in %s, change %d of %d; want today's rerun at generation %d at admitted, no change",
 				waitChild, got.Generation, got.Phase, got.NextChange, got.NextChanges, changeGeneration)
@@ -757,10 +739,10 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig.waitsOn(waitChild, record.RequesterPerson)
 		backlog := todoBy("controller", 3)
 		backlog.Status = "backlog"
-		observe(t, rig, backlog)
+		rig.observe(backlog)
 		done := closedBy("", 4)
 		done.ActorSession = "ses-reviewer"
-		observe(t, rig, done)
+		rig.observe(done)
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].person != "a-person" || got[0].withdrawn != "" {
 			t.Errorf("the requests of %s after the agent's done = %+v, want a-person's open", waitChild, got)
 		}
@@ -876,7 +858,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		// The child's check of its merge runs: its look holds the checking role and the pod.
 		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 		request := keptBy(t, rig, todoBy("person", 2))
-		observe(t, rig, closedBy("b-person", 3))
+		rig.observe(closedBy("b-person", 3))
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
 			t.Fatalf("the request after b-person's done = %+v, want it open: only a-person's own done ends it", got)
 		}
@@ -897,7 +879,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		suspended, pods := checkerSuspends(), len(issueSuspensions(t, rig.pool, waitChild))
 		icebox := closedBy("a-person", 4)
 		icebox.Status, icebox.Type = "icebox", "issue.updated"
-		observe(t, rig, icebox)
+		rig.observe(icebox)
 		if got := checkerSuspends(); got != suspended {
 			t.Errorf("the suspends of %s's checking role after a-person's icebox = %d, want %d: the icebox keeps its running check", waitChild, got, suspended)
 		}
@@ -907,7 +889,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if check := rig.check(waitChild); !check.Open() {
 			t.Errorf("the check of %s after a-person's icebox = %+v, want it open", waitChild, check)
 		}
-		observe(t, rig, closedBy("a-person", 5))
+		rig.observe(closedBy("a-person", 5))
 		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
 			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
 		}
@@ -971,7 +953,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 			checkers, others, pods := suspends(true), suspends(false), len(issueSuspensions(t, rig.pool, waitChild))
 			backlog := closedBy("a-person", 2)
 			backlog.Status, backlog.Type = "backlog", "issue.updated"
-			observe(t, rig, backlog)
+			rig.observe(backlog)
 			if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
 				t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
 			}

@@ -320,6 +320,22 @@ func unreadCause(issue record.Issue, view closeView) string {
 	return cause
 }
 
+// worksOpenChange says whether issue works its open next change (record.OnNextChange). An issue
+// at done works no change (StartRequestedChange): a person's park during the change leaves it
+// there, the change still named open, and nothing judges that change or reads its checks for it
+// until a request starts the next one (R1), so the park stands as the person left it.
+func worksOpenChange(issue record.Issue) bool {
+	return record.OnNextChange(issue) && issue.Phase != phase.Done
+}
+
+// checksJudged says whether a read of issue's checks lands on a judge: the close of an issue in
+// verifying (judgeClose), or the next change it works (worksOpenChange, judgeOpenChange). The
+// events that only a fresh read lets a judge decide on, a withdrawal and a new version or approval
+// of the Verification document, ask for that read where this holds.
+func checksJudged(issue record.Issue) bool {
+	return issue.Phase == phase.Verifying || worksOpenChange(issue)
+}
+
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
 // row waits for an issue at a time, and the read it makes when it runs answers every event before
 // it. A row that runs already may have read Dispatch before this event, and the read it carries
@@ -1356,18 +1372,20 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)
 // where that document is the Verification document the issue's newest read names
-// (dispatch.IssueResults.VerificationArtifactID) and the issue waits in verifying or its next
-// change is open (record.OnNextChange): a new version can reword, add or drop a check, and an
-// approval can approve a rewording, so the checks are read again (D9, D15). On an open change that
-// read is what can resolve a check's reason the change carries, since the change ends with no pull
-// request only at a fresh read (changeResolved), which closeChecksRead takes to judgeOpenChange. A
-// version of close-wait.md, or of any other document, judges nothing.
+// (dispatch.IssueResults.VerificationArtifactID) and its checks are judged (checksJudged): it
+// waits in verifying or works its open next change. A new version can reword, add or drop a
+// check, and an approval can approve a rewording, so the checks are read again (D9, D15). On an
+// open change that read is what can resolve a check's reason the change carries, since the change
+// ends with no pull request only at a fresh read (changeResolved), which closeChecksRead takes to
+// judgeOpenChange. An issue a person parked during its change is at done, which works no change,
+// so no read is asked for it. A version of close-wait.md, or of any other document, judges
+// nothing.
 func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
 	if fact.Kind != intake.DispatchArtifactVersion && fact.Kind != intake.DispatchArtifactApproved {
 		return nil
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying && !record.OnNextChange(*issue) {
+	if err != nil || issue == nil || !checksJudged(*issue) {
 		return err
 	}
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
