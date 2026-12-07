@@ -22,6 +22,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
@@ -65,7 +66,7 @@ const ServerEntry = z.object({ pid: z.number() })
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
+})
 
 /** One registration the listener was sent. */
 interface Registration {
@@ -221,7 +222,12 @@ async function startSharedAppServer(
   const serversDirectory = join(state, "codex-servers", String(app.pid))
   stops.push(async () => {
     app.stdin.end()
-    const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
+    // The stand-in exits once its input ends. A wait that fails at the row's deadline leaves it
+    // and its children running, so they are killed.
+    const exited = await settled("the stand-in app server's exit", app.exited).then(
+      () => true,
+      () => false,
+    )
     if (exited !== true) {
       for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
       app.kill("SIGKILL")
