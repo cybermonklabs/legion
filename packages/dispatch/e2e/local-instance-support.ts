@@ -1,6 +1,8 @@
 /** What `e2e/local-instance.ts`, `e2e/harness-start.ts` and `e2e/harness-bus.ts` run on: the
  *  processes they start and stop, the reading of a started process's output and the wait for it to
- *  come up (`watchOutput`, `startCheck`, `startRefusal`), the refusal of a database the command
+ *  come up, which keeps no bound of its own (`watchOutput`, `startFailure`, `startCheck`,
+ *  `startRefusal`, with the lines and the Interrupted of such a wait, `announceWait` and
+ *  `interruptedBefore`), the refusal of a database the command
  *  must not truncate, the quoting of the commands it prints and the hand-over it prints
  *  (`handOverMessage`); and the waits the command and the seed (`e2e/workspace.ts`) make for the
  *  fact they read next, each until a bound its caller sets: PostgreSQL's answer (`awaitPostgres`),
@@ -11,7 +13,7 @@
  *  the first process a `Supervisor` starts and not before, are imported, so
  *  `e2e/__tests__/local-instance-support.test.ts` drives it without a server. */
 import { type ChildProcess, spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, writeSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { shellQuote } from "../scripts/shell-quote";
@@ -32,6 +34,38 @@ function untilAborted<T>(step: Promise<T>, signal: AbortSignal | undefined): Pro
   step.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
   if (signal.aborted) onAbort();
   return promise;
+}
+
+/** The Interrupted a wait of a harness start throws when the caller's signal aborts it
+ *  (`startCheck` and `keepPort` in e2e/harness-start.ts, `ready` and `startCluster` in
+ *  e2e/harness-postgres.ts, the bus's wait in e2e/harness-bus.ts). Those waits have no bound of
+ *  their own, so the caller's deadline is their hang guard, and this names what the wait was for
+ *  and how long it had waited: a start its caller ended says which process never came up. `fact`
+ *  is what would have ended the wait; `since` the `Date.now()` it began. */
+export function interruptedBefore(fact: string, since: number): Interrupted {
+  const seconds = ((Date.now() - since) / 1000).toFixed(1);
+  return new Interrupted(`interrupted ${seconds} s into the wait, before ${fact}`);
+}
+
+/** Writes, as a wait of a harness start begins, one line naming what it waits for, and returns the
+ *  function that writes the line saying the wait is over, which the wait calls however it ends (a
+ *  `finally`). `who` names the waiter: the module, and the stack it starts for where a caller
+ *  starts more than one (`HarnessOptions.label` in e2e/harness-start.ts; a stack's Postgres and a
+ *  stack's bus are named in `fact`). `fact` is what will end the wait.
+ *
+ *  Those waits have no bound of their own, so when the caller's deadline ends one with a SIGKILL
+ *  that leaves no message - a test's bounded child, a CI step's limit - these lines are the account
+ *  of the hang: the wait it was in is the one whose `waiting` line has no `no longer waiting` line
+ *  after it. The last line of the output need not be that one, since a pool starts its stacks at
+ *  once and their lines interleave. Both lines are written to fd 2 at once, as a SIGKILL would lose
+ *  a line still queued for a stream. */
+export function announceWait(who: string, fact: string): () => void {
+  const since = Date.now();
+  writeSync(2, `${who}: waiting, with no bound of its own, until ${fact}\n`);
+  return () => {
+    const seconds = ((Date.now() - since) / 1000).toFixed(1);
+    writeSync(2, `${who}: no longer waiting (after ${seconds} s) until ${fact}\n`);
+  };
 }
 
 interface Running {
@@ -246,6 +280,20 @@ export interface WatchedOutput {
   readonly tail: readonly string[];
   /** Settles once the process has closed its output and all of it is written. */
   readonly drained: Promise<void>;
+  /** What starting it failed with, once that is known (`startFailure`). */
+  readonly failedToStart: () => Error | undefined;
+}
+
+/** What starting `running` failed with, once its `exited` has rejected: a command that could not
+ *  be started at all, such as one that is not on PATH. That rejection is the one sign of it under
+ *  both runtimes: Node marks such a child with an `exitCode` of -2, but Bun leaves `exitCode` and
+ *  `signalCode` null, and a wait that read only those would wait for a report that cannot come. */
+export function startFailure(running: PipedRunning): () => Error | undefined {
+  let failure: Error | undefined;
+  running.exited.catch((error: unknown) => {
+    failure = error instanceof Error ? error : new Error(String(error));
+  });
+  return () => failure;
 }
 
 /** Copies `running`'s output to the file `log` or, unset, this process's stderr, and hands each
@@ -288,7 +336,7 @@ export function watchOutput(
     else file.end(ended.resolve);
     return ended.promise;
   });
-  return { child, drained, log, tail };
+  return { child, drained, failedToStart: startFailure(running), log, tail };
 }
 
 /** The refusal for a process of the harness that did not come up: `head` names it and what it
@@ -301,30 +349,39 @@ export function startRefusal(watched: WatchedOutput, head: string): Error {
   );
 }
 
-/** The check a wait for a starting process makes between two looks at whether it is up, bounded
- *  by `boundMs` from this call. Once the process has exited it throws `refuse`'s refusal for
- *  "exited <code or signal> <before>", so a process whose build failed is reported at once rather
- *  than when the wait runs out; once the bound has passed it throws the refusal for "did not
- *  <toDo> within <seconds> s"; otherwise it sleeps 100 ms, or throws Interrupted as soon as
- *  `supervisor` stops. */
+/** The check a wait for a starting process named `name` makes between two looks at whether it is
+ *  up. The wait has no bound of its own (`serving` in e2e/harness-start.ts says why), so the check
+ *  ends it on the process's end or on the caller's stop alone. Once the process could not be
+ *  started at all it throws `refuse`'s refusal for "could not be started: <why>"; once it has
+ *  exited, the refusal for "exited <code or signal> before it <fact>", so a process whose build
+ *  failed is reported at once; otherwise it sleeps 100 ms, or, as soon as `supervisor` stops,
+ *  throws the Interrupted `interruptedBefore` makes, which names `name`, `fact` and how long the
+ *  wait had run since this call. `fact` is what ends the wait, said of the past: "reported its
+ *  port". */
 export function startCheck(
   watched: WatchedOutput,
   supervisor: Supervisor,
-  boundMs: number,
+  name: string,
   refuse: (reason: string) => Error
-): (before: string, toDo: string) => Promise<void> {
+): (fact: string) => Promise<void> {
   const { child } = watched;
-  const deadline = Date.now() + boundMs;
-  return async (before, toDo) => {
+  const since = Date.now();
+  return async (fact) => {
+    const failed = watched.failedToStart();
+    if (failed !== undefined) throw refuse(`could not be started: ${failed.message}`);
     if (child.exitCode !== null || child.signalCode !== null) {
       // The last lines are the reason; let the output reach the tail first.
       await Promise.race([watched.drained, sleep(1000)]);
-      throw refuse(`exited ${child.exitCode ?? child.signalCode} ${before}`);
+      throw refuse(`exited ${child.exitCode ?? child.signalCode} before it ${fact}`);
     }
-    if (Date.now() > deadline) throw refuse(`did not ${toDo} within ${boundMs / 1000} s`);
-    // A starter's pause before it reads the output of the process it launched again, which the
-    // deadline above bounds and no row of the suite spends.
-    await supervisor.untilInterrupted(sleep(100));
+    try {
+      // A starter's pause before it reads the output of the process it launched again, which
+      // the caller's stop ends and no row of the suite spends.
+      await supervisor.untilInterrupted(sleep(100));
+    } catch (error) {
+      if (error instanceof Interrupted) throw interruptedBefore(`${name} ${fact}`, since);
+      throw error;
+    }
   };
 }
 
