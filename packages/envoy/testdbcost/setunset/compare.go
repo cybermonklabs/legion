@@ -242,17 +242,11 @@ func compare(set, unset run) error {
 			return fmt.Errorf("value line %d differs between the modes:\n  recorder set:   %s\n  recorder unset: %s", i+1, a, b)
 		}
 	}
-	setConnections, unsetConnections := set.normalized(), unset.normalized()
-	setRefusals, unsetRefusals := refusals(setConnections), refusals(unsetConnections)
-	slices.SortFunc(setConnections, slices.Compare)
-	slices.SortFunc(unsetConnections, slices.Compare)
-	extraSet, extraUnset := difference(setConnections, unsetConnections)
-	if len(extraSet) != 0 && len(extraUnset) != 0 {
-		a, b, at := nearest(extraSet, extraUnset)
-		return fmt.Errorf("a connection sent other statements with the recorder set than its nearest with the recorder unset, from statement %d:\n  recorder set:   %s\n  recorder unset: %s\nthe connection with the recorder set:\n%s\nits nearest with the recorder unset:\n%s",
-			at+1, line(a, at), line(b, at), numbered(a, at), numbered(b, at))
+	extraSet, extraUnset := difference(set.sequences(), unset.sequences())
+	if len(extraSet) == 0 && len(extraUnset) == 0 {
+		return sameRefusalOrder(set, unset)
 	}
-	if len(extraSet) != 0 || len(extraUnset) != 0 {
+	if len(extraSet) == 0 || len(extraUnset) == 0 {
 		mode, other, extra := set.mode, unset.mode, extraSet
 		if len(extraSet) == 0 {
 			mode, other, extra = unset.mode, set.mode, extraUnset
@@ -260,6 +254,17 @@ func compare(set, unset run) error {
 		return fmt.Errorf("with the recorder %s, %d connection(s) sent statements no connection sent with the recorder %s; first statement with the recorder %s: %s; with the recorder %s: <none>:\n%s",
 			mode, len(extra), other, mode, line(extra[0], 0), other, numbered(extra[0], 0))
 	}
+	a, b, at := nearest(extraSet, extraUnset)
+	return fmt.Errorf("a connection sent other statements with the recorder set than its nearest with the recorder unset, from statement %d:\n  recorder set:   %s\n  recorder unset: %s\nthe connection with the recorder set:\n%s\nits nearest with the recorder unset:\n%s",
+		at+1, line(a, at), line(b, at), numbered(a, at), numbered(b, at))
+}
+
+// sameRefusalOrder answers nil where the sessions the server refused after authentication
+// (refusals) are the same list in set and in unset, and otherwise an error naming the first
+// refused session out of its place, with both modes' text. compare runs it once the two modes'
+// connections are the same multiset.
+func sameRefusalOrder(set, unset run) error {
+	setRefusals, unsetRefusals := refusals(set.normalized()), refusals(unset.normalized())
 	for i := range max(len(setRefusals), len(unsetRefusals)) {
 		a, b := line(setRefusals, i), line(unsetRefusals, i)
 		if a != b {
