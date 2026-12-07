@@ -450,23 +450,18 @@ interface Tree {
 }
 
 /**
- * The trees of the last two roots read, the one read last at the end. A parse names two trees at
- * once, the skeleton of the tree and that of the moved tree, and the carry resolves in each of
- * them after it; a tree it removed is never read again, so a third root drops the tree read least
- * recently.
+ * The tree of the last request. The carry reads one skeleton at a time, which it then removes or
+ * moves to a new root, so a request of another root replaces it.
  */
-const trees: Tree[] = [];
+let current: Tree | undefined;
 
 function inside(root: string, p: string): boolean {
   return p === root || p.startsWith(`${root}/`);
 }
 
 function treeFor(root: string): Tree {
-  const known = trees.find((t) => t.root === root);
-  if (known) {
-    trees.splice(trees.indexOf(known), 1);
-    trees.push(known);
-    return known;
+  if (current?.root === root) {
+    return current;
   }
   const host: Host = {
     useCaseSensitiveFileNames: true,
@@ -479,18 +474,14 @@ function treeFor(root: string): Tree {
     readDirectory: (p, extensions, excludes, includes, depth) =>
       inside(root, p) ? ts.sys.readDirectory(p, extensions, excludes, includes, depth) : [],
   };
-  const tree: Tree = {
+  current = {
     root,
     host,
     configs: new Map(),
     choices: new Map(),
     cache: ts.createModuleResolutionCache(root, (x) => x, {}),
   };
-  trees.push(tree);
-  if (trees.length > 2) {
-    trees.shift();
-  }
-  return tree;
+  return current;
 }
 
 /** The config at configPath, read once per tree, with the errors TypeScript gives for it. */

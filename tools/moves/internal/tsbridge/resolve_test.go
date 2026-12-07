@@ -1,8 +1,11 @@
 package tsbridge_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -469,5 +472,157 @@ func TestResolveConfigErrors(t *testing.T) {
 		if r.Module.Tsconfig != "app/tsconfig.json" || !slices.Equal(r.Module.ConfigErrors, want) {
 			t.Errorf("resolution %d: tsconfig %q, config errors %q; want app/tsconfig.json and %q", i, r.Module.Tsconfig, r.Module.ConfigErrors, want)
 		}
+	}
+}
+
+// requireContents fails t unless each path of want holds exactly its content in tree.
+func requireContents(t *testing.T, tree *Tree, want map[string]string) {
+	t.Helper()
+	for p, content := range want {
+		if got, err := os.ReadFile(filepath.Join(tree.Root(), filepath.FromSlash(p))); err != nil || string(got) != content {
+			t.Errorf("%s holds %q (%v), want %q", p, got, err, content)
+		}
+	}
+}
+
+// A moved tree is at a new root, which no cache of the bridge has read: its resolutions see the
+// moved paths, the directories the moves emptied are gone, and the old root no longer exists. A
+// path may move where another moved path stood, and a path whose new place another file holds is
+// left out, that file kept.
+func TestMove(t *testing.T) {
+	ctx := testrepo.Bridge(t)
+	b := acquire(t, ctx)
+	before := writeTree(t, b, map[string]string{
+		"src/a.ts":      "",
+		"lib/util.ts":   "",
+		"old/deep/x.ts": "",
+		"p.json":        `{"p": 1}`,
+		"q.json":        `{"q": 1}`,
+		"keep.json":     `{"keep": 1}`,
+		"clash.json":    `{"clash": 1}`,
+	})
+	if got := resolveOne(t, b, before, "src/a.ts", "../lib/util", FormImport); !slices.Equal(got.Targets, modules("lib/util.ts")) {
+		t.Fatalf("before the move, ../lib/util resolves to %+v, want lib/util.ts", got.Targets)
+	}
+	oldRoot := before.Root()
+	after, err := before.Move(map[string]string{
+		"lib/util.ts":   "shared/util.ts",
+		"old/deep/x.ts": "new/x.ts",
+		"p.json":        "q.json",
+		"q.json":        "p.json",
+		"clash.json":    "keep.json",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := after.Remove(); err != nil {
+			t.Error(err)
+		}
+	})
+	if before.Root() != "" || after.Root() == oldRoot {
+		t.Fatalf("the moved tree's root is %q and the receiver's %q; want a new root and the receiver invalid", after.Root(), before.Root())
+	}
+	if _, err := os.Stat(oldRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the old root %s is still there (stat: %v)", oldRoot, err)
+	}
+	if got := resolveOne(t, b, after, "src/a.ts", "../shared/util", FormImport); !slices.Equal(got.Targets, modules("shared/util.ts")) {
+		t.Errorf("after the move, ../shared/util resolves to %+v, want shared/util.ts", got.Targets)
+	}
+	if got := resolveOne(t, b, after, "src/a.ts", "../lib/util", FormImport); len(got.Targets) != 0 {
+		t.Errorf("after the move, ../lib/util still resolves to %+v", got.Targets)
+	}
+	if got := resolveOne(t, b, after, "src/a.ts", "../new/x", FormImport); !slices.Equal(got.Targets, modules("new/x.ts")) {
+		t.Errorf("after the move, ../new/x resolves to %+v, want new/x.ts", got.Targets)
+	}
+	for _, gone := range []string{"lib", "old", "clash.json"} {
+		if _, err := os.Lstat(filepath.Join(after.Root(), gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still in the moved tree (stat: %v)", gone, err)
+		}
+	}
+	requireContents(t, after, map[string]string{"p.json": `{"q": 1}`, "q.json": `{"p": 1}`, "keep.json": `{"keep": 1}`})
+	if _, err := before.Move(nil, nil); err == nil {
+		t.Error("a second Move of the moved tree's receiver succeeded")
+	}
+}
+
+// Move writes each content it takes, by the old path of its file, at that file's path in the
+// moved tree: a moved file's new path, and an unmoved file's own. A moved file that is left out,
+// since a file holds its new place, leaves its content out too, and that file keeps its own. The
+// moved tree's resolutions read the content written: Bun resolves the moved directory through its
+// package.json's new main.
+func TestMoveWritesTheContentItTakes(t *testing.T) {
+	ctx := testrepo.Bridge(t)
+	b := acquire(t, ctx)
+	before := writeTree(t, b, map[string]string{
+		"src/main.ts":        "",
+		"src/a/package.json": `{"main": "x.js"}`,
+		"src/a/x.js":         "",
+		"src/a/y.js":         "",
+		"cfg.json":           `{"cfg": 1}`,
+		"keep.json":          `{"keep": 1}`,
+		"clash.json":         `{"clash": 1}`,
+	})
+	after, err := before.Move(map[string]string{
+		"src/a/package.json": "src/b/package.json",
+		"src/a/x.js":         "src/b/x.js",
+		"src/a/y.js":         "src/b/y.js",
+		"clash.json":         "keep.json",
+	}, map[string][]byte{
+		"src/a/package.json": []byte(`{"main": "y.js"}`),
+		"cfg.json":           []byte(`{"cfg": 2}`),
+		"clash.json":         []byte(`{"clash": 2}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := after.Remove(); err != nil {
+			t.Error(err)
+		}
+	})
+	requireContents(t, after, map[string]string{
+		"src/b/package.json": `{"main": "y.js"}`,
+		"cfg.json":           `{"cfg": 2}`,
+		"keep.json":          `{"keep": 1}`,
+	})
+	if got := resolveOne(t, b, after, "src/main.ts", "./b", FormImport); !slices.Equal(got.Module.Bun, []string{"src/b/y.js"}) {
+		t.Errorf("in the moved tree, Bun resolves ./b to %q, want src/b/y.js, the new main", got.Module.Bun)
+	}
+}
+
+// A moved path whose new place a directory holds, or lies under a file, fails the move, which
+// removes the tree: the carry refuses such a tree as occupied-destination before it writes one.
+// The error names the new place.
+func TestMoveFailsWhereTheNewPlaceIsADirectoryOrUnderAFile(t *testing.T) {
+	ctx := testrepo.Bridge(t)
+	b := acquire(t, ctx)
+	for _, tc := range []struct {
+		name  string
+		moved map[string]string
+		place string
+	}{
+		{"a directory holds it", map[string]string{"src/a.ts": "src/x"}, "src/x"},
+		{"it lies under a file", map[string]string{"src/a.ts": "src/f/a.ts"}, "src/f/a.ts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := writeTree(t, b, files("src/a.ts", "src/x/b.ts", "src/f"))
+			root := tree.Root()
+			if moved, err := tree.Move(tc.moved, nil); err == nil || !strings.Contains(err.Error(), tc.place) {
+				t.Fatalf("Move(%v) = %v, %v; want an error that names %s", tc.moved, moved, err, tc.place)
+			}
+			if _, err := os.Stat(root); tree.Root() != "" || !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("after the failed Move, the receiver's root is %q and the old root %s is there (stat: %v); want both gone", tree.Root(), root, err)
+			}
+			entries, err := os.ReadDir(b.Dir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), "tree-") {
+					t.Errorf("after the failed Move, the bridge's directory still holds %s", e.Name())
+				}
+			}
+		})
 	}
 }
