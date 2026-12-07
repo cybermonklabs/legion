@@ -40,15 +40,14 @@ type PrivateUpstream struct {
 	URL *url.URL
 }
 
-// destination is one private destination as the proxy holds it: the setting's entry, the
-// transport every request to its bound host goes out on and nothing else does, and carrier, what
-// serveBound hands that transport through: the transport itself, or, for one of GitHub's API hosts
-// (gitHubHost), the transport under the meter's count (githubmeter.Meter.Transport), as
-// gitHubUpstream counts the proxy's own transport.
+// destination is one private destination as the proxy holds it: the setting's entry, and carrier,
+// what serveBound hands every request to its bound host to: the destination's own transport, which
+// nothing else goes out on, or, for one of GitHub's API hosts (gitHubHost), that transport under
+// the meter's count (githubmeter.Meter.Transport), as gitHubUpstream counts the proxy's own
+// transport.
 type destination struct {
-	upstream  PrivateUpstream
-	transport *http.Transport
-	carrier   http.RoundTripper
+	upstream PrivateUpstream
+	carrier  http.RoundTripper
 }
 
 // setPrivateUpstreams gives the proxy each private destination's own transport, keyed by the bound
@@ -67,7 +66,7 @@ func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream, meter *githubm
 			continue
 		}
 		d := &destination{upstream: upstream}
-		d.transport = &http.Transport{
+		transport := &http.Transport{
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return s.dialUpstream(ctx, d, network)
 			},
@@ -76,9 +75,9 @@ func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream, meter *githubm
 			MaxIdleConnsPerHost: upstreamIdleConns,
 			IdleConnTimeout:     upstreamIdleTimeout,
 		}
-		d.carrier = d.transport
+		d.carrier = transport
 		if s.gitHubHost(upstream.Host) {
-			d.carrier = meter.Transport(d.transport)
+			d.carrier = meter.Transport(transport)
 		}
 		if s.destinations == nil {
 			s.destinations = map[string]*destination{}
