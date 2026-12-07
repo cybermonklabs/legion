@@ -1011,10 +1011,11 @@ const AgentStreamSubjectPrefix = "agentstream."
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
 const (
-	AgentStreamInterruptAnswerMS = 5000
-	AgentStreamTurnIDChars       = 200
-	AgentStreamStopReasonChars   = 200
-	AgentStreamWithdrawnMessages = 100
+	AgentStreamInterruptAnswerMS     = 5000
+	AgentStreamInterruptLateAnswerMS = 60000
+	AgentStreamTurnIDChars           = 200
+	AgentStreamStopReasonChars       = 200
+	AgentStreamWithdrawnMessages     = 100
 )
 
 func AgentStreamFramesSubject(sessionID string) string {
