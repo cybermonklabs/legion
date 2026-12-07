@@ -268,61 +268,6 @@
       }
     },
     {
-      "includes": ["packages/dispatch/web/src/app.tsx"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noRestrictedImports": {
-              "level": "error",
-              "options": {
-                "paths": {
-                  "@legion/contracts": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string)."
-                  },
-                  "@legion/contracts/actor-label": {
-                    "importNames": [
-                      "actorAttribution",
-                      "actorLabel",
-                      "actorName",
-                      "sessionLabel",
-                      "shortSessionId"
-                    ],
-                    "message": "An agent is shown only through features/refs/AgentName.tsx (AgentName, or useAgentText for an attribute or other plain string). This key is the module's own subpath, which the dashboard reads it through; the key above is the package index, and a rule keyed on one does not catch the other."
-                  }
-                },
-                "patterns": [
-                  {
-                    "group": [
-                      "prosemirror-*",
-                      "prosemirror-*/**",
-                      "yjs",
-                      "yjs/**",
-                      "y-prosemirror",
-                      "y-prosemirror/**",
-                      "y-protocols",
-                      "y-protocols/**",
-                      "@milkdown/*",
-                      "@milkdown/**",
-                      "@hocuspocus/*",
-                      "@hocuspocus/**"
-                    ],
-                    "message": "The web app reaches the editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus) only through @legion/proof-editor and its entries, and packages/dispatch declares none of these libraries: features/doc/editor.ts, the editor widget module, is the one file this rule allows them."
-                  }
-                ]
-              }
-            }
-          }
-        }
-      }
-    },
-    {
       "includes": ["packages/dispatch/web/src/features/*/ui/**"],
       "linter": {
         "rules": {
@@ -393,7 +338,7 @@
                   },
                   {
                     "group": ["**/*Page", "**/*Page/**"],
-                    "message": "A ui module (features/*/ui/) imports no page: only app.tsx imports a page."
+                    "message": "A ui module (features/*/ui/) imports no page: a page is drawn by the router (web/src/route-table.tsx) or by another page."
                   },
                   {
                     "group": [
