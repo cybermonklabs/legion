@@ -1297,9 +1297,11 @@ func TestProfilesCheckRefusesAUsageError(t *testing.T) {
 // a usage error; the removed `airlock-check` exits 2 naming the command that replaces it, and reads
 // no file; `end-sessions` and `revoke-dispatch-signins` still reach their own rather than being
 // swallowed by the new one; `audit-generation` reaches its own, refusing any use but
-// `rotate <fresh-uuid>` as a usage error before it reads any setting; and `audit-export` reaches
-// its own, refusing any use but `verify` with a bucket, an index key and one row selection as a
-// usage error before it reads the archive.
+// `rotate <fresh-uuid>` as a usage error before it reads any setting; `audit-facts` reaches its
+// own, refusing any use but `backfill` with nothing after it as a usage error before it reads any
+// setting; `audit-export` reaches its own, refusing any use but `verify` with a bucket, an index
+// key and one row selection as a usage error before it reads the archive; and an unknown word is
+// refused naming every subcommand, `audit-facts backfill` among them.
 func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)
@@ -1342,12 +1344,16 @@ func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	exitsTwo(t, []string{"usage: broker " + auditGenerationRotateForm}, auditGenerationCommand)
 	exitsTwo(t, []string{"usage: broker " + auditGenerationRotateForm}, auditGenerationCommand, auditGenerationRotateCommand)
 	exitsTwo(t, []string{"is not a fresh UUID"}, auditGenerationCommand, auditGenerationRotateCommand, "not-a-uuid")
+	exitsTwo(t, []string{"usage: broker " + auditFactsBackfillForm + ", with no argument after it"}, auditFactsCommand)
+	exitsTwo(t, []string{"usage: broker " + auditFactsBackfillForm}, auditFactsCommand, "fill")
+	exitsTwo(t, []string{"usage: broker " + auditFactsBackfillForm}, auditFactsCommand, auditFactsBackfillCommand, "extra")
 	exitsTwo(t, []string{"usage: broker " + auditExportVerifyForm}, auditExportCommand)
 	exitsTwo(t, []string{"usage: broker " + auditExportVerifyForm}, auditExportCommand, "check")
 	exitsTwo(t, []string{"usage: broker " + auditExportVerifyForm, "--bucket is required"}, auditExportCommand, auditExportVerifyCommand)
 	index := "audit/v1/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/l-00000000000000000000-0000000000000000000.ndjson"
 	exitsTwo(t, []string{"give either --row-id or --all-rows"}, auditExportCommand, auditExportVerifyCommand, "--bucket", "example-audit-bucket", "--index", index)
 	exitsTwo(t, []string{"--index must be a batch index key"}, auditExportCommand, auditExportVerifyCommand, "--bucket", "example-audit-bucket", "--index", "index.ndjson", "--all-rows")
+	exitsTwo(t, []string{"unknown subcommand", auditGenerationRotateForm, auditFactsBackfillForm, auditExportVerifyName, profilesCheckForm}, "no-such-subcommand")
 }
 
 // userinfoURL is scheme://user:password@rest, built here so no test line spells a URL that

@@ -4,7 +4,7 @@
 
 Builds the audit, maintenance and advisory-registry runtime inputs once.
 The shared runner uses the same real-process driver for the head and its causal controls.
-Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `maintenance`, `locks` and `schema`.
+Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `maintenance`, `locks` and `schema`.
 
 Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
 Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server.
@@ -30,6 +30,10 @@ bash packages/envoy/scripts/audit-check.sh facts \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/facts" \
   --previous-broker "$TMPDIR/audit-build/previous/broker"
+bash packages/envoy/scripts/audit-check.sh backfill \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/backfill" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
 bash packages/envoy/scripts/audit-check.sh maintenance \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
@@ -44,7 +48,7 @@ Their image digest is independent of the integration-base commit.
 Every binary manifest records its source identity, SHA-256, supplied flags and embedded Go build information.
 The build also compiles the canonical source-invariant test once.
 That test scans each control's actual retained source, not the unmodified checkout.
-Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends; `writer` shares a second one that also builds its integration base.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends; `writer` and `backfill` share a second one that also builds their integration base.
 Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
 Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does.
 
@@ -55,8 +59,11 @@ Both session and airlock COMMIT-failure cases observe no released value and the 
 Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.
 The outside-writer, pool-owned-decision and ignored-release-COMMIT mutants must fail their declared properties.
 
-Before judging the head, `writer` captures the integration-base and pinned-production producers with the same head catalog and driver.
-The default captures remain under the scenario's `captures/base` and `captures/previous` directories.
+Before judging the head, `writer` and `backfill` take the integration-base and pinned-production producer captures of the build, made with the same head catalog and driver.
+Each release's slot has a lock (`flock`), which a run takes before it looks at the slot: of runs of one build beside each other, one captures and the others wait for it, so a build captures each release once, and again only after a capture that failed.
+The run that holds the lock and finds no slot captures the release in its own `captures/base` or `captures/previous` evidence directory, and publishes the passed corpus into the build's `captures` directory by one atomic rename.
+A run reuses that corpus only when its record names the release's manifest source and binary hashes and this run's catalog and driver hashes, and the corpus still hashes as recorded, is complete and names the same source, broker and catalog; that run's evidence directory then holds `reused.json`, naming the corpus it used.
+A failed or incomplete capture is never published, and the build clears its `captures` directory, so no other head's capture is reused.
 Each corpus records the actual broker hash, source commit or image digest, SQL and explicit identity/time substitutions.
 Partial captures are normalized too.
 Normalization preserves absent versus null fields, primitive types, array order and SQL timestamp spelling.
@@ -116,6 +123,22 @@ Computing facts outside the caller's transaction must fail `facts-at-append`.
 An empty-object default for legacy rows must fail `facts-legacy-null`.
 A bare `clock_timestamp()` default must fail `xid-before-clock`.
 Without the pinned previous broker, every `redaction` property is UNKNOWN, and so is every `facts` property of a run that needs the legacy upgrade.
+
+`backfill` (check `c-legacy-backfill`) drives the real `envoy-broker audit-facts backfill` command.
+The pinned previous broker writes rows on the preceding schema, the tested broker's real `migrate` expands it, and the previous broker writes again after the expansion and after a generation rotation.
+The current writer then adds explicit-empty and inline facts, which the command must leave inline.
+The frozen facts must equal an independent migration-time join and hold no known-shape credential.
+Every original audit row, request reason, canonical record and event byte stays unchanged.
+Repeated and overlapping passes keep each first winner and its `frozen_at`; the grant-log HTTP reader and the archive's v1 bytes do not change.
+A restricted fixture login with the serving rights is refused the side-table INSERT with SQLSTATE 42501, and a wrong passfile is refused at sign-in.
+SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT refusal rolls back its whole batch.
+The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
+`backfill-copied-timing` expands the integration-base and pinned-production producer captures into a prior-schema corpus of 2,000,000 rows and 10,000 linked identities.
+It copies that corpus with `pg_dump` and `pg_restore` into an empty database, then times a complete initial pass, an interrupted and resumed retry and a no-op repeat on the copy.
+It takes the same build's release captures as `writer` does, made once per build as above; `--writer-catalog`, `--compat-base` and `--compat-previous` supply existing captures instead.
+It runs `psql`, `pg_dump` and `pg_restore` in the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, or else from `PATH`; a password goes in their environment, never in an argument.
+Its eight mutants must fail their declared properties.
+The restricted-INSERT seed must fail `backfill-authority`; the deferred-COMMIT seed is a handled fault that must pass `backfill-batch-atomicity` after a real SQLSTATE 23514 at COMMIT.
 
 `maintenance` proves preserved migration history, bigint/timestamp order, interruption and INVALID-index repair.
 It holds a concurrent build beyond 300 seconds while the pinned previous broker serves within its existing startup bound.

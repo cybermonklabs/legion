@@ -71,6 +71,16 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"facts-pool-read.patch":                      {check: "c-frozen-facts", fail: []string{"facts-at-append"}},
 	"facts-legacy-empty.patch":                   {check: "c-frozen-facts", fail: []string{"facts-legacy-null"}},
 	"facts-direct-clock.patch":                   {check: "c-frozen-facts", fail: []string{"xid-before-clock"}},
+	"backfill-omit-redaction.patch":              {check: "c-legacy-backfill", fail: []string{"backfill-redaction"}},
+	"backfill-overwrite-winner.patch":            {check: "c-legacy-backfill", fail: []string{"backfill-winner"}},
+	"backfill-null-as-empty.patch":               {check: "c-legacy-backfill", fail: []string{"backfill-null-eligibility"}},
+	"backfill-null-xid-only.patch":               {check: "c-legacy-backfill", fail: []string{"backfill-rollout-row"}},
+	"backfill-cursor-complete.patch":             {check: "c-legacy-backfill", fail: []string{"backfill-completion"}},
+	"backfill-ignore-signals.patch":              {check: "c-legacy-backfill", fail: []string{"backfill-cancel"}},
+	"backfill-page-end-after-bytecut.patch":      {check: "c-legacy-backfill", fail: []string{"backfill-byte-cut-single-walk"}},
+	"backfill-id-only-generationtie.patch":       {check: "c-legacy-backfill", fail: []string{"backfill-generation-tie-single-walk"}},
+	"backfill-restricted-insert.seed":            {check: "c-legacy-backfill", fail: []string{"backfill-authority"}, pass: []string{"seed-fault-observed"}, seed: "backfill-restricted-insert"},
+	"backfill-deferred-commit.seed":              {check: "c-legacy-backfill", pass: []string{"backfill-batch-atomicity", "seed-fault-observed"}, seed: "backfill-deferred-commit"},
 }
 
 func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {

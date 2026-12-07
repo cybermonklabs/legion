@@ -8,7 +8,7 @@ usage() {
 	cat <<'EOF'
 usage: audit-check.sh build --source-root DIR --head SHA --out DIR [--broker-only]
                            [--integration-base SHA]
-       audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts --binaries DIR --driver FILE --out DIR
+       audit-check.sh maintenance|locks|schema|judged|writer|redaction|facts|backfill --binaries DIR --driver FILE --out DIR
                       [--control-manifest FILE] [--previous-broker FILE]
                       [--writer-catalog FILE] [--compat-base FILE] [--compat-previous FILE]
                       [--capture-baseline DIR]
@@ -19,9 +19,15 @@ merge-base lock/schema baseline; it never replaces the pinned previous image.
 DEV_BROKER_POSTGRES_URL overrides BROKER_TEST_DATABASE_URL. --previous-broker names
 the broker extracted from the pinned production image. A property that needs a
 missing previous serving broker is UNKNOWN.
-writer captures the integration base and pinned previous image when captures are
-not supplied. build --integration-base selects the integration-base source explicitly.
-Capture-only writer runs the real producers without head-only assertions or controls.
+writer and backfill capture the integration base and pinned previous image when
+captures are not supplied, once per build into the build's captures directory, and
+reuse a capture there only when it holds this run's release, catalog and driver
+provenance; only they take --writer-catalog, --compat-base and
+--compat-previous. build --integration-base selects the integration-base source
+explicitly. --capture-baseline is writer's alone: capture-only writer runs the real
+producers without head-only assertions or controls.
+backfill runs psql, pg_dump and pg_restore of the server's PostgreSQL major version:
+inside the container AUDIT_PG_SERVICE_CONTAINER names, or else from PATH.
 Exit 0: head properties and causal controls passed; 1: failure; 2: usage; 3: unjudged.
 Full builds, real-process scenarios and controls run in CI, not an issue pod.
 EOF
@@ -218,9 +224,12 @@ build_mode() (
 			if ! build_mode --source-root "$out/base/source" --head "$integration_base" --broker-only --out "$out/base" >"$out/base/build.env"; then return 1; fi
 			base_binaries="$out/base/head"
 		fi
+		# The build owns its release captures (build_capture). A reused --out must not keep another
+		# build's captures.
+		rm -rf -- "$out/captures" && mkdir -p "$out/captures" || return 1
 		jq --slurpfile source_check "$out/driver/source-check.json" --arg catalog "$module/internal/cipher/store/audit_writer_test.go" \
-			--arg base "$base_binaries" --arg previous "$out/previous" \
-			'. + {source_check:$source_check[0],writer:{catalog:$catalog,base_binaries:$base,previous_binaries:$previous}}' \
+			--arg base "$base_binaries" --arg previous "$out/previous" --arg captures "$out/captures" \
+			'. + {source_check:$source_check[0],writer:{catalog:$catalog,base_binaries:$base,previous_binaries:$previous,captures:$captures}}' \
 			"$out/head/manifest.json" >"$work/head.json" || return 1
 		mv "$work/head.json" "$out/head/manifest.json" || return 1
 	fi
@@ -266,6 +275,61 @@ capture_writer() { # <binary directory> <driver> <capture output>
 	jq -se 'any(.[]; .case == "scenario-complete" and .status == "PASS")' "$capture/run/evidence.jsonl" >/dev/null
 }
 
+# A build captures each real release once, for every writer and backfill run of it. The slot's
+# name is the digest of the provenance it must hold: the release's source and binary hashes from
+# its manifest and this run's catalog and driver hashes, so no other head, catalog or driver can
+# reuse it. A run takes the slot's lock (flock) before it looks at the slot, so of runs beside
+# each other one captures and the others wait, then find the slot published. The lock is this
+# shell's open descriptor, which no child of the capture inherits, so it ends when this run
+# releases it or exits.
+build_capture() { # <base|previous> <release binary directory> <driver> <attempt directory> <build capture directory>
+	local release="$1" binaries="$2" driver="$3" attempt="$4" slots="$5" manifest expected slot hash lock status=0
+	BUILD_CAPTURE=""
+	manifest="$binaries/manifest.json"
+	if [[ "$binaries" != /* || ! -s "$manifest" || "$slots" != /* || ! -d "$slots" ]]; then echo "UNKNOWN: real $release capture build manifest or build capture directory missing"; return 3; fi
+	binary_matches "$(jq -c .broker "$manifest")" && binary_matches "$(jq -c .agent_secrets "$manifest")" || { echo "UNKNOWN: real $release binaries missing or different from their manifest"; return 3; }
+	expected="$(jq -cn --arg release "$release" --arg catalog "$(sha256sum <"$catalog")" --arg driver "$(sha256sum <"$driver")" --slurpfile built "$manifest" '
+		{release:$release,source:$built[0].head,broker_sha256:$built[0].broker.sha256,agent_secrets_sha256:$built[0].agent_secrets.sha256,
+		 catalog_sha256:($catalog | split(" ")[0]),driver_sha256:($driver | split(" ")[0])}')" || return 3
+	hash="$(sha256sum <<<"$expected")" || return 3
+	slot="$slots/$release-${hash%% *}"
+	exec {lock}>"$slot.lock" || { echo "UNKNOWN: build capture lock $slot.lock cannot be opened"; return 3; }
+	if flock "$lock"; then
+		fill_capture_slot "$release" "$binaries" "$driver" "$attempt" "$slots" "$slot" "$expected" {lock}>&- || status=$?
+	else
+		echo "UNKNOWN: build capture lock $slot.lock cannot be taken"; status=3
+	fi
+	exec {lock}>&-
+	return "$status"
+}
+
+# fill_capture_slot runs under the slot's lock. With no slot published, it captures the release in
+# this run's own evidence with capture_writer and publishes the passed corpus by one atomic rename
+# of a staged directory. It uses a slot only when its record equals the expected provenance and
+# its corpus still hashes as recorded, is complete and names the same source, broker and catalog.
+# A failed or incomplete capture is never published and stays in its run's evidence.
+fill_capture_slot() { # <release> <release binary directory> <driver> <attempt directory> <build capture directory> <slot> <expected provenance JSON>
+	local release="$1" binaries="$2" driver="$3" attempt="$4" slots="$5" slot="$6" expected="$7" staged hash captured=false
+	if [[ ! -e "$slot" ]]; then
+		capture_writer "$binaries" "$driver" "$attempt" || { echo "UNKNOWN: the real $release capture did not pass; its evidence is $attempt"; return 3; }
+		captured=true
+		staged="$(mktemp -d "$slots/.$release.XXXXXX")" || return 3
+		if ! hash="$(sha256sum "$attempt/corpus.json")" || ! cp "$attempt/corpus.json" "$staged/corpus.json" ||
+			! jq --arg corpus "${hash%% *}" '. + {corpus_sha256:$corpus}' <<<"$expected" >"$staged/capture.json"; then rm -rf -- "$staged"; return 3; fi
+		mv -T -- "$staged" "$slot" 2>/dev/null || rm -rf -- "$staged"
+	fi
+	hash="$(sha256sum "$slot/corpus.json" 2>/dev/null)" || hash=""
+	if ! jq -e --argjson expected "$expected" --arg corpus "${hash%% *}" '. == ($expected + {corpus_sha256:$corpus})' "$slot/capture.json" >/dev/null 2>&1 ||
+		! jq -e --argjson expected "$expected" '.complete == true and (.cases | length > 0) and .source == $expected.source and
+			.broker_sha256 == $expected.broker_sha256 and .catalog_sha256 == $expected.catalog_sha256' "$slot/corpus.json" >/dev/null 2>&1; then
+		echo "UNKNOWN: build capture $slot does not hold the expected $release provenance"; return 3
+	fi
+	if [[ "$captured" == false ]]; then
+		mkdir -p "$attempt" && jq --arg slot "$slot" '{reused:$slot,capture:.}' "$slot/capture.json" >"$attempt/reused.json" || return 3
+	fi
+	BUILD_CAPTURE="$slot/corpus.json"
+}
+
 scenario_mode() {
 	local mode="$1"; shift
 	local binaries="" driver="" controls="" out="" previous="" check test properties
@@ -278,6 +342,7 @@ scenario_mode() {
 	writer) check=c-one-writer; test=TestAuditRuntimeWriter; properties=writer-catalog,writer-compatibility,source-one-writer,decision-atomic,release-no-value-session,release-no-value-airlock,airlock-call-line,airlock-call-no-row ;;
 	redaction) check=c-caller-text; test=TestAuditRuntimeRedaction; properties=redaction-request-reason,redaction-legacy-raw,authority-unchanged,redaction-new-rows,redaction-release-values,redaction-caller-fields,redaction-log-lines,redaction-export,sentinel-across-cuts ;;
 	facts) check=c-frozen-facts; test=TestAuditRuntimeFacts; properties=facts-at-append,facts-unchanged,facts-legacy-null,facts-factless-empty,facts-atomic,facts-expansion-identity,facts-previous-writer,xid-before-clock,facts-reader-contract ;;
+	backfill) check=c-legacy-backfill; test=TestAuditRuntimeBackfill; properties=backfill-projection,backfill-redaction,backfill-winner,backfill-null-eligibility,backfill-rollout-row,backfill-completion,backfill-authority,backfill-cancel,backfill-batch-atomicity,backfill-byte-cut-single-walk,backfill-generation-tie-single-walk,backfill-original-bytes,backfill-archive-v1,backfill-reader-contract,backfill-database-only,backfill-partitioned,backfill-copied-timing ;;
 	*) return 2 ;;
 	esac
 	while [[ $# -gt 0 ]]; do
@@ -296,8 +361,10 @@ scenario_mode() {
 	for input in "$catalog" "$compat_base" "$compat_previous" "$capture"; do
 		[[ -z "$input" ]] || absolute writer-input "$input" || return 2
 	done
-	if [[ "$mode" != writer && -n "$catalog$compat_base$compat_previous$capture" ]]; then usage >&2; return 2; fi
+	if [[ "$mode" != writer && "$mode" != backfill && -n "$catalog$compat_base$compat_previous" ]]; then usage >&2; return 2; fi
+	if [[ "$mode" != writer && -n "$capture" ]]; then usage >&2; return 2; fi
 	need go && need jq && need sha256sum || return 2
+	if [[ "$mode" == writer || "$mode" == backfill ]]; then need flock || return 2; fi
 	mkdir -p "$out" || return 1
 	out="$(cd "$out" && pwd -P)"
 	if [[ -n "${DEV_BROKER_POSTGRES_URL:-}" ]]; then export BROKER_TEST_DATABASE_URL="$DEV_BROKER_POSTGRES_URL"; fi
@@ -309,8 +376,10 @@ scenario_mode() {
 		! binary_matches "$(cat "$(dirname "$driver")/manifest.json")"; then echo 'UNKNOWN: tested binary differs from its manifest'; return 3; fi
 	if [[ "$(jq -er .path "$(dirname "$driver")/manifest.json")" != "$driver" ]]; then echo 'UNKNOWN: driver path differs from its manifest'; return 3; fi
 	if [[ -z "$capture" && ! -d "$source/packages/envoy" ]]; then echo 'UNKNOWN: tested source missing'; return 3; fi
-	if [[ "$mode" == writer ]]; then
-		source_check="$(jq -r '.source_check.path // ""' "$binaries/manifest.json")"
+	# backfill's copied corpus expands the same real producer captures writer judges, from the
+	# same build's integration base and pinned previous image (TestAuditRuntimeBackfill).
+	if [[ "$mode" == writer || "$mode" == backfill ]]; then
+		[[ "$mode" != writer ]] || source_check="$(jq -r '.source_check.path // ""' "$binaries/manifest.json")"
 		if [[ -z "$catalog" ]]; then
 			catalog="$(jq -r '.writer.catalog // ""' "$binaries/manifest.json")"
 			if [[ -z "$catalog" ]]; then catalog="$(jq -r '.source_root + "/packages/envoy/internal/cipher/store/audit_writer_test.go"' "$(dirname "$driver")/manifest.json")"; fi
@@ -319,18 +388,16 @@ scenario_mode() {
 		if [[ -n "$capture" ]]; then
 			properties=writer-catalog,writer-compatibility
 		else
-			binary_matches "$(jq -c .source_check "$binaries/manifest.json")" || { echo 'UNKNOWN: prebuilt source invariant missing or changed'; return 3; }
+			[[ "$mode" != writer ]] || binary_matches "$(jq -c .source_check "$binaries/manifest.json")" || { echo 'UNKNOWN: prebuilt source invariant missing or changed'; return 3; }
 			if [[ -z "$compat_base" ]]; then
-				capture="$out/captures/base"
-				capture_writer "$(jq -r '.writer.base_binaries // ""' "$binaries/manifest.json")" "$driver" "$capture" || return 3
-				compat_base="$capture/corpus.json"
-				capture=""
+				build_capture base "$(jq -r '.writer.base_binaries // ""' "$binaries/manifest.json")" "$driver" "$out/captures/base" \
+					"$(jq -r '.writer.captures // ""' "$binaries/manifest.json")" || return 3
+				compat_base="$BUILD_CAPTURE"
 			fi
 			if [[ -z "$compat_previous" ]]; then
-				capture="$out/captures/previous"
-				capture_writer "$(jq -r '.writer.previous_binaries // ""' "$binaries/manifest.json")" "$driver" "$capture" || return 3
-				compat_previous="$capture/corpus.json"
-				capture=""
+				build_capture previous "$(jq -r '.writer.previous_binaries // ""' "$binaries/manifest.json")" "$driver" "$out/captures/previous" \
+					"$(jq -r '.writer.captures // ""' "$binaries/manifest.json")" || return 3
+				compat_previous="$BUILD_CAPTURE"
 			fi
 		fi
 	fi
@@ -397,6 +464,6 @@ scenario_mode() {
 main() {
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }
 	local mode="$1"; shift
-	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|redaction|facts) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
+	case "$mode" in build) build_mode "$@" ;; maintenance|locks|schema|judged|writer|redaction|facts|backfill) scenario_mode "$mode" "$@" ;; --help|-h) usage ;; *) usage >&2; return 2 ;; esac
 }
 main "$@"

@@ -1446,20 +1446,30 @@ of the Workspace or out of `BROKER_SIGNIN_DOMAIN` first.
 
 ### Running a subcommand
 
-The broker takes six subcommands, `end-sessions`, `versions` ([A migration recorded under
+The broker takes these subcommands: `end-sessions`, `versions` ([A migration recorded under
 another file](#a-migration-recorded-under-another-file)), `revoke-dispatch-signins` (step 3 of
 rolling `BROKER_DISPATCH_SIGNIN` back, above), `migrate`, which applies every pending database
 migration, the concurrent index builds the serving boot leaves to it included,
 `audit-generation rotate <fresh-uuid>`, which a database move or restore runs on its destination
-before any writer resumes, and `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting; the removed `airlock-check` is refused
-naming `profiles check`, anything else is refused with a usage line, and `envoy-broker` with no
-argument serves. The first five read the broker's database, sign in to it as the server does,
-and bind no listener. `end-sessions` and `versions` read the broker's settings, so either runs in
-any one-off process of the image that has what the serving broker has, all three items below.
-`revoke-dispatch-signins`, `migrate` and `audit-generation rotate` read no broker setting but
-`BROKER_DATABASE_URL`, so each needs the first item alone, signing in by RDS IAM token or by
-password as that item says:
+before any writer resumes, `audit-facts backfill`, which freezes the facts of the audit rows an
+older broker wrote with none (`packages/envoy/cmd/cipherd/README.md` gives its receipt and its
+exits),
+`audit-export verify --bucket <bucket> --index <batch-index-key> (--row-id <audit-id> | --all-rows)`,
+which verifies one batch index of the audit archive by its content
+(`packages/envoy/cmd/cipherd/README.md` gives its output and its exits), and `profiles check`,
+which reads the file `BROKER_PROFILES_FILE` names and needs no setting; the removed
+`airlock-check` is refused naming `profiles check`, anything else is refused with a usage line,
+and `envoy-broker` with no argument serves. Every one of them but `audit-export verify` and
+`profiles check` reads the broker's database, signs in to it as the server does, and binds no
+listener.
+`audit-export verify` binds no listener and opens no database.
+It reads the archive from Cloud Storage with Application Default Credentials, by GET requests alone.
+For a development stand-in, it reads `BROKER_AUDIT_TEST_GCS_URL` and checks that `BROKER_SECRETS_STORE` names a development store.
+`end-sessions` and `versions` read the broker's
+settings, so either runs in any one-off process of the image that has what the serving broker
+has, all three items below. `revoke-dispatch-signins`, `migrate`, `audit-generation rotate` and
+`audit-facts backfill` read no broker setting but `BROKER_DATABASE_URL`, so each needs the first
+item alone, signing in by RDS IAM token or by password as that item says:
 
 - a route to the broker's database, such as any proxy the broker's pods reach it through, and the
   serving broker's `BROKER_DATABASE_URL`, with whatever else it signs in to the database with:
@@ -1481,8 +1491,9 @@ run a one-off process of the image: an exec into a broker pod,
 `kubectl -n <namespace> exec <broker pod> -- envoy-broker end-sessions ada@example.com`, or a
 one-off pod, job or container of the image with those settings in its environment. `end-sessions`
 writes through that login, and `revoke-dispatch-signins` through the broker itself; `migrate`
-writes the schema, and `audit-generation rotate` the audit generation registry, each as the
-login that runs the migrations; `versions` writes nothing. Run `end-sessions` and
+writes the schema, `audit-generation rotate` the audit generation registry, and
+`audit-facts backfill` the rows of `audit_facts_backfill`, each as the login that runs the
+migrations; `versions` and `audit-export verify` write nothing. Run `end-sessions` and
 `revoke-dispatch-signins` with the image that serves now, and `versions` with the image you mean
 to roll out.
 

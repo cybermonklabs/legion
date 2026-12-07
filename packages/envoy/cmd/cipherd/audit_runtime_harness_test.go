@@ -171,13 +171,16 @@ func runAuditScenario(t *testing.T, mode string) {
 	if previous != "" {
 		args = append(args, "--previous-broker", previous)
 	}
-	if mode == "writer" {
-		for _, input := range [][2]string{
+	if mode == "writer" || mode == "backfill" {
+		inputs := [][2]string{
 			{"AUDIT_WRITER_CATALOG", "--writer-catalog"},
 			{"AUDIT_COMPAT_BASE", "--compat-base"},
 			{"AUDIT_COMPAT_PREVIOUS", "--compat-previous"},
-			{"AUDIT_CAPTURE_BASELINE", "--capture-baseline"},
-		} {
+		}
+		if mode == "writer" {
+			inputs = append(inputs, [2]string{"AUDIT_CAPTURE_BASELINE", "--capture-baseline"})
+		}
+		for _, input := range inputs {
 			if value := os.Getenv(input[0]); value != "" {
 				args = append(args, input[1], value)
 			}
@@ -196,10 +199,13 @@ type auditBuild struct {
 	inputs map[string]string
 }
 
+// runAuditBuild builds the inputs of mode once per source root and baseline. writer and backfill
+// capture the real producers of the integration base, so their build also builds that base, and
+// the two share it.
 func runAuditBuild(t *testing.T, script, root, mode string) map[string]string {
 	t.Helper()
 	baseline := ""
-	if mode == "writer" {
+	if mode == "writer" || mode == "backfill" {
 		baseline = testbaseline.Commit(t)
 	}
 	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline, &auditBuild{})

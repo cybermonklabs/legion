@@ -2036,6 +2036,12 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return exitRotationUsage
 		}
 		return auditGenerationRotate(ctx, args[2], stdout, stderr)
+	case auditFactsCommand:
+		if len(args) != 2 || args[1] != auditFactsBackfillCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument after it\n", auditFactsBackfillForm)
+			return exitBackfillUsage
+		}
+		return auditFactsBackfill(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2053,8 +2059,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, auditGenerationRotateForm, auditExportVerifyName, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, auditGenerationRotateForm, auditFactsBackfillForm, auditExportVerifyName, profilesCheckForm)
 	return 2
 }
 

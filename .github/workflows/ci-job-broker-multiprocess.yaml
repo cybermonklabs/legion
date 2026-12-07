@@ -98,6 +98,10 @@ jobs:
           baseline=$(cat "$RUNNER_TEMP/baseline-sha")
           bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --integration-base "$baseline" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
       - name: Two-process tests of the secrets broker
+        env:
+          # The job's own PostgreSQL service container: TestAuditRuntimeBackfill runs psql, pg_dump
+          # and pg_restore of the server's own release there, with no credential in their arguments.
+          AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
           export BASELINE_SHA
@@ -111,7 +115,7 @@ jobs:
           export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 45m -v -run "$pattern" ./cmd/cipherd
-          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
+          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
         working-directory: packages/envoy
 
       - name: Upload the maintenance and registry runtime evidence

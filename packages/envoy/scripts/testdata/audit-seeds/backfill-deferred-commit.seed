@@ -1,0 +1,7 @@
+# check: c-legacy-backfill
+# must pass: backfill-batch-atomicity
+# must pass: seed-fault-observed
+# seed: backfill-deferred-commit
+# Inject a real deferred COMMIT failure after the second batch INSERT executes.
+# Require atomic rollback, committed-only receipt counts and actual SQLSTATE 23514.
+# Remove the trigger, then require a genuinely successful retry with earlier winners unchanged.

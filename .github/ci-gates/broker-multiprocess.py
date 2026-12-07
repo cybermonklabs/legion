@@ -38,7 +38,7 @@ GATE = gate("broker_multiprocess", "broker-multiprocess", runs=[
     (f"{ENVOY}/scripts/lib/pg-url.sh", "judged runtime readers connect with pg_url_run"),
     (f"{ENVOY}/internal/cipher/store/audit_writer_test.go", "all three writer builds use the head's independent producer catalog"),
     (f"{ENVOY}/scripts/testdata/audit-check/**", "the shared parser regression reads the real test2json captures"),
-    (f"{ENVOY}/scripts/testdata/audit-mutants/**", "the shared core builds and judges each writer, judged, redaction, facts, maintenance and advisory-registry causal control"),
+    (f"{ENVOY}/scripts/testdata/audit-mutants/**", "the shared core builds and judges each writer, judged, redaction, facts, backfill, maintenance and advisory-registry causal control"),
     (f"{ENVOY}/scripts/testdata/audit-seeds/**", "the shared manifest runs each declared seeded fault against the unchanged head binary"),
     (f"{ENVOY}/scripts/testdata/audit-previous-broker-image", "the shared build preserves this previous-image identity separately from BASELINE_SHA"),
 ) + service_settings_reads("broker-multiprocess") + setup_go("broker-multiprocess", f"{ENVOY}/go.mod")
