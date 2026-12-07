@@ -63,6 +63,18 @@ func owesBlockIndex(artifact string) string {
 	return `exists (select 1 from document_block_versions owed where owed.artifact_id = ` + artifact + ` and owed.version is null)`
 }
 
+// notRetired is true of the document whose uuid is the SQL expression artifact while no
+// retirement stands for it: artifact_retirements holds no row of it (docs' RetireDocument). It
+// reads that table by its primary key, as a scalar subquery with a limit, which Postgres runs for
+// each outer row by its key, as retiredDocumentOf reads it and for its reason: a `not exists` is
+// planned as an anti-join, which can read artifact_retirements whole. A retired document takes no
+// new text and no block index again, and no writer of this build writes its rows, so what its
+// marks say it owes is owed for good: a reader that lists, counts or excuses a document's owed
+// work leaves it out.
+func notRetired(artifact string) string {
+	return `(select 1 from artifact_retirements retired where retired.artifact_id = ` + artifact + ` limit 1) is null`
+}
+
 // answeredAsk is true of the asks row k whose node states it answered now: the newest answer_state
 // value of the ask's node holds answered and asserts, read as every read of an answer reads it
 // (asks.NodeValueOf). The node holds the answer and the row is its projection (graphstore's
@@ -94,7 +106,8 @@ var restoreWorkRead = `
 		select '` + RestoreReturns + `' as shape, k.issue_key, k.id::text as ask_id,
 		       spec.ref_key || '#' || k.block_id as address, k.block_id, spec.id as spec_id
 		from asks k
-		join artifacts spec on spec.id = k.block_artifact_id and spec.is_primary and spec.issue_key = k.issue_key
+		join artifacts spec on spec.id = k.block_artifact_id and spec.is_primary and ` + notRetired("spec.id") + `
+		                   and spec.issue_key = k.issue_key
 		where k.kind = 'question' and k.block_id is not null and ` + answeredAsk + ` and not ` + RemovedByAPerson + `
 		  and not exists (
 			select 1 from document_blocks d
@@ -105,7 +118,7 @@ var restoreWorkRead = `
 		from ` + decisionsDocuments + ` decisions -- kept for one release: decisions-documents-fn
 		join document_blocks d on d.artifact_id = decisions.id and d.type = 'ask'
 		join asks k on k.block_artifact_id = decisions.id and block_id_key(k.block_id) = block_id_key(d.block_id)
-		join artifacts spec on spec.issue_key = decisions.issue_key and spec.is_primary
+		join artifacts spec on spec.issue_key = decisions.issue_key and spec.is_primary and ` + notRetired("spec.id") + `
 		where not ` + owesBlockIndex("decisions.id") + `
 		  and not ` + owesBlockIndex("spec.id") + `
 	) work
@@ -130,7 +143,12 @@ var restoreWorkRead = `
 //
 // A document that still owes its block index is left out, both the spec and the decisions
 // document, until the index catches up: its rows are not current, so neither what it holds nor
-// what collides with it is known.
+// what collides with it is known. A retired spec is left out of both shapes (notRetired): it
+// takes no new text, so the restore writes nothing into it and reads no retired spec
+// (docs' restoreIssueDecisions), and work listed for it is work no restore can do, which the
+// decisions step would count as owed (docs' countDecisionStepOwed) on every tick. A retired
+// decisions document is left out by decisionsDocuments' own rule, unless a later edit made it
+// owed again.
 func ReadRestoreWork(ctx context.Context, q graphstore.Queryer) ([]RestoreWork, error) {
 	rows, err := q.Query(ctx, restoreWorkRead)
 	if err != nil {
@@ -233,7 +251,9 @@ func (r DanglingReport) Count(set string) int64 {
 // a block a document_blocks row holds is no dangling target, and neither is one whose moves end at
 // an ask whose row stands - the heading of a section that cites an answered ask a person removed,
 // which answers that ask - nor one in a document that still owes its block index, whose rows are
-// not current.
+// not current. A retired document (retiredDocumentOf) is never left out so: no writer of this
+// build writes its rows, so it takes no block index again, and a target in it that resolves to
+// no block now resolves to none for good, whatever its marks say.
 // The counter reads no other target: a `#b-` citation in prose is free text nothing validates,
 // a block of a document past the deferral bound resolves to no block until the index catches up,
 // and a block an edit deleted, before this release or since, resolves to none for good, so a count
@@ -259,7 +279,8 @@ var danglingRead = `
 		where (select reach.kind from moved_to_reach(t.address) reach) is null
 		  and not exists (
 			select 1 from artifacts a join document_block_versions owed on owed.artifact_id = a.id
-			where a.ref_key = split_part(t.address, '#', 1) and owed.version is null)
+			where a.ref_key = split_part(t.address, '#', 1) and owed.version is null
+			  and not ` + retiredDocumentOf(`owed`) + `)
 	)
 	select distinct d.counted, cited.kind, cited.id, d.address
 	from dangling d

@@ -55,8 +55,10 @@ type Rebuild struct {
 // replaceInTx's, under the document's owner lock, the lock the retirement takes, so a document
 // retired after the rebuild listed it is left as it is there. The document listing leaves out
 // the documents retired before it was read, with a probe of artifact_retirements' primary key
-// for each document, and decides nothing: it only spares the rebuild a transaction, and a wait on
-// an owner lock, for each of them. A retired document is counted in no Documents.
+// for each document, a scalar subquery with a limit, which Postgres runs for each document by its
+// key, where a `not exists` can be planned as an anti-join over a scan of the table; the listing
+// decides nothing: it only spares the rebuild a transaction, and a wait on an owner lock, for
+// each of them. A retired document is counted in no Documents.
 //
 // A document's blocks and the mentions they hold are cut from its tree too, so the rebuild marks
 // every document owed a block index, which the block-index reconciliation
@@ -108,7 +110,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", `
 			select a.id::text from artifacts a
 			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
-			  and not exists (select 1 from artifact_retirements x where x.artifact_id = a.id)
+			  and (select 1 from artifact_retirements x where x.artifact_id = a.id limit 1) is null
 			order by a.id`, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},

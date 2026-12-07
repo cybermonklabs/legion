@@ -418,6 +418,7 @@
   - TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked
   - TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID  # 1.3 s
   - TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument  # 2.2 s
+  - TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks
   - TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue  # 0.6 s
   - TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns  # 0.5 s
   - TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened  # 0.8 s
@@ -426,6 +427,7 @@
   - TestTheCompactionSweepRunsOnceAnHourAcrossProcesses  # 0.2 s
   - TestTheConditionalEditQueueIsCappedAcrossProcesses  # 1.2 s
   - TestTheConnectionAndRoomCapsCountWithoutScanning  # 11.5 s
+  - TestTheDecisionsStepKeepsItsZeroWhileOnlyARetiredDocumentHoldsDebtMarks
   - TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent  # 3.9 s
   - TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt  # 0.7 s
   - TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt  # 0.2 s
@@ -435,6 +437,7 @@
   - TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes  # 0.5 s
   - TestTheReadBudgetFollowsTheGoMemoryLimit  # 0.0 s
   - TestTheRenderShadowReadsClassesForAParkedOnlyCommit  # 0.0 s
+  - TestTheRestoresFinderListsNoWorkOfARetiredSpec
   - TestTheServerStreamReaderTellsARevokedPagesEndsApart  # 0.0 s
   - TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved  # 0.9 s
   - TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes  # 0.0 s
