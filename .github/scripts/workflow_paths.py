@@ -117,7 +117,6 @@ def glob_regex(pattern: str) -> re.Pattern:
 # list, `tools/models/internal/manifest/reads.go#globBrackets`.
 BRACKETED = "!\"#$%&'()*+,:;<=>?@`{|}~"
 
-# The table spelled translates a path through: each character of BRACKETED to its bracket.
 SPELLING = str.maketrans({char: f"[{char}]" for char in BRACKETED})
 
 

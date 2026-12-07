@@ -275,8 +275,6 @@ def check_merge_group_base(repo, models):
 
 
 def write_files(files):
-    """Writes each file of files, by its path from the working directory, with the directories
-    above it."""
     for name, text in files.items():
         path = Path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -402,11 +400,20 @@ def check_spelled_name(reads, models):
     # generation writes it into the formal_models filter, and glob_regex (PathsFilter) reads the
     # filter as that file and not the route beside it. A second modelled name holds every character
     # the path model brackets (BRACKETED), so the writer and the reader agree on each of them.
-    print("case: a modelled file whose name holds {, } and + selects formal-models, and its sibling does not")
+    # A directory whose name holds braces, whose one source file and one of whose two test files
+    # the model names, is selected by a directory pattern, and the generation keeps the other test
+    # file out by a `!` pattern, which must spell the directory's name as the directory pattern
+    # does: a brace outside a bracket is a pattern the generation refuses (unread_filter_patterns).
+    print("case: a modelled file whose name holds {, } and + selects formal-models, and its sibling does not; "
+          "in a directory whose name holds braces, an unmodelled test file does not either")
     api = "packages/envoy/internal/dispatch/api"
     route = f"{api}/route_api_v2_projects_{{key}}_legion_fence+put.go"
     sibling = f"{api}/route_api_v2_projects_{{key}}_legion_fence+get.go"
     every = f"{api}/every_{BRACKETED}_character.go"
+    keyed = f"{api}/{{key}}"
+    keyed_route = f"{keyed}/route+put.go"
+    read_test = f"{keyed}/read_test.go"
+    unread_test = f"{keyed}/unused_test.go"
     with TemporaryDirectory() as scratch:
         tree = Path(scratch) / "tree"
         tree.mkdir()
@@ -420,12 +427,15 @@ def check_spelled_name(reads, models):
                 "go.work": "go 1.23\n",
                 "go.work.sum": "",
                 "tests/models/manifest.json": json.dumps({"schema": 1, "models": [{
-                    "id": "fixture", "kind": "quint", "dir": "tests/models/fixture", "code": [route, every],
-                    "faults": [], "inputs": [],
+                    "id": "fixture", "kind": "quint", "dir": "tests/models/fixture",
+                    "code": [route, every, keyed_route, read_test], "faults": [], "inputs": [],
                 }]}),
                 route: "package api\n",
                 sibling: "package api\n",
                 every: "package api\n",
+                keyed_route: "package key\n",
+                read_test: "package key\n",
+                unread_test: "package key\n",
             }
             write_files(files)
             listed = subprocess.run([str(models), "reads"], check=True, capture_output=True, text=True).stdout
@@ -438,7 +448,8 @@ def check_spelled_name(reads, models):
             raise AssertionError(f"spelled name: generation exited {status} over the list\n{listed}{log}")
         patterns = yaml.safe_load(output.read_text())["formal_models"]
     rule = PathsFilter(patterns, "some-with-excludes")
-    for path, expected in ((route, True), (every, True), (sibling, False)):
+    for path, expected in ((route, True), (every, True), (keyed_route, True), (read_test, True), (sibling, False),
+                           (unread_test, False)):
         if rule.covers(path) != expected:
             raise AssertionError(f"spelled name: {path} selected={not expected}, expected={expected}; the models "
                                  f"command listed\n{listed}and the formal_models filter is {patterns}")

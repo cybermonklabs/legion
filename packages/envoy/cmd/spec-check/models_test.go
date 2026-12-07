@@ -232,8 +232,6 @@ func TestTreeReadsAnEmptySpecDirectoryBesideAManifestAsTheEmptyTree(t *testing.T
 	}
 }
 
-// modelChecksSpec is the fixture's statement and its check with the models selector fixture
-// mutex, and, with lock, a second check, a-restart-keeps-the-lock, of fixture lockAgrees.
 func modelChecksSpec(t *testing.T, lock bool) string {
 	t.Helper()
 	docs := splitDocuments(modelsSpecFixture(t))
@@ -244,8 +242,6 @@ func modelChecksSpec(t *testing.T, lock bool) string {
 	return spec
 }
 
-// treeOf writes content as dir's spec.yaml and runs tree over dir: its exit code, stdout and
-// stderr.
 func treeOf(t *testing.T, dir, content string) (int, string, string) {
 	t.Helper()
 	writeFile(t, filepath.Join(dir, "spec.yaml"), []byte(content))
@@ -268,12 +264,10 @@ func writeModelManifest(t *testing.T, root, property string) {
 	writeManifestText(t, root, modelManifest(property))
 }
 
-// modelManifest is the text of a manifest that lists one property of the model fixture.
 func modelManifest(property string) string {
 	return `{"models":[{"id":"fixture","properties":[{"name":"` + property + `"}]}]}`
 }
 
-// writeManifestText writes text as the manifest of the repository at root.
 func writeManifestText(t *testing.T, root, text string) {
 	t.Helper()
 	specgraphtest.PutTree(t, root, map[string]string{specgraph.ModelManifestPath: "file " + text})

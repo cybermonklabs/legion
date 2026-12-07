@@ -110,8 +110,6 @@ func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
 	}
 }
 
-// modelChecks is the tree of testdata/trees/program-check-test-part with checks in the place of
-// its one check: each a copy of it with its own id, procedure and test part.
 func modelChecks(t *testing.T, checks ...Check) Tree {
 	t.Helper()
 	tree := parseDir(t, "testdata/trees/program-check-test-part")

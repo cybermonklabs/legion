@@ -138,8 +138,7 @@ type validator struct {
 	// modelFault is set once a models lookup failed and gave its model-manifest problem: the
 	// failure is the manifest's, so the checks after it look up nothing and it is one problem.
 	modelFault bool
-	// selected is each model property that a program check's models selector names.
-	selected map[modelProperty]bool
+	selected   map[modelProperty]bool
 }
 
 // modelProperty is a model id and the name of one of its properties.

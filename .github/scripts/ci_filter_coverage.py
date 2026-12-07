@@ -3809,7 +3809,8 @@ def negation_patterns(excluded: set, read: set, tests: list) -> list:
     `read` is anywhere under <dir>, and `!<path>`, where one is. The choice is the fewest of
     those two forms the sets allow, and the same text on every run over one tree: the walk takes
     the highest directory whose whole tree may go, names one by one the excluded files of a
-    directory that holds a read file too, and reads directories and files in sorted order.
+    directory that holds a read file too, and reads directories and files in sorted order. Each
+    <dir> and <path> is written as pattern_path writes it.
 
     `excluded` is the Go test files the filter's other patterns select and the gates on it do not
     read: a file the filter does not select needs no pattern to keep it unselected. A tree pattern
@@ -3838,9 +3839,9 @@ def negation_patterns(excluded: set, read: set, tests: list) -> list:
         if node not in excluded_dirs:
             return
         if node not in read_dirs:
-            out.append(f"!{node}/**/*{TEST_SUFFIX}" if node else f"!**/*{TEST_SUFFIX}")
+            out.append(f"!{pattern_path(node)}/**/*{TEST_SUFFIX}" if node else f"!**/*{TEST_SUFFIX}")
             return
-        out.extend(f"!{path}" for path in sorted(here[node]) if path in excluded)
+        out.extend(f"!{pattern_path(path)}" for path in sorted(here[node]) if path in excluded)
         for kid in sorted(kids[node]):
             emit(kid)
 
@@ -3853,6 +3854,13 @@ def negation_patterns(excluded: set, read: set, tests: list) -> list:
 # bracket spells `[`, `]` or `\` (workflow_paths.BRACKETED says why), and it spells no control
 # character and no white space at either end.
 UNSPELLABLE = re.compile(r"[\[\]\\\x00-\x1f]|^\s|\s$")
+
+
+def pattern_path(path: str) -> str:
+    if UNSPELLABLE.search(path):
+        raise ValueError(f"{path} holds a character a glob reads as more than itself and no bracket spells, so "
+                         f"no generated pattern names it alone")
+    return spelled(path)
 
 
 class Tree:
@@ -3899,23 +3907,17 @@ def compressed(read: set, tree: Tree) -> list:
     walk("")
     out: list = []
 
-    def named(path: str) -> str:
-        if UNSPELLABLE.search(path):
-            raise ValueError(f"{path} holds a character a glob reads as more than itself and no bracket spells, so "
-                             f"no generated pattern names it alone")
-        return spelled(path)
-
     def emit(node: str) -> None:
         if node and full[node]:
-            out.append(f"{named(node)}/**")
+            out.append(f"{pattern_path(node)}/**")
             return
         own = tree.direct.get(node, [])
         mine = sorted(f for f in own if f in read)
         if mine:
             if node and all(f in read for f in own if not f.endswith(TEST_SUFFIX)):
-                out.append(f"{named(node)}/*")
+                out.append(f"{pattern_path(node)}/*")
             else:
-                out.extend(named(f) for f in mine)
+                out.extend(pattern_path(f) for f in mine)
         for kid in sorted(tree.kids.get(node, ())):
             if touched[kid]:
                 emit(kid)
@@ -4031,7 +4033,7 @@ def compute_filters(data, gate_files: dict, listed: dict, files: list, expander:
         negations = negation_patterns({f for f in picked if f.endswith(TEST_SUFFIX)} - read_tests, read_tests, tests)
         # A glob as written whose `but` leaves out a module with a workspace of its own selects that
         # module's files too: each one no read names is kept out by its own path (verbatim_globs).
-        negations += [f"!{f}" for f in sorted(picked - read - set(block))
+        negations += [f"!{pattern_path(f)}" for f in sorted(picked - read - set(block))
                       if not f.endswith(TEST_SUFFIX) and any(f.startswith(m + "/") for m in own_modules)]
         result = Computed(tuple(positives), block, tuple(negations))
         got = selected(result.patterns, expander)

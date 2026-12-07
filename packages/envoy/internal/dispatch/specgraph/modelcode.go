@@ -59,9 +59,6 @@ type manifestModel struct {
 	Properties []manifestProperty `json:"properties"`
 }
 
-// manifestProperty is one property of a model of the manifest: its name, and line, the line of
-// the manifest that holds the name, which readModelManifest sets after json.Unmarshal (0 where it
-// finds none).
 type manifestProperty struct {
 	Name string `json:"name"`
 	line int

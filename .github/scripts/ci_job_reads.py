@@ -3219,7 +3219,6 @@ def model_validation_reads(why):
                     # safe parent directory.
                     break
                 names.append(re.sub(r"\[(.)\]", r"\1", part))
-            # The path the spelling stands for, which is what exists on disk or does not.
             path = Path(*names)
             if not (path.is_dir() if len(names) < len(parts) else path.exists()):
                 path = next(parent for parent in path.parents if parent.is_dir())
