@@ -197,6 +197,10 @@ func (m *Machine) detachWake() {
 // decision ends (Machine.handle). Only a wake of the pacing's own moves: a launch the pause's gate
 // holds or one waiting for its pod's start has no place of the pacing's to move.
 //
+// The wake runs from carried, so it takes the due time carried's join was given
+// (wakepace.Place.Joined): the line its run writes names that due time beside what moved carried
+// while it waited (wakeRan), all of one join.
+//
 // Nothing is told the daemon here: the wake still waits in a queue, which it was told at the end
 // of the decision that parked it (tellWakeQueue), and its let-out is told when it comes (wakeNow).
 func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
@@ -206,7 +210,7 @@ func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	}
 	m.log.Info("supervise: the relaunch a report of the recorded death parked takes the place the boot took for it",
 		"due", carried.Estimate(), "queue", carried.Queue().String())
-	w.place = carried
+	w.place, w.dueAtJoin = carried, carried.Joined().Due
 	m.rebindWake(carried)
 	return true
 }
@@ -300,9 +304,18 @@ func (m *Machine) markSignOff(marked SignOffMarked) {
 // moveWakeToFirst is the move a mark that stands makes of the claim's waiting wake (markMessage,
 // markSignOff): a wake whose place waits in the pacing's second queue moves to the back of the
 // first, its turns still counted from its join (wakepace.Place.Mark), and writes line with the
-// mark that moved it and the moment the pacer now estimates it lets the place out.
+// mark that moved it.
+//
+// The line names the due time the wake held before the move and the one it holds after it, since
+// a move to the back of a long first queue can put a wake later than it stood.
 func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
-	if w := m.wake; w != nil && w.place != nil && w.place.Mark() {
-		m.log.Info(line, "kind", w.kind, "markedAt", markedAt, "due", w.place.Estimate())
+	w := m.wake
+	if w == nil || w.place == nil {
+		return
 	}
+	was := w.place.Estimate()
+	if !w.place.Mark() {
+		return
+	}
+	m.log.Info(line, "kind", w.kind, "markedAt", markedAt, "wasDue", was, "due", w.place.Estimate())
 }

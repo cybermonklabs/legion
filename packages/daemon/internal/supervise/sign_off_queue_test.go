@@ -188,6 +188,9 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	// and retries it, and the retry's paced launch is let out. Row 42 is the held merge's retry, a
 	// row of its own; row 41 is the marked row the outbox runs again after the launch's refusal,
 	// which tells the claim the mark the store still holds of it where the end's write is owed.
+	// The retry is the workflow's start (RequestRetry), which leaves the hour of the claim's failed
+	// launches (Claim.LaunchFailureTimes), so it comes after that hour, when the pacing's burst
+	// lets the retry's launch out at its join, from the queue its class names.
 	budgetSpentThenRetried := func(t *testing.T, row int64) *harness {
 		t.Helper()
 		h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
@@ -206,26 +209,24 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if stored := h.store.load(h.token); stored.SignOffMarkRow != 41 || !stored.SignOffMarkAt.IsZero() {
 			t.Fatalf("the failed claim's write holds the mark of row %d at %s; want the mark of row 41 ended", stored.SignOffMarkRow, stored.SignOffMarkAt)
 		}
+		h.advance(time.Hour)
 		h.startedBy(h.m, row)
 		if row == 41 {
 			h.mustPostTo(h.m, SignOffMarked{Claim: h.token, Row: 41, At: at})
 		}
 		h.must(RequestRetry{Claim: h.token})
-		h.wantStarts(h.token, 3)
-		h.clock.Advance(wakeInterval + wakePart)
-		h.m.Wait()
 		h.wantStarts(h.token, 4)
 		return h
 	}
 
 	t.Run("the held merge's retry after the marked launch spent its budget waits in the second queue", func(t *testing.T) {
 		h := budgetSpentThenRetried(t, 42)
-		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
+		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=0"))
 	})
 
 	t.Run("the marked row run again after its launch spent its budget waits in the second queue", func(t *testing.T) {
 		h := budgetSpentThenRetried(t, 41)
-		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
+		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=0"))
 	})
 
 	t.Run("the control: the marked row run again after its record of the row was owed keeps the first queue", func(t *testing.T) {
