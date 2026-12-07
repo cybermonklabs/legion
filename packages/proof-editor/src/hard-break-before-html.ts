@@ -47,8 +47,11 @@ const PAST_ANY_BLOCK = "    ";
 // reading of the same grammar.
 /** Types 2 to 5: a comment, a processing instruction, a declaration, a CDATA section. */
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
-/** Type 1: an opening tag of a raw name, ended by a space, a tab, a line ending, `>` or the end. */
-const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
+/** Type 1: an opening tag of a raw name, ended by a space, a tab, a line ending, `>` or the end,
+ *  or by `/>`. Micromark reads a raw name ended by `/>` as a complete tag (type 7), but Go's
+ *  reader keeps goldmark's block parser, which opens a block of type 1 on a self-closing raw tag
+ *  too, and refuses it. */
+const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|/>|$)`, "i");
 /** Type 6: an opening or closing tag of a block-level name, ended so or by `/>`. Go's reader keeps
  *  goldmark's block parser, whose list of block-level names holds `meta` beyond micromark's: it
  *  opens a block of type 6 on `meta` as well, and refuses it. */

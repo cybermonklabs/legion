@@ -281,19 +281,28 @@ func htmlBlockStart(line string, interrupt bool) bool {
 // where the writer holds the HTML four columns past the paragraph's content instead. The browser
 // editor's parser ends it where micromark opens a block of HTML of kinds 1 to 6 (htmlBlockStart),
 // and this package's reader there and also where goldmark's block parser, which it keeps, opens a
-// block of kind 6, which it refuses (ErrBlockHTML). Goldmark's list of block-level names
-// (parser/html_block.go, allowedBlockTags) holds one name beyond htmlBlockNames, `meta`, read in
-// any case, in an opening or a closing tag, and ended as a name of that list is: by a space, a
-// tab, a line ending, the end, `>` or `/>`. The two parsers' names of kind 1 are the same.
+// block micromark does not, which it refuses (ErrBlockHTML). Goldmark's start conditions
+// (parser/html_block.go) open such a block in two places. Its list of block-level names
+// (allowedBlockTags) holds one name beyond htmlBlockNames, `meta`, on which it opens a block of
+// kind 6, read in any case, in an opening or a closing tag, and ended as a name of that list is: by
+// a space, a tab, a line ending, the end, `>` or `/>`. And it opens a block of kind 1 on an opening
+// tag of a raw name (htmlRawNames, the same names to both parsers), read in any case, whose name
+// `/>` ends as well (htmlBlockType1OpenRegexp): micromark ends a name of kind 1 by a space, a tab,
+// a line ending, the end or `>` alone, and reads `<script/>` as a complete tag (kind 7), which
+// interrupts no paragraph.
 func htmlInterruptsParagraph(line string) bool {
 	if htmlBlockStart(line, true) {
 		return true
 	}
-	const name = "meta"
 	tag, ok := strings.CutPrefix(line, "<")
 	if !ok {
 		return false
 	}
+	// What stands before the `/>` is a raw name only in an opening tag: a closing one holds a `/`.
+	if before, _, found := strings.Cut(tag, "/>"); found && htmlNameIn(htmlRawNames, before) {
+		return true
+	}
+	const name = "meta"
 	tag = strings.TrimPrefix(tag, "/")
 	if len(tag) < len(name) || !strings.EqualFold(tag[:len(name)], name) {
 		return false
