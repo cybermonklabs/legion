@@ -360,6 +360,7 @@ packages/envoy:
       - internal/dispatch/cipher
       - internal/dispatch/testlimits
       - internal/dispatch/model
+      - cicase
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/searchorigin

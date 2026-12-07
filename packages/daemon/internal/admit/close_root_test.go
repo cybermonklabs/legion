@@ -15,6 +15,7 @@ import (
 // and the next waiting root takes it: no human status write is needed to end the tree. Each slot
 // change is one journal line naming the issue, the slots the project holds after it, and the cap.
 func TestAClosedRootFreesItsSlotForTheNextWaitingRoot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	var logged bytes.Buffer
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))

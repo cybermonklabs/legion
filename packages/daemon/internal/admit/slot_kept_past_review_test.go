@@ -121,6 +121,7 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 // claimability are the outbox's own (record.Store.DueRows, through startsOf); nothing here launches
 // an agent.
 func TestSlotKeptFromApprovalToMerge(t *testing.T) {
+	t.Parallel()
 	const competitor = "LEGION-300"
 
 	t.Run("the approved issue keeps its slot through its acceptance, retro and merge", func(t *testing.T) {
@@ -319,6 +320,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 // role, and both moves are allowed while the pull request remains open. The engine handles the
 // move alone so the start must be claimable before any pass can grant another slot.
 func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
+	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(from), func(t *testing.T) {
 			pool := migratedPool(t)
