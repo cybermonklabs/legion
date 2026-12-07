@@ -67,7 +67,7 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 // alone but would drop a session the fold hides, or one whose stored fold drifted during a mixed
 // roll, is a change. The set by session and the fold are read in one REPEATABLE READ read-only
 // transaction that is only rolled back (readHandoffBodies reads the same way), so they answer one
-// snapshot and no commit hook runs: BeforeCommit (store/pool.go) runs inside a commit, not a
+// snapshot and no commit hook runs: BeforeCommit (store/tx.go) runs inside a commit, not a
 // rollback, and a read-only transaction's mark of an idempotency key would fail. It answers with
 // shape.answer: the fold for role-holder-set, the set by session for role-holder-session-set.
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
