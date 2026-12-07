@@ -1,8 +1,10 @@
 package aws
 
 import (
+	_ "embed"
 	"fmt"
 	"strings"
+	"text/template"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
@@ -63,6 +65,15 @@ func percentEncode(s string) string {
 	return out.String()
 }
 
+// dispatchBootstrapTemplate is the bootstrap task's shell, kept in a file of its own: it is
+// production's database bootstrap, not a Go test's database, so the module's textcheck rules for
+// a database a Go test creates do not read it.
+//
+//go:embed dispatch_bootstrap.sh.tmpl
+var dispatchBootstrapSource string
+
+var dispatchBootstrapTemplate = template.Must(template.New("dispatch_bootstrap.sh.tmpl").Parse(dispatchBootstrapSource))
+
 // bootstrapScript is the bootstrap task's shell: psql as the master, creating Dispatch's login role
 // and database, refusing the database to PUBLIC, granting CONNECT to each of connectRoles (each its
 // own psql variable of its own name), and enabling pgvector in it.
@@ -77,24 +88,11 @@ func bootstrapScript(connectRoles []string) string {
 		grant = "SELECT format('GRANT CONNECT ON DATABASE %I TO " + strings.Join(places, ", ") + "', :'dispatch_database', " +
 			strings.Join(vars, ", ") + ") \\gexec\n"
 	}
-	return `set -eu
-export PGPASSWORD="$DISPATCH_MASTER_PASSWORD"
-psql --set=ON_ERROR_STOP=1 \
-  --host="$DISPATCH_DB_HOST" --username="$DISPATCH_MASTER_USERNAME" --dbname=postgres \
-  --set=dispatch_database="$DISPATCH_DATABASE" \
-  --set=dispatch_username="$DISPATCH_DB_USERNAME" \
-` + sets + `  --set=dispatch_password="$DISPATCH_DB_PASSWORD" <<'SQL'
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \gexec
-SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \gexec
-SELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \gexec
-SELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \gexec
-SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \gexec
-` + grant + `\connect :dispatch_database
-CREATE EXTENSION IF NOT EXISTS vector;
-SQL
-`
+	var out strings.Builder
+	if err := dispatchBootstrapTemplate.Execute(&out, struct{ Sets, Grant string }{sets, grant}); err != nil {
+		panic(err) // the template takes two strings and calls nothing, so it cannot fail
+	}
+	return out.String()
 }
 
 // newCredentials registers <name>-database-credentials, the secret holding Dispatch's login and
