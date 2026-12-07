@@ -16,8 +16,7 @@ The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print a
 it can change reads. On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
-from a GitHub Environment that admits main alone (.github/scripts/check-workflow-secrets.py
-refuses any other job that names a secret but GITHUB_TOKEN). The jobs a pull request's own
+from a GitHub Environment that admits main alone. The jobs a pull request's own
 workflow files run that check private names (ci-job-lint.yaml's private-names job,
 docs-site.yaml's build job, ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs)
 run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every
@@ -139,5 +138,3 @@ main's runs read the Environment copies.
    and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
 
 No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
-.github/scripts/check-workflow-secrets.py holds this job to that shape, step by step, so a change
-that would run the head's code, or read the list in another job, is refused before it can merge.
