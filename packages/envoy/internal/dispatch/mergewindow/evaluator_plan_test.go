@@ -1,0 +1,214 @@
+package mergewindow
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+)
+
+// ownRank is the known rank of issue key, of the project its key names, at board rank board and
+// made at made, which inherits no rank.
+func ownRank(key, board string, made time.Time) DeliveryRank {
+	project, _, _ := strings.Cut(key, "-")
+	own := deliveryrank.Base{Issue: key, Project: project, Board: board, CreatedAt: made}
+	return DeliveryRank{Known: true, HasIssue: true, IssueKey: key, Project: project, Ranked: deliveryrank.Ranked{Own: own, Effective: own}}
+}
+
+// plannedRank is the known rank of the issue of project at place on the board, which inherits no
+// rank, as rank_test.go's issueAt is: its key names the place (ACME-20), its board rank is the
+// place zero-padded, so the byte order of board ranks is the order of places, and it was made at
+// the zero time. Two at one place of one project are of one issue.
+func plannedRank(project string, place int) DeliveryRank {
+	return ownRank(fmt.Sprintf("%s-%d", project, place), fmt.Sprintf("%04d", place), time.Time{})
+}
+
+// The post plan alone (planPosts), in the one order creates are made in (installationOrder, here of
+// one repository), with no GitHub and no database: planPosts compares each head's verdict with the
+// one posted there and answers the creates and the patches, and installationOrder orders the
+// creates. Failures come first; within each, a merge group's commit, then the higher delivery rank
+// in the one board order across projects, a rank not read last; the head breaks a tie. A
+// head whose verdict is posted already gets nothing, a head whose publication was not observed gets
+// no new success, and a queue stay patches its published run's summary or, with none published,
+// withholds one. The patches keep the order of the verdicts: patch orders them across repositories.
+// The heads are named so their own order is not the plan's.
+// Negative control: ordering the successes by head, as they arrive from Evaluate, puts a-40
+// before c-10, and the test fails.
+func TestEvaluatorPlansThePostOrder(t *testing.T) {
+	t.Parallel()
+	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
+		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
+	}
+	posted := func(v HeadVerdict, summary string) verdictRow {
+		return verdictRow{id: 7, conclusion: v.Conclusion, title: v.Title, summary: summarySHA(summary), confirmed: true}
+	}
+	group := mergeGroupVerdict("b-group")
+	verdicts := []HeadVerdict{
+		verdict("a-40", "success", plannedRank("ACME", 40)),
+		group,
+		verdict("c-10", "success", plannedRank("ACME", 10)),
+		verdict("d-held", "failure", plannedRank("ACME", 30)),
+		verdict("e-unread", "failure", DeliveryRank{Unread: "the Dispatch issue of #5"}),
+		verdict("f-20-patch", "success", plannedRank("ACME", 20)),
+		verdict("g-20", "success", plannedRank("OTHER", 20)),
+		verdict("h-30", "success", plannedRank("ACME", 30)),
+		verdict("i-unobserved", "success", plannedRank("ACME", 10)),
+		verdict("j-stay", "success", plannedRank("ACME", 10)),
+		verdict("k-stay-unposted", "success", plannedRank("ACME", 10)),
+		verdict("l-posted", "success", plannedRank("ACME", 10)),
+		verdict("m-failure-patch", "failure", plannedRank("ACME", 40)),
+	}
+	at := func(head string) HeadVerdict {
+		k := slices.IndexFunc(verdicts, func(v HeadVerdict) bool { return v.Head == head })
+		if k < 0 {
+			t.Fatalf("no verdict at %s", head)
+		}
+		return verdicts[k]
+	}
+	rows := map[string]verdictRow{
+		"f-20-patch":      posted(at("f-20-patch"), "an older summary"),
+		"j-stay":          posted(at("j-stay"), "an older summary"),
+		"l-posted":        posted(at("l-posted"), at("l-posted").Summary),
+		"m-failure-patch": posted(at("m-failure-patch"), "an older summary"),
+	}
+	unread := map[string]bool{"i-unobserved": true}
+	stays := map[string][]int{"j-stay": {10}, "k-stay-unposted": {11}}
+
+	creates, patches, kept, withheld := planPosts(verdicts, rows, unread, stays)
+	var got []string
+	for _, p := range installationOrder([]*publication{{member: &member{repo: "o/r"}, creates: creates}}) {
+		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.create.verdict.Head)
+	}
+	want := []string{
+		"create failure d-held",
+		"create failure e-unread",
+		"create success b-group",
+		"create success c-10",
+		"create success g-20",
+		"create success h-30",
+		"create success a-40",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the creates are\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	var gotPatches []string
+	for _, p := range patches {
+		gotPatches = append(gotPatches, p.verdict.Conclusion+" "+p.verdict.Head)
+	}
+	if wantPatches := []string{"success f-20-patch", "success j-stay", "failure m-failure-patch"}; !slices.Equal(gotPatches, wantPatches) {
+		t.Fatalf("the patches are %q, want %q", gotPatches, wantPatches)
+	}
+	if kept != 1 || withheld != 1 {
+		t.Fatalf("the plan kept %d heads' runs and withheld %d, want one of each", kept, withheld)
+	}
+	stay := patches[slices.IndexFunc(patches, func(p change) bool { return p.verdict.Head == "j-stay" })]
+	if stay.verdict.Title != rows["j-stay"].title || stay.summary != summarySHA(stay.verdict.Summary) || stay.verdict.Summary != queueStaySummary(at("j-stay"), []int{10}) {
+		t.Fatalf("the queue stay's patch = %+v, want the published title and a summary that says why the run stays", stay)
+	}
+}
+
+// The repositories of one installation share its bounds, so publish makes their creates in one
+// order (installationOrder), with no GitHub and no database: comparePosts' order across both, the
+// repository's name breaking a tie before the head. o/r is the pass's first repository and o/q its
+// second. Every failure of either comes before a success of either, a merge group's commit before
+// a pull request's head, and the higher delivery rank first whichever repository it is of; two
+// posts of one issue in the two repositories go by the repository, though o/q's head sorts after
+// o/r's, and so do the two repositories' merge groups at one head. A patch is no create of this
+// order.
+// Negative control: making each repository's plan in turn puts o/r's successes before o/q's
+// failures, and the test fails.
+func TestEvaluatorPlansThePostOrderOfAnInstallation(t *testing.T) {
+	t.Parallel()
+	verdict := func(head, conclusion string, rank DeliveryRank) HeadVerdict {
+		return HeadVerdict{Head: head, Conclusion: conclusion, Title: conclusion + " of " + head, Summary: "the lines of " + head, Rank: rank}
+	}
+	planOf := func(repo string, rows map[string]verdictRow, verdicts ...HeadVerdict) *publication {
+		creates, _, _, _ := planPosts(verdicts, rows, nil, nil)
+		return &publication{member: &member{repo: repo}, creates: creates}
+	}
+	patched := verdict("b-10-patch", "success", plannedRank("ACME", 10))
+	first := planOf("o/r", map[string]verdictRow{
+		patched.Head: {id: 7, conclusion: patched.Conclusion, title: patched.Title, summary: summarySHA("an older summary"), confirmed: true},
+	},
+		verdict("a-40", "success", plannedRank("ACME", 40)),
+		patched,
+		verdict("c-30", "success", plannedRank("ACME", 30)),
+		mergeGroupVerdict("g-group"),
+	)
+	second := planOf("o/q", nil,
+		verdict("d-30", "success", plannedRank("ACME", 30)),
+		verdict("e-20", "success", plannedRank("ACME", 20)),
+		mergeGroupVerdict("g-group"),
+		verdict("h-held", "failure", plannedRank("ACME", 40)),
+		verdict("i-unread", "failure", DeliveryRank{Unread: "the Dispatch issue of #9"}),
+	)
+
+	var got []string
+	for _, p := range installationOrder([]*publication{first, second}) {
+		got = append(got, "create "+p.create.verdict.Conclusion+" "+p.publication.repo+" "+p.create.verdict.Head)
+	}
+	want := []string{
+		"create failure o/q h-held",
+		"create failure o/q i-unread",
+		"create success o/q g-group",
+		"create success o/r g-group",
+		"create success o/q e-20",
+		"create success o/q d-30",
+		"create success o/r c-30",
+		"create success o/r a-40",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the installation's order is\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// postOrder keeps every order CompareRank gives and puts a read rank before one not read. It
+// leaves alike only the ranks of one issue, of no issue, or not read, which installationOrder
+// orders by repository and then head: two issues of any projects order by board rank, then
+// creation time, then key, whatever priority they carry. Each pair is compared both ways.
+func TestEvaluatorPostOrderKeepsCompareRank(t *testing.T) {
+	t.Parallel()
+	noIssue := DeliveryRank{Known: true}
+	unread := DeliveryRank{Unread: "the Dispatch issue of #1"}
+	first, later := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 9, 5, 0, 0, time.UTC)
+	carrying := func(r DeliveryRank, p int) DeliveryRank {
+		r.Priority = &p
+		return r
+	}
+	for _, row := range []struct {
+		name  string
+		a, b  DeliveryRank
+		order int
+	}{
+		{"a board place before a lower one, whatever priority each carries", carrying(plannedRank("ACME", 10), 3), carrying(plannedRank("ACME", 20), 0), -1},
+		{"two projects' issues by board rank", ownRank("OTHER-9", "B", later), ownRank("ACME-1", "C", first), -1},
+		{"two projects' issues at one board rank by creation time", ownRank("OTHER-9", "M", first), ownRank("ACME-1", "M", later), -1},
+		{"two projects' issues at one board rank and time by key", ownRank("ACME-9", "M", first), ownRank("OTHER-1", "M", first), -1},
+		{"an issue before none", plannedRank("ACME", 90), noIssue, -1},
+		{"a rank read before one not read", noIssue, unread, -1},
+		{"two not read alike", unread, DeliveryRank{Unread: "the Dispatch issue of #2"}, 0},
+		{"two pull requests of one issue tie", plannedRank("ACME", 20), plannedRank("ACME", 20), 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got, back := postOrder(row.a, row.b), postOrder(row.b, row.a); got != row.order || back != -row.order {
+				t.Fatalf("postOrder = %d one way and %d the other, want %d and %d", got, back, row.order, -row.order)
+			}
+			if !row.a.Known || !row.b.Known {
+				return
+			}
+			switch CompareRank(row.a, row.b) {
+			case Above:
+				if row.order != -1 {
+					t.Fatal("postOrder puts after a rank CompareRank puts above")
+				}
+			case Below:
+				if row.order != 1 {
+					t.Fatal("postOrder puts before a rank CompareRank puts below")
+				}
+			}
+		})
+	}
+}

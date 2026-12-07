@@ -37,3 +37,26 @@ func CompareRank(a, b DeliveryRank) Order {
 	}
 	return Equal
 }
+
+// postOrder orders a before b (-1), after it (1) or with it (0), as the evaluator posts
+// verdicts (installationOrder): a rank read before one not read, then CompareRank's order. Two
+// read ranks CompareRank leaves equal are of one issue, or of no issue, so they are one rank, and
+// installationOrder orders their posts by repository and head.
+func postOrder(a, b DeliveryRank) int {
+	switch {
+	case a.Known != b.Known:
+		if a.Known {
+			return -1
+		}
+		return 1
+	case !a.Known:
+		return 0
+	}
+	switch CompareRank(a, b) {
+	case Above:
+		return -1
+	case Below:
+		return 1
+	}
+	return 0
+}

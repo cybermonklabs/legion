@@ -477,6 +477,10 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and go run's nats-server), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "claude-bridge-stop.sh",
+      "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
+    },
+    {
       "script": "clean-session-stop-tmux.sh",
       "needs": "a Legion pod: tmux, its own model route for both harnesses (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL (CLEAN_SESSION_STOP_PG_DSN); it starts its own NATS, listener and legion daemon"
     },
@@ -506,7 +510,7 @@
     },
     {
       "script": "dispatch-live-stop.sh",
-      "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and pull request base, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and a Chromium Playwright can drive. It installs a pinned released pi-envoy for the older-client proof and needs no provider key"
+      "needs": "a full checkout containing the production dashboard commit (LIVE_STOP_OLD_WEB_COMMIT) and comparison bases, a loopback PostgreSQL with pgvector (LEGION_TEST_PG_DSN), the pinned Oh My Pi and Chromium. Default checks use a local stand-in model. Explicit claude-* checks also require the pinned real Claude Code through bunx, a real model gateway and mounted key file, and private tmux 3.5a for interactive cases. Compatibility checks require pre-change commit 5b588242a2ecb93bbdec78643e035dfe5dfa0dc0. The launcher selects the newest stable remote claude-envoy-vX.Y.Z tag during setup and uses its published sjawhar-claude-envoy-X.Y.Z.tgz package without an install or rebuild. It records the tag, source commit, download URL and archive SHA-256, and requires the package manifest name and version to match. The tmux proof runs three positive note cases and three separate note-only mutation controls, with five-minute delivery captures."
     },
     {
       "script": "dispatch-session-settings.sh",
