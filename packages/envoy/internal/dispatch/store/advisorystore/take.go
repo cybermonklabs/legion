@@ -279,12 +279,29 @@ func (t Take) PollTry(ctx context.Context, q RowQuerier, started time.Time) (boo
 	return t.try(ctx, q, started)
 }
 
-func (t Take) try(ctx context.Context, q RowQuerier, started time.Time) (bool, error) {
+// PollTryInExecMode is PollTry sent on conn with pgx.QueryExecModeExec: one round trip that names
+// no prepared statement, for a connection whose statement cache a reset empties. It takes a
+// connection, not a RowQuerier, so no type of the module implements one only to carry the mode,
+// which every static guard that follows an interface call would then follow too.
+func (t Take) PollTryInExecMode(ctx context.Context, conn *pgx.Conn, started time.Time) (bool, error) {
+	return t.try(ctx, conn, started, pgx.QueryExecModeExec)
+}
+
+func (t Take) try(ctx context.Context, q RowQuerier, started time.Time, options ...any) (bool, error) {
 	a := newAttempt(t)
 	a.pollStarted = started
-	err := q.QueryRow(a.context(ctx), t.statement.sql, t.args...).Scan(&a.granted)
+	err := q.QueryRow(a.context(ctx), t.statement.sql, withOptions(options, t.args)...).Scan(&a.granted)
 	a.untraced()
 	return a.granted, err
+}
+
+// withOptions is args after pgx's query options, such as a query exec mode, which pgx reads off
+// the front of a statement's arguments: args itself where there are none.
+func withOptions(options, args []any) []any {
+	if len(options) == 0 {
+		return args
+	}
+	return append(options, args...)
 }
 
 // Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
@@ -325,12 +342,20 @@ func (u Unlock) SQL() (string, []any) { return u.row.unlockSQL, u.args }
 
 // Try executes the existing unlock statement, returns its boolean and stops the hold timer only
 // on a true answer. The connection remains owned by the caller.
-func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) {
+func (u Unlock) Try(ctx context.Context, q RowQuerier) (bool, error) { return u.try(ctx, q) }
+
+// TryInExecMode is Try sent on conn with pgx.QueryExecModeExec, for a connection its caller closes
+// next, where a cached statement would be prepared for one use.
+func (u Unlock) TryInExecMode(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	return u.try(ctx, conn, pgx.QueryExecModeExec)
+}
+
+func (u Unlock) try(ctx context.Context, q RowQuerier, options ...any) (bool, error) {
 	var freed bool
 	sql, args := u.SQL()
 	// Pass the result to the tracer by reference: pgx sets it before the end callback.
 	ctx = context.WithValue(ctx, unlockKey{}, unlockResult{unlock: u, freed: &freed})
-	err := q.QueryRow(ctx, sql, args...).Scan(&freed)
+	err := q.QueryRow(ctx, sql, withOptions(options, args)...).Scan(&freed)
 	return freed, err
 }
 

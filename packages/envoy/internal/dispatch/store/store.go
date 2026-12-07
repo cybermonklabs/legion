@@ -397,10 +397,10 @@ const (
 // wait tells an operator nothing. The span the log gives is read on the wall clock: it is the
 // boot's own, for an operator, and no test reads it.
 //
-// The try goes with pgx.QueryExecModeExec (execMode), one round trip with no named statement: the
-// reset that ends each locked transaction (unlockMigrations, pgmigrate.ResetSession) empties the
-// pooled connection's statement cache, so a cached try would be prepared again for every
-// migration.
+// The try goes with pgx.QueryExecModeExec (PollTryInExecMode), one round trip with no named
+// statement: the reset that ends each locked transaction (unlockMigrations,
+// pgmigrate.ResetSession) empties the pooled connection's statement cache, so a cached try would be
+// prepared again for every migration.
 //
 // It cannot be the single blocking pg_advisory_lock call it replaces, inside a transaction or
 // outside one. A backend blocked on a lock keeps the snapshot its statement took, and CREATE
@@ -416,7 +416,7 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	pause := migrationLockFirstPause
 	waited := false
 	for {
-		granted, err := lock.PollTry(ctx, execMode{conn}, started)
+		granted, err := lock.PollTryInExecMode(ctx, conn, started)
 		if err != nil {
 			return fmt.Errorf("lock migrations: %w", err)
 		}
@@ -439,14 +439,6 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 		}
 		pause = min(2*pause, migrationLockMaxPause)
 	}
-}
-
-// execMode is conn sending each QueryRow with pgx.QueryExecModeExec: one round trip that names no
-// prepared statement.
-type execMode struct{ conn *pgx.Conn }
-
-func (e execMode) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return e.conn.QueryRow(ctx, sql, append([]any{pgx.QueryExecModeExec}, args...)...)
 }
 
 // inMigrationLockTx runs fn under migrationLockKey, inside a transaction of its own on the
@@ -535,8 +527,8 @@ func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
 }
 
 // freeKeyThenClose ends the connection applyNonTransactionalMigration holds migrationLockKey on:
-// it frees the key with the migration row's unlock on a connection it closes next (execMode), and
-// reads Postgres's answer, then closes conn (closeBounded). The unlock is what has the key free
+// it frees the key with the migration row's unlock on a connection it closes next (TryInExecMode),
+// and reads Postgres's answer, then closes conn (closeBounded). The unlock is what has the key free
 // when the step returns. A close alone frees it only once Postgres has ended the connection's
 // backend, which pgx's Close does not wait for, so the runner's next step, or a boot after this
 // one, could be refused the key and wait in lockMigrations' poll for a session whose client is
@@ -556,7 +548,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
 	}
 	unlock, cancel := duty.LeaseCall()
 	defer cancel()
-	freed, err := advisorystore.LockMigration().Unlock().Try(unlock, execMode{conn})
+	freed, err := advisorystore.LockMigration().Unlock().TryInExecMode(unlock, conn)
 	if err != nil {
 		return fmt.Errorf("the migration key %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", migrationLockKey, err)
 	}
