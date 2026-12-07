@@ -214,6 +214,14 @@ The newest tuple is read through `graph_tuples_current`, or through `graph_tuple
 The tuple arm keeps every other relation the store answers: its class `store`, tested first and answered with no projection row (a `changed_by_run`, `has_kind`, `triggered_by`, `constrained_by` or `prevented_by`, and a `part_of` or `authored_by` out of an interaction, a lens, a risk or a constraint; a requirement block's `constrained_by` has no `block_refs` row, so only this arm answers it), and an ask's `shaped` with its tuple's `legacy_source_seq`.
 The `lens_block` arm after it answers those relations out of a finding of a lens as `20261126050007` states it, and the view's seven columns, its other arms and the tuples' causes are unchanged.
 
+Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
+It uses the supertag attributes left by `20261201193844_graph_supertags_version_15` and keeps block schema version 15.
+The pre-deploy sizing census runs before that migration, so its `ask_copy` count uses the embedded manifest's waiting types when the store marks none.
+The server applies the migration before it installs the store's block schema.
+The previous build ignores the new JSON field and still treats only `ask` as waiting on a person.
+To roll back this release, roll back the image and leave the node and tuple in the store.
+A migration that makes another type wait on a person must also replace `search_document_text`, which strips fenced `:::ask{…}` blocks from search text by name.
+
 It holds the keyword table of each past version of the searchable text, in three tables with no foreign key (`20261120021308_search_text_versions`, `20261202072449_search_text_versions_spec`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows, and its `token` is new for each cursor row written (`gen_random_uuid()`, the column's default), the one a fill of an earlier build writes again after a reset of the log included.

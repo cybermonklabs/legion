@@ -183,7 +183,7 @@ func TestStoreRepairsWritesAnOpenedAsksBlockIntoTheSeed(t *testing.T) {
 				}
 				return readBack == nil
 			})
-			if readBack == nil || readBack.Attrs["state"] != "open" {
+			if readBack == nil || readBack.Attrs.Block["state"] != "open" {
 				t.Fatalf("the read-back's ask is %+v, want its state open", readBack)
 			}
 			// Server-owned ask state is outside the edit token (TokenJSON). Rebuild the

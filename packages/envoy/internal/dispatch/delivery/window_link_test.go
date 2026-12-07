@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -205,7 +204,9 @@ func headIssue(row storedHead) string {
 // not run for. A second link change of a row already unread wakes the refresh again, since a read
 // in flight may have judged the row before it.
 //
-// Negative control: a mark that wakes nothing leaves the first wait empty.
+// Negative control: a mark that wakes nothing fails the first wait, at the shared wait's give-up.
+// A mark that wakes nothing is shown so by a marker notified after it committed, which the listener
+// then receives first (notifiedBeforeMarker).
 func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -223,7 +224,7 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	wakes := listenConn(t, ctx, pool, MergeWindowRefreshChannel)
 
 	mark(url("acme/widgets", 30))
-	if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil || wake.Payload != "acme/widgets" {
+	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's mark"); wake.Payload != "acme/widgets" {
 		t.Fatalf("the mark of acme/widgets#30 woke %+v, want the refresh of acme/widgets", wake)
 	}
 	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", 30)); got != "no issue, unread" {
@@ -231,7 +232,7 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 
 	mark(url("acme/widgets", 31), url("acme/gadgets", 32))
-	if wake := nextNotification(t, ctx, wakes, 500*time.Millisecond); wake != nil {
+	if wake := notifiedBeforeMarker(t, ctx, pool, wakes, MergeWindowRefreshChannel); wake != nil {
 		t.Fatalf("a merged row and a repository the window does not read woke %+v, want nothing", wake)
 	}
 	for _, row := range []struct {
@@ -244,7 +245,7 @@ func TestALinkMarkWakesTheWindowRefreshOfItsRepositoryAlone(t *testing.T) {
 	}
 
 	mark(url("acme/widgets", 30))
-	if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil || wake.Payload != "acme/widgets" {
+	if wake := nextNotification(t, wakes, "the refresh wake of acme/widgets#30's second mark"); wake.Payload != "acme/widgets" {
 		t.Fatalf("a second link change of the unread acme/widgets#30 woke %+v, want the refresh of acme/widgets", wake)
 	}
 }
@@ -812,12 +813,26 @@ func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number i
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": strconv.Itoa(number), "sha": head})
 }
 
+// windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
+// stamps the repository's last complete read (merge_window_repositories.read_at,
+// seedWindowRepository and the pass's windowClock), so the snapshot's bound on that read's age
+// (mergewindow.GitHubReadBound) compares two readings of one clock, never the process's clock
+// against the database's.
+func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
 // windowVerdicts is each head of acme/widgets as the merge window judges it now, from the snapshot
-// the evaluator loads (LoadWindowSnapshot), with every conflict question answered a conflict: its
-// conclusion and its title.
+// the evaluator loads (LoadWindowSnapshot) at the database's clock (windowSnapshotNow), with every
+// conflict question answered a conflict: its conclusion and its title.
 func windowVerdicts(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
-	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+	s, err := LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
@@ -985,22 +1000,20 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	fake.restRefused = true
 	fake.mu.Unlock()
 	evaluator := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
-	wakes := func(wait time.Duration) int {
-		count := 0
-		for n := nextNotification(t, ctx, evaluator, wait); n != nil; n = nextNotification(t, ctx, evaluator, 500*time.Millisecond) {
-			count++
-		}
-		return count
+	// wakes is how often the evaluator was woken since the last count: what the listener receives
+	// before a marker notified after the test's writes committed (notificationsBeforeMarker).
+	wakes := func() int {
+		return len(notificationsBeforeMarker(t, ctx, r.pool, evaluator, mergewindow.MergeWindowChannel))
 	}
 
 	linkPull(t, ctx, r.pool, "LINK-1", "https://github.com/acme/widgets/pull/20")
-	if wakes(2*time.Second) == 0 {
+	if wakes() == 0 {
 		t.Fatal("the link's mark of #20 woke no evaluator")
 	}
 	if err := r.Refresh(ctx); err != nil {
 		t.Fatalf("a refresh whose read GitHub refused: %v", err)
 	}
-	if n := wakes(500 * time.Millisecond); n != 0 {
+	if n := wakes(); n != 0 {
 		t.Fatalf("a refused read woke the evaluator %d times, want none", n)
 	}
 	if !linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
@@ -1025,7 +1038,7 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 	if linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
 		t.Fatal("#20 still owes the window a read after a read answered its links")
 	}
-	if wakes(2*time.Second) == 0 {
+	if wakes() == 0 {
 		t.Fatal("the end of #20's owed read woke no evaluator, where the read answered the issue the row held")
 	}
 }
@@ -1033,41 +1046,20 @@ func TestTheWindowsEvaluatorWakesWhenALinkReadIsOwedAndWhenItEnds(t *testing.T) 
 // One issue write can change more links than one refresh reads (windowHeadReads). Its one wake
 // still has every read it owes made before the window's next complete pass: a refresh that leaves
 // reads it was owed when it began and did not attempt asks for another, a windowWakeGap later, and
-// each pull request is read once.
+// each pull request is read once. Run's woken loop, woken by a hub on MergeWindowRefreshChannel,
+// runs on the reconcile's fake clock (startWokenWindowRun), which takes the hub's own wake after
+// its LISTEN before Run starts and returns once the loop waits for the next period with no wake
+// owed: so the links' notification is the only cause of the loop's first gap, and the first
+// refresh's own request the only possible cause of its second. The row moves the fake to each gap
+// the loop waits before a refresh a wake asks for, and never as far as the next period's pass.
 //
 // Negative control: a refresh that asks for no other leaves the read past the bound to the
-// periodic pass, five minutes later, and the wait fails naming it.
+// periodic pass, five minutes later, and the wait for the loop's second gap fails naming it.
 func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	ctx, cancel := context.WithCancel(t.Context())
-	leases, err := r.pool.Leases()
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	lease, err := leases.For(windowReconcileLease)
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	hub := &pglisten.Hub{Owner: "window-link-test", Dial: r.pool.Listener}
-	wake := hub.Wake(MergeWindowRefreshChannel)
-	listenerDone, runnerDone := make(chan struct{}), make(chan struct{})
-	go func() { defer close(listenerDone); hub.Run(ctx) }()
-	go func() { defer close(runnerDone); r.Run(ctx, lease, wake) }()
-	t.Cleanup(func() { cancel(); <-runnerDone; <-listenerDone })
-	readAt := func() (time.Time, bool) {
-		read, err := ReadWindow(ctx, r.pool, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if read.Repository == nil {
-			return time.Time{}, false
-		}
-		return read.Repository.ReadAt, true
-	}
-	boot := testwait.Until(t, "the window reconcile's complete pass at its start", readAt)
+	ctx := t.Context()
+	run, boot, readAt := startWokenWindowRun(t, r)
 
 	numbers := make([]int, windowHeadReads+1)
 	urls := make([]string, len(numbers))
@@ -1092,8 +1084,12 @@ func TestLinkReadsPastTheCapFromOneWakeEndBeforeThePeriodicPass(t *testing.T) {
 		}
 		return left
 	}
-	waitFor(t, 30*time.Second, func() bool { return len(owed()) == 0 }, func() string {
-		return fmt.Sprintf("the reads owed 30s after one wake of %d links: %v; REST reads %v", len(numbers), owed(), windowRESTReads(fake))
+	// The links' one wake: the loop's gap, then a refresh that reads windowHeadReads of them and
+	// asks for another; the loop's next gap, then the refresh that reads the last.
+	run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the links' wake asks for"))
+	run.clock.Set(run.nextGap(t, "the loop's gap before the refresh a refresh of windowHeadReads reads asks for"))
+	waitFor(t, func() bool { return len(owed()) == 0 }, func() string {
+		return fmt.Sprintf("the reads owed after one wake of %d links and the refresh it asked for: %v; REST reads %v", len(numbers), owed(), windowRESTReads(fake))
 	})
 	reads := windowRESTReads(fake)
 	for _, number := range numbers {
@@ -1143,9 +1139,7 @@ func TestALinkOwesTheWindowItsReadBeforeTheRepositorysFirstCompleteRead(t *testi
 	if !linkReadOwed(t, ctx, r.pool, "acme/widgets", 20) {
 		t.Fatal("a link of acme/widgets#20, a repository the window runs for and has not yet read, owes the window no read")
 	}
-	if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil {
-		t.Fatal("the mark woke no refresh")
-	}
+	nextNotification(t, wakes, "the refresh the mark wakes")
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("the window's first complete pass: %v", err)
 	}
@@ -1192,10 +1186,10 @@ func TestALinkOwesNoReadToARepositoryTheWindowDoesNotRunFor(t *testing.T) {
 		if linkReadOwed(t, ctx, pool, row.repo, row.number) {
 			t.Fatalf("%s: %s#%d owes the window a read", row.name, row.repo, row.number)
 		}
-		if wake := nextNotification(t, ctx, refresh, 500*time.Millisecond); wake != nil {
+		if wake := notifiedBeforeMarker(t, ctx, pool, refresh, MergeWindowRefreshChannel); wake != nil {
 			t.Fatalf("%s: the mark woke the refresh: %+v", row.name, wake)
 		}
-		if wake := nextNotification(t, ctx, evaluator, 500*time.Millisecond); wake != nil {
+		if wake := notifiedBeforeMarker(t, ctx, pool, evaluator, mergewindow.MergeWindowChannel); wake != nil {
 			t.Fatalf("%s: the mark woke the evaluator: %+v", row.name, wake)
 		}
 		if got := headIssue(readHead(t, ctx, pool, row.repo, row.number)); got != "no issue, unread" {

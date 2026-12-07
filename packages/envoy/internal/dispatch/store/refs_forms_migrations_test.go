@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,46 +19,6 @@ const (
 	lastRefsFormsTrigger = 20261117025904
 )
 
-// readOwedForms is every row of refs_forms_owed, with the enqueued_at it holds.
-func readOwedForms(t *testing.T, store *Store) map[owedSource]time.Time {
-	t.Helper()
-	rows, err := store.Pool.Query(context.Background(), `select kind, id::text, enqueued_at from refs_forms_owed`)
-	if err != nil {
-		t.Fatalf("read refs_forms_owed: %v", err)
-	}
-	defer rows.Close()
-	owed := map[owedSource]time.Time{}
-	for rows.Next() {
-		var source owedSource
-		var at time.Time
-		if err := rows.Scan(&source.kind, &source.id, &at); err != nil {
-			t.Fatalf("scan refs_forms_owed: %v", err)
-		}
-		owed[source] = at
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate refs_forms_owed: %v", err)
-	}
-	return owed
-}
-
-func assertOwedForms(t *testing.T, store *Store, want ...owedSource) map[owedSource]time.Time {
-	t.Helper()
-	owed := readOwedForms(t, store)
-	got := map[owedSource]bool{}
-	for source := range owed {
-		got[source] = true
-	}
-	wanted := map[owedSource]bool{}
-	for _, source := range want {
-		wanted[source] = true
-	}
-	if !reflect.DeepEqual(got, wanted) {
-		t.Fatalf("refs_forms_owed holds %v, want %v", got, wanted)
-	}
-	return owed
-}
-
 // Text stored before this release was indexed by no build that reads an issue's tab addresses or
 // a document's dashboard URLs, so the seed owes a re-index to every comment, every ask, every
 // issue message and every document with a markdown version, with no edit and no command run. An
@@ -76,7 +35,7 @@ func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	assertOwedForms(t, store,
+	assertOwedIn(t, store, "refs_forms_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
@@ -92,16 +51,17 @@ func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	store := openMigratedTestStore(t, lastRefsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
-	enqueued, ok := readOwedForms(t, store)[owedSource{"comment", fixture.comment}]
+	owed := readOwedIn(t, store, "refs_forms_owed")
+	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
 	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", readOwedForms(t, store))
+		t.Fatalf("the triggers owed %v, want the comment among them", owed)
 	}
 
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	after := assertOwedForms(t, store,
+	after := assertOwedIn(t, store, "refs_forms_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
@@ -134,29 +94,30 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	}
 	drain := func() { t.Helper(); write("drain the queue", `delete from refs_forms_owed`) }
 
+	const queue = "refs_forms_owed"
 	document := owedSource{"artifact", fixture.document}
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
 	message := owedSource{"message", fixture.message}
-	assertOwedForms(t, store, document, comment, ask, message)
+	assertOwedIn(t, store, queue, document, comment, ask, message)
 
 	// A column the index does not read owes nothing; an edit of the text owes it again.
 	drain()
 	write("resolve the comment", `update comments set resolved = true where id = $1`, fixture.comment)
 	write("raise the ask's urgency", `update asks set urgency = 'high' where id = $1`, fixture.ask)
-	assertOwedForms(t, store)
+	assertOwedIn(t, store, queue)
 	write("edit the comment", `update comments set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.comment)
 	write("edit the message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.message)
 	write("edit the direct message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
 	write("edit the ask's question", `update asks set question = question || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.ask)
-	assertOwedForms(t, store, comment, message, ask)
+	assertOwedIn(t, store, queue, comment, message, ask)
 
 	// A later write of a row already owed moves its enqueued_at, so a drain that listed the
 	// earlier time leaves it owed.
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	write("age the owed comment", `update refs_forms_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past)
 	write("edit the comment again", `update comments set body = body || ' Again.' where id = $1`, fixture.comment)
-	if at := readOwedForms(t, store)[comment]; !at.After(past) {
+	if at := readOwedIn(t, store, queue)[comment]; !at.After(past) {
 		t.Fatalf("an edited owed comment kept enqueued_at %v, want it moved past %v", at, past)
 	}
 
@@ -165,15 +126,15 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	// the answer written back as they stand owe nothing.
 	drain()
 	write("edit the ask's options alone", `update asks set options = '[{"label":"dispatch://CORE-1/plan"}]' where id = $1`, fixture.ask)
-	assertOwedForms(t, store, ask)
+	assertOwedIn(t, store, queue, ask)
 	drain()
 	write("answer the ask as a transition does", `
 		update asks set state = 'answered', answer = '{"user":"bob","selected":["dispatch://CORE-1/plan"],"at":"2026-01-01T00:00:00Z"}'
 		where id = $1`, fixture.ask)
-	assertOwedForms(t, store, ask)
+	assertOwedIn(t, store, queue, ask)
 	drain()
 	write("write the options and the answer back as they stand", `update asks set options = options, answer = answer where id = $1`, fixture.ask)
-	assertOwedForms(t, store)
+	assertOwedIn(t, store, queue)
 
 	// The anchor's artifact_id is a column an older build's index reads, so moving it owes the
 	// row; the anchor refreshes a settlement makes - a moved quote, an orphan mark, the block id -
@@ -191,7 +152,7 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		write("anchor the "+item.owed.kind, `update `+item.table+`
 			set anchor = jsonb_build_object('artifact_id', $2::text, 'quote', 'Blocked')
 			where id = $1`, item.id, fixture.document)
-		assertOwedForms(t, store, item.owed)
+		assertOwedIn(t, store, queue, item.owed)
 
 		drain()
 		write("move the "+item.owed.kind+"'s quote", `update `+item.table+`
@@ -200,25 +161,25 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 		write("record the "+item.owed.kind+"'s anchor block", `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{block_id}', to_jsonb('b2'::text), true)
 			where id = $1`, item.id)
-		assertOwedForms(t, store)
+		assertOwedIn(t, store, queue)
 
 		write("anchor the "+item.owed.kind+" to another document", `update `+item.table+`
 			set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text))
 			where id = $1`, item.id, notes)
-		assertOwedForms(t, store, item.owed)
+		assertOwedIn(t, store, queue, item.owed)
 	}
 
 	// A body written back as it stands cites what it cited; the comment a comment replies to is a
 	// column an older build's index reads.
 	drain()
 	write("rewrite the comment's body as it stands", `update comments set body = body where id = $1`, fixture.comment)
-	assertOwedForms(t, store)
+	assertOwedIn(t, store, queue)
 	reply := insertReturningID(t, store, `
 		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'A reply.')
 		returning id::text`)
 	drain()
 	write("make the comment a reply", `update comments set reply_to = $2 where id = $1`, fixture.comment, reply)
-	assertOwedForms(t, store, comment)
+	assertOwedIn(t, store, queue, comment)
 
 	// A version of a document owes the document and no scope; an image's version owes nothing.
 	drain()
@@ -228,16 +189,16 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	write("write the image's second version", `
 		insert into artifact_versions (artifact_id, number, content, mime) values ($1, 2, '\x89504e47', 'image/png')
 	`, fixture.image)
-	assertOwedForms(t, store, document)
+	assertOwedIn(t, store, queue, document)
 
 	// The settlement of a question block owes no scope here: the ask is owed for the
 	// block_artifact_id it gains, a column its own index reads, and nothing else is.
 	drain()
 	write("settle the question block", `update asks set block_id = 'q1', block_artifact_id = $2 where id = $1`, fixture.ask, fixture.document)
-	assertOwedForms(t, store, ask)
+	assertOwedIn(t, store, queue, ask)
 	drain()
 	write("rename the question block", `update asks set block_id = 'q2' where id = $1`, fixture.ask)
-	assertOwedForms(t, store)
+	assertOwedIn(t, store, queue)
 }
 
 // Every delete from refs owes the source whose edges it deleted, once per statement: an older
@@ -258,6 +219,7 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
+	const queue = "refs_forms_owed"
 	upper := strings.ToUpper(fixture.message)
 	write("write edges", `
 		insert into refs (from_kind, from_id, to_kind, to_id) values
@@ -271,18 +233,18 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 	write("drain the queue", `delete from refs_forms_owed`)
 
 	write("delete nothing", `delete from refs where from_kind = 'comment' and from_id = $1 and to_id = 'CORE-9'`, fixture.comment)
-	assertOwedForms(t, store)
+	assertOwedIn(t, store, queue)
 
 	// One statement deleting both of the comment's edges and the document's owes each once.
 	write("delete as an older build re-indexes", `
 		delete from refs where (from_kind = 'comment' and from_id = $1) or (from_kind = 'artifact' and from_id = $2)
 	`, fixture.comment, fixture.document)
-	owed := assertOwedForms(t, store, owedSource{"comment", fixture.comment}, owedSource{"artifact", fixture.document})
+	owed := assertOwedIn(t, store, queue, owedSource{"comment", fixture.comment}, owedSource{"artifact", fixture.document})
 
 	// A row already owed keeps the enqueued_at it holds.
 	write("write the comment's edge again", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'CORE-1')`, fixture.comment)
 	write("delete it again", `delete from refs where from_kind = 'comment' and from_id = $1`, fixture.comment)
-	if at := readOwedForms(t, store)[owedSource{"comment", fixture.comment}]; !at.Equal(owed[owedSource{"comment", fixture.comment}]) {
+	if at := readOwedIn(t, store, queue)[owedSource{"comment", fixture.comment}]; !at.Equal(owed[owedSource{"comment", fixture.comment}]) {
 		t.Fatalf("a second delete moved the owed comment's enqueued_at to %v, want %v", at, owed[owedSource{"comment", fixture.comment}])
 	}
 
@@ -292,7 +254,7 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 	write("delete the edges of no source", `
 		delete from refs where from_id in ('not-a-uuid', $1) or from_kind = 'project'
 	`, upper)
-	assertOwedForms(t, store)
+	assertOwedIn(t, store, queue)
 	var left int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from refs where from_kind <> 'ask'`).Scan(&left); err != nil {
 		t.Fatalf("count the edges left: %v", err)
@@ -303,7 +265,7 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 
 	// The ask's delete is owed too: every source kind is.
 	write("delete the ask's edge", `delete from refs where from_kind = 'ask'`)
-	assertOwedForms(t, store, owedSource{"ask", fixture.ask})
+	assertOwedIn(t, store, queue, owedSource{"ask", fixture.ask})
 }
 
 // The drain's reads, exactly as refs.ListOwedAfter runs them on refs.RefsFormsOwed, go through the
