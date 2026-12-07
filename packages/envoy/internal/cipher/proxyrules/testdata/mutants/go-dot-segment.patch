@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-dot-segment: check drops the refusal of a path that holds a "." or ".." segment, so an
 # allow prefix bounds the path as it is written rather than the path a reader resolves and a
 # service reads. Caught by the comparison fuzz test: the model still answers "path has a dot

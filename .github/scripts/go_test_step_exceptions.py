@@ -35,8 +35,6 @@ ENVOY_GO_RACE = ".github/workflows/ci-job-envoy-go-race.yaml"
 ENVOY_UNIT_STEP = "Unit test envoy Go package"
 ENVOY_RACE_STEP = ("Race-test delivery, the store, the bus, the listener, the registry store, the session cache, "
                    "kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers")
-MODELS_WORKFLOW = ".github/workflows/ci-job-formal-models.yaml"
-MODELS_STEP = "Run the formal models"
 
 
 EXCEPTIONS = (
@@ -142,16 +140,6 @@ EXCEPTIONS = (
             "across a version boundary fails in the merge group of the change that breaks it. The "
             "two runs answer different questions, and the second runs in no pull-request or "
             "dispatched run."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({(MODELS_WORKFLOW, MODELS_STEP), (ENVOY_GO, ENVOY_UNIT_STEP)}),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("FuzzAirlock", "TestModelAgreesOnHostShapes", "TestTheModelRefusesAHostlessEntry"),
-        requirement=(
-            "R4 (dispatch://INFRA-6551/spec): formal-models runs the airlock's seed comparisons "
-            "and fuzzing with AIRLOCK_MODEL set. The ordinary Envoy legs list the same tests, "
-            "but the tests skip there without the model, as EXPECTED_SKIPS records."
         ),
     ),
     Exception_(

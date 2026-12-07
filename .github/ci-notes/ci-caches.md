@@ -86,8 +86,9 @@ lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it wi
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
-out of that same set, and dispatch-memory and dispatch-multiprocess, whose ceiling step and tests
-read its modules and objects), go-browser-binaries (the binaries job of
+out of that same set, the two jobs of .github/workflows/ci-job-dispatch-memory.yaml and
+dispatch-multiprocess, whose tests and ceiling steps (dispatch-memory-cistore has none) read its
+modules and objects), go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
 os/user build other files without cgo, so they and every package above them have other keys, and
@@ -569,7 +570,7 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+Three entries ci-caches.yaml fills are no Go family: the elan home the model-airlock job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
@@ -746,39 +747,34 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
-formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
-model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+Two restores read the elan home, both in ci-job-models.yaml: the model-airlock job, which ci.yaml's
+model-airlock calls, and the airlock-fuzz leg of the formal-models-deep job, which ci.yaml's
+formal-models-deep calls. The airlock's `lean-toolchain` names the only Lean toolchain, so both
+restores and ci-caches.yaml's elan job hash that file. If a second model needs another Lean
+toolchain, add its key to its jobs' restores and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+The elan job runs on ubuntu-24.04-arm, the runner both readers use.
 
-## The two fuzz corpus families
+## The fuzz corpus family
 
-Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
+One family keeps the corpus Go's fuzzing grows for FuzzAirlock, under `$(go env GOCACHE)/fuzz`:
+`formal-models-fuzz-<os>-<arch>-<model>:`, the runner's OS and architecture and the model's ID,
+with a colon ending the ID, so `airlock:` cannot match `airlock-v2:`. No fill workflow fills it:
+the airlock-fuzz leg of ci-job-models.yaml's formal-models-deep job saves it, after a fuzz run of
+1,800 seconds that passed, and only on a run of exactly refs/heads/main, which ci.yaml's
+formal-models-deep hands the leg as `ref-is-main`, the changes job's `ref_is_main`: the daily
+scheduled run, or a deep dispatch of main. main's cache scope is the one every later run reads, so
+a branch's deep dispatch, whose save would land in that branch's scope alone, restores the corpus
+and saves none. The save's key is the restore's own, the prefix followed by the run's id and
+attempt, which no entry holds, so no two saves take one key.
 
-ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
-`formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
-runner's OS and architecture and the model ID, with a colon ending the ID, so `airlock:` cannot
-match `airlock-v2:`. Each leg appends its own run ID and attempt to the prefix, so a failed-only
-rerun that reuses the select job's output still saves under the new attempt's key. Legs at both
-depths restore the newest corpus under that prefix. Only a `deep` leg on `refs/heads/main` saves,
-using the restore step's `cache-primary-key`, and the one deep run of main these legs have is a
-deep dispatch of ci.yaml on main
-(.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
-dispatch restores but leaves no entry.
-
-ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
-depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read
-(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
-
-Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
-reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
-that saves.
+Two restores read it, each the newest entry under the prefix (its restore-keys): that leg's, which
+fuzzes on from it, and model-airlock's, whose two-minute fuzz step starts from it beside the
+committed seeds and saves nothing, as a pull request's and a merge group's runs save nothing.
+Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore reads
+only the newest entry of the prefix, so the family holds about a week of main's entries.
 
 ## The two entries the changes job restores
 

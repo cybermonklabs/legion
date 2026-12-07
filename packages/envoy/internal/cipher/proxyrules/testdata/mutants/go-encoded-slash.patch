@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-encoded-slash: check drops the refusal of a path the command sent with "%2F" or "%2f" under
 # an allow list, so an allow prefix bounds the decoded path while a service may read the escape
 # as a byte of one segment. Caught by the comparison fuzz test: the model still answers "path

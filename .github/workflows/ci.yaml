@@ -32,7 +32,7 @@ on:
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       formal-models-deep:
-        description: Run formal-models at deep depth on the selected branch.
+        description: Run the formal models at deep depth on the selected branch.
         type: boolean
         default: false
       formal-models-models:
@@ -74,6 +74,7 @@ env:
       "changelog-fragments",
       "ci-ok",
       "dispatch-references",
+      "formal-models-deep",
       "pr-title",
       "private-names"
     ]
@@ -84,12 +85,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 39 minutes: the filter generation's 9
-    # (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
-    # base's fetch at 65 s and its install at 125 s, so it ends within 505 s), 3 each for the two
-    # cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
-    # upload and the paths filter, and 1 each for the ref, the scope and the statement of what
-    # decided each slow suite.
+    # why: .github/ci-notes/ci.md#the-changes-jobs-time-limit
     timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
@@ -108,9 +104,6 @@ jobs:
       private_names_port: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.private_names_port }}
       # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
       sessions_script: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.sessions_script }}
-      # The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list
-      # of the filters that matched, out of which each harness step and the guides' layout step
-      # read their own; `all` on a run that selects every job and when the filters fell open.
       # why: .github/ci-notes/ci.md#one-list-for-the-test-jobs-step-gates
       matched_filters: ${{ steps.scope.outputs.every_job && 'all' || steps.generate.outputs.every_filter == 'true' && 'all' || steps.filter.outputs.changes }}
       # why: .github/ci-notes/ci.md#why-the-docs-output-is-selected-like-any-other
@@ -162,9 +155,10 @@ jobs:
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
-      # why: .github/ci-notes/ci.md#formal_models-the-formal-models-and-the-code-they-cover
-      formal_models: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.filter.outputs.formal_models }}
+      model_fixture: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_fixture }}
+      model_airlock: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_airlock }}
       model_plan_workflow: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_plan_workflow }}
+      formal_models_deep: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.formal_models_deep }}
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
@@ -214,8 +208,6 @@ jobs:
           echo "two_builds_alone=$t" >> "$GITHUB_OUTPUT"
           echo "formal_models_deep=$d" >> "$GITHUB_OUTPUT"
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
-      # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
-      # what this run's commit adds to them.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -248,8 +240,6 @@ jobs:
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      # The base's filters as the push of that commit to main computed them, which the generation
-      # reads rather than generating the base tree again.
       # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
       - if: steps.base.outputs.sha
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -325,18 +315,12 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
-      # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
-      # edited-migrations-base.sh that one runs for main's commit under the group and its fetch
-      # helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
-      # ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # why: .github/ci-notes/ci.md#the-priority-conflicts-jobs-checkout-and-its-fetchs-bound
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
-      # script's fetch as the changes job's base step is bounded, so the step's other reads keep the
-      # rest of the job's 10.
+      # why: .github/ci-notes/ci.md#the-priority-conflicts-jobs-checkout-and-its-fetchs-bound
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -876,19 +860,46 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#what-formal-models-runs
-  formal-models:
+  # why: .github/ci-notes/ci.md#what-model-fixture-runs
+  model-fixture:
     needs: changes
-    if: needs.changes.outputs.formal_models == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.model_fixture == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
       checks: write
-    uses: ./.github/workflows/ci-job-formal-models.yaml
+    uses: ./.github/workflows/ci-job-models.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: model-fixture
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
-      models: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
+
+  # why: .github/ci-notes/ci.md#what-model-airlock-runs
+  model-airlock:
+    needs: changes
+    if: needs.changes.outputs.model_airlock == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-models.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: model-airlock
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
+  formal-models-deep:
+    needs: changes
+    if: (github.event_name == 'schedule' && needs.changes.outputs.formal_models_deep == 'true' || inputs.formal-models-deep) && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-job-models.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: formal-models-deep
+      models: ${{ inputs.formal-models-models }}
+      ref-is-main: ${{ needs.changes.outputs.ref_is_main }}
 
   model-plan-workflow:
     needs: changes
@@ -1057,10 +1068,6 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
-      # entries ahead of the group's own among them, which merge-group-entries.sh lists with the
-      # base script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the
-      # changes job's base step is bounded. The step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -1178,7 +1185,8 @@ jobs:
       - dispatch-two-builds
       - listener-server-change
       - broker-multiprocess
-      - formal-models
+      - model-fixture
+      - model-airlock
       - model-plan-workflow
       - envoy-smoke
       - envoy-e2e-local

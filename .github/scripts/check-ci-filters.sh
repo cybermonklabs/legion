@@ -336,10 +336,12 @@
 #      `steps.scope.outputs.every_job`, written by the job's scope step, which
 #      ci-router-outputs.test.sh runs and holds to what it selects, and only beside a filter's
 #      verdict: an output that reads it alone is true only on a run that selects every job. Its
-#      single-job dispatch outputs are `two_builds_alone` (only dispatch_two_builds and
-#      dispatch_two_builds_go may read it) and `formal_models_deep` (only formal_models may
-#      read it). Each goes right after the every-job term. Read elsewhere, it would select a
-#      different job on a dispatch meant to run one job alone. The filter step uses
+#      single-job dispatch output is `two_builds_alone` (only dispatch_two_builds and
+#      dispatch_two_builds_go may read it), right after the every-job term. Read elsewhere, it
+#      would select a different job on a dispatch meant to run one job alone. Its
+#      `formal_models_deep` is read by no output, so a deep dispatch selects no job through an
+#      output: the formal-models-deep job reads the dispatch's input in its own `if:`.
+#      The filter step uses
 #      `${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone &&
 #      !steps.scope.outputs.formal_models_deep }}`. Also
 #      a changes job with no step of id `scope`, and an output but ref_is_main that does not open
@@ -522,20 +524,13 @@
 #      it passes, naming the file and the job, since a call runs the called jobs on the caller's
 #      trigger, with the caller's permissions.
 #      In ci-results.yaml: (n) its job go-checks carries `if: (inputs.depth || 'deep') == 'ci'`,
-#      so the schedule starts no run of it; (i) its job formal-models runs on ubuntu-24.04-arm,
-#      the runner ci-caches.yaml fills the elan home on and ci.yaml's formal-models job
-#      (ci-job-formal-models.yaml) runs the same checks on, and each other job on ubuntu-24.04,
-#      each a GitHub-hosted runner, which ends with its job, so nothing a branch's code wrote
-#      outlives it, the refusal naming the job and the runner it runs on; (c) no step saves a
-#      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a local
-#      action whose steps save one), since a save carries what a step wrote, a branch's test code
-#      among them, into an entry later runs restore, but job formal-models' step corpus-save,
-#      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
-#      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
-#      saves at the depth deep alone: on the schedule, which runs main's commit, or on a push run
-#      of a branch whose caller asks for the depth deep, whose entry stays in that branch's own
-#      cache scope. Each job that reports, one with a step that uses actions/upload-artifact,
-#      holds (l) no `name:`, since a
+#      so the schedule starts no run of it; (i) each job runs on ubuntu-24.04, a GitHub-hosted
+#      runner, which ends with its job, so nothing a branch's code wrote outlives it, the refusal
+#      naming the job and the runner it runs on; (c) no step saves a cache (actions/cache,
+#      actions/cache/save, a setup-go whose cache is not false, or a local action whose steps save
+#      one), since a save carries what a step wrote, a branch's test code among them, into an
+#      entry later runs restore. Each job that reports, one with a step that uses
+#      actions/upload-artifact, holds (l) no `name:`, since a
 #      job with no name makes a check run named by its id, `<caller job> / <id>` on a push run,
 #      and Dispatch reads the job of each result from that name; and (j) steps checks, tests and
 #      upload in that order and with no other step between them, tests and upload each with its
@@ -550,9 +545,7 @@
 #      the word test, but a comment, a line of ci_report_rule.py's REPORT_FORMS, and one of them
 #      such a line, naming the step, the line and the list, as rule 26 reads a job
 #      (ci_report_rule.report_lines), since a -v replaces the -test.v=test2json of go test -json
-#      and a test could then print a line that reads as its own pass, and job formal-models' line
-#      runs the models command, which writes those go test -json events itself, with `--` before
-#      the model ids so no id a spec file names is read as a flag. In either file: (d) no
+#      and a test could then print a line that reads as its own pass. In either file: (d) no
 #      expression reads the vars context, since GitHub prints a variable's value unmasked; and (q)
 #      no expression reads the secrets context, in any spelling (secrets.X, secrets['X'],
 #      toJSON(secrets), in any case), no `permissions:` of the file or of a job grants
@@ -742,10 +735,6 @@
 # - and fails, writing nothing, on any error of that work, since the filters would then be
 # unknown; ci-filters-generate.sh turns that failure into a file that selects every job. A warning
 # does not stop it: it writes the filters past one.
-#
-# If a formal model's Go workspace cannot be prepared, generate warns which module could
-# not be read and selects every path for the formal-models job alone. The other filters are
-# still computed, and check reports the unreadable workspace as an error.
 #
 # A run of any mode that changes a file of the tree but those that mode writes - the PUSH_WORKFLOWS
 # workflows for `write`, <path> and <path>.inputs for `generate` - fails as the header says above,

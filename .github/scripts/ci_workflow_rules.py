@@ -1023,17 +1023,10 @@ RESULTS_CRON = "23 3 * * *"
 DEPTH_INPUT = "depth"
 DEPTH_KEYS = {"type": "string", "default": "ci"}
 DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# The runner of each job, and the one of job formal-models (MODELS_JOB, below), the runner
-# ci-caches.yaml fills the elan home on.
+# The runner of each job.
 RESULTS_RUNNER = "ubuntu-24.04"
-MODELS_RUNNER = "ubuntu-24.04-arm"
 GO_CHECKS = "go-checks"
 GO_CHECKS_IF = f"{DEPTH} == 'ci'"
-MODELS_JOB = "formal-models"
-CORPUS_SAVE = "corpus-save"
-CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
-CORPUS_FAMILY = "models-fuzz-corpus-"
-CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
 UPLOAD_ACTION = "actions/upload-artifact"
 UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REPORT_ATTEMPT = "${{ github.run_attempt }}"
@@ -1074,24 +1067,16 @@ RESULTS_WHY = {
           f"pull_request_target and workflow_run run this repository's workflow, with a token that can write to it, "
           f"for a change a fork made, a push run of {CI_RESULTS} itself runs a branch's own copy, which gives no "
           f"result (rule (p)), and every other trigger is one these rules have not read"),
-    "c": (f"a run's saved cache entry is restored by later runs, every branch's for an entry a scheduled run saves on "
-          f"main, so a save carries what a step of the job wrote, a branch's test code on a push run, into an entry "
-          f"other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11). "
-          f"The one save admitted is job {MODELS_JOB}'s step {CORPUS_SAVE}: actions/cache/save pinned by a full "
-          f"commit SHA, under a key that starts with {CORPUS_FAMILY}, with `if: {CORPUS_SAVE_IF}`, after step "
-          f"upload, so it saves at the depth deep alone, once the report is uploaded: on the schedule, which runs "
-          f"main's commit and saves the entry every branch restores, or on a push run of a branch whose caller asks "
-          f"for the depth deep, whose entry GitHub keeps in that branch's own scope, where no other branch or main "
-          f"restores it"),
+    "c": ("a run's saved cache entry is restored by later runs, every branch's for an entry a scheduled run saves on "
+          "main, so a save carries what a step of the job wrote, a branch's test code on a push run, into an entry "
+          "other runs take as their own, and this repository's entries are saved by its fill workflows (rule 11)"),
     "d": ("GitHub prints a configuration variable's value in the log unmasked, and a variable is an input no file of "
           "this public repository shows: no job of these files holds a private input, and a public one is written "
           "in the file"),
     "i": (f"a push run runs the pushed branch's code, and a GitHub-hosted runner ends with its job, so nothing that "
           f"code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
-          f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on; job {MODELS_JOB} runs "
-          f"on {MODELS_RUNNER}, since ci-caches.yaml fills the elan home its Lean models read on that runner alone, "
-          f"and ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks there, where each "
-          f"model's limit was measured, and every other job on {RESULTS_RUNNER}"),
+          f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on, so every job runs "
+          f"on {RESULTS_RUNNER}"),
     "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
           f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
           f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "
@@ -1101,9 +1086,7 @@ RESULTS_WHY = {
           f"that could change the report, and with no check to run each is skipped, so a push no check names uploads "
           f"nothing; and each go test of the job is a line of ci_report_rule.py's REPORT_FORMS, and one is, since "
           f"go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a -v "
-          f"replaces it, so a test could print a line that reads as its own pass; job {MODELS_JOB}'s line runs the "
-          f"models command, which writes those go test -json events itself, with `--` before the model ids so no id "
-          f"a spec file names is read as a flag"),
+          f"replaces it, so a test could print a line that reads as its own pass"),
     "k": (f"a call that passes no depth runs at the input's default, ci, and a scheduled run, which has no inputs, at "
           f"the depth deep, so another input, key or default changes what a run runs, and a secrets key declares a "
           f"stored secret for the jobs (rule (q)); the schedule is the one daily run on main; and Dispatch takes a "
@@ -1221,22 +1204,6 @@ def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
         if found:
             return f"./{action}, whose step {step_label(inner)} saves one: {found}"
     return None
-
-
-def corpus_save_faults(steps: list, index: int) -> list:
-    step = steps[index]
-    given = step.get("with") if isinstance(step.get("with"), dict) else {}
-    ids = [str(s.get("id", "")) for s in steps]
-    faults = []
-    if not CORPUS_SAVE_USES.fullmatch(str(step.get("uses", "")).strip()):
-        faults.append("its uses: is not actions/cache/save pinned by a full commit SHA")
-    if not str(given.get("key", "")).startswith(CORPUS_FAMILY):
-        faults.append(f"its key does not start with {CORPUS_FAMILY}")
-    if "if" not in step or if_spelt(step) != CORPUS_SAVE_IF:
-        faults.append(f"its if: is not `{CORPUS_SAVE_IF}`")
-    if "upload" not in ids[:index]:
-        faults.append("it does not stand after step upload")
-    return faults
 
 
 def program_checks(refuse) -> list:
@@ -1402,22 +1369,13 @@ def check_results_workflow(document: dict, refuse) -> None:
     check_private_inputs(CI_RESULTS, document, refuse)
 
     for job_id, job in jobs.items():
-        steps = results_steps(job)
-        runner = MODELS_RUNNER if job_id == MODELS_JOB else RESULTS_RUNNER
-        if job.get("runs-on") != runner:
+        if job.get("runs-on") != RESULTS_RUNNER:
             refuse("i", f"{CI_RESULTS} job {job_id}", f"runs on {json.dumps(job.get('runs-on'), default=str)}, where job "
-                                                      f"{job_id} runs on {runner}")
-        for index, step in enumerate(steps):
-            where = f"{CI_RESULTS} job {job_id} step {results_label(step)}"
+                                                      f"{job_id} runs on {RESULTS_RUNNER}")
+        for step in results_steps(job):
             save = cache_save(step)
-            if save is None:
-                continue
-            if job_id == MODELS_JOB and step.get("id") == CORPUS_SAVE:
-                faults = corpus_save_faults(steps, index)
-                if faults:
-                    refuse("c", where, f"saves a cache ({save}), and {'; '.join(faults)}")
-                continue
-            refuse("c", where, f"saves a cache ({save})")
+            if save is not None:
+                refuse("c", f"{CI_RESULTS} job {job_id} step {results_label(step)}", f"saves a cache ({save})")
 
     if GO_CHECKS in jobs:
         given = jobs[GO_CHECKS].get("if")
@@ -1488,11 +1446,9 @@ def check_ci_results_workflow(problems: list) -> None:
 
     (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
         push, and neither on any other trigger;
-    (c) no step of any job saves a cache (cache_save), but job formal-models' step corpus-save in
-        the one shape RESULTS_WHY gives, which saves at the depth deep alone (CORPUS_SAVE_IF);
+    (c) no step of any job saves a cache (cache_save);
     (d) no expression of either file, an `if:` read whole, reads the vars context;
-    (i) job formal-models of ci-results.yaml runs on ubuntu-24.04-arm (MODELS_RUNNER), and each
-        other job on ubuntu-24.04 (RESULTS_RUNNER);
+    (i) each job of ci-results.yaml runs on ubuntu-24.04 (RESULTS_RUNNER);
     (j) in each job that reports, steps checks, tests and upload run in that order with no other
         step between them, tests and upload each with its one `if:` of RESULTS_IFS; step upload
         uses UPLOAD_ACTION pinned by a full commit SHA (UPLOAD_USES), and its `with:` is exactly

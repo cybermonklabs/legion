@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-no-widen: check skips the kind's allow for a name whose profile has an allow of its own,
 # so a profile row the kind does not allow widens the kind. The Go twin of lean-no-widen.
 # Caught by the comparison fuzz test: the model still answers "not allowed by rule" for a

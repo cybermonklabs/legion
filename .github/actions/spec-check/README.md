@@ -82,10 +82,7 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
 - **Model selectors.**
-  For a program check with a well-formed `models` selector, `specgraph` checks that the caller's `tests/models/manifest.json` lists the model and property.
-  `no-model-property` means the manifest does not list that model and property.
-  `model-manifest` means the manifest could not be found or read.
-  The command reads no manifest if there is no such selector.
+  A program check whose runner is `models` names a model and one of its properties, `<model id> <property>`, and `bad-selector` refuses a selector of another form.
 
 ## What it does not check
 
@@ -96,7 +93,7 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
 - Whether the statements are the statements that a person approved.
   The action reads only the files of the caller's checkout.
 
-- Whether the test that a `go` check names exists, or whether any check ran and passed.
+- Whether the test or the model property that a check names exists, or whether any check ran and passed.
 
 ## Inputs
 

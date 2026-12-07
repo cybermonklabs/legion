@@ -602,6 +602,6 @@ packages/envoy:
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
-    modelreplay/fixturelock: formal-models
+    modelreplay/fixturelock: model-fixture
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go
