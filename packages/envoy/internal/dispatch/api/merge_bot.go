@@ -3,10 +3,13 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The merge bot's reads of one repository's day: GET
@@ -82,10 +85,16 @@ type mergeBotRankV2 struct {
 }
 
 // mergeBotLeftOutV2 is one mergebot.LeftOut: a pull request of the admission list a group does not
-// hold, and why.
+// hold, why as a code (mergebot.LeftOutReason), and the detail of three codes: the check that has
+// not passed for check_not_passed, the lower pull request it waits for for waits_for_layer, and
+// the fact not read for fact_not_read, each empty or zero for every other code. check is empty too
+// for a caller who does not see the pull request's issue.
 type mergeBotLeftOutV2 struct {
 	Number int    `json:"number"`
-	Reason string `json:"reason"`
+	Reason string `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,issue_results_not_passed,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read"`
+	Check  string `json:"check"`
+	Behind int    `json:"behind"`
+	Fact   string `json:"fact"`
 }
 
 // mergeBotQueueReadV2 is one mergebot.QueueRead: a read of the merge queue, begun at read_at, with
@@ -159,22 +168,43 @@ func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day 
 	return owner + "/" + name, day, true
 }
 
-// mergeBotGroupV2Of is one group as both reads answer it.
-func mergeBotGroupV2Of(group mergebot.Group) mergeBotGroupV2 {
+// mergeBotGroupV2Of is one group as both reads answer it to viewer. A pull request whose issue is
+// in a project viewer does not see (mergeBotSees) is answered with nothing of that issue: a
+// member's rank as known and holding an issue alone, and a left-out pull request with its check
+// empty, its number, code, lower pull request and unread fact kept.
+func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
 		rank := member.Rank
-		members = append(members, mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: mergeBotRankV2{
-			Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
-			Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
-		}})
+		answer := mergeBotRankV2{Known: rank.Known, HasIssue: rank.HasIssue}
+		if mergeBotSees(viewer, rank) {
+			answer = mergeBotRankV2{
+				Known: rank.Known, Unread: rank.Unread, HasIssue: rank.HasIssue, IssueKey: rank.IssueKey,
+				Project: rank.Project, ResolvedPriority: rank.Priority, BoardRank: rank.BoardRank,
+			}
+		}
+		members = append(members, mergeBotMemberV2{Number: member.Number, Head: member.Head, Rank: answer})
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		leftOut = append(leftOut, mergeBotLeftOutV2{Number: left.Number, Reason: string(left.Reason)})
+		answer := mergeBotLeftOutV2{Number: left.Number, Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
+		if mergeBotSees(viewer, left.Rank) {
+			answer.Check = left.Check
+		}
+		leftOut = append(leftOut, answer)
 	}
 	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
 		FailureRate: group.FailureRate, Sample: group.Sample, LeftOut: leftOut, Mode: group.Mode,
 	}
+}
+
+// mergeBotSees reports whether viewer may read what rank names of a pull request's issue: a rank
+// that names no issue, or one whose project viewer sees (model.Viewer.Sees, or every project for
+// the server's own viewer).
+func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
+	if rank.IssueKey == "" && rank.Project == "" {
+		return true
+	}
+	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }
