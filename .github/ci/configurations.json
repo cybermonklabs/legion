@@ -962,12 +962,17 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": ["--test_timeout=60,300,900,2200"],
+      "flags": ["--test_timeout=60,300,900,1800"],
       "restores": ["go-notices"],
       "pattern_sets": [
         {
           "from": "lint/go-release-notices",
-          "patterns": ["//.github/scripts:go_release_notices"]
+          "patterns": [
+            "//.github/scripts:go_release_notices_legion_linux",
+            "//.github/scripts:go_release_notices_legion_darwin",
+            "//.github/scripts:go_release_notices_envoy_infra_linux",
+            "//.github/scripts:go_release_notices_envoy_infra_darwin"
+          ]
         }
       ]
     },
@@ -1430,7 +1435,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": ["--test_timeout=60,300,900,2200"],
+      "flags": [],
       "pattern_sets": [
         {
           "from": "lint/steps",

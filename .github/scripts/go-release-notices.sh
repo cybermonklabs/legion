@@ -3,10 +3,21 @@
 # cross-builds the commands no other pull-request job builds for each of their targets, into the
 # directory it is given; it prints the line count of each file it wrote.
 #
-# //.github/scripts:go_release_notices, a target of the lint configuration, runs it into its
-# undeclared outputs; the remote cache serves the result where the target's inputs (the release
-# commands' Go closures, the target lists, the scripts and the module files) are a run's that
-# passed.
+# Its builds and notices fall in four parts, and the second argument names the part a run runs:
+# legion-linux, the build and notices of each linux target of legion, the listener's and the
+# agent-secrets pair's notices for each envoy architecture, and the agent-secrets client's builds
+# and notices; legion-darwin, the build and notices of each darwin target of legion; and
+# envoy-infra-linux and envoy-infra-darwin, the builds and notices of envoy-infra's linux and
+# darwin targets. `all` runs every one of them. A part runs its commands in the order `all` does.
+# Each part is a test target of the shard configuration x86-64-go-release-notices, which runs it
+# into its undeclared outputs (//.github/scripts:go_release_notices_legion_linux, _legion_darwin,
+# _envoy_infra_linux and _envoy_infra_darwin), so no one test holds every cross build
+# (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries); the remote cache
+# serves a part's result where the target's inputs (the release commands' Go closures, the target
+# lists, the scripts and the module files) are a run's that passed. ci-caches.yaml's notices job
+# runs `all`. A release target whose platform no part takes is refused, and so is a part the
+# target lists give no release target, so a platform a list gains fails every run until a part
+# takes it, and no part passes having checked nothing.
 #
 # What it covers, per release target: `legion` (release.yaml's legion_build job), over
 # `release-push.sh legion-targets`; the listener and the agent-secrets pair
@@ -28,13 +39,21 @@
 # (the export below says why), which of the release builds only envoy-infra's takes too: it changes
 # the paths a build records, not which files it compiles or which -X the linker takes.
 #
-# Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into>
+# Run from anywhere: .github/scripts/go-release-notices.sh <directory to write the notices into> <part>
+# where <part> is legion-linux, legion-darwin, envoy-infra-linux, envoy-infra-darwin or all.
 set -euo pipefail
 shopt -s inherit_errexit
 
+parts='legion-linux, legion-darwin, envoy-infra-linux, envoy-infra-darwin or all'
 notices=${1:-}
+part=${2:-}
 [ -n "$notices" ] ||
   { echo "::error::go-release-notices.sh needs the directory to write the notices into" >&2; exit 1; }
+case $part in
+  legion-linux | legion-darwin | envoy-infra-linux | envoy-infra-darwin | all) ;;
+  '') echo "::error::go-release-notices.sh needs the part to run after the directory: $parts" >&2; exit 1 ;;
+  *) echo "::error::go-release-notices.sh: the part \"$part\" is none of $parts" >&2; exit 1 ;;
+esac
 # Resolved before the cd, so a relative directory is the caller's, and the go commands below run
 # from the repository root whatever directory the caller started this in.
 mkdir -p "$notices"
@@ -47,11 +66,28 @@ cd "$(dirname "$0")/../.."
 # packages through. Without it, Go writes the absolute directory of each package outside GOROOT
 # into that package's action ID (cmd/go/internal/work/exec.go of go1.27.3, buildActionID), so a
 # build cache filled at other paths holds no compile this script can use: ci-caches.yaml's notices
-# job builds in ~/go/pkg/mod and the runner's checkout, and lint's
-# //.github/scripts:go_release_notices in setup-bazel's GOMODCACHE and the target's runfiles. With
-# it, the action ID names each package's module and version instead of its directory. The release
-# builds keep their own flags.
+# job builds in ~/go/pkg/mod and the runner's checkout, and each go_release_notices_* target of
+# .github/scripts in setup-bazel's GOMODCACHE and its runfiles. With it, the action ID names each
+# package's module and version instead of its directory. The release builds keep their own flags.
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
+
+# runs <family> <target>: whether this run runs the commands of that release target, an
+# <os>/<arch>, or an architecture of the envoy list. A target's part is legion-<os> for legion's,
+# envoy-infra-<os> for envoy-infra's, and legion-linux for the listener's, the agent-secrets
+# pair's and the client's, whose notices and builds take seconds where a legion or envoy-infra
+# build takes minutes. It counts each target it runs, and stops the script at a target of no part.
+ran=0
+runs() {
+  local of
+  case $1/$2 in
+    legion/linux/* | legion/darwin/*) of=legion-${2%/*} ;;
+    envoy-infra/linux/* | envoy-infra/darwin/*) of=envoy-infra-${2%/*} ;;
+    envoy/* | agent-secrets-client/*) of=legion-linux ;;
+    *) echo "::error::go-release-notices.sh: no part runs the $1 target $2; give its platform a part in this script's runs" >&2; exit 1 ;;
+  esac
+  [ "$part" = all ] || [ "$part" = "$of" ] || return 1
+  ran=$((ran + 1))
+}
 
 # One subshell per release target, rather than one around each command: the GOOS, GOARCH and
 # CGO_ENABLED it exports, and the cd below, end with it, so no target's build reaches the next.
@@ -62,10 +98,12 @@ export GOFLAGS="${GOFLAGS:+$GOFLAGS }-trimpath"
 # is release-build-legion.sh's link mode. The
 # notices script is the one command still run from inside its module: it reads the module of the
 # directory it runs in (`go list -m`, and go-licenses over the packages it is given), and takes
-# no -C.
+# no -C. Each loop skips, in this shell, a release target of another part than the one this run
+# runs (runs, above), so a part's commands run in the order of the loops.
 legion=$(.github/scripts/release-push.sh legion-targets)
 mapfile -t legion <<<"$legion"
 for target in "${legion[@]}"; do
+  runs legion "$target" || continue
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     .github/scripts/release-build-legion.sh link "$target"
@@ -76,6 +114,7 @@ done
 arches=$(jq -r '.envoy[]' .github/go-release-targets.json) ||
   { echo "::error::go-release-notices.sh: could not read targets from .github/go-release-targets.json (.envoy)" >&2; exit 1; }
 for arch in $arches; do
+  runs envoy "$arch" || continue
   (
     export GOOS=linux GOARCH="$arch"
     cd packages/envoy
@@ -96,6 +135,7 @@ done
 client_targets=$(jq -r '.["agent-secrets-client"][]' .github/agent-secrets-client-targets.json) ||
   { echo "::error::go-release-notices.sh: could not read targets from .github/agent-secrets-client-targets.json" >&2; exit 1; }
 for target in $client_targets; do
+  runs agent-secrets-client "$target" || continue
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     go -C packages/envoy build -buildvcs=false -o /dev/null ./cmd/cipher
@@ -106,6 +146,7 @@ done
 infra_targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json) ||
   { echo "::error::go-release-notices.sh: could not read targets from .github/envoy-infra-targets.json" >&2; exit 1; }
 for target in $infra_targets; do
+  runs envoy-infra "$target" || continue
   (
     export CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}"
     go -C packages/envoy/infra build -buildvcs=false -o /dev/null ./cmd/...
@@ -114,4 +155,6 @@ for target in $infra_targets; do
     ../../../scripts/go-third-party-notices.sh "$notices/envoy-infra-${target%/*}-${target#*/}" ./cmd/envoy-infra
   )
 done
+[ "$ran" -gt 0 ] ||
+  { echo "::error::go-release-notices.sh: the target lists give the part $part no release target, so it would check nothing" >&2; exit 1; }
 wc -l "$notices"/*

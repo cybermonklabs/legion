@@ -83,9 +83,9 @@ inputs:
       When the job restores main's newest go-notices entry. 'fallback', the default: only where the
       go-modules lookup finds no entry, which is every run until main holds one. 'always': on every
       run, for a ci.yaml shard entry whose groups' configurations declare the restore go-notices:
-      the entry that runs //.github/scripts:go_release_notices, which compiles from that entry's
-      build cache. Neither restores it in a fork's run, or where `restore-cache` or
-      `restore-fills` is 'false'.
+      each entry that runs one of the four //.github/scripts:go_release_notices_* targets, which
+      compile from that entry's build cache. Neither restores it in a fork's run, or where
+      `restore-cache` or `restore-fills` is 'false'.
     required: false
     default: fallback
   restore-cache:
@@ -331,10 +331,11 @@ runs:
     # with the module cache and the build cache that .github/scripts/go-release-notices.sh used.
     # Two kinds of job restore it. A ci.yaml shard entry whose groups' configurations declare the
     # restore go-notices (`go-notices: always`) restores it on every run, with no end condition:
-    # //.github/scripts:go_release_notices, the target whose configuration declares it, runs that
-    # script and compiles from that build cache, which the script's -trimpath makes match at the
-    # target's paths (in run 47819957340 the target ran out its 900 s with this entry moved in,
-    # compiling at other paths than the entry's, and in run 47789266992 with no entry at all).
+    # the four //.github/scripts:go_release_notices_* targets, whose configuration declares it, run
+    # that script, one part each, and compile from that build cache, which the script's -trimpath
+    # makes match at the targets' paths (in run 47819957340 the one target they were split from ran
+    # out its 900 s with this entry moved in, compiling at other paths than the entry's, and in run
+    # 47789266992 with no entry at all).
     # Every other job (`go-notices: fallback`) restores it only where the go-modules lookup above
     # found neither its key nor its prefix, in place of the go-modules entry main does not hold
     # yet: every run until a push to main has filled go-modules (the first push after this change
@@ -368,7 +369,7 @@ runs:
     # directories read-only, so the copy's source could not be deleted. Each target must be absent
     # or an empty directory: anything in it was written by a step before this one, and the move
     # fails rather than mix the two. ~/.cache/legion stays where it is: no step or target of a job
-    # that finds an entry reads it there, since go_release_notices runs
+    # that finds an entry reads it there, since each go_release_notices_* target runs
     # scripts/go-third-party-notices.sh with its test's own HOME. The step runs after each
     # go-notices restore that took an entry: the one of 'always', on every run, and the fallback's,
     # while main holds no go-modules entry.

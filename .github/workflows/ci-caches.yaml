@@ -43,7 +43,7 @@ env:
 
 jobs:
   # go-notices: the build of .github/scripts/go-release-notices.sh, one leg per runner, which
-  # setup-bazel restores, under that restore's key and paths, into the shard entry whose groups'
+  # setup-bazel restores, under that restore's key and paths, into each shard entry whose groups'
   # restores name go-notices on every run, and into another job in place of a go-modules entry.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
   notices:
@@ -104,16 +104,16 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-notices-working-set"
 
-      # The script //.github/scripts:go_release_notices runs, not a copy of its loops, so a release
-      # target it gains is warmed here too. With XDG_CACHE_HOME an empty directory,
-      # go-third-party-notices.sh builds go-licenses on every run, as that target does under its
-      # test's own HOME, so that build's compiles are used here and the working set's end keeps
-      # them; the go-licenses the restore put in ~/.cache/legion would have the script skip the
-      # build.
+      # The script the four //.github/scripts:go_release_notices_* targets run, one part each, not a
+      # copy of its loops, and with `all`, every part's builds, so a release target it gains is
+      # warmed here too. With XDG_CACHE_HOME an empty directory, go-third-party-notices.sh builds
+      # go-licenses on every run, as each of those targets does under its test's own HOME, so that
+      # build's compiles are used here and the working set's end keeps them; the go-licenses the
+      # restore put in ~/.cache/legion would have the script skip the build.
       - name: Write every Go release archive's third-party notices and cross-build the commands
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/go-notices-xdg-cache
-        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+        run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices" all
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-notices-working-set"

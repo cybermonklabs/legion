@@ -77,8 +77,9 @@ var gitReads = []string{"order", "stamp"}
 // restores are what a configuration's restores may name, each a restore of
 // .github/actions/setup-bazel that ci.yaml's shard job asks for where its entry carries it:
 // go-notices, main's newest go-notices entry on every run (the action's input go-notices set to
-// always), the build cache .github/scripts/go-release-notices.sh compiles from. The shard job's
-// setup step runs before it downloads the plan, so it reads the entry, not the groups.
+// always), the build cache each part of .github/scripts/go-release-notices.sh compiles from, in
+// whichever shard entry the plan puts it. The shard job's setup step runs before it downloads the
+// plan, so it reads the entry, not the groups.
 var restores = []string{"go-notices"}
 
 // The database skip reports of bazel-shards report-skips, each the value of database_skips on
