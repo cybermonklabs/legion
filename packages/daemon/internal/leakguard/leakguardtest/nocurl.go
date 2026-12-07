@@ -35,4 +35,4 @@ const NoGitHub = "file:///nonexistent/legion-test-names-no-github"
 // other values passes them in the same -ldflags. cmd/legion's
 // TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead holds every build of `legion` in
 // this module's tests to it.
-const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl + " -X main.leakguardLsRemoteOrigin=" + NoGitHub
+const NoNetworkLinked = "-X main.leakguardCurl=" + NoCurl

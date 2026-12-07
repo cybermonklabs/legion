@@ -123,10 +123,8 @@ func TestMain(m *testing.M) {
 		os.Unsetenv(name)
 	}
 	// No guard of this binary reads through the system's curl (leakguardtest.NoCurl); a run as
-	// `legion` whose test names a stand-in takes it below. Nor does a read of its guards with no
-	// credential ask github.com (leakguardtest.NoGitHub): a test's stand-in git answers that read,
-	// and the real git refuses the URL without a network.
-	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
+	// `legion` whose test names a stand-in takes it below.
+	leakguardCurl = leakguardtest.NoCurl
 	// No record of a TLS handshake timeout runs the system's curl or keeps a stamp either
 	// (testTLSStampsEnv); a run as `legion` whose test names them takes them below.
 	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, tlsTimeoutStamps
