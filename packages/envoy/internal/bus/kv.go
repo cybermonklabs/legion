@@ -59,11 +59,15 @@ import (
 // EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open every bucket, and
 // WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
 // injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
-// one (WatchHandle) and the jetstream context (Streams) it wraps. A zero KeyValue has none of them
-// and is a programming error: every call on it panics.
+// one (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both
+// handles: a write under its caller's context (CreateWithin, UpdateWithin, PutWithin,
+// DeleteWithin) goes through the jetstream handle, so a test that wraps the legacy handle alone
+// misses every such write. A zero KeyValue has none of them and is a programming error: every call
+// on it panics.
 type KeyValue struct {
-	// legacy is the bucket's legacy handle, which every checked read and write goes through. It is
-	// not embedded, so none of its watcher calls is promoted.
+	// legacy is the bucket's legacy handle, which every checked read goes through, and every write
+	// a caller does not bound by its context. It is not embedded, so none of its watcher calls is
+	// promoted.
 	legacy nats.KeyValue
 	// watch is the same bucket as a jetstream handle, the one every watch of the bucket, every
 	// read of a key's history and every call a caller bounds by its context (GetWithin and the
@@ -236,8 +240,10 @@ func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.J
 	return KeyValue{legacy: kv, watch: watch, streams: streams, owner: owner}
 }
 
-// Legacy is the legacy handle kv's checked reads and writes go through, for a test that wraps it to
-// inject a fault (NewKeyValue). Production code calls kv's own methods, which check the key first.
+// Legacy is the legacy handle kv's checked reads go through, and the writes a caller does not bound
+// by its context, for a test that wraps it to inject a fault (NewKeyValue): a write under its
+// caller's context goes through WatchHandle instead, so a write fault needs a twin there too.
+// Production code calls kv's own methods, which check the key first.
 func (kv KeyValue) Legacy() nats.KeyValue {
 	return kv.legacy
 }
