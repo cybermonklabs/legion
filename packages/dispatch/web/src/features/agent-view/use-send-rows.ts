@@ -317,10 +317,10 @@ export interface TranscriptSend {
    *  has bound, or an acknowledged one), waits on. After a page reload the view keeps no taken
    *  position for a restored Send, and its stored message's acceptance (`accepted_as`) proves no
    *  take, since the session accepts a message before its host takes it
-   *  (`packages/pi-shared/src/accept-user-turn.ts`, and
-   *  `packages/claude-envoy/src/envoy-channel-server.ts` posts `MOVED_ACCEPTED_SEND_REPLY` when
-   *  the relay closes between the two), so a restored Send whose turn the replay no longer holds
-   *  waits until it leaves the view. */
+   *  (`packages/pi-shared/src/accept-user-turn.ts`; `MOVED_ACCEPTED_SEND_REPLY`, which
+   *  `packages/claude-envoy/src/envoy-channel-server.ts:917` and
+   *  `packages/pi-envoy/extensions/envoy.ts:2484` post when the relay closes between the two), so
+   *  a restored Send whose turn the replay no longer holds waits until it leaves the view. */
   readonly awaitsTurn?: true;
   readonly message: TranscriptMessage;
   readonly restored?: true;

@@ -97,6 +97,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         readonly later: CodexTranscriptEvent[]
       }
     | undefined
+  /** A turn's rows from its start until it writes anything else, held so that each is hidden with
+   *  every path the turn names. Codex writes a turn's context before its `turn_context`
+   *  (core/src/session/mod.rs:4340-4355), and a developer message, such as the permissions one
+   *  that lists the writable roots, before the environment item that names them
+   *  (core/src/context_manager/updates.rs:32-60, core/src/session/world_state.rs:161-241). */
+  let opening: CodexTranscriptEvent[] | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
@@ -114,7 +120,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return entry?.dispatchMessageId
   }
   const recordEvent = (event: Extract<CodexTranscriptEvent, { kind: "event" }>): void => {
-    // A turn's context items name its paths before its `turn_context` does.
+    // A turn that writes no `turn_context` names its paths only in its context items.
     if (event.paths !== undefined) learn(event.paths)
     record({
       id: event.id,
@@ -265,27 +271,48 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     for (const event of later) apply(event)
   }
 
+  /** Applies `event` in its place among the events after a turn's opening, holding a person's
+   *  message that may hold Codex's note for a local file until its UserMessage (`held`). */
+  const take = (event: CodexTranscriptEvent): void => {
+    if (held !== undefined) {
+      switch (event.kind) {
+        case "user":
+          release(event)
+          break
+        // A message's UserMessage follows it within its turn, before any newer message.
+        case "turn-started":
+        case "turn-ended":
+        case "attachment-notes":
+          release(undefined)
+          break
+        default:
+          held.later.push(event)
+          return
+      }
+    }
+    if (event.kind === "attachment-notes") held = { later: [], message: event }
+    else apply(event)
+  }
+
   return {
     event(event) {
       if (control.stopped) return
-      if (held !== undefined) {
-        switch (event.kind) {
-          case "user":
-            release(event)
-            break
-          // A message's UserMessage follows it within its turn, before any newer message.
-          case "turn-started":
-          case "turn-ended":
-          case "attachment-notes":
-            release(undefined)
-            break
-          default:
-            held.later.push(event)
-            return
+      if (opening !== undefined) {
+        if (event.kind === "event" || event.kind === "attachment-notes") {
+          opening.push(event)
+          return
         }
+        const rows = opening
+        opening = undefined
+        // Each opening row is hidden with every path the turn names: its `turn_context`'s, and
+        // those its context items name, for a turn that writes none.
+        if (event.kind === "paths") learn(event.values)
+        for (const row of rows)
+          if (row.kind === "event" && row.paths !== undefined) learn(row.paths)
+        for (const row of rows) take(row)
       }
-      if (event.kind === "attachment-notes") held = { later: [], message: event }
-      else apply(event)
+      take(event)
+      if (event.kind === "turn-started") opening = []
     },
     expect(text, dispatchMessageId) {
       expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
@@ -300,6 +327,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       allocated = 0
       paths.length = 0
       held = undefined
+      opening = undefined
       order = 0
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection

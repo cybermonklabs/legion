@@ -7,11 +7,12 @@ body: |-
     agent messages, compaction summaries, configuration updates, and built-in tool calls such as
     web search. Local paths in that context show as `[local path]`. Every directory and workspace
     root the session has had stays hidden after a turn moves to another one, including a path that
-    a turn's environment or AGENTS.md context names before the turn's own settings do.
+    a turn's permissions, environment or AGENTS.md context names before the turn's own settings do.
     The system prompt and picture bytes stay out. A plugin restart replays the same rows from the
     rollout. A message shows as an Envoy message only when it is one whole Envoy card block; a
     person's message that only starts with a card block shows as their own message, with all of
-    its words.
+    its words. A card too long for `codex queue` still shows as an Envoy message, with the file
+    that holds all of it shown as `[local path]`.
     A message that bundles several items of Codex instructions or user context, such as the
     AGENTS.md instructions and the environment, shows one row per item in message order, each
     under its own sender. Only the prompt-bearing items hide their words; the other items in the

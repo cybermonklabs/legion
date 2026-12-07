@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { STORED_WHILE_AWAY_SUFFIX } from "@legion/envoy-client/delivery-ledger"
 import { envoyCardEvent } from "../envoy-card-event"
+import { SPILLED_ENDING, spilledEnding } from "./codex-cli"
 import { type CodexInboxItem, readInboxContext } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
@@ -15,12 +16,12 @@ import { threadIdShape } from "./codex-thread-id"
  * rollout-<time>-<session id>.jsonl`; every hook is handed its path as `transcript_path`). Each
  * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
  * messages and compaction summaries become conversation rows, including runtime instructions
- * and hook deliveries. A person's turn comes from a completed UserMessage that is neither a whole
- * Envoy card block (`wholeCard`) nor a realtime delegation, or from a Dispatch message the
- * plugin's hook delivered. Codex's own note for a local picture or sound it could not attach is an
- * item of the person's message, which that UserMessage tells apart (`attachmentNote`). Turn
- * boundaries and settings update session state; bookkeeping and the system prompt never become
- * rows.
+ * and hook deliveries. A person's turn comes from a completed UserMessage that is neither an Envoy
+ * card (a whole card block, `wholeCard`, or a card `codex queue` was handed cut, `cutCardEvent`)
+ * nor a realtime delegation, or from a Dispatch message the plugin's hook delivered. Codex's own
+ * note for a local picture or sound it could not attach is an item of the person's message, which
+ * that UserMessage tells apart (`attachmentNote`). Turn boundaries and settings update session
+ * state; bookkeeping and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
  */
 export type CodexTranscriptEvent =
@@ -254,7 +255,8 @@ const STORED_LINE_END = STORED_WHILE_AWAY_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, 
  *   envoy-client/src/delivery-ledger.ts:503-505);
  * - one line for each picture the card carries (pi-envoy/extensions/envoy-message-renderer.ts:61).
  * The Codex host writes only the diff: it hands Codex `renderInbound`'s text as it is (the channel
- * delivery's `notification`, which this host's `notifier` delivers).
+ * delivery's `notification`, which this host's `notifier` delivers), but for a card too long for
+ * `codex queue`, which it cuts (`cutCardEvent`).
  */
 const WHOLE_CARD = new RegExp(
   [
@@ -277,33 +279,64 @@ function cardEvent(card: EnvoyCard, words: string, id: string, at: number): Code
   return { at, card: true, content: card.content ?? words, id, kind: "event", origin: card.origin }
 }
 
+/** A card `codex queue` was handed cut (`fitArgument`, which cuts every queued text past its
+ *  bound): the card's start, then the line naming the file that holds all of it, `cut`. The row
+ *  shows the words of that start where it reads as a card, else the start itself, then the line
+ *  with the file, a local path of this plugin's, hidden. */
+function cutCardEvent(
+  words: string,
+  cut: RegExpExecArray,
+  id: string,
+  at: number,
+): CodexTranscriptEvent {
+  const head = words.slice(0, cut.index)
+  const card = envoyCardEvent(head)
+  return {
+    at,
+    card: true,
+    content: `${card?.content ?? head}${spilledEnding(Number(cut[1]), "[local path]")}`,
+    id,
+    kind: "event",
+    origin: card?.origin ?? "Envoy message",
+  }
+}
+
+/** A message of a hook's context, at its place among the pieces the context is cut into. */
+interface InboxPiece {
+  readonly index: number
+  item: CodexInboxItem
+}
+
 /** Each message of a hook's context as its row, or undefined where `words` is no hook context.
  *  The context is cut into its messages at each blank line before a person's message or an Envoy
- *  card (`readInboxContext`), and a person's own words can hold such a line: a piece cut from
- *  their message that is no whole card block goes back to it, so that their row holds all of
- *  their words. A whole card block in their words still reads as a card. */
+ *  card (`readInboxContext`), and a person's own words can hold such a line. The inbox writes
+ *  only whole cards, so a piece that is no whole card block (`WHOLE_CARD`) is the person's, and
+ *  so is every piece since their message: they all go back into it, in order, so that their row
+ *  holds all of their words. A whole card block that ends their words still reads as a card. */
 function inboxEvents(words: string, id: string, at: number): CodexTranscriptEvent[] | undefined {
   const items = readInboxContext(words)
   if (items === undefined) return undefined
-  const messages: {
-    readonly index: number
-    item: CodexInboxItem
-    readonly card: EnvoyCard | undefined
-  }[] = []
+  const messages: InboxPiece[] = []
+  /** The newest person's message among `messages`, after which every piece is a whole card. */
+  let person: InboxPiece | undefined
   for (const [index, item] of items.entries()) {
-    const card = item.dispatchMessageId === undefined ? wholeCard(item.content) : undefined
-    const previous = messages.at(-1)
     if (
-      card === undefined &&
       item.dispatchMessageId === undefined &&
-      previous?.item.dispatchMessageId !== undefined
+      person !== undefined &&
+      !WHOLE_CARD.test(item.content)
     ) {
-      previous.item = { ...previous.item, content: `${previous.item.content}\n\n${item.content}` }
-    } else {
-      messages.push({ card, index, item })
+      const since = messages.splice(messages.indexOf(person) + 1).map((piece) => piece.item.content)
+      person.item = {
+        ...person.item,
+        content: [person.item.content, ...since, item.content].join("\n\n"),
+      }
+      continue
     }
+    const piece = { index, item }
+    if (item.dispatchMessageId !== undefined) person = piece
+    messages.push(piece)
   }
-  return messages.map(({ card, index, item }): CodexTranscriptEvent => {
+  return messages.map(({ index, item }): CodexTranscriptEvent => {
     const itemId = `${id}:${index}`
     if (item.dispatchMessageId !== undefined) {
       return {
@@ -314,6 +347,7 @@ function inboxEvents(words: string, id: string, at: number): CodexTranscriptEven
         text: item.content,
       }
     }
+    const card = wholeCard(item.content)
     return card === undefined
       ? { at, content: item.content, id: itemId, kind: "event", origin: "Codex hook" }
       : cardEvent(card, item.content, itemId, at)
@@ -598,10 +632,19 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
             { at, content: words, id: itemId, kind: "event", origin: "Codex realtime delegation" },
           ]
         }
+        const cut = SPILLED_ENDING.exec(words)
+        if (cut !== null && words.startsWith("envoy:\n")) {
+          return [cutCardEvent(words, cut, itemId, at)]
+        }
         const card = wholeCard(words)
-        return card === undefined
-          ? [{ at, id: itemId, kind: "user", text: words, ...userInput(item["content"]) }]
-          : [cardEvent(card, words, itemId, at)]
+        if (card !== undefined) return [cardEvent(card, words, itemId, at)]
+        // `codex queue` is handed a person's long message cut too (`fitArgument`): all of their
+        // words stay theirs, and only the file the last line names, this plugin's own, is hidden.
+        const shown =
+          cut === null
+            ? words
+            : `${words.slice(0, cut.index)}${spilledEnding(Number(cut[1]), "[local path]")}`
+        return [{ at, id: itemId, kind: "user", text: shown, ...userInput(item["content"]) }]
       }
       return []
     }

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { readFileSync, writeFileSync } from "node:fs"
+import { readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
@@ -12,9 +12,11 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { storedText } from "@legion/envoy-client/delivery-ledger"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { inboxContext } from "../src/codex/codex-inbox"
+import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
+import { type CodexInboxItem, inboxContext } from "../src/codex/codex-inbox"
 import { transcriptEvents } from "../src/codex/codex-transcript"
 import { FakeNats } from "./channel-session-harness"
 
@@ -268,6 +270,21 @@ const cases = rollout.map((line, index) => {
   return { label, index, id, rows }
 })
 
+/** The line whose conversation row each expected message is, by the message's id. The host holds
+ *  a turn's opening rows until the turn names its paths, so a row can be published while a later
+ *  line is read than the one that wrote it. */
+const lineOfRow = new Map<string, number>(
+  cases.flatMap(({ id, index, rows }) =>
+    id === "configuration_update"
+      ? []
+      : rows.flatMap((row) =>
+          row.output === undefined
+            ? [[`${row.origin ? "e:" : ""}${row.id ?? id}`, index] as const]
+            : [],
+        ),
+  ),
+)
+
 function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
   return frames.filter(
     (frame): frame is RowFrame => frame.kind === "message" || frame.kind === "tool-result",
@@ -322,7 +339,7 @@ beforeAll(async () => {
   const restart = await viewer(1_800_000_000_000)
   try {
     await host.watch()
-    perLine = []
+    perLine = lines.map((): RowFrame[] => [])
     for (const [index, raw] of lines.entries()) {
       // The router does this before delivering a Send, idle or while the hook takes it.
       if (cases[index]?.id === "idle-dispatch")
@@ -334,7 +351,10 @@ beforeAll(async () => {
         host.stream.event(event)
         restart.stream.event(event)
       }
-      perLine.push(rowFrames(host.frames(before)))
+      for (const frame of rowFrames(host.frames(before))) {
+        const line = frame.kind === "message" ? (lineOfRow.get(frame.message.id) ?? index) : index
+        perLine[line]?.push(frame)
+      }
     }
     live = host.frames()
     await restart.watch()
@@ -884,11 +904,34 @@ function userContext(id: string, items: readonly (readonly [string, string])[]):
   }
 }
 
+/** A developer message of Codex's context with one item of `kind`. */
+function developerContext(id: string, kind: string, text: string): object {
+  return {
+    type: "response_item",
+    payload: {
+      type: "message",
+      id,
+      role: "developer",
+      content: [{ type: "input_text", text }],
+      internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
+    },
+  }
+}
+
+const turnStarted = (turnId: string): object => ({
+  type: "event_msg",
+  payload: { type: "task_started", turn_id: turnId },
+})
+
 // Codex 0.154.0 records a turn's context items before its turn_context
-// (core/src/session/mod.rs:4340-4355), so they are the first to name a root or a new directory.
+// (core/src/session/mod.rs:4340-4355), its developer message before its user one
+// (core/src/context_manager/updates.rs:32-60), so they are the first to name a root or a new
+// directory.
 test("hides the paths a turn's own context items name before its turn_context names them", async () => {
   const frames = await rowsFor([
     { type: "session_meta", payload: { cwd: "/home/first" } },
+    turnStarted("first-turn"),
+    developerContext("first-apps", "apps.instructions", "Apps can read /home/o'brien."),
     // Only this item and the turn_context after it name the second root.
     userContext("first-context", [
       [
@@ -897,19 +940,10 @@ test("hides the paths a turn's own context items name before its turn_context na
       ],
     ]),
     {
-      type: "response_item",
-      payload: {
-        type: "message",
-        id: "first-apps",
-        role: "developer",
-        content: [{ type: "input_text", text: "Apps can read /home/o'brien." }],
-        internal_chat_message_metadata_passthrough: { content_item_kinds: ["apps.instructions"] },
-      },
-    },
-    {
       type: "turn_context",
       payload: { cwd: "/home/first", workspace_roots: ["/home/first", "/home/o'brien"] },
     },
+    turnStarted("second-turn"),
     // The next turn moves to a directory that its AGENTS.md and environment items name first.
     userContext("second-context", [
       [
@@ -928,8 +962,8 @@ test("hides the paths a turn's own context items name before its turn_context na
   ])
   const hidden = environmentContext("[local path]", ["[local path]", "[local path]"])
   expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
-    ["e:first-context", { type: "text", text: hidden }],
     ["e:first-apps", { type: "text", text: "Apps can read [local path]." }],
+    ["e:first-context", { type: "text", text: hidden }],
     [
       "e:second-context:0",
       {
@@ -938,6 +972,62 @@ test("hides the paths a turn's own context items name before its turn_context na
       },
     ],
     ["e:second-context:1", { type: "text", text: hidden }],
+  ])
+})
+
+// A world-state diff writes the permissions section before the environments one
+// (core/src/session/world_state.rs:161-241), and in workspace-write mode the writable roots it
+// lists hold the turn's directory (world_state.rs:186, prompts/src/permissions_instructions.rs:
+// 328-343).
+test("hides a new directory that a turn's permissions message names before its environment item and its turn_context do", async () => {
+  const frames = await rowsFor([
+    { type: "session_meta", payload: { cwd: "/home/first" } },
+    turnStarted("second-turn"),
+    developerContext(
+      "second-permissions",
+      "permissions.instructions",
+      "<permissions instructions>\n`sandbox_mode` is `workspace-write`. The writable root is `/home/second`.\n</permissions instructions>",
+    ),
+    userContext("second-environment", [
+      ["environments.environment_context", environmentContext("/home/second", ["/home/second"])],
+    ]),
+    { type: "turn_context", payload: { cwd: "/home/second", workspace_roots: ["/home/second"] } },
+  ])
+  expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
+    [
+      "e:second-permissions",
+      {
+        type: "text",
+        text: "<permissions instructions>\n`sandbox_mode` is `workspace-write`. The writable root is `[local path]`.\n</permissions instructions>",
+      },
+    ],
+    [
+      "e:second-environment",
+      { type: "text", text: environmentContext("[local path]", ["[local path]"]) },
+    ],
+  ])
+})
+
+test("shows a turn's opening rows in order, with the paths its context names hidden, when the turn writes no turn_context", async () => {
+  const frames = await rowsFor([
+    turnStarted("answered-turn"),
+    developerContext("answered-apps", "apps.instructions", "Apps can read /home/quiet."),
+    userContext("answered-environment", [
+      ["environments.environment_context", environmentContext("/home/quiet", ["/home/quiet"])],
+    ]),
+    ...personsMessage("answered-person", ["Go on."], [typed("Go on.")]),
+    turnStarted("ended-turn"),
+    developerContext("ended-apps", "apps.instructions", "Apps can still read /home/quiet."),
+    { type: "event_msg", payload: { type: "task_complete", turn_id: "ended-turn" } },
+  ])
+  expect(shownRows(frames).map((row) => [row.id, row.parts.at(-1)])).toEqual([
+    ["e:answered-apps", { type: "text", text: "Apps can read [local path]." }],
+    [
+      "e:answered-environment",
+      { type: "text", text: environmentContext("[local path]", ["[local path]"]) },
+    ],
+    ["answered-person", { type: "text", text: "Go on." }],
+    ["e:ended-apps", { type: "text", text: "Apps can still read [local path]." }],
   ])
 })
 
@@ -1326,40 +1416,128 @@ test.each(cardEndings)(
   },
 )
 
-// The hook's context cuts its messages apart at each blank line before `envoy:` and an indented
-// line (`readInboxContext`), which a person's own words can hold.
-test("gives a person's message the hook delivered back the words its context cut off as no whole card", async () => {
-  const words = `Look at this:\n\n${ENVOY_CARD}\n\nWhat should we do?`
-  const wrapper = inboxContext([
-    { content: words, dispatchMessageId: "hook-send" },
-    { content: "envoy:\n  from: bob\n  message: on it" },
-  ])
+/** The message rows of one hook context that delivered `items`, by Dispatch tag, id and parts. */
+async function hookRows(items: readonly CodexInboxItem[]) {
   const frames = await rowsFor([
-    {
-      type: "response_item",
-      payload: {
-        type: "message",
-        id: "wrapper",
-        role: "developer",
-        content: [{ type: "input_text", text: wrapper }],
-        internal_chat_message_metadata_passthrough: {
-          content_item_kinds: ["hooks.additional_context"],
-        },
-      },
-    },
+    developerContext("wrapper", "hooks.additional_context", inboxContext(items)),
   ])
-  const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  return frames.flatMap((frame) =>
+    frame.kind === "message"
+      ? [
+          {
+            dispatchMessageId: frame.message.dispatchMessageId,
+            id: frame.message.id,
+            parts: frame.message.parts,
+          },
+        ]
+      : [],
+  )
+}
+
+// The hook's context cuts its messages apart at each blank line before `envoy:` and an indented
+// line (`readInboxContext`), which a person's own words can hold. The inbox writes only whole
+// cards, so the piece that is none shows every piece since the person's message to be theirs.
+const pastedCards = [
+  ["one card", `Look at this:\n\n${ENVOY_CARD}\n\nWhat should we do?`, 2],
+  [
+    "two cards",
+    `Compare:\n\n${ENVOY_CARD}\n\nenvoy:\n  from: bob\n  message: deploy passed\n\nWhich one?`,
+    3,
+  ],
+] as const
+test.each(pastedCards)(
+  "gives a person's message the hook delivered back the %s its context cut off, with the words after",
+  async (_label, words, card) => {
+    expect(
+      await hookRows([
+        { content: words, dispatchMessageId: "hook-send" },
+        { content: "envoy:\n  from: carol\n  message: on it" },
+      ]),
+    ).toEqual([
+      { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: words }] },
+      {
+        dispatchMessageId: undefined,
+        id: `e:wrapper:${card}`,
+        parts: [
+          { type: "text", text: `Envoy message from carol${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: "on it" },
+        ],
+      },
+    ])
+  },
+)
+
+test("keeps a whole card block that does not read as a card out of the hook-delivered message before it", async () => {
+  const block = 'envoy:\n  message: "unterminated'
   expect(
-    messages.map(({ dispatchMessageId, id, parts }) => ({ dispatchMessageId, id, parts })),
+    await hookRows([{ content: "Hi.", dispatchMessageId: "hook-send" }, { content: block }]),
   ).toEqual([
-    { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: words }] },
+    { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: "Hi." }] },
     {
       dispatchMessageId: undefined,
-      id: "e:wrapper:2",
+      id: "e:wrapper:1",
       parts: [
-        { type: "text", text: `Envoy message from bob${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-        { type: "text", text: "on it" },
+        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: block },
       ],
+    },
+  ])
+})
+
+const spill = temporaryDirectory("codex-kinds-spill")
+
+// `codex queue` takes each text through `fitArgument`, which keeps the start of a text past its
+// bound and names the file under this plugin's state that holds all of it.
+const cutCards = [
+  [
+    "whose start reads as a card, with the words of that start",
+    "envoy:\n  from: alice\n  message: ",
+    "The deploy failed. ".repeat(6_000),
+    "Envoy message from alice",
+    true,
+  ],
+  [
+    "whose start does not read as a card, with that start",
+    'envoy:\n  from: alice\n  message: "',
+    `${"x".repeat(100_000)}"`,
+    "Envoy message",
+    false,
+  ],
+] as const
+test.each(cutCards)(
+  "shows a card codex queue was handed cut %s and the file that holds it hidden",
+  async (_label, opening, words, origin, decodes) => {
+    const card = `${opening}${words}`
+    const queued = fitArgument(card, join(spill, "long-messages"))
+    const start = queued.slice(0, queued.lastIndexOf("\n\n"))
+    const frames = await rowsFor([userMessage("cut-card", queued)])
+    expect(JSON.stringify(frames)).not.toContain(spill)
+    expect(shownRows(frames)).toEqual([
+      {
+        id: "e:cut-card",
+        parts: [
+          { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          {
+            type: "text",
+            text: `${decodes ? start.slice(opening.length) : start}${spilledEnding(Buffer.byteLength(card), "[local path]")}`,
+          },
+        ],
+      },
+    ])
+  },
+)
+
+test("shows a person's message codex queue was handed cut as their own, with the file that holds it hidden", async () => {
+  const words = `Please read this log:\n${"The deploy failed at step four.\n".repeat(4_000)}`
+  const directory = join(spill, "person-messages")
+  const queued = fitArgument(words, directory)
+  const [file] = readdirSync(directory)
+  const frames = await rowsFor([userMessage("long-person", queued)])
+  expect(JSON.stringify(frames)).not.toContain(spill)
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "long-person",
+      parts: [{ type: "text", text: queued.replace(join(directory, file ?? ""), "[local path]") }],
     },
   ])
 })

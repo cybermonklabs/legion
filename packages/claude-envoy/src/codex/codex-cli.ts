@@ -116,6 +116,21 @@ export function queueMessage(
 const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024
 /** How much of a longer message is quoted before the line naming the file holding all of it. */
 const QUEUE_HEAD_CHARS = 8_000
+/** The line `fitArgument` ends a message it cut with, around the message's size in bytes and the
+ *  file that holds all of it. */
+const SPILL_LINE = ["[This message is ", " bytes long; the whole of it is in ", ".]"] as const
+
+/** What `fitArgument` writes after the start it keeps of a message it cut: a blank line, then the
+ *  line naming the message's size in bytes and the file `file` that holds all of it. */
+export function spilledEnding(bytes: number, file: string): string {
+  return `\n\n${SPILL_LINE[0]}${bytes}${SPILL_LINE[1]}${file}${SPILL_LINE[2]}`
+}
+
+const literally = (part: string): string => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+/** `spilledEnding` at the end of a text, as a pattern whose groups are the size and the file. */
+export const SPILLED_ENDING = new RegExp(
+  `\\n\\n${literally(SPILL_LINE[0])}(\\d+)${literally(SPILL_LINE[1])}([^\\n]+)${literally(SPILL_LINE[2])}$`,
+)
 
 /**
  * `text` as one argument `codex queue` can take: itself, or, past the bound, its start and a line
@@ -130,7 +145,7 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
   const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
   writeFileSync(file, text, { mode: 0o600 })
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}\n\n[This message is ${Buffer.byteLength(text)} bytes long; the whole of it is in ${file}.]`
+  return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
 }
 
 /** How long a side question may run before it is abandoned. */
