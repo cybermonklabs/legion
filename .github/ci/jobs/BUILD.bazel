@@ -822,6 +822,7 @@ job_steps_test(
         # PGDG_KEY_SHA256 from it.
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
     ],
 )

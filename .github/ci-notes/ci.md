@@ -2875,10 +2875,6 @@ from failing the job or its tests, since no test result may depend on the record
 test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
 Postgres and no upload).
 
-With `-exec` go caches no test result, so a go test that `-count=1` did not already keep from the
-cache runs its binary every time: the `go test -list .` that `database-skips.sh` runs under a
-`-run`, to hold its expected-skip table to the package's tests, now runs the binary on each call.
-
 ## Why envoy-go-alone pulls no test image
 
 envoy-go-alone runs no row that starts a container, so it has no "Pull test container images" step

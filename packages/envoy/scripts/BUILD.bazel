@@ -232,7 +232,8 @@ harness_test(
 # against both databases of the job's Postgres service: it runs in the checkout, outside the
 # sandbox, and holds what those runs compile and read: the sources of each package's tests and of
 # every package they import, test-only helpers among them (database_skips_go_srcs), and each
-# package's own files, its testdata among them.
+# package's own files, its testdata among them; and bazel_patterns.py, which
+# database-skips-targets.py, run by control 7, imports.
 harness_test(
     name = "database_skips_test",
     timeout = "long",
@@ -242,6 +243,7 @@ harness_test(
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
+        "//bazel:bazel_patterns.py",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -677,6 +679,7 @@ exports_files(
         "backend-count.sh",
         "build-dispatch-build.sh",
         "corpus-copy.sh",
+        "database-skips-targets.py",
         "database-skips.sh",
         "dev-postgres.sh",
         "e2e-local.sh",

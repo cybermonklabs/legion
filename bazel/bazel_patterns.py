@@ -104,6 +104,17 @@ def path_of(label):
     return f"{package}/{name}" if package else name
 
 
+def flag_value(args, flag):
+    """The value of a go test flag (`-test.run`, `-test.skip`) in a target's args, whether written
+    as two words or as `flag=value`, Bazel's `$$` read as `$`, or None."""
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args):
+            return args[i + 1].replace("$$", "$")
+        if arg.startswith(flag + "="):
+            return arg.split("=", 1)[1].replace("$$", "$")
+    return None
+
+
 class Graph:
     """Labels of the main repository, indexed by package, so a target pattern is read against them
     rather than asked of Bazel once a pattern: each `bazel query` costs a second or two of its own

@@ -1123,6 +1123,13 @@ run_action_step "$run" "$SUCCEEDED" 1 true
 check "list-only, changes succeeded, with that artifact: exits 0, its labels the file's one test" \
   "$(is "$action_status/$labels" '0/["//packages/daemon/internal/lookpath:lookpath_test"]')"
 check "  and runs no bazel test" "$(is "$(cat "$run/ran.log")" "")"
+# The leg's run after its list-only step runs the targets that step read, whatever its own
+# download gave: here the artifact's file for the leg is gone, which alone would run the unit whole.
+rm "$run/bazel-reached/daemon-go/legs.1.txt"
+run_action_step "$run" "$SUCCEEDED" 1
+check "the run after a list-only step, its artifact gone, runs the targets that step read" \
+  "$(is "$action_status/$ran" 0///packages/daemon/internal/lookpath:lookpath_test)"
+check "  and says so" "$(contains "$action_out" "bazel-test: daemon-go/legs leg 1 runs the targets its list-only step read")"
 run_action_step "$run" "$FAILED" 2 true
 check "list-only, changes failed: its labels are the leg's share of the unit whole, as the run takes it" \
   "$(is "$action_status/$labels" "0/$(whole_share 2 | jq -R . | jq -sc .)")"

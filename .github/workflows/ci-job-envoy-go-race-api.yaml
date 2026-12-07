@@ -52,13 +52,13 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] }}
-    # The step's --timeout 70m must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race
-    # binaries, then the step's own 70 minutes and the connections report's own 1, which is 77,
-    # and 82 in the leg that runs api_group2_test, with its PostgreSQL client install's own 5,
-    # under the job's 90. 70 minutes is twice the longest measured run: the package took 32.6
-    # minutes under the race detector on a dev box, and this job took 32 minutes 48 seconds, past
-    # the 30 minutes it had.
+    # The step's --test_timeout=4200, 70 minutes, must fire before the runner cancels the job, so
+    # a hung test prints the dump that names it: about 1 minute of setup, up to 5 minutes to
+    # compile the race binaries, then the step's own 70 minutes and the connections report's own
+    # 1, which is 77, and 82 in the leg that runs api_group2_test, with its PostgreSQL client
+    # install's own 5, under the job's 90. 70 minutes is twice the longest measured run: the
+    # package took 32.6 minutes under the race detector on a dev box, and this job took 32
+    # minutes 48 seconds, past the 30 minutes it had.
     timeout-minutes: 90
     services:
       postgres:
@@ -130,9 +130,6 @@ jobs:
         with:
           job: envoy-go-race-api
           export-go-env: 'true'
-      # The targets this leg's race run below takes, read as that step reads them (bazel-test's
-      # list-only): the first job's file for the leg, or the leg's share of the unit run whole when
-      # that job did not succeed or wrote no file for it.
       - name: List the leg's targets
         id: leg
         uses: ./.github/actions/bazel-test
@@ -203,8 +200,7 @@ jobs:
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       # Runs this leg's share of the three Dispatch API test-group targets under --config=race.
       # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
-      # the job envoy-go-race-api-database-skips below converts each target's log and runs
-      # database-skips.sh --report over it with that target's own -test.run or -test.skip.
+      # the job envoy-go-race-api-database-skips below counts the database skips in them.
       - name: Race-test the Dispatch API
         uses: ./.github/actions/bazel-test
         with:
@@ -239,14 +235,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The legs' database skips, counted target by target. database-skips.sh --report holds every
-  # EXPECTED_SKIPS line of a package to a test the report holds, those lines' tests fall in all
-  # three of the package's targets, and the first job deals out to the legs only the targets the
-  # change reaches, so a run need not hold all three. Each target's report is read with its own
-  # -test.run or -test.skip: it holds the lines of the tests that target takes, and leaves the
-  # others' to their targets, run or not. This job restates no leg's result: it runs only when
-  # every leg passed (a leg that did not fails the caller itself), and ci-ok reads its result
-  # through the caller as it reads the legs'.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-database-skips:
     name: envoy-go-race-api (legs' database skips)
@@ -284,34 +272,8 @@ jobs:
           pattern: bazel-bep-envoy-go-race-api-legs-*
           path: ${{ runner.temp }}/bep-legs
 
-      # Converts each api target's test.log from the legs into a test2json event stream and runs
-      # database-skips.sh --report over ./internal/dispatch/api/ with the target's own -test.run or
-      # -test.skip, read off Bazel and handed in as -run= or -skip= ($$ read as $), so no
-      # unexpected skip passes unnoticed and every EXPECTED_SKIPS entry of a target that ran holds.
       - name: Count database skips of the Dispatch API
-        run: |
-          set -euo pipefail
-          api=packages/envoy/internal/dispatch/api
-          status=0
-          count=0
-          while IFS= read -r log; do
-            target=$(basename "$(dirname "$log")")
-            events="$RUNNER_TEMP/database-skips-$target.jsonl"
-            go tool test2json -p github.com/sjawhar/envoy/internal/dispatch/api < "$log" > "$events"
-            bazel query --output=streamed_jsonproto "//$api:$target" > "$RUNNER_TEMP/rule-$target.jsonl"
-            # shellcheck disable=SC2016 # $a and $i are jq's variables, not the shell's
-            mapfile -t selection < <(jq -r '.rule.attribute[] | select(.name == "args") | .stringListValue as $a
-              | range(0; ($a | length) - 1) as $i | select($a[$i] == "-test.run" or $a[$i] == "-test.skip")
-              | "-\($a[$i] | ltrimstr("-test."))=\($a[$i + 1] | gsub("\\$\\$"; "$"))"' "$RUNNER_TEMP/rule-$target.jsonl")
-            echo "database-skips: //$api:$target"
-            packages/envoy/scripts/database-skips.sh --report "$events" "${selection[@]}" ./internal/dispatch/api/ || status=1
-            count=$((count + 1))
-          done < <(find "$RUNNER_TEMP/bep-legs" -path "*/testlogs/$api/*/test.log" | LC_ALL=C sort)
-          if [ "$count" -eq 0 ]; then
-            echo "::error::database-skips: no test.log found for $api in bazel-bep-envoy-go-race-api-legs-*" >&2
-            exit 1
-          fi
-          exit "$status"
+        run: packages/envoy/scripts/database-skips-targets.py "$RUNNER_TEMP/bep-legs" internal/dispatch/api
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

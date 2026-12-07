@@ -42,8 +42,8 @@ name: CI job daemon-go
 #     LEGION_KEPT_PROPERTY_RUNS in daemon-go-race-legs, read by internal/daemon's keptPropertyEnv;
 #   * tmux, jj and Oh My Pi in both, and uv in daemon-go-legs, each refused-without by a test the
 #     job runs (the comment on each step says which), and the images those tests start: NATS in
-#     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
-#     the one test that starts it;
+#     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in every leg of daemon-go-legs, since
+#     the first job decides which leg runs the one test that starts it;
 #   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
 #     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-rest,
 #     which runs them;
