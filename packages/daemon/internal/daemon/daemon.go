@@ -987,10 +987,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		hold.nameBoot(ctx, bootID)
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
-	// once, serve's end, or a start that failed. The signal also ends the boot's own steps, which run
-	// on starting. Supervision's start, the settle and serve run on a goroutine of their own, so run
-	// waits for them only until the stop's budget runs out (awaitStop), and then stamps the boot
-	// whatever is still running.
+	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
+	// starting, and the settle's, which run on ctx. Supervision's start, the settle and serve run on
+	// a goroutine of their own, so run waits for them only until the stop's budget runs out
+	// (awaitStop), and then stamps the boot whatever is still running.
 	starting, endStarting := context.WithCancel(boot)
 	defer endStarting()
 	halting := context.AfterFunc(ctx, func() {
@@ -1000,16 +1000,25 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The replay runs on ctx with a budget per fact (replayTerminal), not on starting: the boot's
-	// budget would end it on the number of facts no daemon applied. It is one more of the boot's
-	// sequential steps, on start's goroutine after the restore, so its context carries a hold mark.
+	// The settle's two steps run on ctx, each on a budget of its own, not on starting: the steps of
+	// supervision's start before them can spend the whole of starting's budget. The restore of the
+	// held catch-ups is bounded as each read and fact of the replay is (replayTerminal): it waits at
+	// most replayAcquire for a connection of the pool, and each transaction it opens runs at most
+	// bootTimeout from the moment it holds one (store.BoundAfterAcquire). The replay takes that bound
+	// per read and per fact, since one budget would end it on the number of facts no daemon applied.
+	// Both are boot steps run one after another on start's goroutine after the claims' restore, so
+	// they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
-			if err := workflow.catchUps.restore(starting, workflow.records, cfg.Project); err != nil {
+			settling := store.WithTransactionTracking(ctx)
+			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, bootTimeout)
+			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
+			cancelRestoring()
+			if err != nil {
 				return err
 			}
-			return workflow.replayTerminal(store.WithTransactionTracking(ctx), s.claims, bootTimeout)
+			return workflow.replayTerminal(settling, s.claims, bootTimeout)
 		}
 	}
 	go func() {
@@ -2683,8 +2692,9 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
-		roleOf:   cfg.RoleOf,
-		identity: p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
+		roleOf:          cfg.RoleOf,
+		rolePromptFiles: cfg.RolePromptFiles,
+		identity:        p.identity, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels, watchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows,
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
@@ -2926,10 +2936,11 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 
 // start supervises every claim the store holds. A claim with a live locator is re-adopted — its
 // process told to the runtime and observed from now on, never launched again. Once every claim has
-// its machine, the boot orphan reconciliation has run and settle (the workflow's terminal replay,
-// nil without a workflow) has applied the stored claims' ready and failure facts, hellos are
-// resolved: a shim reconnecting across the restart is admitted by a claim already supervised. The
-// boot settles before any hello is admitted because a restart brings every live shim back at once:
+// its machine, the boot orphan reconciliation has run and settle (the workflow's restore of the
+// held catch-ups and its terminal replay, nil without a workflow) has restored those catch-ups and
+// applied the stored claims' ready and failure facts, hellos are resolved: a shim reconnecting
+// across the restart is admitted by a claim already supervised. The boot settles before any
+// hello is admitted because a restart brings every live shim back at once:
 // each admitted hello's second resolve, its machine's claim write and the facts that machine
 // then applies would compete with the replay for the database and the fact lock, and a boot
 // replaying a few hundred claims behind a few hundred hellos ran out of its budget and exited at
@@ -4438,7 +4449,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// outbox row, read here in the snapshot every other durable fact of this state is read from.
 	//
 	// The two are read before the projection and handed to it, so the state's `wakesWaiting` and
-	// each claim view's own `wake` are set from one list. Each read is of this one snapshot.
+	// each claim view's own `wake` are set from one list, the state taking the part of it the
+	// pacing holds (api.PacedWakes): a launch held out of the pacing for its claim's failed launches
+	// is on that claim's view alone. Each read is of this one snapshot.
 	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
 	if err != nil {
 		return api.State{}, nil, err
