@@ -98,14 +98,3 @@ go_test_part(
     ],
     tags = ["exclusive"],
 )
-
-# File read by //packages/envoy/internal/dispatch/api (ask_event_scope_test.go).
-# keep
-exports_files(
-    [
-        "rules.go",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)

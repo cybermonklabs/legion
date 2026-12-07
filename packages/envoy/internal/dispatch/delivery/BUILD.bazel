@@ -289,21 +289,6 @@ exports_files(
     ],
 )
 
-# Non-test Go files read by //packages/envoy/internal/dispatch/api (delivery_live_issue_facts_test.go).
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
 # The file the Bun tests of //packages/contracts read by relative path
 # (src/github-addresses.test.ts holds the TypeScript table to it), named in their data.
 # keep

@@ -51,19 +51,3 @@ go_library(
         "//conditions:default": [],
     }),
 )
-
-# Non-test Go files parsed by cmd/cipher-refgen (run by //packages/envoy/internal/dispatch/api),
-# whose storeExitCalls walks every package under the secretstore directory.
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
