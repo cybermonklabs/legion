@@ -31,7 +31,7 @@ body: |-
   `TESTED_HEAD_NOT_THE_CHECK_RUNS` (the merge commit a `pull_request_review` run tested has other
   than two parents, or a second parent other than the check run's `head_sha`),
   `CHECK_RUN_JOB_NAME_SHARED` (the job name the check run's name would map to is two jobs'),
-  `CHECK_RUN_TWO_JOBS` (two jobs of the file can make the name) and `CHECK_RUN_NO_JOB`, beside
+  `CHECK_RUN_TWO_JOBS` (two jobs of the file can make the name, or it reads two ways) and `CHECK_RUN_NO_JOB`, beside
   the route's own. The secrets broker's results token writes as before, and such a token is
   refused every other route with `RESULTS_ONLY_TOKEN`, as a results token is.
 

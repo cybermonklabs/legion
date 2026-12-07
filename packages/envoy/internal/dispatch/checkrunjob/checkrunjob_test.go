@@ -397,8 +397,8 @@ jobs:
 	},
 	{
 		// Alone, the candidate p / q is refused as a *SharedJobNameError, as p / q (linux) is, and
-		// the candidate q maps to the job q, as ci / q does. In p / q both count, so the name is
-		// refused as two jobs and does not map to q.
+		// the candidate q maps to the job q, as ci / q does. In p / q the two give two outcomes, so
+		// the name is refused as two jobs and does not map to q.
 		shape: "a job with no matrix named p / q, whose job name the matrix job p / q has too, beside a job with no matrix named q",
 		yaml: `
 jobs:
@@ -417,16 +417,49 @@ jobs:
 	},
 }
 
-// A name two of whose candidates each count is refused as a *TwoJobsError that names each job
-// that can make each of them, even where one candidate alone would be refused another way: the
-// name does not say which job ran. A name of which one candidate counts still maps, the name of a
-// job whose own name holds " / " among them.
+// A name two of whose candidates give two outcomes is refused as a *TwoJobsError that names each
+// reading, even where one candidate alone would map or be refused another way: the name does not
+// say which job ran. A name of which one candidate counts still maps, the name of a job whose own
+// name holds " / " among them.
 func TestJobOfRefusesANameTwoCandidatesGiveToTwoJobs(t *testing.T) {
 	t.Parallel()
 	expectRuleFiles(t, twoCutsFiles)
 	_, err := JobOf("ci / a / b", ReadJobs([]byte(twoCutsFiles[0].yaml)))
-	if want := `"ci / a / b" can be made by 2 jobs of the workflow file, the job with no matrix "a / b" and the job with no matrix "b", so it does not say which job ran`; err == nil || err.Error() != want {
+	if want := `"ci / a / b" reads 2 ways, "a / b" as the job "ci / a / b" (the job with no matrix "a / b") and "b" as the job "ci / a / b" (the job with no matrix "b"), so it does not say which job ran`; err == nil || err.Error() != want {
 		t.Errorf("JobOf(ci / a / b) refuses with %v; want %q", err, want)
+	}
+}
+
+// oneJobTwoWaysFile is a workflow file whose one matrix job, build, can make
+// `build (a) / build (b)` under two of its candidates: the whole name, a leg whose matrix value
+// is `a) / build (b`, which maps to build, and `build (b)`, a leg of a run that `build (a)` calls,
+// which maps to `build (a) / build`.
+const oneJobTwoWaysFile = `
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [linux, darwin]
+`
+
+// A name that one job makes under two candidates, each mapping to another job name, reads two
+// ways, so it does not say which job a check names: it is refused as two jobs, and the refusal
+// gives both readings and names the one job once. A leg of a run that calls the file still maps.
+func TestJobOfRefusesANameOneJobMapsTwoWays(t *testing.T) {
+	t.Parallel()
+	expectRuleFiles(t, []ruleFile{{
+		shape:   "the matrix job build, whose legs' matrix values can hold \" / \" and parentheses",
+		yaml:    oneJobTwoWaysFile,
+		refused: []refusal{{"build (a) / build (b)", twoJobs}},
+		mapped:  []row{{"push / build (linux)", "push / build"}},
+	}})
+	_, err := JobOf("build (a) / build (b)", ReadJobs([]byte(oneJobTwoWaysFile)))
+	var two *TwoJobsError
+	if !errors.As(err, &two) {
+		t.Fatalf("JobOf(build (a) / build (b)) refuses with %v; want a *TwoJobsError", err)
+	}
+	if len(two.Readings) != 2 || !slices.Equal(two.Jobs, []string{`the matrix job "build"`}) {
+		t.Errorf("JobOf(build (a) / build (b)) refuses with the readings %q and the jobs %q; want 2 readings and the matrix job build once", two.Readings, two.Jobs)
 	}
 }
 

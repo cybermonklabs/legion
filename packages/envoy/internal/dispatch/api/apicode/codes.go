@@ -885,7 +885,8 @@ var (
 	// large-pr-lanes.yaml that calls ci.yaml.
 	CheckRunNoJob = v1Only("CHECK_RUN_NO_JOB", http.StatusConflict)
 	// CheckRunTwoJobs refuses that result where two or more jobs of the workflow file the job ran
-	// can make the check run's name (checkrunjob.TwoJobsError), so it does not say which ran.
+	// can make the check run's name, or where the name reads two ways, two of its candidates giving
+	// two outcomes (checkrunjob.TwoJobsError), so it does not say which ran.
 	CheckRunTwoJobs = v1Only("CHECK_RUN_TWO_JOBS", http.StatusConflict)
 	// CheckRunJobNameShared refuses that result where the job name the check run's name would map
 	// to is the job name of two jobs of that file, a matrix job one of them

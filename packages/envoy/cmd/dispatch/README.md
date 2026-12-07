@@ -7564,9 +7564,9 @@ Each item below names a path with its method and identity, then its purpose.
       On `pull_request_review` the name is first read after the name of the job of `large-pr-lanes.yaml` that calls `ci.yaml` and ` / `, read from that file at the token's `workflow_sha` (`checkrunjob.JobOfCalled`;
       `409 CHECK_RUN_NO_JOB` where the name does not start so), so `approval / envoy-go / envoy-go (leg 3)` maps as `envoy-go / envoy-go (leg 3)` does.
       Each job of the file has a job name, its name for a job with no matrix whose name holds no expression, `<P>` for a matrix job named `<P>` or `<P> (` a text with an expression `)`, and none for any other job: a job with no matrix whose name holds an expression, or a matrix job named by an expression of another shape;
-      a matrix value and a job's name can hold ` / `, so the name of the check run in its file is the text after one ` / ` of the name, or the whole name, each of them one candidate:
-      where jobs of the file can make two or more candidates, the name is `CHECK_RUN_TWO_JOBS`, since it does not say which job ran, and where they can make none, `CHECK_RUN_NO_JOB`;
-      where they can make one, that candidate is the name read below;
+      a matrix value and a job's name can hold ` / `, so the name of the check run in its file is the text after one ` / ` of the name, or the whole name, each of them one candidate;
+      each candidate that a job of the file can make is read as the name in the rule below, to a job or a refusal, and where they all read the same, the same jobs of the file making each, that reading stands;
+      where two read differently, the name is `CHECK_RUN_TWO_JOBS`, whether one job or two make them, since it does not say which job a check names, and the refusal gives each reading; where no job can make any candidate, `CHECK_RUN_NO_JOB`;
       the name maps to the job name of the one job that can make it, where no other job of the file has that job name, in this order of refusals otherwise:
       `CHECK_RUN_JOB_NAME_SHARED` where the job name it would map to is the job name of two jobs of the file, a matrix job one of them;
       else `CHECK_RUN_TWO_JOBS` where two or more jobs can make it; else `CHECK_RUN_NO_JOB`, where no job can, or the one that can has no job name.
