@@ -224,6 +224,12 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
         "Posting an anchored comment or suggestion indexes citations in refs and comment_block_refs.",
       rowId: "post-citing-item",
     },
+  "features/conversation/send-request.ts#sendAttempt|api.createAgentMessage|POST /api/v1/agents/{session_id}/messages|<dynamic>":
+    {
+      countChanging: false,
+      reason:
+        "Shared helper for direct agent-session messages on the Agents page; unreachable as an issue-page user action.",
+    },
   "features/issue-page/threads/MessageBox.tsx#MessageBox|api.createMessage|POST /api/v1/issues/{key}/messages|<dynamic>":
     {
       countChanging: true,
@@ -550,6 +556,20 @@ function stringLiteralText(node: ts.Expression | undefined): string | undefined 
   return undefined;
 }
 
+/** The route pattern a client call's argument names: a string literal as written, else the one
+ *  string literal type the checker gives the argument, as a `const` read from an `as const`
+ *  object has (`const route = DISPATCH_TIMING_POST_ROUTES.issueComments`). */
+function routePatternText(
+  checker: ts.TypeChecker,
+  node: ts.Expression | undefined
+): string | undefined {
+  if (node === undefined) return undefined;
+  const literal = stringLiteralText(node);
+  if (literal !== undefined) return literal;
+  const type = checker.getTypeAtLocation(unwrapExpr(node));
+  return type.isStringLiteral() ? type.value : undefined;
+}
+
 function collectObjectKeys(expr: ts.Expression, out: Set<string>): boolean {
   const unwrapped = unwrapExpr(expr);
   if (!ts.isObjectLiteralExpression(unwrapped)) {
@@ -643,7 +663,8 @@ function paramIndexForIdentifier(
 }
 
 /** Reads `web/src/api/client.ts` to classify every `WriteRequest` builder and every non-GET
- *  method on `DispatchApiClient`. */
+ *  method on `DispatchApiClient`. Each route, a builder's `writeRequest` pattern and a method's
+ *  helper call's, is read from its argument through the checker (`routePatternText`). */
 function analyzeClient(program: ts.Program): {
   apiWriteMethods: Map<string, ApiWriteMethod>;
   clientBuilders: Map<string, RequestBuilderInfo>;
@@ -652,6 +673,7 @@ function analyzeClient(program: ts.Program): {
   if (clientFile === undefined) {
     throw new Error(`Could not load ${CLIENT_FILE}`);
   }
+  const checker = program.getTypeChecker();
 
   const clientBuilders = new Map<string, RequestBuilderInfo>();
   for (const stmt of clientFile.statements) {
@@ -667,7 +689,7 @@ function analyzeClient(program: ts.Program): {
         node.expression.text === "writeRequest"
       ) {
         const verb = stringLiteralText(node.arguments[0]);
-        const pattern = stringLiteralText(node.arguments[1]);
+        const pattern = routePatternText(checker, node.arguments[1]);
         if (verb !== undefined && pattern !== undefined) {
           const bodyParamIndex = paramIndexForIdentifier(stmt.parameters, node.arguments[3]);
           clientBuilders.set(fnName, {
@@ -704,14 +726,14 @@ function analyzeClient(program: ts.Program): {
         ) {
           const helper = node.expression.name.text;
           if (helper === "post" || helper === "put" || helper === "patch") {
-            const pattern = stringLiteralText(node.arguments[0]);
+            const pattern = routePatternText(checker, node.arguments[0]);
             if (pattern !== undefined) {
               routes.push(`${helper.toUpperCase()} ${pattern}`);
             }
             const idx = paramIndexForIdentifier(member.parameters, node.arguments[2]);
             if (idx !== undefined) bodyParamIndex = idx;
           } else if (helper === "remove") {
-            const pattern = stringLiteralText(node.arguments[0]);
+            const pattern = routePatternText(checker, node.arguments[0]);
             if (pattern !== undefined) {
               routes.push(`DELETE ${pattern}`);
             }
@@ -735,7 +757,7 @@ function analyzeClient(program: ts.Program): {
               }
             }
           } else if (helper === "json" || helper === "exchange") {
-            const pathArg = stringLiteralText(node.arguments[0]);
+            const pathArg = routePatternText(checker, node.arguments[0]);
             const initArg = node.arguments[1];
             if (initArg !== undefined && ts.isObjectLiteralExpression(unwrapExpr(initArg))) {
               for (const prop of (unwrapExpr(initArg) as ts.ObjectLiteralExpression).properties) {

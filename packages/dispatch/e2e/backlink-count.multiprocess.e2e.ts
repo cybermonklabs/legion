@@ -469,6 +469,9 @@ async function watchFirstCountFrame(
  *  records. It is installed before the write or the release whose drawing it times, so it fails
  *  where the control names `name` already: that drawing came before what it would be timed from. */
 async function watchCountDrawn(page: Page, selector: string, name: string): Promise<void> {
+  // One instant's answer is safe here: the watch goes in before the write or release it times, so
+  // the control must not name `name` yet, and naming it at any instant already proves the timing
+  // would start after the drawing; no later state undoes that, so there is nothing to settle on.
   const already = await page.evaluate(
     ({ name, selector }) => {
       const drawn = window as DrawnWindow;
