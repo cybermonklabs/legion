@@ -166,9 +166,10 @@ bun run dispatch:local                                       # Dispatch, seeded 
 ```
 
 The lint checks are the check tasks of the root `mise.toml`, which also pins their tools:
-golangci-lint, ShellCheck, actionlint and Conftest, with `mise.lock` holding each one's release for
-linux-x64, linux-arm64, macos-x64 and macos-arm64. No task installs or downloads anything, so
-prepare the checkout first, then run every check task:
+golangci-lint, ShellCheck, actionlint and Conftest, with `mise.lock` holding each one's release
+tarball and checksum for linux-x64, linux-arm64, macos-x64 and macos-arm64, so installing them
+needs no Go. No task installs or downloads anything, so prepare the checkout first, then run
+every check task:
 
 ```sh
 mise install --locked              # the four tools mise.toml pins, as mise.lock holds them
@@ -179,10 +180,10 @@ mise run check:fast                # every check task of mise.toml
 
 The preparation needs mise 2026.12.4 or later: an older mise warns
 `unsupported lockfile version 5`, and mise 2026.8.12's `mise install <tool>` rewrites `mise.lock`.
-It needs Go on `PATH` at the version `packages/daemon/go.mod` names, since mise builds actionlint
-with that Go and the Go tasks run with `GOTOOLCHAIN=local`, which downloads no toolchain, and Bun at
-the version `.bun-version` pins. `check:census` and `check:shellcheck` run Git, and `check:census`
-builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too. `mise run <task>`
+It needs Go on `PATH` at the version `packages/daemon/go.mod` names, for `check:gofmt` and
+`check:golangci-boundaries`, which run with `GOTOOLCHAIN=local` and so download no toolchain, and
+Bun at the version `.bun-version` pins. `check:census` and `check:shellcheck` run Git, and
+`check:census` builds its input with `jq -n --rawfile`, so Git and jq must be on `PATH` too. `mise run <task>`
 runs one task, such as `mise run check:actionlint`. CI's lint job runs the same tasks as
 `mise run --continue-on-error ci:lint`, which runs every task and fails naming each one that
 failed, with `MISE_TASK_CACHE=off`, `MISE_TASK_RUN_AUTO_INSTALL=false` and `GIT_NO_LAZY_FETCH=1`,

@@ -10,8 +10,10 @@ description: >-
   no tool. Needs the repository checked out, and an x86_64 or an aarch64 runner.
 
   `tools` says what is installed beside mise: `none` (the default) installs mise alone; `rows`
-  adds the three tools whose second source is a row of .github/ci-tools.yaml (golangci-lint,
-  ShellCheck and Conftest), which need no Go; `locked` installs every pin of mise.lock.
+  adds the four tools whose second source is a row of .github/ci-tools.yaml (golangci-lint,
+  ShellCheck, actionlint and Conftest), each a release tarball held to mise.lock's checksum, which
+  needs no Go; `locked` installs those four and then the whole of mise.lock, any pin no row backs
+  among it.
 
   The version and the digest are read from the row, so this action writes no version, digest or
   URL of its own: .github/scripts/check-ci-tools.sh holds the `mise` row to the worker image's
@@ -32,8 +34,9 @@ description: >-
   and does not tell a checksum failure from a transport failure, and
   .github/scripts/ci-tools.sh's one rule does. The tool step's unpack of the archive that
   `ci_tools_fetch` verified and its `mise link` of it, which neither the action nor
-  `mise install` does. Its `mise install --locked` of the rest for `locked`, since the tools it
-  installed one by one are not all of mise.lock. And the fallback's $GITHUB_PATH write, since the
+  `mise install` does. Its `mise install --locked` of the whole lock for `locked`, which finds
+  each tool it installed one by one in place, a linked copy among them, and installs any pin of
+  mise.lock that no row backs. And the fallback's $GITHUB_PATH write, since the
   action adds mise's directory only where it installed mise itself.
 
   A refusal leaves no mise behind: a binary the action left that is not the row's is deleted, and
@@ -66,8 +69,8 @@ runs:
         machine=$(uname -m)
         # The tool rows beside the mise row are the ones `tools: rows` installs, for this machine.
         case "$machine" in
-          x86_64) row=mise golangci_row=golangci-lint shellcheck_row=shellcheck conftest_row=conftest ;;
-          aarch64 | arm64) row=mise-aarch64 golangci_row=golangci-lint-aarch64 shellcheck_row=shellcheck-aarch64 conftest_row=conftest-aarch64 ;;
+          x86_64) row=mise golangci_row=golangci-lint shellcheck_row=shellcheck actionlint_row=actionlint conftest_row=conftest ;;
+          aarch64 | arm64) row=mise-aarch64 golangci_row=golangci-lint-aarch64 shellcheck_row=shellcheck-aarch64 actionlint_row=actionlint-aarch64 conftest_row=conftest-aarch64 ;;
           *)
             echo "this action installs the x86_64 and aarch64 builds alone, and .github/ci-tools.yaml holds no row for a $machine runner" >&2
             exit 1
@@ -98,7 +101,7 @@ runs:
           printf 'row=%s\n' "$row"
           printf 'version=%s\n' "$version"
           printf 'digest=%s\n' "$digest"
-          printf 'tool_rows=%s\n' "$golangci_row $shellcheck_row $conftest_row"
+          printf 'tool_rows=%s\n' "$golangci_row $shellcheck_row $actionlint_row $conftest_row"
           printf 'url_replacements=%s\n' "$replacements"
         } >> "$GITHUB_OUTPUT"
 
@@ -184,9 +187,6 @@ runs:
       env:
         TOOLS: ${{ inputs.tools }}
         TOOL_ROWS: ${{ steps.row.outputs.tool_rows }}
-        # actionlint is built from its Go module, and keeps its two sources, Go's proxy and the
-        # direct path, whatever GOPROXY the caller sets.
-        GOPROXY: https://proxy.golang.org|direct
         MISE_URL_REPLACEMENTS: ${{ steps.row.outputs.url_replacements }}
       run: |
         set -euo pipefail
@@ -215,14 +215,14 @@ runs:
             continue
           fi
           # The tool's first install is this step's own, so its exit and its words are this
-          # command's and no other step's: mise fetches the lock's url and holds it to the
-          # lock's checksum. Its words are kept beside the job's log for the one failure this
-          # step tells apart by them.
+          # command's and no other step's: mise fetches the lock's url, or takes a tarball it
+          # verified before from its download cache, and holds it to the lock's checksum. Its
+          # words are kept beside the job's log for the one failure this step tells apart by them.
           words="$scratch/install-mise-$row.log"
           status=0
           mise install --locked "$spec" 2>&1 | tee "$words" || status=$?
           if [ "$status" -eq 0 ]; then
-            echo "install-mise: $row: mise installed $spec from $primary, held to mise.lock's checksum"
+            echo "install-mise: $row: mise installed $spec, held to mise.lock's checksum, from $primary or from mise's download cache of a tarball it verified before"
             rm -f -- "$words"
             continue
           fi
@@ -249,10 +249,12 @@ runs:
           ci_tools_fetch "$row" "$archive"
           install_dir="$dir/install"
           mkdir "$install_dir"
-          # Conftest's release tarball holds LICENSE, README.md and conftest at the tar root;
-          # golangci-lint and ShellCheck each wrap their files in one directory.
-          case "$repo" in
-            open-policy-agent/conftest) strip=0 ;;
+          # actionlint's and Conftest's release tarballs hold the binary at the tar root, beside
+          # LICENSE and README files; golangci-lint's and ShellCheck's each wrap their files in
+          # one directory. The binary's name, the release repository's own, decides.
+          binary=${repo##*/}
+          case "$binary" in
+            actionlint | conftest) strip=0 ;;
             *) strip=1 ;;
           esac
           case "$archive" in
@@ -264,7 +266,6 @@ runs:
               ;;
           esac
           rm -f -- "$archive"
-          binary=${repo##*/}
           if [ ! -x "$install_dir/$binary" ]; then
             echo "::error::install-mise: $row: the verified tarball holds no executable $binary at the expected install root after stripping $strip directory components, so mise would find no binary to run" >&2
             exit 1
@@ -272,9 +273,9 @@ runs:
           mise link --force "$spec" "$install_dir"
           echo "install-mise: $row: $spec is now the verified tarball unpacked at $install_dir"
         done
-        # The rest of mise.lock, for `locked`: actionlint, which mise builds from its Go module
-        # and which therefore needs Go. The tools above are installed already and are left as
-        # they are.
+        # The whole of mise.lock, for `locked`. Every tool the lock holds is one of the rows above,
+        # so this finds each in place, a linked copy among them, and fetches nothing; it would
+        # install a pin of the lock that no row backs. No tool of the lock is built with Go.
         if [ "$TOOLS" = locked ]; then
           mise install --locked
         fi

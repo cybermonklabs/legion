@@ -437,8 +437,9 @@ jobs:
           go -C packages/envoy list -deps ./cmd/dispatch-modules $patterns > /dev/null
           GOWORK=off go -C packages/envoy list -deps ./internal/cipher/oauthwire ./internal/explaintest > /dev/null
 
-      # Both preparations write Go's caches, so they follow the restore and finish before
-      # mise's checks start. The action installs every tool of mise.lock, including actionlint.
+      # The module preparation writes Go's caches, so it follows the restore and finishes before
+      # mise's checks start. The action installs every tool of mise.lock, each a release tarball
+      # held to the lock's checksum, actionlint among them, and builds nothing with Go.
       - uses: ./.github/actions/install-mise
         if: ${{ !cancelled() }}
         with:

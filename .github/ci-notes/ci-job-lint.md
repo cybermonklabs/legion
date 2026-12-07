@@ -30,10 +30,10 @@ The group task ci:lint depends on those eight, and the lint job runs it as `mise
 The group task check:fast depends on every check task of the file, the same eight today, and a checkout runs it as `mise run check:fast` after the preparation in the root README.md's Development part.
 No workflow step holds a copy of a task's command.
 
-mise.toml pins four tools once: golangci-lint 2.15.0, ShellCheck 0.11.0 and Conftest 0.71.1 through mise's `aqua:` backend, and actionlint 1.7.12 through its `go:` backend.
-mise.lock holds the release tarballs of the first three, each with its URL and checksum, for linux-x64, linux-arm64, macos-x64 and macos-arm64, and actionlint's version alone, since mise builds actionlint from its Go module with the Go on PATH.
-Go stays pinned by packages/daemon/go.mod, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
-The lint job's install-mise step, with `tools: locked`, runs each first `mise install --locked` of golangci-lint, ShellCheck and Conftest itself, refuses on mise's `Checksum mismatch`, and on any other failure fetches the tool's row of .github/ci-tools.yaml through `ci_tools_fetch`; it then installs actionlint with `mise install --locked`.
+mise.toml pins four tools once, each through mise's `aqua:` backend: golangci-lint 2.15.0, ShellCheck 0.11.0, actionlint 1.7.12 and Conftest 0.71.1.
+mise.lock holds the release tarball of each, with its URL and checksum, for linux-x64, linux-arm64, macos-x64 and macos-arm64, so no tool is built from its Go module and the install needs no Go.
+Go stays pinned by packages/daemon/go.mod, for gofmt and the boundary check's package loads, Bun by .bun-version, and Biome by package.json and bun.lock (.github/ci-notes/ci.md#why-biome-is-pinned).
+The lint job's install-mise step, with `tools: locked`, runs each first `mise install --locked` of golangci-lint, ShellCheck, actionlint and Conftest itself, refuses on mise's `Checksum mismatch`, and on any other failure fetches the tool's row of .github/ci-tools.yaml through `ci_tools_fetch`; its `mise install --locked` of the whole lock then finds each tool in place.
 
 No task in the graph of ci:lint or check:fast installs or downloads anything, so a failed download is a failure of the preparation and never of a check.
 In the lint job the preparation is the job's own steps: the install of mise and the four tools, `bun install --frozen-lockfile`, the go-notices restore and the module-dependency step, the mode that .github/scripts/dispatch-modules-mode.sh prints, and the comparison base with the blob of its .gitattributes.
@@ -48,7 +48,7 @@ The lint job passes no `--affected`, so every check task runs on every lint run,
 
 ## check:tool-pins, a Conftest policy over the native TOML and YAML
 
-check:tool-pins holds the six rows of .github/ci-tools.yaml that are a second source of a mise tool to mise.toml and mise.lock: golangci-lint, shellcheck and conftest for linux-x64, and their `-aarch64` rows for linux-arm64.
+check:tool-pins holds the eight rows of .github/ci-tools.yaml that are a second source of a mise tool to mise.toml and mise.lock: golangci-lint, shellcheck, actionlint and conftest for linux-x64, and their `-aarch64` rows for linux-arm64.
 For each row it refuses a `version` that is not mise.toml's pin or mise.lock's version, a `digest` that is not mise.lock's checksum for that platform without its `sha256:` prefix, and a `primary` or `mirror_from` that is not mise.lock's URL for that platform.
 It refuses a missing or doubled row, a pin, lock entry or platform entry that is missing or malformed, and an input that does not parse.
 Each refusal names the row and its platform, and a refused comparison names both files' fields and both values.

@@ -1,13 +1,13 @@
 # The one pin of each lint tool CI installs with mise.
 # mise.lock holds what `mise install --locked` installs of them on linux-x64, linux-arm64,
-# macos-x64 and macos-arm64: golangci-lint's, ShellCheck's and Conftest's release tarballs with
-# their checksums, and actionlint's version alone, since mise builds it from its Go module.
+# macos-x64 and macos-arm64: each tool's release tarball with its checksum, through mise's `aqua:`
+# backend. No tool comes through mise's `go:` backend, whose lock entry records no checksum.
 # Each release tarball has a second source in .github/ci-tools.yaml. check:tool-pins holds those
 # rows to these versions and the lock's URLs and checksums; install-mise installs all four tools.
 [tools]
 "aqua:golangci/golangci-lint" = "2.15.0"
 "aqua:koalaman/shellcheck" = "0.11.0"
-"go:github.com/rhysd/actionlint/cmd/actionlint" = "1.7.12"
+"aqua:rhysd/actionlint" = "1.7.12"
 "aqua:open-policy-agent/conftest" = "0.71.1"
 
 # The repository's one list of checks: each check task runs
@@ -33,7 +33,7 @@ run = ".github/scripts/census-input.sh"
 # Both inputs are TOML, including mise.lock despite its suffix. The manifest is native YAML
 # data (data.tools), not a third combined input forced through the TOML parser.
 [tasks."check:tool-pins"]
-description = "The six row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
+description = "The eight row-backed tool assets equal mise.toml's pins and mise.lock's versions, checksums and URLs"
 run = '''
 conftest verify --policy rules/conftest/tool-pins --data .github/ci-tools.yaml
 conftest test --combine --parser toml --policy rules/conftest/tool-pins --data .github/ci-tools.yaml mise.toml mise.lock

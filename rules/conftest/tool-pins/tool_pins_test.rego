@@ -39,18 +39,18 @@ named_refusal(result, name, platform) if {
 # the rule takes one of runtime.NumCPU() slots, and runs on while the check tasks beside this
 # one share the CPU. All the cases of one test rule, however it is parameterized, share that
 # one query and its limit. So each case below is a test rule of its own: one bad value against
-# each required row, at most six evaluations of the whole six-row policy.
+# each required row, at most eight evaluations of the whole eight-row policy.
 #
 # An empty required set leaves required_rows undefined, so each case fails rather than
 # passing every row vacuously.
 required_rows := required if count(required) > 0
 
-test_pass_all_six_rows if {
-	{r.row | some r in required} == {"golangci-lint", "golangci-lint-aarch64", "shellcheck", "shellcheck-aarch64", "conftest", "conftest-aarch64"}
+test_pass_all_eight_rows if {
+	{r.row | some r in required} == {"golangci-lint", "golangci-lint-aarch64", "shellcheck", "shellcheck-aarch64", "actionlint", "actionlint-aarch64", "conftest", "conftest-aarch64"}
 	count(evaluate(fixture, fixture_rows)) == 0
 }
 
-# One row's field set to value, the other five rows as the fixture has them.
+# One row's field set to value, the other seven rows as the fixture has them.
 row_field_refused(field, value) if {
 	every r in required_rows {
 		named_refusal(evaluate(fixture, changed_rows(r.row, {field: value})), r.row, r.platform)

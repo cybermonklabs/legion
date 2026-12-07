@@ -198,8 +198,8 @@
 #       aqua name, the release repository the row's `primary` names, at the row's version,
 #       built as that action builds it. The steps that read a tool mise installed run it as
 #       `mise x "$spec" -- <tool>` with this spec, and never as a bare `mise x -- <tool>`, which
-#       inside this checkout would first install every missing tool of the root mise.toml,
-#       actionlint among them, which neither job sets up Go for.
+#       inside this checkout would first install every missing tool of the root mise.toml, from
+#       its release asset and outside the row's fallback this job is reading.
 #
 #   take-mise-install <row>
 #       Moves mise's install of that row's tool, every version of it, out of mise's data
@@ -218,9 +218,9 @@
 #   install-bound
 #       The seconds no timed install may reach, printed and nothing else.
 #       INSTALL_BOUND below is the one place that number is written, and the `tool-fallback`
-#       job's two control steps over its twelve installs with nowhere to go read it through this
-#       verb, so the bound the rig holds the twenty-six corrupted cases to and the bound those
-#       steps hold those twelve installs to cannot drift apart.
+#       job's two control steps over its thirteen installs with nowhere to go read it through
+#       this verb, so the bound the rig holds the twenty-eight corrupted cases to and the bound
+#       those steps hold those thirteen installs to cannot drift apart.
 #
 #   report <case> --outcome <the step's outcome> --row <row>
 #          [--expect-source <name>] [--expect-once <name>] [--expect-untried <name>]
@@ -311,7 +311,7 @@ stand_in="$stand_in_bin/curl"
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck conftest"
+STAGED_ROWS="crane changie gotestsum mise jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm golangci-lint shellcheck actionlint conftest"
 
 # The hosts both jobs fault, written here and in no step of .github/workflows/ci.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,
@@ -398,7 +398,7 @@ RESERVED_SUFFIX=".invalid"
 PROBE_BOUND=15
 
 # The seconds no timed install may reach, read by `report` over the mark `corrupt` wrote. The
-# thirty-eight installs whose control accepts a failure are the timed ones; the head's own eleven,
+# forty-one installs whose control accepts a failure are the timed ones; the head's own eleven,
 # which no control lets fail, are not checked against it.
 # Every install of a case carries `continue-on-error: true` and `timeout-minutes: 11`, and a
 # step the runner ends at that bound leaves `outcome=failure` behind it, which is the outcome
@@ -421,7 +421,7 @@ PROBE_BOUND=15
 # It is the one wall-clock bound `report` and the control steps judge an install by, and this
 # line is the one place it is written. Two other bounds are not it: `timeout-minutes: 11`, which
 # the runner enforces on the step rather than reading after it, and `PROBE_BOUND` above, which
-# bounds the probe's two requests. The `tool-fallback` job holds its twelve installs with nowhere
+# bounds the probe's two requests. The `tool-fallback` job holds its thirteen installs with nowhere
 # to go to the same seconds, and its two control steps read them from here through the
 # `install-bound` verb rather than writing a second number that nothing keeps equal to this one.
 INSTALL_BOUND=600
@@ -1633,7 +1633,7 @@ return_mise_install() {
 }
 
 # install_bound: the bound above, printed and nothing else, for the one reader outside this
-# script: the two steps of the `tool-fallback` job that hold its twelve installs with nowhere to
+# script: the two steps of the `tool-fallback` job that hold its thirteen installs with nowhere to
 # go to the same seconds `report` holds a case's install to.
 install_bound() {
   printf '%s\n' "$INSTALL_BOUND"

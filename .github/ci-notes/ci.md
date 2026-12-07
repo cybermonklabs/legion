@@ -1054,11 +1054,11 @@ source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
 drives, the eleven actions it installs through (install-jj installs mise through
-install-mise, which the jobs also run themselves for golangci-lint, ShellCheck and
-Conftest), the four files a row's version is pinned in that the job itself reads
+install-mise, which the jobs also run themselves for golangci-lint, ShellCheck, actionlint
+and Conftest), the four files a row's version is pinned in that the job itself reads
 (.bun-version for the bun rows, the worker image's Dockerfile for mise, jj and uv,
 and mise.toml and mise.lock, which install-mise's `mise install --locked` reads, for
-golangci-lint, ShellCheck and Conftest).
+golangci-lint, ShellCheck, actionlint and Conftest).
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
@@ -1485,9 +1485,9 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck and Conftest (lint,
-    through install-mise and the golangci-lint-aarch64, shellcheck-aarch64 and conftest-aarch64
-    rows) and elan (formal-models) are;
+    (ci-images), mise and jj (pi-shared), mise, golangci-lint, ShellCheck, actionlint and Conftest
+    (lint, through install-mise and the golangci-lint-aarch64, shellcheck-aarch64,
+    actionlint-aarch64 and conftest-aarch64 rows) and elan (formal-models) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -3034,8 +3034,9 @@ and checks: write are the ci-ok-report step's.
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all thirteen tools through the source
-.github/ci-tools.yaml names for each, and then serves twenty-six corrupted payloads and reads
+the host the first source is on, installs all fifteen staged tools
+(`.github/scripts/ci-tools-proof.sh#STAGED_ROWS`, mise and the docker provider plugin among them)
+through the source .github/ci-tools.yaml names for each, and then serves twenty-eight corrupted payloads and reads
 the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
@@ -3108,11 +3109,11 @@ and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the 
 it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
 assertion reads while the job's own result says nothing happened.
 So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
-are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the thirty-eight installs
+are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the forty-one installs
 there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
 would satisfy that control and leave the job green, where the job's own ceiling would have
 cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
-the twelve with nowhere to go by the control steps "Check all nine installs with nowhere to go failed, and failed in their own time" and "Check all three mise-row installs with nowhere to go failed, and failed in their own time", the twenty-six corrupted cases by
+the thirteen with nowhere to go by the control steps "Check all nine installs with nowhere to go failed, and failed in their own time" and "Check all four mise-row installs with nowhere to go failed, and failed in their own time", the twenty-eight corrupted cases by
 `report` itself - and why a new bound on a step some later assertion accepts the failure of
 needs the same treatment or none at all (dispatch://INFRA-2605).
 
@@ -3157,7 +3158,7 @@ neither can drift from the other. ci-ok reads this job as selected by that filte
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64, elan-aarch64, golangci-lint-aarch64,
-shellcheck-aarch64 and conftest-aarch64, the last three through .github/actions/install-mise, each installed once from its
+shellcheck-aarch64, actionlint-aarch64 and conftest-aarch64, the last four through .github/actions/install-mise, each installed once from its
 release asset and once under the fault, where each must read its ghcr copy and each install's
 own 504 is read after a probe of its own (the called file's comments say how). Those faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and
