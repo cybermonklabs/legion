@@ -32,4 +32,4 @@ body: |-
   `.github/workflows/ci.yaml` now runs it after the upload of its go test events.
 time: 2026-12-07T08:00:29Z
 custom:
-    Issue: INFRA-6586
+    Issue: pr7742
