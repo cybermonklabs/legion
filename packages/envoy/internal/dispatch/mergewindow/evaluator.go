@@ -268,9 +268,6 @@ type passCost struct {
 	requests githubapp.RequestCounter
 }
 
-// invalidateCompletedInput is the pass's first write: it clears the completed input and records
-// the pending one, and, where it inserts the repository's row, stores watched_at, which no later
-// write moves.
 const invalidateCompletedInput = `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
 		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`
