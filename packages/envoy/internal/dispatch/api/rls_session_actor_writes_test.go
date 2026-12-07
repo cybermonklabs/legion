@@ -1170,13 +1170,19 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		return actorRequest{path: map[string]string{"kind": "issue", "id": sweep.issue(t).Key}, body: map[string]any{"pinned": true}}
 	}))
 
-	// The records the issue's Legion daemon writes: its role holders, a run's plan, and a run's
-	// end, rating, experiment and commits once its start is written.
+	// The records the issue's Legion daemon writes: its role holders, one session per role and
+	// by session, a run's plan, and a run's end, rating, experiment and commits once its start is
+	// written.
 	holders := daemon(func(*testing.T, *actorSweep, tourIssue, string) (string, map[string]any) {
 		return "", map[string]any{"holders": tourHolders}
 	})
 	v1(http.MethodPut, "/issues/{key}/role-holders", holders)
 	v2(http.MethodPut, "/issues/{key}/role-holder-set", holders)
+	// The set by session names two sessions of one role, one of them by the claim that works its
+	// step, as the route tour publishes it (tourSessionHolders).
+	v2(http.MethodPut, "/issues/{key}/role-holder-session-set", daemon(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) (string, map[string]any) {
+		return "", map[string]any{"holders": tourSessionHolders(issue)}
+	}))
 	both(http.MethodPut, "/issues/{key}/plans/{id}", daemon(func(*testing.T, *actorSweep, tourIssue, string) (string, map[string]any) {
 		return uuid.NewString(), tourDefaultPlan()
 	}))

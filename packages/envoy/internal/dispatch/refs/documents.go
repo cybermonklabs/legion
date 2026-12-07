@@ -12,11 +12,12 @@ import (
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
 // transaction that is about to delete the document's own row (api.removeArtifact): the refs rows
 // written from it, the rows it owes the re-index queues, the backoff its own mentions were
-// deferred under (ClearExcerptBackoff), the version its mentions' excerpts were last checked at
-// (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
+// deferred under (ClearExcerptBackoff's row), the version its mentions' excerpts were last checked
+// at (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
 // OweExcerpts). None of them carries a foreign key to artifacts(id), so each would outlive the
 // document. Every one of them is keyed by the document's uuid (refs.from_id,
-// refs_grammar_owed.id, refs_forms_owed.id, reference_excerpt_backoff.artifact_id,
+// refs_grammar_owed.id, refs_forms_owed.id, refs_decisions_forms_owed.id,
+// refs_decisions_forms_seed_owed.id, reference_excerpt_backoff.artifact_id,
 // reference_excerpt_freshness.artifact_id, reference_excerpt_owed.artifact_id), and a document
 // minted later at the same reference key is a new uuid, so it inherits none of them: a row left
 // here would sit unread rather than reach anybody.
@@ -34,16 +35,13 @@ import (
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
-// deletes (migration 20261117025906). The excerpt freshness and owed row are deleted in that same
-// statement, so the removal sends no statement more than it did before those tables: its
-// transaction runs inside the xid window the removal route holds to (api's TestXidWindowRouteTable).
+// deletes (migration 20261117025906). The excerpt freshness and owed row share that statement.
+// The decisions queues are deleted after the forms queue's delete has relayed into the live queue
+// (migration 20261126040100), alongside the backoff, keeping the removal's xid window unchanged.
 //
-// The refs rows are deleted as the owner (store.AsOwner, in tx), as Replacement.Queue writes
-// them: a row whose far end the remover does not see is the document's too, and would otherwise
-// outlive it as a backlink its viewers read. The delete returns no row. The statement that settles
-// the queues and deletes the freshness and the owed row runs under the remover's row security: the
-// queues hold no project's content, and reference_excerpt_freshness and reference_excerpt_owed
-// each pass the document's row through the document, which the remover sees.
+// Delete refs as owner, as Replacement.Queue writes them: a far end the remover cannot see is
+// still the document's backlink. Queues carry no project content; freshness and owed rows follow
+// the visible document's policy.
 func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
@@ -59,7 +57,15 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
 	}
-	return ClearExcerptBackoff(ctx, tx, artifactID)
+	// kept for one release: decisions-ref-repair
+	if _, err := tx.Exec(ctx, `
+		with seed as (delete from refs_decisions_forms_seed_owed where kind = 'artifact' and id = $1::uuid),
+		     decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
+		delete from reference_excerpt_backoff where artifact_id = $1::uuid
+	`, artifactID); err != nil {
+		return fmt.Errorf("settle the decisions index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
+	}
+	return nil
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and

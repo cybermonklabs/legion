@@ -87,12 +87,15 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
+	if pending.limits.Failure != "" {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}, nil
+	}
 	if withheld := s.withheldFromSession(ctx, pending.resolved.attemptSessionID, message.IssueKey, nil); withheld != "" {
 		return sendOutcome{failure: withheld}, nil
 	}
 	// The copy goes to the session's own subject, so its frame is what that session may read
 	// (encodeFrame), as a send's is.
-	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID)
+	frame, err := s.encodeFrame(ctx, pending.frame, "", pending.resolved.attemptSessionID, pending.limits)
 	if err != nil {
 		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}, nil
 	}

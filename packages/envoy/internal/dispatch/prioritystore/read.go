@@ -73,9 +73,43 @@ func AdvancesMemberWalk(children string, depthCap int) string {
 const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority + `' and live.id = cu.to_id
 			and live.state = '` + StateLive + `'`
 
+// AdvancesWalk climbs each subject's parent chain, at most depthCap links.
+// The caller defines issues and subjects before this recursive term.
+func AdvancesWalk(depthCap int) string {
+	return `advances_chain as (
+		select s.key as start, s.key as issue_key, 0 as depth
+		from subjects s
+		union all
+		select c.start, p.parent_key, c.depth + 1
+		from advances_chain c join issues p on p.key = c.issue_key
+		where p.parent_key is not null and c.depth < ` + strconv.Itoa(depthCap) + `
+	)`
+}
+
+// AdvancesLiveAtCut joins the priority a relation names (cu.to_id) to the one live at the cut, in
+// place of AdvancesLiveJoin, for a read at a cut. It reads the term PrioritiesLiveAtCut, which the
+// statement defines before it.
+const AdvancesLiveAtCut = `priorities_live_at_cut live on live.id = cu.to_id`
+
+// PrioritiesLiveAtCut is the term priorities_live_at_cut: each priority that was live at the cut,
+// for a read at a cut. priority_nodes keeps only the state that a priority has now, so a priority
+// deleted or restored after the cut would read in its present state. The state of a priority is
+// its newest state tuple (Create, SetState), and the shadow of priority_tuples holds the tuples at
+// the cut.
+const PrioritiesLiveAtCut = `priorities_live_at_cut as (
+		select stated.id from (
+			select distinct on (t.from_id) t.from_id as id, t.to_id as state
+			from priority_tuples t
+			where t.from_kind = '` + KindPriority + `' and t.kind = '` + AttributeState + `'
+				and t.to_kind = '` + KindValue + `'
+			order by t.from_id, t.seq desc
+		) stated
+		where stated.state = '` + StateLive + `'
+	)`
+
 // AdvancesChainOf is advances_chain read from chain, a refs.IssueChainTerm the statement
 // defines before it that climbs every link, rather than walked: each of its rows, with the
-// issue's key as issue_key, which are the rows api.issueAdvancesWalk makes for every subject and
+// issue's key as issue_key, which are the rows AdvancesWalk makes for every subject and
 // parent an issue carries. The walk also keeps a key no issue carries, since it reads no row for
 // a subject and none for a parent before it steps to it, and chain, which reads both, does not:
 // the listing's subjects are its rows' keys, but for the null key `api.listed` names beside an empty
@@ -99,9 +133,9 @@ func AdvancesChainOf(chain string) string {
 }
 
 // AdvancesTermsJoining writes api.issueAdvancesTerms over chain, the term advances_chain
-// (api.issueAdvancesWalk, or AdvancesChainOf a walk the statement shares), with live, the join
+// (AdvancesWalk, or AdvancesChainOf a walk the statement shares), with live, the join
 // of the priority that a relation names (cu.to_id) to a live priority, aliased live
-// (AdvancesLiveJoin, api.issueAdvancesLiveAtCut).
+// (AdvancesLiveJoin, AdvancesLiveAtCut).
 func AdvancesTermsJoining(chain, live string) string {
 	return chain + `, advances_current as (
 		` + AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id in (select issue_key from advances_chain)`) + `

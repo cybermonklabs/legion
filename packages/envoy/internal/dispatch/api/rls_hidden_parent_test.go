@@ -1,7 +1,7 @@
 package api
 
-// rls_hidden_parent_test.go holds the rows of plan.md v76's rd-hidden-parent
-// (dispatch://INFRA-6168/artifact/plan-md@v76): no field that names an issue the server checked or
+// rls_hidden_parent_test.go holds the rows of plan.md v86's rd-hidden-parent
+// (dispatch://INFRA-6168/artifact/plan-md@v86): no field that names an issue the server checked or
 // derived names one its reader does not see, in any answer, and a write of such a reader keeps
 // the parent and the blockers it does not see. The world is the tester's prioprobe.sh's
 // (dispatch://INFRA-6168/comment/88e232f5-96eb-4de7-8b1a-bda18be20378), filed by alice while every
@@ -15,7 +15,9 @@ package api
 //     parent under a hidden grandparent;
 //   - PUBA-1 is then blocked by PRIV-1, and PRIV-2 filed under PUBA-1.
 //
-// Then PRIV turns private, alice its owner, and bob sees PUBA alone.
+// Then PRIV turns private, alice its owner, and bob sees PUBA alone. An event bob writes records
+// what the owner reads (rd-event-record, rls_event_record_test.go), so alice's feeds give what the
+// owner's read of each stored payload gives, the keys bob does not see included.
 
 import (
 	"context"
@@ -27,14 +29,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// hiddenParentWorld is one row's server over a database of its own, the world above filed on it.
+// hiddenParentWorld is one row's server over a database of its own, the world above filed on it,
+// and served, the server, which a row reads at a past time waits on.
 type hiddenParentWorld struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 }
 
 // hiddenParentRow is what a row reads of an issue an answer carries.
@@ -53,28 +58,40 @@ type hiddenParentRow struct {
 // newHiddenParentWorld files the world, and makes PRIV private where private is set.
 func newHiddenParentWorld(t *testing.T, private bool) hiddenParentWorld {
 	t.Helper()
+	return newHiddenParentWorldThen(t, private, nil)
+}
+
+// newHiddenParentWorldThen is newHiddenParentWorld with then run on the world once it is filed,
+// while every project is still public: a row that needs more of the world files it there.
+func newHiddenParentWorldThen(t *testing.T, private bool, then func(hiddenParentWorld)) hiddenParentWorld {
+	t.Helper()
 	database := storetest.Open(t)
-	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-	w := hiddenParentWorld{handler: handler, database: database}
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+	w := hiddenParentWorld{handler: handler, database: database, served: served}
+	w.file(t)
+	if then != nil {
+		then(w)
+	}
+	if private {
+		makeRLSPrivate(t, database, deps.Events, "PRIV")
+	}
+	return w
+}
+
+// file files the world above on w's server, as alice, while every project is public.
+func (w hiddenParentWorld) file(t *testing.T) {
+	t.Helper()
 	for _, project := range []string{"PUBA", "PRIV"} {
 		w.ok(t, "alice", http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
 	}
-	file := func(project, title string, fields map[string]any) string {
-		t.Helper()
-		body := map[string]any{"project": project, "title": title, "force": true}
-		for name, value := range fields {
-			body[name] = value
-		}
-		return createdIssue(t, "file "+title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")).Key
-	}
 	keys := []string{
-		file("PRIV", "The secret parent", map[string]any{"priority": 1, "repo": "acme/secret"}),
-		file("PUBA", "The public parent", map[string]any{"priority": 2}),
-		file("PUBA", "The child of the secret parent", map[string]any{"parent": "PRIV-1"}),
-		file("PUBA", "The child of the public parent", map[string]any{"parent": "PUBA-1"}),
-		file("PUBA", "The issue blocked by both parents", map[string]any{"blocked_by": []string{"PRIV-1", "PUBA-1"}}),
-		file("PUBA", "The grandchild of the secret parent", nil),
-		file("PUBA", "The public child of the secret parent", map[string]any{"parent": "PRIV-1"}),
+		w.fileIssue(t, "PRIV", "The secret parent", map[string]any{"priority": 1, "repo": "acme/secret"}),
+		w.fileIssue(t, "PUBA", "The public parent", map[string]any{"priority": 2}),
+		w.fileIssue(t, "PUBA", "The child of the secret parent", map[string]any{"parent": "PRIV-1"}),
+		w.fileIssue(t, "PUBA", "The child of the public parent", map[string]any{"parent": "PUBA-1"}),
+		w.fileIssue(t, "PUBA", "The issue blocked by both parents", map[string]any{"blocked_by": []string{"PRIV-1", "PUBA-1"}}),
+		w.fileIssue(t, "PUBA", "The grandchild of the secret parent", nil),
+		w.fileIssue(t, "PUBA", "The public child of the secret parent", map[string]any{"parent": "PRIV-1"}),
 	}
 	if want := []string{"PRIV-1", "PUBA-1", "PUBA-2", "PUBA-3", "PUBA-4", "PUBA-5", "PUBA-6"}; !slices.Equal(keys, want) {
 		t.Fatalf("filed %v, want %v", keys, want)
@@ -82,13 +99,20 @@ func newHiddenParentWorld(t *testing.T, private bool) hiddenParentWorld {
 	w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-1", map[string]any{"components": map[string]any{"mode": "none", "reason": "process"}}, http.StatusOK)
 	w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-5", map[string]any{"parent": "PUBA-6"}, http.StatusOK)
 	w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-1", map[string]any{"blocked_by": []string{"PRIV-1"}}, http.StatusOK)
-	if key := file("PRIV", "The secret child of the public parent", map[string]any{"parent": "PUBA-1"}); key != "PRIV-2" {
+	if key := w.fileIssue(t, "PRIV", "The secret child of the public parent", map[string]any{"parent": "PUBA-1"}); key != "PRIV-2" {
 		t.Fatalf("filed %s, want PRIV-2", key)
 	}
-	if private {
-		makeRLSPrivate(t, database, deps.Events, "PRIV")
+}
+
+// fileIssue is alice's create of an issue of project titled title, with fields beside, answering
+// its key.
+func (w hiddenParentWorld) fileIssue(t *testing.T, project, title string, fields map[string]any) string {
+	t.Helper()
+	body := map[string]any{"project": project, "title": title, "force": true}
+	for name, value := range fields {
+		body[name] = value
 	}
-	return w
+	return createdIssue(t, "file "+title, w.send(t, "alice", http.MethodPost, "/api/v1/issues", body)).Key
 }
 
 // send is login's request.
@@ -197,12 +221,16 @@ func priorityOf(value *int) string {
 // hold the string PRIV- nowhere in their whole body, while alice's feeds hold PRIV-1; his ?parent=
 // of PRIV-1 answers what ?parent= of a key no issue holds answers; his read of PUBA-2's graph
 // edges names no PRIV- key; and his status change of PUBA-5 with include_parent, which moves
-// PUBA-6 whose parent he does not see, answers no PRIV- key.
+// PUBA-6 whose parent he does not see, answers no PRIV- key. alice's v1 and v2 feeds of PUBA-5 and
+// PUBA-6 then give each event's payload as the owner reads it stored, and the issue.updated that
+// bob's status change appended on each records the priority P1 from PRIV-1, which he does not see
+// (plan.md v77, rd-event-record).
 //
 // Red at cd617a3d: bob's reads give PUBA-2 "parent":"PRIV-1", his feeds hold PRIV-1 in parent,
 // ancestors, priority_from, blocked_by, references_changed and child.added's child_key, his
 // ?parent=PRIV-1 lists PUBA-2 and PUBA-6, the graph read names PRIV-1 as PUBA-2's node parent,
-// and the status change's entry of PUBA-6 names parent PRIV-1.
+// and the status change's entry of PUBA-6 names parent PRIV-1. Without rd-event-record,
+// bob's status change records null priority fields on PUBA-5 and PUBA-6.
 func TestAHiddenParentAndBlockerAreNamedInNoAnswer(t *testing.T) {
 	t.Parallel()
 	w := newHiddenParentWorld(t, true)
@@ -288,6 +316,16 @@ func TestAHiddenParentAndBlockerAreNamedInNoAnswer(t *testing.T) {
 	}
 	feed := w.ok(t, "bob", http.MethodGet, "/api/v2/issues/PUBA-6/events", nil, http.StatusOK).Body.String()
 	noPrivateKey("v2 feed of PUBA-6 after the status change", feed)
+	for _, key := range []string{"PUBA-5", "PUBA-6"} {
+		for _, version := range []string{"v1", "v2"} {
+			w.requireFeedIsTheRecord(t, "alice", version, key)
+		}
+		stored := w.newestRecord(t, key, "issue.updated")
+		if stored.actor != "bob" || keyOf(stored.record.PriorityFrom) != "PRIV-1" || priorityOf(stored.record.ResolvedPriority) != "P1" {
+			t.Errorf("the newest issue.updated of %s, event %d by %q, records priority %s from %q, want bob's status change recording P1 from PRIV-1, as the owner reads it",
+				key, stored.id, stored.actor, priorityOf(stored.record.ResolvedPriority), keyOf(stored.record.PriorityFrom))
+		}
+	}
 }
 
 // TestAWriteOfAReaderWhoDoesNotSeeTheParentKeepsIt is proof (2) of rd-hidden-parent. bob's title
@@ -408,5 +446,87 @@ func TestALiveEventFrameNamesNoHiddenParent(t *testing.T) {
 	stored := w.asOK(t, rlsOwner, http.MethodGet, "/api/v1/issues/"+w.issue[rlsOpen]+"/events", nil, http.StatusOK).Body.String()
 	if !strings.Contains(stored, hidden) {
 		t.Errorf("alice's feed of %s names %s nowhere, so the frame's search proves nothing: %s", w.issue[rlsOpen], hidden, cutBody(stored))
+	}
+}
+
+// TestANonOpenReadersFeedAndIssueReadAgreeOnAdvances is the check from rd-hidden-parent.
+// A limited member reads PUBA but no priority_nodes row. Compare her issue read with its event.
+// This check changes no production rule. The architect decides what to do if it fails.
+func TestANonOpenReadersFeedAndIssueReadAgreeOnAdvances(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorldThen(t, true, func(w hiddenParentWorld) {
+		w.ok(t, "alice", http.MethodPost, "/api/v1/priorities", map[string]any{
+			"id": "record-goal", "title": "An advance in the event record",
+		}, http.StatusCreated)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-2", map[string]any{
+			"advances": []string{"record-goal"},
+		}, http.StatusOK)
+		seedPeople(t, w.database, "lena")
+		if _, err := w.database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'lena'`); err != nil {
+			t.Fatalf("make lena a limited member: %v", err)
+		}
+		listOnProject(t, w.database, "PUBA", "person", "lena")
+	})
+	if viewer := personViewer(t, w.database, "lena"); viewer.Open || !viewer.SeesProject("PUBA") {
+		t.Fatalf("lena's viewer is %+v, want a non-open viewer that sees PUBA", viewer)
+	}
+	response := w.ok(t, "lena", http.MethodGet, "/api/v1/issues/PUBA-2", nil, http.StatusOK)
+	issue := decodeBody[model.Issue](t, response)
+	stored := w.newestRecord(t, "PUBA-2", "issue.updated")
+	events, _ := w.feedEvents(t, "lena", feedTarget("v1", "PUBA-2"))
+	event, held := events[stored.id]
+	if !held {
+		t.Fatalf("lena's feed has no event %d, which set PUBA-2's advances", stored.id)
+	}
+	var payload model.IssueEventPayload
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatalf("decode event %d: %v", event.ID, err)
+	}
+	if !slices.Equal(payload.Advances, issue.Advances) {
+		t.Errorf("lena's event %d advances %v, but her issue read advances %v", event.ID, payload.Advances, issue.Advances)
+	}
+}
+
+// An open viewer keeps the same advances in the issue read and feed, even with a limited member.
+func TestAnOpenReadersFeedAndIssueReadKeepAdvances(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorldThen(t, true, func(w hiddenParentWorld) {
+		w.ok(t, "alice", http.MethodPost, "/api/v1/priorities", map[string]any{
+			"id": "record-goal", "title": "An advance in the event record",
+		}, http.StatusCreated)
+		w.ok(t, "alice", http.MethodPatch, "/api/v1/issues/PUBA-2", map[string]any{
+			"advances": []string{"record-goal"},
+		}, http.StatusOK)
+		seedPeople(t, w.database, "lena")
+		if _, err := w.database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'lena'`); err != nil {
+			t.Fatalf("make lena a limited member: %v", err)
+		}
+		listOnProject(t, w.database, "PUBA", "person", "lena")
+	})
+	want := []model.IssueAdvance{{ID: "record-goal"}}
+	stored := w.newestRecord(t, "PUBA-2", "issue.updated")
+	for _, person := range []string{"alice", "bob"} {
+		if viewer := personViewer(t, w.database, person); !viewer.Open {
+			t.Fatalf("%s's viewer is %+v, want an open viewer", person, viewer)
+		}
+		for _, version := range []string{"v1", "v2"} {
+			response := w.ok(t, person, http.MethodGet, "/api/"+version+"/issues/PUBA-2", nil, http.StatusOK)
+			issue := decodeBody[model.Issue](t, response)
+			if !slices.Equal(issue.Advances, want) {
+				t.Errorf("%s's %s issue read advances %v, want %v", person, version, issue.Advances, want)
+			}
+			events, _ := w.feedEvents(t, person, feedTarget(version, "PUBA-2"))
+			event, held := events[stored.id]
+			if !held {
+				t.Fatalf("%s's %s feed has no event %d", person, version, stored.id)
+			}
+			var payload model.IssueEventPayload
+			if err := json.Unmarshal(event.Payload, &payload); err != nil {
+				t.Fatalf("decode event %d: %v", event.ID, err)
+			}
+			if !slices.Equal(payload.Advances, want) {
+				t.Errorf("%s's %s event advances %v, want %v", person, version, payload.Advances, want)
+			}
+		}
 	}
 }

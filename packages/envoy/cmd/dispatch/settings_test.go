@@ -184,6 +184,193 @@ func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
+func rumFixtureSettings() map[string]string {
+	return map[string]string{
+		"DISPATCH_RUM_APPLICATION_ID": rand.Text(),
+		"DISPATCH_RUM_CLIENT_TOKEN":   rand.Text(),
+		"DISPATCH_RUM_SITE":           "us3.datadoghq.com",
+		"DISPATCH_RUM_ENV":            "fixture-" + rand.Text(),
+	}
+}
+
+func rumSettingReachesShell(setting, field string) func(*testing.T) {
+	return func(t *testing.T) {
+		values := rumFixtureSettings()
+		boot, err := resolveBootConfig(bootEnvironment(values))
+		if err != nil {
+			t.Fatal("boot refused a complete RUM configuration")
+		}
+		if got := rumShellConfig(t, boot); len(got) != 5 || got[field] != values[setting] || got["proxy"] != "/api/v2/rum/forward" {
+			t.Errorf("%s did not reach the dashboard shell as %s with the same-origin forward", setting, field)
+		}
+		missing := withOverrides(values, map[string]string{setting: " "})
+		assertRUMDisabled(t, bootEnvironment(missing), missing, []string{setting}, "")
+	}
+}
+
+func rumSiteReachesIntake(t *testing.T) {
+	rumSettingReachesShell("DISPATCH_RUM_SITE", "site")(t)
+	for _, region := range []string{"us3", "uk1"} {
+		values := rumFixtureSettings()
+		values["DISPATCH_RUM_SITE"] = region + ".datadoghq.com"
+		boot, err := resolveBootConfig(bootEnvironment(values))
+		if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != "https://browser-intake-"+region+"-datadoghq.com" {
+			t.Errorf("%s did not select its fixed HTTPS intake", region)
+		}
+	}
+	unsupported := rumFixtureSettings()
+	unsupported["DISPATCH_RUM_SITE"] = "datadog.example"
+	assertRUMDisabled(t, bootEnvironment(unsupported), unsupported, nil, "DISPATCH_RUM_SITE")
+	assertRUMDisabled(t, bootEnvironment(nil), nil, nil, "")
+}
+
+func rumTestOriginReachesOnlyTheForward(t *testing.T) {
+	const origin = "http://127.0.0.1:7777"
+	const setting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
+	values := rumFixtureSettings()
+	values[setting] = origin + "/"
+	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
+	for _, fixture := range []struct {
+		name string
+		env  settingValues
+	}{
+		{"trusted_header", envGetter(headerIdentityEnvironment(values))},
+		{"dev_sign_in", devSignInEnvironment(values)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			boot, err := resolveBootConfig(fixture.env)
+			if err != nil || boot.RUM == nil || boot.RUM.IntakeOrigin.String() != origin {
+				t.Fatal("the loopback test origin did not replace the intake origin")
+			}
+			got := rumShellConfig(t, boot)
+			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
+				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
+			}
+			for _, value := range got {
+				if strings.Contains(value, origin) {
+					t.Fatal("the loopback origin reached the browser configuration")
+				}
+			}
+		})
+	}
+	assertRUMRefusal(t, bootEnvironment(values), values, setting)
+	cookieWithoutOIDC := withOverrides(values, map[string]string{"DISPATCH_IDENTITY": "cookie"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(cookieWithoutOIDC)), cookieWithoutOIDC, setting)
+	partial := withOverrides(values, map[string]string{
+		"DISPATCH_RUM_APPLICATION_ID": "",
+		"DISPATCH_RUM_CLIENT_TOKEN":   "",
+		"DISPATCH_RUM_SITE":           "datadog.example",
+	})
+	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
+	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
+		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
+	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
+	if _, err := resolveBootConfig(devSignInEnvironment(public)); err == nil || !strings.Contains(err.Error(), "DISPATCH_LISTEN_HOST") {
+		t.Fatal("dev sign-in with a RUM capture did not refuse a non-loopback listener")
+	}
+	configuredKey := withOverrides(values, map[string]string{"DISPATCH_SIGNING_KEY": "production-cookie-key"})
+	assertRUMRefusal(t, devSignInEnvironment(configuredKey), values, "DISPATCH_SIGNING_KEY")
+	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
+	for _, invalid := range []string{
+		"http://example.net:7777",
+		"https://127.0.0.1:7777",
+		"http://user:password@127.0.0.1:7777",
+		"http://127.0.0.1:7777/capture",
+		"http://127.0.0.1:7777/%2F",
+		"http://127.0.0.1:7777?",
+		"http://127.0.0.1:7777?query",
+		"http://127.0.0.1:7777#",
+		"http://127.0.0.1:7777#fragment",
+		"\t",
+	} {
+		wrong := withOverrides(values, map[string]string{setting: invalid})
+		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
+		assertRUMRefusal(t, devSignInEnvironment(wrong), wrong, setting)
+	}
+}
+
+func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
+	t.Helper()
+	var logged cmdtest.LockedBuffer
+	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
+	boot, err := resolveBootConfig(env)
+	restore()
+	if err != nil || boot.RUM != nil {
+		t.Fatal("boot must accept the settings with no RUM configuration")
+	}
+	if rumShell(t, boot) != rumShellHTML {
+		t.Error("the dashboard must serve the original shell with RUM disabled")
+	}
+	output := logged.String()
+	for name, value := range values {
+		if value := strings.TrimSpace(value); value != "" && strings.Contains(output, value) {
+			t.Errorf("startup warning exposed the value of %s", name)
+		}
+	}
+	lines := logtest.JSONLines(t, output)
+	if len(missing) == 0 && unsupported == "" {
+		if len(lines) != 0 {
+			t.Error("boot logged a warning with no RUM settings or override")
+		}
+		return
+	}
+	if len(lines) != 1 || lines[0][slog.LevelKey] != slog.LevelWarn.String() {
+		t.Fatalf("boot logged %d lines, want one warning", len(lines))
+	}
+	if got, _ := lines[0]["missing"].(string); got != strings.Join(missing, ", ") {
+		t.Errorf("the warning did not list exactly these missing settings: %v", missing)
+	}
+	if got, _ := lines[0]["unsupported"].(string); got != unsupported {
+		t.Errorf("the warning did not identify the unsupported setting %q", unsupported)
+	}
+}
+
+func assertRUMRefusal(t *testing.T, env settingValues, values map[string]string, setting string) {
+	t.Helper()
+	_, err := resolveBootConfig(env)
+	if err == nil || !strings.Contains(err.Error(), setting) {
+		t.Fatalf("boot did not refuse the RUM configuration by naming %s", setting)
+	}
+	for name, value := range values {
+		if value := strings.TrimSpace(value); value != "" && strings.Contains(err.Error(), value) {
+			t.Errorf("boot refusal exposed the value of %s", name)
+		}
+	}
+}
+
+const rumShellHTML = "<!doctype html><html><head></head><body></body></html>"
+
+func rumShell(t *testing.T, boot bootConfig) string {
+	t.Helper()
+	path := writeFile(t, "index.html", rumShellHTML)
+	options := routes.AppContextOptions{WebDistDir: filepath.Dir(path)}
+	url := "/"
+	if boot.DevSignIn {
+		options.ServerURL = devSignInOrigin
+		url = devSignInOrigin + "/"
+	}
+	handler := routerFor(t, boot, options)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, url, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("dashboard shell status = %d, want 200", response.Code)
+	}
+	return response.Body.String()
+}
+
+func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
+	t.Helper()
+	_, after, open := strings.Cut(rumShell(t, boot), `<script id="dispatch-rum-config" type="application/json">`)
+	data, _, close := strings.Cut(after, "</script>")
+	var config map[string]string
+	if !open || !close || json.Unmarshal([]byte(data), &config) != nil {
+		t.Fatal("dashboard shell did not hold an inert RUM configuration")
+	}
+	return config
+}
+
 // listenerBearers serves GET /api/v1/agents with Dispatch resolved from overrides against a listener
 // stand-in that answers 401 to every bearer but taken, and returns every Authorization it received.
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
@@ -545,6 +732,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	cases := map[string]func(t *testing.T){
 		"DISPATCH_MERGE_WINDOW_REPOS":      TestMergeWindowRepositoriesSetting,
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": TestMergeWindowWorkerURLSetting,
+		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": TestMergeWindowQueueCapsSetting,
 		"DISPATCH_CLOSE_PULL_REQUESTS":     TestTheCloseSettingIsOffUnlessOn,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
@@ -1886,6 +2074,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("web dist = %q, %v", dir, err)
 			}
 		},
+		"DISPATCH_RUM_APPLICATION_ID":     rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
+		"DISPATCH_RUM_CLIENT_TOKEN":       rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
+		"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
+		"DISPATCH_RUM_ENV":                rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
+		"DISPATCH_TEST_RUM_INTAKE_ORIGIN": rumTestOriginReachesOnlyTheForward,
 		"DISPATCH_API_V1_END": func(t *testing.T) {
 			// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
 			// ignored; unset or empty, /api/v1 has no end.
@@ -2796,37 +2989,33 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a document that puts
-// a decision block, a plan that puts plan_role and a document that puts a check block carrying
-// ci_repo, each of which its manifest stages for the next version, into a document that holds none,
-// unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads
-// but cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting
-// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
+// plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
+// stages for the next version, into a document that holds none, unless
+// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
+// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
+// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: decision, plan_role and check's
-// ci_repo, since a reading sits in a decision or an ask and shaped is an attribute of an ask. The
-// check keeps the rules of a check CI proves (ci_check set, no run, no when but the default
-// before_merge, and a negative control), so the setting alone decides the answer. It moves to the
-// next staged element at each version that makes one of them creatable. The hook on a made-up
-// element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest creates
-// plan_task's merges, so each process, with the setting or without it, takes a plan that puts
-// merges into a document that holds none.
+// manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
+// two elements it stages. The check keeps the rules of a check CI proves (ci_check set, no run, no
+// when but the default before_merge, and a negative control), so the setting alone decides the
+// answer. It moves to the next staged element at the version that makes them creatable. The hook
+// on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
+// creates the decision block and plan_task's merges, so each process, with the setting or without
+// it, takes a document that puts a decision, and a plan that puts merges, into a document that
+// holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	staged := []struct{ element, name, content string }{
-		{`typed block "decision"`, "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
 		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
 		{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
 	}
-	merges, err := json.Marshal(map[string]string{
-		"name":    "merges.md",
-		"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
-	})
-	if err != nil {
-		t.Fatal(err)
+	created := []struct{ element, name, content string }{
+		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
 	}
 	for _, run := range []struct {
 		env     map[string]string
@@ -2840,7 +3029,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 		process.waitHealthy(t)
 		process.createProject(t, "ACME", "Acme")
-		key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
+		key, _ := process.createIssueIn(t, "ACME", "Staged elements in documents of their own", "Ship it.")
 		for _, document := range staged {
 			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
 			if err != nil {
@@ -2858,9 +3047,14 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
-		planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
-		if planned.status != http.StatusCreated {
-			t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
+		for _, document := range created {
+			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin)); answer.status != http.StatusCreated {
+				t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
+			}
 		}
 	}
 }

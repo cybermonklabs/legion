@@ -16,22 +16,7 @@ import (
 // whatever context its caller hands it (plan D3), so the fill reads every issue and writes every
 // row of issue_resolved as the owner.
 func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
-	runIssueResolvedFillOn(store.WithSystemWork(ctx), clock.Real(), database)
-}
-
-// runIssueResolvedFillOn is RunIssueResolvedFill with its retry wait on c, so a test can advance a
-// fake clock without waiting wall time.
-func runIssueResolvedFillOn(ctx context.Context, c clock.Clock, database *store.Store) {
-	runUnleasedFill(ctx, c, leasedFill{
-		fill:           database.FillIssueResolved,
-		done:           database.IssueResolvedFillDone,
-		retry:          unleasedFillRetry,
-		gone:           store.ErrIssueResolvedProgressGone,
-		table:          "issue_resolved_fill",
-		failedLine:     "dispatch: the issue_resolved fill failed",
-		doneFailedLine: "dispatch: reading whether the issue_resolved fill is finished failed",
-		goneLine:       "dispatch: the issue_resolved fill has no progress row to record its place in, so this process will not try to fill again",
-	})
+	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.IssueResolvedFill)
 }
 
 // issueResolvedFilled answers whether a listing that names an `advances` key reads each row's

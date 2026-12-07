@@ -849,11 +849,15 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // test that runs the listener's binary sets with -ldflags: shorter
 // ("-X main.sendRequestBudgetBuild=350ms", shortBudgetListenerBinary), so a row whose request must
 // run out of its budget in an outage is answered within that budget rather than 3.5 s; or longer
-// ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary), so the routes and the
+// ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary, and 2h, the alone rigs'
+// aloneListenerBinary, which new_durable_replay_test.go's rig builds too), so the routes and the
 // bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
-// the bus clients' wait for each JetStream request (listenerRequestWaitOptions) outlast the test
-// binary on a loaded node. No verdict reads the overridden value. It is empty in every other
-// build, and a build that set it to no positive duration stops at the start.
+// the bus clients' request wait (listenerRequestWaitOptions: what bus.WithRequestWait names)
+// outlast every guard that runs the rows on a loaded node: envoy-go-race's 30-minute -timeout for
+// cmd/listener (.github/workflows/ci-job-envoy-go-race.yaml) and envoy-go's 20-minute one
+// (.github/workflows/ci-job-envoy-go.yaml), and a guard raised past 2 h moves the alone rigs'
+// value. No verdict reads the overridden value. It is empty in every other build, and a build that
+// set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
@@ -861,29 +865,39 @@ var sendRequestBudgetBuild string
 var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", sendRequestBudgetBuild, sendRequestBudget)
 
 // sendRequestBound returns bound, a bound that a route runs inside or beside its budget, scaled by
-// the same factor as a test build's budget (both shorter, as in shortBudgetListenerBinary, and
-// longer, as in heldWindowsListenerBinary): of two bounds it wraps, the one that ends a call first
-// at 3.5 s ends it first there too, and the route reaches its 503 by the same path, while in a
-// long-budget build every wrapped bound outlasts the test binary beside the route budget. A bound
-// that a route does not wrap keeps its production value in such a build. With the production
-// budget it returns bound exactly.
+// the factor of a test build's budget over sendRequestBudget: of two bounds it wraps, the one that
+// ends a call first at 3.5 s ends it first there too, and the route reaches its 503 by the same
+// path. A shorter budget scales each bound down (350 ms, shortBudgetListenerBinary: by a tenth),
+// and a longer one scales each up (2 h: by about 2,057, so each bound of a second or more is past
+// 30 minutes there; 1000 h, heldWindowsListenerBinary), so in a long-budget build every wrapped
+// bound outlasts the test binary beside the route budget. A bound that a route does not wrap keeps
+// its production value in such a build. With the production budget it returns bound exactly
+// (boundScaledTo).
 func sendRequestBound(bound time.Duration) time.Duration {
-	if listenerSendRequestBudget == sendRequestBudget {
-		return bound
-	}
-	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
+	return boundScaledTo(bound, listenerSendRequestBudget)
 }
 
-// listenerRequestWaitOptions are the options that set how long nats.go waits for the answer to
-// each JetStream request it runs for one of this listener's bus clients (bus.WithRequestWait): in
-// a build whose route budget is above production (heldWindowsListenerBinary), bus.RequestTimeout
-// scaled by that budget's factor (sendRequestBound), so such a request does not end at 10 s inside
-// a step that build's test waits on; none in production or in a build whose budget is shorter
-// (shortBudgetListenerBinary), whose clients keep the bus's 10 s. listenerDialOptions hands them to
-// every bus client the listener connects. They reach the JetStream contexts the bus opens for a
-// client, which bus.WithRequestWait names, and neither a JetStream context a package opens on the
-// client's connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a
-// deadline the bus arms from bus.RequestTimeout itself.
+// boundScaledTo is bound scaled by the factor of budget over sendRequestBudget, and at least a
+// nanosecond. At production's budget it is bound itself, with no arithmetic between, so every
+// deployed build keeps each bound to the nanosecond.
+func boundScaledTo(bound, budget time.Duration) time.Duration {
+	if budget == sendRequestBudget {
+		return bound
+	}
+	return max(time.Nanosecond, time.Duration(float64(bound)*float64(budget)/float64(sendRequestBudget)))
+}
+
+// listenerRequestWaitOptions are the options that set each bus client's request wait
+// (bus.WithRequestWait, whose doc names each wait it bounds). In a build whose route budget is
+// above production (heldWindowsListenerBinary, aloneListenerBinary), that wait is
+// bus.RequestTimeout scaled by the budget's factor (sendRequestBound), so none of the waits the
+// option bounds ends at its default inside a step that build's test waits on; none in production or
+// in a build whose budget is shorter (shortBudgetListenerBinary), whose clients keep the bus's own
+// waits. listenerDialOptions hands them to every bus client the listener connects (after
+// natsStart.options' storeRequestWaitBuild wait, so they win in the alone rigs). They reach the
+// waits bus.WithRequestWait names, and neither a JetStream context a package opens on the client's
+// connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a deadline
+// the bus arms from bus.RequestTimeout itself.
 func listenerRequestWaitOptions() []bus.ConnectOption {
 	if listenerSendRequestBudget <= sendRequestBudget {
 		return nil
@@ -1210,16 +1224,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		// The connection probe runs on a goroutine of its own while this one stamps, in the second
-		// the two share (connectionProbeTimeout). It is sent only for a target whose entry records
-		// consumer delivery, whose plugin subscribes its relay subject before it registers: a
-		// target with no entry is stopped with nobody asked, and an entry an older listener wrote
-		// without the field counts as connected while it holds that entry. A probed target whose
-		// probe passed but whose entry advertises no delivery mode is no_receiver: its plugin holds
-		// the relay subject, but nothing writes a message into its conversation now.
+		// the two share (connectionProbeTimeout, on the listener's clock). It is sent only for a
+		// target whose entry records consumer delivery, whose plugin subscribes its relay subject
+		// before it registers: a target with no entry is stopped with nobody asked, and an entry an
+		// older listener wrote without the field counts as connected while it holds that entry. A
+		// probed target whose probe passed but whose entry advertises no delivery mode is
+		// no_receiver: its plugin holds the relay subject, but nothing writes a message into its
+		// conversation now.
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.client, targetSession, target, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, target, logger) }()
 		} else {
 			connected <- hasEntry
 		}
@@ -1266,6 +1281,56 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			Duplicate:      duplicate,
 		})
 	}
+}
+
+// daemonCleanStopSkew is how far past this listener's clock a Legion daemon's clean stop may date
+// its moment. The daemon dates it by its own clock when the process ended (packages/daemon's
+// notify.DeleteConditions), so the bound catches only a daemon whose clock runs well ahead. It does
+// not narrow which registrations the token can remove: a stop dated at this listener's now already
+// removes every registration written before the request arrives. The private-project rule narrows
+// that (sessionDeleteRefusal): a daemon's token removes the current registration of a session
+// whose every project the view answers public or is the token's one project, and of no other.
+const daemonCleanStopSkew = 5 * time.Minute
+
+// notRegisteredAfter is a delete's if_not_registered_after: the moment it names in unix
+// milliseconds, whether the request names one, and whether the value is a positive whole count
+// of milliseconds.
+func notRegisteredAfter(r *http.Request) (millis int64, named, valid bool) {
+	asked := strings.TrimSpace(r.URL.Query().Get("if_not_registered_after"))
+	if asked == "" {
+		return 0, false, false
+	}
+	millis, err := strconv.ParseInt(asked, 10, 64)
+	return millis, true, err == nil && millis > 0
+}
+
+// daemonCleanStop reports whether r is a Legion daemon's clean stop of a session's registration,
+// which a daemon's own token may make for another session (daemonCaller): a request whose
+// if_not_registered_after is valid (notRegisteredAfter) and no more than daemonCleanStopSkew past
+// now. A malformed value is no stop: the route then answers it as any other token's request, 403
+// for another session and otherwise the 400 it gives such a value. Which sessions such a stop
+// removes the registration of is sessionDeleteRefusal's to decide.
+func daemonCleanStop(r *http.Request, millis int64, valid bool, now time.Time) bool {
+	return valid && millis <= now.Add(daemonCleanStopSkew).UnixMilli() && daemonCaller(r)
+}
+
+// sessionDeleteRefusal is the refusal DELETE /v1/sessions/<session> gets from the credential r
+// presented, and nil where r may remove session's registration: the one decision of a Legion
+// daemon's clean stop, under either credential a daemon presents for it. A clean stop under a
+// daemon's own broker token (daemonCleanStop, at the moment millis names) is decided first and
+// without sessionNotBound, which logs every refusal it makes, so the stop it admits writes no line
+// calling it another session's act. It is held to the private-project rule as a daemon's own
+// principal is, with the token's one project as the project it serves (closedProjectRefusal): it
+// removes the registration of a session whose every project the view answers public or is that
+// project. Every other request is sessionNotBound's, with the projects of the Legion daemon's own
+// principal it proved (legionDaemonPrincipals.stops), the daemon's stop under its platform
+// identity token (packages/daemon's notify.HTTPPublisher.StopsAs).
+func sessionDeleteRefusal(r *http.Request, logger *logging.Logger, d *listenerDeps, sessionID string, millis int64, valid bool, now time.Time) *sessionRefusal {
+	if daemonCleanStop(r, millis, valid, now) {
+		caller, _ := brokerCaller(r)
+		return closedProjectRefusal(r, logger, d.sessions, d.view, caller.Projects, sessionID)
+	}
+	return sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, d.legionDaemons.stops(r), sessionID)
 }
 
 // deleteSessionHandler removes a live session registration at shutdown, and answers 200 whether or
@@ -1335,9 +1400,14 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 // A request presenting a broker access token may remove only the registration of the session
 // that token names, and is refused 403 for any other (sessionNotBound): this route acts as the
 // session it names. The Claude Code /clear handoff still deregisters its predecessor, since it
-// does so while it is still that session. A Legion daemon's own principal
-// (ENVOY_LEGION_DAEMON_PRINCIPALS, legionDaemonPrincipals) removes, on this route alone, the
-// registration of a session whose every project the view answers public or that daemon serves.
+// does so while it is still that session. A Legion daemon is the one exception, for its clean stop
+// of a role's session, which is never the daemon's own (sessionDeleteRefusal): its own principal
+// (ENVOY_LEGION_DAEMON_PRINCIPALS, legionDaemonPrincipals), on this route alone, and its own broker
+// token (daemonCaller), for the clean stop alone (daemonCleanStop), remove the registration of a
+// session whose every project the view answers public or that daemon serves: the principal's
+// projects, or the token's one project. The token's unconditional delete, a delete naming a client
+// instance alone, and a stop whose moment is far past this listener's clock are held to its own
+// session like every other token's (daemonCleanStopSkew).
 //
 // A delete that removed an entry this listener's cache held moves the session's known-session
 // record on, keeping its topics (session.KnownSessions.TouchWithin, which writes whatever the
@@ -1357,19 +1427,20 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
-		if refusal := sessionNotBound(r, logger, d.sessions, d.view, d.dispatchPrincipal, d.legionDaemons.stops(r), sessionID); refusal != nil {
+		// The moment is read once, so the credential's check and the delete act on the same one.
+		moment, named, valid := notRegisteredAfter(r)
+		if refusal := sessionDeleteRefusal(r, logger, d, sessionID, moment, valid, time.Now()); refusal != nil {
 			refusal.write(w, "session_id")
 			return
 		}
 		conditions := session.DeleteConditions{ClientInstanceID: strings.TrimSpace(r.URL.Query().Get("client_instance_id"))}
-		if asked := strings.TrimSpace(r.URL.Query().Get("if_not_registered_after")); asked != "" {
-			millis, err := strconv.ParseInt(asked, 10, 64)
-			if err != nil || millis <= 0 {
+		if named {
+			if !valid {
 				writeJSONError(w, http.StatusBadRequest,
 					"if_not_registered_after must be a unix timestamp in milliseconds", "if_not_registered_after")
 				return
 			}
-			conditions.NotRegisteredAfter = millis
+			conditions.NotRegisteredAfter = moment
 		}
 		// Use the listener's clock so a test can hold the request budget open.
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
@@ -1566,10 +1637,9 @@ var publisherLanes = []struct{ prefix, publisher string }{
 // its subject.
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		arrived := time.Now()
-		// The topic publish and the role publish's first resolution count from arrival on
-		// the route's clock. The role delivery window still bounds wall-clock forwards.
-		budgetArrived := d.clk().Now()
+		// The topic publish's budget, and the role publish's first resolution and its delivery
+		// window (publishDeliveryWindow), count from arrival on the route's clock.
+		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
@@ -1707,7 +1777,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// its 400 at any count. That judgement, the transport's, the sender stamp's read and the
 		// publish take this deadline from the caller's own context, so this route too answers a bus
 		// it cannot reach rather than spend the caller's attempt; a role send takes its own.
-		budget, cancelBudget := d.clk().WithDeadline(r.Context(), budgetArrived.Add(listenerSendRequestBudget))
+		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
@@ -1755,13 +1825,19 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if roleWarning != "" {
 				warnings = []string{roleWarning}
 			}
-			ctx, cancel := context.WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
+			// The send's window is armed on the route's clock and shown to nats.go as a deadline it
+			// can read (clock.WithShownDeadline), as the topic publish's budget above is: on the real
+			// clock it is the window itself, and on a test's fake it ends only where the test moves
+			// the fake.
+			window, cancelWindow := d.clk().WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
+			defer cancelWindow()
+			ctx, cancel := clock.WithShownDeadline(window)
 			defer cancel()
 			// The request's keep flag is read by sendToRole and nowhere else: it belongs to this
 			// route's give-up (roleSend.noHolder) rather than to the envelope, which travels on to
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged.
-			sendToRole(ctx, w, edgeScopeOf(r), record, d, item, senderOf(r, item).ofProject(answer), request, role, budgetArrived, warnings)
+			sendToRole(ctx, w, edgeScopeOf(r), record, d, item, senderOf(r, item).ofProject(answer), request, role, arrived, warnings)
 			return
 		}
 		// The send (publishOnDecided) and the counts take the transport's one judgement of the
@@ -4218,6 +4294,16 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 // subscribe's read.
 const knownRecordWriteTimeout = 1 * time.Second
 
+// knownRecordWriteBound is knownRecordWriteTimeout, scaled up with the route budget in a test build
+// whose budget is longer than production's (sendRequestBound), and kept at 1 s in every other
+// build, the 350 ms one included: the write's bound is its own on purpose, so the build that
+// shortens the budget does not shorten it. In the alone rigs' 2 h build it is about 34 minutes,
+// past envoy-go-race's 30-minute -timeout for cmd/listener by only 4 minutes, so a guard raised
+// past it moves the build's budget.
+func knownRecordWriteBound() time.Duration {
+	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
+}
+
 // answerRegistration is the one place subscribeHandler answers a registration it accepted: it
 // writes record, the session's known-session record with the topics the registration stored and
 // the principal it presented, and answers answer.
@@ -4229,7 +4315,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // the 404 of a session no store knows, and a session whose pod is released before its next
 // heartbeat - which would write the record, since this listener's copy holds none - is then not
 // stored for at all. Under 32 busy loops the store work before this write can spend the whole
-// budget, and a write that shared it would then never be sent (bus.Bounded starts no call on a
+// budget, and a write that shared it would then never be sent (bus.BoundedOn starts no call on a
 // context that has ended) while the registration is answered 200 (dispatch://INFRA-3149), so the
 // write is bounded on its own (knownRecordWriteTimeout).
 //
@@ -4290,7 +4376,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBound(knownRecordWriteTimeout))
+	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {

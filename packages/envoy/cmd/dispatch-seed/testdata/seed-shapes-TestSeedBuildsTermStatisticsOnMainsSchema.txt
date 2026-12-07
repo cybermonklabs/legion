@@ -10,6 +10,10 @@
 # Every count is that capture's but search_coverage_project_deltas's: main's tree at that commit
 # holds no such table, so its count is the census of this test's own seed at oldSchemaScale,
 # 0.001, the scale CI runs the test at, logged as above. No test reads a count.
+# Arms 05 and 07 (an ask's anchored_to and owned_by) and 13 (an ask follower's followed_by) were
+# dropped from this list since: they answer only the rows that name no node, the seed names the
+# node of every asks and ask_followers row it writes, and arm 28, the store's own, answers those
+# edges, as it answers the comments' edges of arms 06 and 08.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -22,13 +26,10 @@ graph arm 01	1023
 graph arm 02 child_of->issue	158
 graph arm 03 blocked_by->issue	198
 graph arm 04 attached_to->issue	333
-graph arm 05 anchored_to->artifact	160
-graph arm 07 owned_by->artifact	160
 graph arm 09 replies_to->comment	370
 graph arm 10 answers->comment	740
 graph arm 11 replies_to->ask	740
 graph arm 12 replies_to->message	400
-graph arm 13 followed_by->session	800
 graph arm 14 part_of->component	20
 graph arm 15 depends_on->component	10
 graph arm 16 affects->component	100

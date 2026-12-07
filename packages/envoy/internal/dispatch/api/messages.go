@@ -181,8 +181,22 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.liveView)
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+}
+
+// noteAgentSend uses the attempts already in the response, in attempt order. A failed,
+// pending or duplicate delivery supplies no envelope for joining the listener's request log.
+func noteAgentSend(ctx context.Context, message *model.Message) {
+	if len(message.Deliveries) != 0 {
+		attempt := &message.Deliveries[0]
+		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
+			accesslog.NoteDirectSend(ctx, message.ID, *attempt.EnvelopeID)
+			return
+		}
+	}
+	accesslog.NoteDirectSend(ctx, message.ID, "")
 }
 
 // messageRecovery is the recovery point a keyed message write commits with its message
@@ -233,6 +247,9 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The response still carries the original IDs.
+	// Replay does not call noteAgentSend, so this request line has no timing message_id.
+	// NoteDirectMessage still records the separate dispatch_message_id for source attribution.
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
@@ -668,7 +685,7 @@ func (s *server) createStoredMessage(
 			message.Deliveries = []model.MessageDelivery{attempt}
 			// An attempt to a session the writer does not see reads as one to a session id that
 			// does not exist (maskMessageDeliveryAnswer).
-			s.maskMessageDeliveryAnswer(sending, s.deps.Store.Pool, &message)
+			s.maskMessageDeliveryAnswer(sending, s.maskPool(), &message)
 		}
 	}
 	return message, advice, nil
@@ -1076,7 +1093,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachMessageDeliveries(ctx, s.deps.Store.Pool, deliveries, pointersOf(roots)...); err != nil {
+	if err := s.attachMessageDeliveries(ctx, s.maskPool(), deliveries, pointersOf(roots)...); err != nil {
 		return nil, err
 	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)

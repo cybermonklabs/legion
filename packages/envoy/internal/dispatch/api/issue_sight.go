@@ -28,6 +28,19 @@ import (
 // The stored rows and the stored event payloads keep the true keys: a mask is applied to what one
 // reader is answered and to nothing else, and a reader who sees the issue reads the key.
 
+// maskPool is the pool a mask reads through, the store's, or nil on a server with no store, as on
+// a route table a test builds. A mask sends a statement only after it checks the viewer and the
+// keys it must read, and it sends none for a viewer that sees every project or for no key, so a
+// server with no store answers every mask that needs no read. s.deps.Store.Pool as a mask's
+// argument would dereference the missing store before those checks. A mask that must read on a
+// server with no store fails at its first statement, on the nil pool.
+func (s *server) maskPool() *store.Pool {
+	if s.deps.Store == nil {
+		return nil
+	}
+	return s.deps.Store.Pool
+}
+
 // referenceSight is which of the issues, asks and documents one answer names the request's
 // viewer does not see. Its zero value hides nothing.
 type referenceSight struct {

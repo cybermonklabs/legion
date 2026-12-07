@@ -281,6 +281,7 @@ WAIT_INPUT 400
 ACCESS_ACCOUNT_REQUIRED 403 # #6135, a caller outside the verified access-account list
 ACCESS_LIST_FULL 409 # #6135, a grant that exceeds the project's access list limit
 ADMIN_REQUIRED 403 # #6135, a member management request from a non-administrator
+ANSWERED_ASK_KEPT 409 # #4173, an answered ask's block stays in its document, and only a person's own write takes it out
 APPROVE_ONLY_TOKEN 403 # #5239, an approve-only token calls only the routes the approve list names, and answers only an approval request
 ARTIFACT_EXPIRED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ARTIFACT_MISSING 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
@@ -301,20 +302,24 @@ CHECK_RUN_NOT_SHOWN 403 # #4184, a CI run's token writes its project's results a
 CHECK_RUN_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
+DECISIONS_ARE_NODES 409 # #4173, decisions and the readings under them are nodes of the spec, and no decisions document is written
 DELETE_CONTENDED 409 # #3512, the author of a comment or an issue message can correct or delete it
 DEPLOY_COMMIT_UNKNOWN 400 # #5416, a deploy names a commit its repository holds
 DEPLOY_INPUT 400 # #5416, record a program's deployed build
 DEPLOY_NOT_NEWEST 409 # #5416, a deploy older than the program's current one is refused
 DEVELOPER_BOX_TOKENS_LIVE 409 # #6140, a switch to private while a developer-box token lists the project
 DEVELOPER_BOX_TOKENS_UNAVAILABLE 503 # #6140, a switch to private while the broker cannot count its developer-box tokens
+DOCUMENT_RETIRED 409 # #4173, a retired document takes no new text
 DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725, only a person or an architect of its tree writes the spec or Verification document of an issue Legion runs
 FILES_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
+FIND_CROSSES_SPAN 400 # #6307, a doc-edit find that would lose a span's text or a link, or cut a bold or italic span on a space, is refused
 FOREIGN_CHILD_OPEN 409 # #4884, an acceptance write waits for an open child of another project
 FORWARDED_FOR_INVALID 400 # #5550, a request from a trusted proxy whose X-Forwarded-For that proxy could not have written is refused before any route runs
 FULL_MEMBER_REQUIRED 403 # #6135, access-group operations by limited members
 GROUP_FULL 409 # #6135, a group with too many members
 GROUP_NOT_FOUND 404 # #6135, an access operation on a nonexistent group
 GROUP_OWNER_REQUIRED 403 # #6135, an access-group change by a non-owner
+INSERT_DOES_NOT_FIT 400 # #6307, a doc-edit insert lands inside its anchor's parent, and Markdown that parent cannot hold is refused
 INVALID_AS_OF 400 # #4639, read routes answer as they stood at a past time
 INVALID_COMMENT 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
 INVALID_REPOSITORY 400 # #4457, each project has an optional default repository, and Dispatch writes no repository mapping

@@ -40,7 +40,7 @@ func viewed(s *server, handler http.HandlerFunc) http.HandlerFunc {
 // viewer a test hands store.WithViewer for a method it calls as that person.
 func personViewer(t testing.TB, database *store.Store, login string) model.Viewer {
 	t.Helper()
-	viewer, err := access.Resolve(context.Background(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
+	viewer, err := access.ResolveCaller(context.Background(), database.Pool, model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true})
 	if err != nil {
 		t.Fatalf("resolve %s's viewer: %v", login, err)
 	}

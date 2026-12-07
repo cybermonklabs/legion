@@ -5,6 +5,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,10 +68,19 @@ func newNATSStart(wait time.Duration) *natsStart {
 // same bound. A connect made once the bound has passed gets no wait (a bound of zero or less): it
 // tries ten times, a second apart, whatever the error, as every connect did before the wait. A
 // dial that fails for another reason than a refusal gets those ten tries whatever is left of the
-// bound.
+// bound. Each connect takes storeRequestWait too, before the extra options, as its connection's
+// request wait (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang
+// guard of each bucket opened on its connection, its stream's ensure and its keeper's steps
+// (bus.WithStartHangGuard), and as the bound of each bucket read the bus bounds itself on it
+// (bus.WithBucketReadTimeout): a test build's wait (storeRequestWaitBuild), and 0 in every deployed
+// build, which keeps the bus's own waits: the defaults bus.WithRequestWait's doc names for the
+// request wait, 36 s for the start's hang guard and 10 s for the bucket reads; in a build whose
+// route budget is above production, listenerRequestWaitOptions' scaled bus.WithRequestWait comes
+// later in s.extra and wins over it for the request wait.
 func (s *natsStart) options() []bus.ConnectOption {
 	s.once.Do(func() { s.began = s.clock.Now() })
-	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted)}, s.extra...)
+	wait := storeRequestWait()
+	return append([]bus.ConnectOption{bus.WithCredentialWait(s.wait-s.clock.Now().Sub(s.began), s.refused, s.admitted), bus.WithRequestWait(wait), bus.WithStartHangGuard(wait), bus.WithBucketReadTimeout(wait)}, s.extra...)
 }
 
 // refused records err as the last refusal of the credential.
@@ -140,10 +150,17 @@ func openListenerBus(cfg config.Service, instance string, start *natsStart, line
 // keeps its configuration. Its start waits out a refusal of its credential, of the connect or of a
 // request of the stream's reconcile, for up to start's wait (natsStart.options,
 // bus.WithCredentialWait), handing each refusal to start, which /healthz answers 503 naming while
-// it lasts and which forgets it once the connect has got in (natsStart.admitted).
+// it lasts and which forgets it once the connect has got in (natsStart.admitted). The client is
+// named envoy-listener and this listener's instance. In a test build that set publishAckWaitBuild,
+// the client waits that build's wait for each stored publish's acknowledgement
+// (publishAckWaitOptions); in every other build it waits the bus's own bound. Through
+// natsStart.options it takes storeRequestWaitBuild's wait as its request wait, its start's hang
+// guard and its bucket reads' bound, except that in a build whose route budget is above
+// production, listenerRequestWaitOptions' scaled request wait comes later in start.extra and wins
+// for the request wait; every deployed build keeps the bus's 10 s, 36 s and 10 s.
 func connectListenerBus(cfg config.Service, instance string, start *natsStart) (*bus.Client, error) {
 	name := bus.WithName("envoy-listener " + instance)
-	return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
+	return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 }
 
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)

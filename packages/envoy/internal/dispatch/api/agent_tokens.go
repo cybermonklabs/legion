@@ -220,7 +220,7 @@ func (s *server) updateAgentToken(w http.ResponseWriter, r *http.Request) {
 func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input updateAgentTokenScopesInput) {
 	updateScopes, updateProjects := input.Scopes != nil, input.Projects != nil
 	if !updateScopes && !updateProjects {
-		writeError(w, r, apicode.TokenScopesInput, "name scopes, projects, or both")
+		writeError(w, r, apicode.TokenScopesInput, "scopes is required: it is the whole set the token is to hold, unless the update names projects")
 		return
 	}
 	var scopes, projects []string

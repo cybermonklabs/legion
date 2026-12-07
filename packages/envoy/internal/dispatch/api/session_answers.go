@@ -90,7 +90,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	// A session the caller does not see is answered as a session id that does not exist is: no
 	// delivery names it, so nothing it was sent is listed (hiddenDeliverySessions).
-	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, []string{session})
+	hidden, err := hiddenDeliverySessions(r.Context(), s.maskPool(), []string{session})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

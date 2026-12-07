@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -83,7 +86,7 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	// does not exist (maskMessageDeliveryAnswer).
 	answer := message
 	answer.Deliveries = []model.MessageDelivery{attempt}
-	s.maskMessageDeliveryAnswer(r.Context(), s.deps.Store.Pool, &answer)
+	s.maskMessageDeliveryAnswer(r.Context(), s.maskPool(), &answer)
 	WriteJSON(w, http.StatusCreated, answer.Deliveries[0])
 }
 
@@ -129,6 +132,44 @@ type acceptedDelivery struct {
 	Body string `json:"body"`
 }
 
+// acceptDeliveryInput leaves the optional timing unparsed so a bad sample does not refuse an
+// otherwise valid v1 accept, including requests from clients built before the timing fields.
+type acceptDeliveryInput struct {
+	Actor                   *model.Actor    `json:"actor"`
+	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
+	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+}
+
+// The accept window bounds a useful sample, regardless of the wall clocks of the host and server.
+const maxPluginReceiptToAcceptMS = 60_000
+
+// Go's time parser also takes a comma fraction and some out-of-range offsets. Take only the
+// RFC3339 shape the relay uses, with a fraction that fits in a Go timestamp without truncation.
+var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
+	if len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
+		return time.Time{}, 0
+	}
+	var stamp string
+	if json.Unmarshal(input.EnvoyStoredAt, &stamp) != nil || !envoyStoreTimeRFC3339.MatchString(stamp) {
+		return time.Time{}, 0
+	}
+	storedAt, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return time.Time{}, 0
+	}
+	storedAt = storedAt.UTC()
+	if year := storedAt.Year(); year < 0 || year > 9999 {
+		return time.Time{}, 0
+	}
+	elapsedMs, err := strconv.ParseFloat(string(input.PluginReceiptToAcceptMS), 64)
+	if err != nil || !(elapsedMs >= 0 && elapsedMs <= maxPluginReceiptToAcceptMS) {
+		return time.Time{}, 0
+	}
+	return storedAt, elapsedMs
+}
+
 // acceptDelivery is POST /api/v1/messages/{id}/deliveries/{attempt}/accept: the session an
 // attempt went to records that it took the message as its user's own turn, and is answered the
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
@@ -162,7 +203,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
 		return
 	}
-	var input actorInput
+	var input acceptDeliveryInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -171,7 +212,8 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor)
+	storedAt, elapsedMs := input.logTiming()
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
 }
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
@@ -179,7 +221,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 // who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
 // attempt with the message's stored body, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -305,6 +347,12 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
+	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
+		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
+			s.deliveryAcceptLatency.Observe(elapsed.Seconds())
+		}
+	}
 	s.publish(ctx, appended)
 	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
@@ -345,6 +393,8 @@ type pendingMessageDelivery struct {
 	// is closing or private, and a copy Dispatch queues itself takes its private form then
 	// (sendResolvedDelivery, queueForUnknownSession).
 	project string
+	// limits is read in this try's claim statement, never reused by its next try or queued copy.
+	limits deliverymask.Limits
 }
 
 // messageDeliveryRoute is what a targeted send resolves against the listener: the session a
@@ -510,10 +560,11 @@ func (s *server) recordPendingMessageDelivery(
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
 			set session_id = coalesce(nullif(session_id, ''), $3), claimed_at = now()
+			from public.dispatch_delivery_frame_limits() limits
 			where message_id = $1 and attempt = $2 and state = 'pending'
-			returning claimed_at, session_id
+			returning claimed_at, session_id, limits.any_private, limits.hides, limits.failure
 		`, message.ID, pending.attempt, resolved.attemptSessionID,
-		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
+		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID, &pending.limits.Private, &pending.limits.Hides, &pending.limits.Failure); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 		if err := finishPendingMessageDelivery(ctx, tx, s, message, replyThread, &pending); err != nil {
@@ -591,10 +642,11 @@ func (s *server) recordPendingMessageDelivery(
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
 			set delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()
+			from public.dispatch_delivery_frame_limits() limits
 			where message_id = $1 and attempt = $2
-			returning claimed_at, session_id
+			returning claimed_at, session_id, limits.any_private, limits.hides, limits.failure
 		`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,
-		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
+		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID, &pending.limits.Private, &pending.limits.Hides, &pending.limits.Failure); err != nil {
 			return pendingMessageDelivery{}, err
 		}
 	default:
@@ -729,6 +781,7 @@ func (s *server) insertMessageDeliveryAttempt(
 		return err
 	}
 	return tx.QueryRow(ctx, `
+		with limits as materialized (select * from public.dispatch_delivery_frame_limits())
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at,
 		                                requested_by, connected_only)
 		values (
@@ -737,9 +790,10 @@ func (s *server) insertMessageDeliveryAttempt(
 			$2, $3, 'pending', now(), $4,
 			(select connected_only from message_deliveries where message_id = $1 order by attempt limit 1)
 		)
-		returning attempt, claimed_at, `+model.ConnectedOnlySQL+`
+		returning attempt, claimed_at, `+model.ConnectedOnlySQL+`,
+		          (select any_private from limits), (select hides from limits), (select failure from limits)
 	`, message.ID, resolved.Delivery, resolved.attemptSessionID, requester,
-	).Scan(&pending.attempt, &pending.claimedAt, &pending.connectedOnly)
+	).Scan(&pending.attempt, &pending.claimedAt, &pending.connectedOnly, &pending.limits.Private, &pending.limits.Hides, &pending.limits.Failure)
 }
 
 // messageDeliveryReceipt is the message.delivery receipt an attempt row owes, read off that
@@ -949,6 +1003,10 @@ func (s *server) deliverMessageWith(
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
+			if pending.limits.Failure != "" {
+				outcome = sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, errors.New(pending.limits.Failure))}
+				return outcome.failure
+			}
 			// A session that does not see the message's project is sent nothing.
 			if withheld := s.withheldFromDelivery(ctx, pending.resolved, message.IssueKey, nil); withheld != "" {
 				outcome = sendOutcome{failure: withheld}
@@ -956,7 +1014,7 @@ func (s *server) deliverMessageWith(
 			}
 			outcome = s.sendResolvedDelivery(
 				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
-				pending.project,
+				pending.project, pending.limits,
 			)
 			return outcome.failure
 		},
@@ -1056,10 +1114,11 @@ func (s *server) holdMessageDeliveryClaim(
 	err = tx.QueryRow(ctx, `
 		update message_deliveries
 		set claimed_at = now(), session_id = coalesce(nullif(session_id, ''), $4)
+		from public.dispatch_delivery_frame_limits() limits
 		where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-		returning claimed_at, session_id
+		returning claimed_at, session_id, limits.any_private, limits.hides, limits.failure
 	`, message.ID, pending.attempt, pending.claimedAt, next.resolved.attemptSessionID,
-	).Scan(&next.claimedAt, &next.resolved.attemptSessionID)
+	).Scan(&next.claimedAt, &next.resolved.attemptSessionID, &next.limits.Private, &next.limits.Hides, &next.limits.Failure)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pending, false, nil
 	}

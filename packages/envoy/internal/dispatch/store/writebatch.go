@@ -59,9 +59,12 @@ type ownerSection struct{ to, back int }
 // is private when a shared-token request names it in its body, and the node of the session a
 // delivery attempt's stored row names, written once a settle reached it or its answer flips the
 // attempt to sent, with that answer's delivered_to, since a session nothing ties to a project is
-// seen by no viewer but its own while a project is private. No statement of a section returns a
-// row the request reads: what it writes is the hidden end's record of the caller's own write, and
-// nothing of that end comes back.
+// seen by no viewer but its own while a project is private. No statement of those sections
+// returns a row the request reads: what it writes is the hidden end's record of the caller's own
+// write, and nothing of that end comes back. One section reads: an issue write's read of its own
+// issue as the owner (api's ownerIssueRead), which goes into the write's event record alone and
+// never into its answer, sent in the round trip of the write's own read of that issue under its
+// viewer, so the two reads hold the write's transaction id for one round trip, not six statements.
 //
 // A statement that fails aborts the transaction, so nothing after it runs, as the owner or
 // otherwise. A switch back that does not leave the transaction as RequestRole fails Send, and so

@@ -258,9 +258,9 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 
 	rig := &intakeRig{
 		t: t, database: database, publisher: publisher, leases: legionLeases, wake: make(chan struct{}, 1),
-		clock: &intakeClock{done: t.Context().Done()}, logs: logs, logger: logger, connect: connect, run: rigRun,
+		clock: newIntakeClock(), logs: logs, logger: logger, connect: connect, run: rigRun, backs: map[*parkedHandBack]struct{}{},
 	}
-	rig.intake, rig.stop = rig.launch(rig.clock.now)
+	rig.intake, rig.stop = rig.launch(rig.clock)
 	rig.subject = rig.awaitBound(bus.DispatchLegionStateDurable, "")
 	return &allPublicHub{rig: rig, logs: logs, reconcileURL: reconcileURL.String()}
 }

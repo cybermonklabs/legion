@@ -65,9 +65,14 @@ func requireStanding(t *testing.T, rig *privateRig, session, asked string) {
 //     PUB, and one that lists only PUB;
 //   - refused_outside_its_projects: it is refused 403 session_token_required for a registration
 //     that lists OTHER, alone or beside PRIV, and the registration stands;
-//   - refused_on_other_routes: it is refused 403 session_token_required on the publish, send,
-//     subscribe, unsubscribe, role-claim and interests-removal routes when it acts as a session of
-//     PRIV;
+//   - broker_token_removes_its_project and broker_token_refused_outside_its_project: the daemon's
+//     own broker token for PRIV (daemonCaller), which a daemon with no Envoy bearer presents for
+//     its clean stop (sessionDeleteRefusal), is held to the same rule with its one project as the
+//     project the daemon serves: its stop removes the same three registrations and is refused the
+//     same two, which stand;
+//   - refused_on_other_routes: the principal is refused 403 session_token_required on the publish,
+//     send, subscribe, unsubscribe, role-claim and interests-removal routes when it acts as a
+//     session of PRIV;
 //   - shared_token_refused: the shared token's deletion of a session of PRIV is refused 403;
 //   - all_public_unchanged: with neither setting, an all-public listener answers the daemon's stop
 //     on the shared token and on the daemon's own platform identity token as on main;
@@ -77,7 +82,8 @@ func requireStanding(t *testing.T, rig *privateRig, session, asked string) {
 //
 // The negative controls: passing the daemon's projects on the publish route fails
 // refused_on_other_routes; passing a registration that lists a private project outside the
-// daemon's list fails refused_outside_its_projects.
+// daemon's list, or skipping the rule for the daemon's broker token, fails
+// refused_outside_its_projects or broker_token_refused_outside_its_project.
 func TestALegionDaemonsPrincipalStopsOnlyTheSessionsOfItsOwnProjects(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true, bearers: true})
@@ -124,6 +130,44 @@ func TestALegionDaemonsPrincipalStopsOnlyTheSessionsOfItsOwnProjects(t *testing.
 			rig.register(t, rig.token(session, actsPerson, tc.projects...), session, actsTopic)
 			asked := "the daemon's stop of " + tc.what
 			refused := daemonStop(t, rig, daemon, session)
+			requireEdgeRefusal(t, refused, http.StatusForbidden, sessionTokenRequired, asked)
+			if strings.Contains(refused.Body.String(), daemonStopOther) {
+				t.Errorf("the refusal of %s names the project: %s", asked, refused.Body.String())
+			}
+			requireStanding(t, rig, session, asked)
+		}
+	})
+
+	daemonToken := "access-token-of-the-daemon-of-" + actsPriv
+	rig.broker.Says(daemonToken, daemonAnswer(actsPriv, actsPerson, rig.caller.JKT()))
+
+	t.Run("broker_token_removes_its_project", func(t *testing.T) {
+		for _, tc := range []struct {
+			what     string
+			projects []string
+		}{
+			{"a registration that lists " + actsPriv, []string{actsPriv}},
+			{"a registration that lists " + actsPriv + " and " + actsPub, []string{actsPriv, actsPub}},
+			{"a registration that lists only " + actsPub, []string{actsPub}},
+		} {
+			session := "ses_daemon_token_stop_" + strings.ToLower(strings.Join(tc.projects, "_"))
+			rig.register(t, rig.token(session, actsPerson, tc.projects...), session, actsTopic)
+			requireStopped(t, rig, rig.call(t, http.MethodDelete, daemonToken, cleanStopPath(session), ""), session, "the daemon token's stop of "+tc.what)
+		}
+	})
+
+	t.Run("broker_token_refused_outside_its_project", func(t *testing.T) {
+		for _, tc := range []struct {
+			what     string
+			projects []string
+		}{
+			{"a registration that lists " + daemonStopOther, []string{daemonStopOther}},
+			{"a registration that lists " + actsPriv + " and " + daemonStopOther, []string{actsPriv, daemonStopOther}},
+		} {
+			session := "ses_daemon_token_outside_" + strings.ToLower(strings.Join(tc.projects, "_"))
+			rig.register(t, rig.token(session, actsPerson, tc.projects...), session, actsTopic)
+			asked := "the daemon token's stop of " + tc.what
+			refused := rig.call(t, http.MethodDelete, daemonToken, cleanStopPath(session), "")
 			requireEdgeRefusal(t, refused, http.StatusForbidden, sessionTokenRequired, asked)
 			if strings.Contains(refused.Body.String(), daemonStopOther) {
 				t.Errorf("the refusal of %s names the project: %s", asked, refused.Body.String())

@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -186,7 +187,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 
 	prober := rig.owner.harness.client
 	logger := logging.NewWithWriter("prober", &bytes.Buffer{})
-	if !probeSessionConnection(t.Context(), prober, probed, bound, logger) {
+	if !probeSessionConnection(t.Context(), clock.Real(), prober, probed, bound, logger) {
 		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
 	}
 	client.none(500*time.Millisecond, "the connection probe")
@@ -195,7 +196,7 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 
 	_ = client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 	waitFor(t, "the replica to drop the socket and its connection, so the probe reads stopped", func() bool {
-		return rig.holds(probed) == 0 && !probeSessionConnection(t.Context(), prober, probed, bound, logger)
+		return rig.holds(probed) == 0 && !probeSessionConnection(t.Context(), clock.Real(), prober, probed, bound, logger)
 	})
 }
 

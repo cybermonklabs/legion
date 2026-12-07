@@ -93,7 +93,14 @@ func newEdgeRig(t *testing.T) *edgeRig {
 // runs on the session relays before they own the durable binding, so a row sets their clock.
 func newEdgeRigHolding(t *testing.T, held bool, configureRelay ...func(*sessionRelays)) *edgeRig {
 	t.Helper()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	return newEdgeRigHoldingWith(t, held, nil, configureRelay...)
+}
+
+// newEdgeRigHoldingWith is newEdgeRigHolding with options on the listener's client
+// (newRelayRigUnownedWith).
+func newEdgeRigHoldingWith(t *testing.T, held bool, options []bus.ConnectOption, configureRelay ...func(*sessionRelays)) *edgeRig {
+	t.Helper()
+	rig := newRelayRigUnownedWith(t, relayPauseFirst, relayPauseMax, options...)
 	for _, configure := range configureRelay {
 		configure(rig.relays)
 	}
@@ -101,7 +108,7 @@ func newEdgeRigHolding(t *testing.T, held bool, configureRelay ...func(*sessionR
 	// wires and records each confirmation, so the rows that publish to a held role need both.
 	withPublishRoute(t, rig.deps)
 	logger := rig.harness.config.logger
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

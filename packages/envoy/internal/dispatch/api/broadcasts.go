@@ -219,7 +219,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	// A session the writer does not see is no recipient, as a session id that does not exist is
 	// none (resolveBroadcastTargets), so neither the answer, its refusal nor the broadcast's later
 	// reads show that it exists.
-	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, requested)
+	hidden, err := hiddenDeliverySessions(r.Context(), s.maskPool(), requested)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -838,7 +838,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachMessageDeliveries(ctx, s.deps.Store.Pool, deliveries, pointersOf(messages)...); err != nil {
+	if err := s.attachMessageDeliveries(ctx, s.maskPool(), deliveries, pointersOf(messages)...); err != nil {
 		return nil, err
 	}
 	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids)

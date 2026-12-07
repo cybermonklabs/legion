@@ -64,7 +64,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create policy p on refs for update to public using (true);":      {"refs"},
 		"create policy p on refs as restrictive for delete using (true);": {"refs"},
 		// alter policy and drop policy lock the table the policy is on, as create policy does
-		// (limited_member_own_writes alters projects' policy).
+		// (limited_member_own_writes gives projects a second policy instead, since ALTER POLICY
+		// is off listedKind's keep-on list).
 		"alter policy viewer on public.projects using (true) with check (true);": {"projects"},
 		"ALTER POLICY \"viewer\" ON \"projects\" USING (true);":                  {"projects"},
 		"drop policy if exists p on refs;":                                       {"refs"},

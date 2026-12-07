@@ -230,9 +230,10 @@ export const ExternalLinkSchema = z
 
 export type ExternalLink = z.output<typeof ExternalLinkSchema>;
 
-/** A design-gate step a Legion deployment gates, as Dispatch stores it: `decisions` names the
- *  root issue's decisions document, `criteria` its Verification document, `spec` its primary
- *  document. */
+/** A design-gate step a Legion deployment gates, as Dispatch stores it: `criteria` names the root
+ *  issue's Verification document, `spec` its primary document. `decisions`, the step that named
+ *  its decisions document, is still read from a Dispatch of the release before; this build
+ *  writes it nowhere. */
 export type GatedStep = (typeof GATED_STEPS)[number];
 
 /** `project.created` and `project.updated` carry the project row itself. */
@@ -244,7 +245,8 @@ export const ProjectSchema = z
     /** The design-gate steps the Legion deployment that serves this project gates, in the order
      *  it gates them, as its daemon last published them. The empty list is a deployment that
      *  gates nothing and one that has not published yet alike: neither holds a step waiting for
-     *  a person. */
+     *  a person. A Dispatch of the release before may still answer `decisions`. */
+    // kept for one release: contract-read-side
     gated_steps: z.array(z.enum(GATED_STEPS)).optional(),
     /** The project's default repository, `owner/name`: an issue that names no repository, and
      *  whose parent chain names none, resolves to it.
@@ -256,6 +258,8 @@ export const ProjectSchema = z
      *  that proves the architect's session, and a role-holder publication only on one that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
+    /** The project's delivery-rank setting. Older events and servers omit it. */
+    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
     created_at: z.string(),
   })
   .readonly();
@@ -302,7 +306,11 @@ export const ArchitectureSourceSchema = z
  *  now. The events an earlier build stored stay as history, so the type stays for them.
  *  `deleted` is true for a write that removed the mapping, and false for one that set it. */
 export const RepoProjectUpdatedEventPayloadSchema = z
-  .strictObject({ mapping: RepoProjectSchema, deleted: z.boolean() })
+  .strictObject({
+    mapping: RepoProjectSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type RepoProjectUpdatedEventPayload = z.output<typeof RepoProjectUpdatedEventPayloadSchema>;
@@ -327,7 +335,11 @@ export type ProjectDefaultAssigneeUpdatedEventPayload = z.output<
 >;
 
 export const ArchitectureSourceUpdatedEventPayloadSchema = z
-  .strictObject({ source: ArchitectureSourceSchema, deleted: z.boolean() })
+  .strictObject({
+    source: ArchitectureSourceSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type ArchitectureSourceUpdatedEventPayload = z.output<
@@ -352,7 +364,11 @@ export const SpecSourceSchema = z
 /** `settings.spec_source.updated`: a write of one spec source of a project. `deleted` is true
  *  for the removal, whose `source` is the row as it stood, and false for a save. */
 export const SpecSourceUpdatedEventPayloadSchema = z
-  .strictObject({ source: SpecSourceSchema, deleted: z.boolean() })
+  .strictObject({
+    source: SpecSourceSchema,
+    deleted: z.boolean(),
+    withheld: z.array(z.string()).optional(),
+  })
   .readonly();
 
 export type SpecSourceUpdatedEventPayload = z.output<typeof SpecSourceUpdatedEventPayloadSchema>;

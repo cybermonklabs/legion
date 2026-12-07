@@ -668,7 +668,7 @@ const ASK_CHECKS_PER_PERIOD = 5;
 
 const UNASKED_WAIT_REMINDER =
   "You just said you are waiting on a human for something no open ask in Dispatch covers. " +
-  "Open it now: a decision block in the document it concerns (dispatch doc-edit with an ask block), or " +
+  "Open it now: an ask block in the document it concerns (dispatch doc-edit), or " +
   "dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
 
 /**
@@ -2355,7 +2355,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
-    address: CommandAddress
+    address: CommandAddress,
+    frame: ConsumerFrame
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: owner.sessionID,
@@ -2368,6 +2369,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // Asked as the session the accept names as its actor, never as the session open here: the
       // two halves of one accept must not name two sessions.
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+      frame,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
@@ -2539,9 +2541,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     address: CommandAddress,
     key: string,
-    held: DeliveryClaim
+    held: DeliveryClaim,
+    frame: ConsumerFrame
   ): Promise<AcceptedUserTurnDelivery | undefined> => {
-    const accepted = await acceptedUserTurn(rendered, owner, address);
+    const accepted = await acceptedUserTurn(rendered, owner, address, frame);
     if (accepted === undefined) return undefined;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
@@ -2679,7 +2682,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           }
           if (resumedCommand === undefined) {
-            const accepting = acceptForHandoff(owner, rendered, address, key, held);
+            const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
             try {
               accepted = await accepting;
@@ -6502,7 +6505,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const aged = cardAges.annotate(
         event.messages,
         () => context.sessionManager.getBranch?.() ?? [],
-        id
+        id,
+        context.models?.current()
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
@@ -6574,8 +6578,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
 
   // A typed user turn begins one nudge period. The shared arming path also handles a
-  // person-authored Dispatch card before its agent-initiated run starts; cards do not fire
-  // `before_agent_start` on the host.
+  // person-authored Dispatch card before its agent-initiated run starts. The host runs
+  // `before_agent_start` for a card's run too, with `reason: "wake"` and an empty prompt
+  // (`#prepareTriggeredTurn` in `agent-session.ts`), so the guard below returns at once for it
+  // and only the shared path arms that card.
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);

@@ -111,6 +111,10 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
+	// issueScope and copySight hold the batch's shared scope and session-sight read.
+	// maskChains and withholdUnseenHolders reuse them.
+	issueScope *issueCopyScope
+	copySight  *batchSight
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,

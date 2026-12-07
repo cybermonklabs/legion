@@ -137,7 +137,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	// A session the caller does not see is answered as a session id that does not exist is
 	// (listSessionAnswers).
-	hidden, err := hiddenDeliverySessions(r.Context(), s.deps.Store.Pool, []string{session})
+	hidden, err := hiddenDeliverySessions(r.Context(), s.maskPool(), []string{session})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -210,7 +210,9 @@ type referenceTargetsV2Query struct {
 // listReferenceTargetsV2 answers GET /api/v2/reference-targets: one page of the members GET
 // /api/v1/reference-targets answers whole (referenceTargets), read from the decoded query, under
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
-// because the tag hashes them.
+// because the tag hashes them. A reader whose sight is bound is answered as the v1 read answers it
+// (writeSightBoundAnswer): its page reduced, with no tag of the route's, so the conditional-read
+// layer tags the bytes it sends.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -224,6 +226,10 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees.resolve()
 	answer := pageOf(targets, query.pageQuery)
+	if sightBound(r) {
+		s.writeSightBoundAnswer(w, r, answer)
+		return
+	}
 	if answerNotModified(w, r, referenceTargetsV2ETag(answer)) {
 		return
 	}

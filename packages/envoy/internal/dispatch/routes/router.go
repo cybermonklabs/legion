@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -49,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -106,6 +108,10 @@ type AppContext struct {
 	// now is the clock the end of /api/v1 is read against on each request (endAPIV1): nil for
 	// time.Now, and a test's own clock where it moves the time past the end.
 	now func() time.Time
+	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
+	rumScript []byte
+	// rumIntakeURL is fixed at boot; a zero URL means RUM is off.
+	rumIntakeURL url.URL
 }
 
 // AppContextOptions is the explicit-injection bundle main.go assembles
@@ -125,6 +131,7 @@ type AppContextOptions struct {
 	// runs as dispatch_app as every other statement of an API request does. With none, as in the
 	// Go test rigs, every source map is answered 404.
 	RequestAssetStore AssetStore
+	RUM               *RUMConfig
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -209,6 +216,9 @@ type AppContextOptions struct {
 	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
 	// see api.DepsInput.
 	MergeWindowRepos []string
+	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -333,6 +343,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,
+		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,
@@ -357,6 +368,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswersLatency:         opts.AnswersLatency,
 		DashboardEntry:         opts.DashboardEntry,
 		BuildCommit:            opts.BuildCommit,
+		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:        dashboardAssets,
 		ParentStatusRule:       opts.ParentStatusRule,
 	})
@@ -368,6 +380,21 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	var eventHead func(context.Context) (int64, error)
 	if apiDeps.Store == nil {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
+	}
+	var rumScript []byte
+	var rumIntakeURL url.URL
+	if opts.RUM != nil {
+		// Marshal escapes HTML-sensitive characters even in this inert script's raw text.
+		data, err := json.Marshal(struct {
+			RUMConfig
+			Proxy string `json:"proxy"`
+		}{RUMConfig: *opts.RUM, Proxy: rumForwardPath})
+		if err != nil {
+			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
+		}
+		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
+		rumScript = append(rumScript, "</script>\n"...)
+		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
 		SigningKey:      opts.SigningKey,
@@ -388,6 +415,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead:       eventHead,
 		lifetime:        opts.Lifetime,
 		apiV1End:        opts.APIV1End,
+		rumScript:       rumScript,
+		rumIntakeURL:    rumIntakeURL,
 	}, nil
 }
 
@@ -489,6 +518,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are. It is no row
 	// either: it resolves its caller here (login) and that person's viewer on the system store, and
 	// asks the repository rule on the request store under that viewer (repositoryGate).
@@ -778,8 +808,7 @@ func (r *router) repositoryGate(ctx context.Context, login, repository string) (
 	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.Restricted}, nil
 }
 
-// login is the signed-in person the request's cookie names, and the caller its access-log line
-// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else.
+// login resolves the signed-in person for the browser's routes and names them in the access log.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
@@ -867,8 +896,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	candidate := filepath.Join(r.ctx.WebDistDir, normalized)
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
+		if normalized == "/index.html" {
+			servePage(w, req, candidate, r.ctx.rumScript)
+			return
+		}
 		if filepath.Ext(candidate) == ".html" {
-			servePage(w, req, candidate)
+			servePage(w, req, candidate, nil)
 			return
 		}
 		if isReservedPath(normalized, assetRoots) {
@@ -896,7 +929,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"))
+	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -1102,7 +1135,7 @@ func isReservedPath(normalized string, roots []string) bool {
 // so a revalidation answered by If-Modified-Since could keep one build's page in front of another
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
 // another build's page, or one cached before this, gets the page this server has.
-func servePage(w http.ResponseWriter, req *http.Request, path string) {
+func servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
@@ -1112,23 +1145,28 @@ func servePage(w http.ResponseWriter, req *http.Request, path string) {
 		writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
 		return
 	}
+	if len(head) != 0 {
+		at := bytes.LastIndex(page, []byte("</head>"))
+		if at < 0 {
+			at = len(page) // The browser also accepts an inert script in a minimal index.
+		}
+		page = slices.Insert(page, at, head...)
+	}
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
 	w.Header().Set("ETag", `"`+pageTag(page)+`"`)
 	http.ServeContent(w, req, path, time.Time{}, bytes.NewReader(page))
 }
 
-// pageTag names a page by its bytes: lowercase hex of the first 16 bytes of their SHA-256. It is
-// servePage's ETag value and DashboardBuild's name for the build.
+// pageTag is the first 16 bytes of the page's SHA-256 in lowercase hex, used on the served bytes
+// for revalidation and on the compiled bytes for build identity.
 func pageTag(page []byte) string {
 	sum := sha256.Sum256(page)
 	return hex.EncodeToString(sum[:16])
 }
 
-// DashboardBuild names the dashboard build served from webDistDir (processes.Instance): the
-// pageTag of its index.html, the page every dashboard route answers, so two processes report one
-// build exactly when they answer one page with one ETag. It is "" when there is no dashboard to
-// serve: no directory, no index.html, or one this process cannot read.
+// DashboardBuild names the dashboard build (processes.Instance): the pageTag of the compiled
+// index.html, independent of any runtime configuration. It is "" when there is no readable index.
 func DashboardBuild(webDistDir string) string {
 	if webDistDir == "" {
 		return ""
@@ -1310,20 +1348,22 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // browser says the write is same-origin: so neither another site's page nor a page on one of the
 // server's addresses can write as a person signed in on another. A browser sends the credential
 // with a request another site's page makes: its cookie, or under IAP the IAP cookie, for which IAP
-// adds a valid assertion. A request with an Authorization header is an agent's. At a former
-// address's host, at any port, every such request is refused, whatever its Origin and
+// adds a valid assertion. An Authorization header usually means an agent called the route. At a
+// former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin.
+// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
+// reads only person identity, so an Authorization header there never skips this guard.
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		if !docSocket && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "") ||
-			!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req) {
+		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
+		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "")) ||
+			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)
 			return
 		}
