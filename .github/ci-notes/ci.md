@@ -210,6 +210,8 @@ The tests still fail rather than skip when their namespace prerequisites are ref
 
 Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
 The plan places the shard labels by their cold seconds so that a run with no cache ends within it, and says where its prediction does not (#the-plan-places-each-shard-label-by-its-cold-seconds).
+A shard configuration's `--test_timeout` stays under the job's 3600 seconds, so Bazel's own deadline ends a hung test, and names it, before the runner cancels the job; `bazel-shards plan` refuses a value of 3600 or more (`tools/bazelci/configurations/configurations.go#shardJobSeconds`).
+arm64-race-3000 gives the API's race tests 3000 seconds, about twice the 1,517.6 s that the longest of them, api_test, took in #6877's run 47738906071, and arm64-race-docs and arm64-memory give 1800, against 555.9 s for docs_test and 356.8 s for dispatch_test in that run (dispatch://INFRA-7803/comment/54d5d73e-10ca-4264-8d73-75b3c85300e5).
 Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
@@ -334,7 +336,7 @@ The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `ba
 Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
 So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
 envoy-go's report reads the logs of `arm64-envoy` in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
-envoy-go-race-api's report reads the logs of `arm64-race-4200` in `internal/dispatch/api`, and hands the counter that package whole.
+envoy-go-race-api's report reads the logs of `arm64-race-3000` in `internal/dispatch/api`, and hands the counter that package whole.
 Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
 The two reports stay apart, as the old ones were.
 

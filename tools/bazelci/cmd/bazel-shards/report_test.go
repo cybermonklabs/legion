@@ -68,7 +68,7 @@ const skipsConfigurations = `{
   "configurations": [
     {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
      "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]},
-    {"name": "arm64-race-4200", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race"],
+    {"name": "arm64-race-3000", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race"],
      "pattern_sets": [{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]}
   ]
 }
@@ -317,7 +317,7 @@ func TestReportSkipsTakesEachJobsNewestAttempt(t *testing.T) {
 	}
 }
 
-// A pull request that holds envoy-go-race-api back plans no arm64-race-4200 group: that report has
+// A pull request that holds envoy-go-race-api back plans no arm64-race-3000 group: that report has
 // nothing to count, and passes. Where the plan does give the suite a group, a results artifact that
 // did not arrive is missing evidence, and fails that report, while envoy-go's report still counts.
 func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
@@ -331,7 +331,7 @@ func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
 	if status, stdout, stderr := f.report(f.plan(t, envoy)); status != 0 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
 		t.Fatalf("held back: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
-	planned := f.plan(t, envoy, arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	planned := f.plan(t, envoy, arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	if status, stdout, stderr := f.report(planned); status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
 		t.Fatalf("planned with no results: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
@@ -412,7 +412,7 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 	f.flat = true
 	f.collect(t, "arm64-1", 1, "arm64-envoy",
 		skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")})
-	plan := f.plan(t, arm64Entry(1, testGroup("arm64-envoy", holdrecordTest)), arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	plan := f.plan(t, arm64Entry(1, testGroup("arm64-envoy", holdrecordTest)), arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	status, stdout, stderr := f.report(plan)
 	if status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
 		!strings.Contains(stderr, "no results artifact of that job (bazel-results-shard-arm64-2-<attempt>) was downloaded") {

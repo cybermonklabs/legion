@@ -478,10 +478,10 @@ arm64-race-1800	//packages/envoy/internal/session:session_test	145.6	#6877 run 4
 arm64-race-1800	//packages/envoy/internal/store:store_test	158.0	#6877 run 47738906071, job 146369381042: its row (line 1120) PASSED in 219.4 s, times arm64's ratio 0.720
 arm64-race-1800	//packages/envoy/internal/testnats:testnats_test	53.5	run 47736009707, job 146359454251: its row (line 2940) PASSED in 22.6 s of the group's 58.3 test s, Elapsed 137.909 s (line 2936)
 arm64-race-1800	//packages/envoy/natscred:natscred_test	84.4	run 47736009707, job 146359454251: its row (line 2941) PASSED in 35.7 s of the group's 58.3 test s, Elapsed 137.909 s (line 2936)
-arm64-race-4200	//.github/ci/jobs:envoy-go-race-api_steps	1.2	run 47736009707, job 146359454257: its row (line 2057) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.203 s (line 2053)
-arm64-race-4200	//packages/envoy/internal/dispatch/api:api_group1_test	126.1	#6877 run 47738906071, job 146369380290: its row (line 1330) PASSED in 175.1 s, times arm64's ratio 0.720
-arm64-race-4200	//packages/envoy/internal/dispatch/api:api_group2_test	213.2	#6877 run 47738906071, job 146369380308: its row (line 1485) PASSED in 296 s, times arm64's ratio 0.720
-arm64-race-4200	//packages/envoy/internal/dispatch/api:api_test	1093.0	#6877 run 47738906071, job 146369380373: its row (line 1377) PASSED in 1517.6 s, times arm64's ratio 0.720
+arm64-race-3000	//.github/ci/jobs:envoy-go-race-api_steps	1.2	run 47736009707, job 146359454257: its row (line 2057) PASSED in 0.2 s of the group's 0.2 test s, Elapsed 1.203 s (line 2053)
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_group1_test	126.1	#6877 run 47738906071, job 146369380290: its row (line 1330) PASSED in 175.1 s, times arm64's ratio 0.720
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_group2_test	213.2	#6877 run 47738906071, job 146369380308: its row (line 1485) PASSED in 296 s, times arm64's ratio 0.720
+arm64-race-3000	//packages/envoy/internal/dispatch/api:api_test	1093.0	#6877 run 47738906071, job 146369380373: its row (line 1377) PASSED in 1517.6 s, times arm64's ratio 0.720
 arm64-race-docs	//.github/ci/jobs:envoy-go-race-docs_steps	2.1	run 47736009707, job 146359454257: its row (line 2119) PASSED in 0.3 s of the group's 0.3 test s, Elapsed 2.139 s (line 2115)
 arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_group1_test	267.6	#6877 run 47738906071, job 146369380832: its row (line 1000) PASSED in 371.5 s, times arm64's ratio 0.720
 arm64-race-docs	//packages/envoy/internal/dispatch/docs:docs_group2_test	279.3	#6877 run 47738906071, job 146369380827: its row (line 1014) PASSED in 387.8 s, times arm64's ratio 0.720

@@ -55,7 +55,7 @@ type skipSuite struct {
 // packages, and envoy-go-race-api's over the Dispatch API its race legs ran.
 var skipSuites = []skipSuite{
 	{name: "envoy-go", configuration: "arm64-envoy", counts: brokerPackage},
-	{name: "envoy-go-race-api", configuration: "arm64-race-4200", counts: dispatchAPIPackage, patterns: []string{"./internal/dispatch/api/"}},
+	{name: "envoy-go-race-api", configuration: "arm64-race-3000", counts: dispatchAPIPackage, patterns: []string{"./internal/dispatch/api/"}},
 }
 
 // brokerPackage is a package envoy-go's report counted before the shard plan: internal/cipher and

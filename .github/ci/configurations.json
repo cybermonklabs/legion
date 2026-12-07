@@ -416,7 +416,7 @@
       "command": "test",
       "flags": [
         "--config=memory",
-        "--test_timeout=3600",
+        "--test_timeout=1800",
         "--local_test_jobs=1",
         "--test_env=DISPATCH_TEST_DATABASE_URL"
       ],
@@ -599,7 +599,7 @@
       ]
     },
     {
-      "name": "arm64-race-4200",
+      "name": "arm64-race-3000",
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
@@ -608,7 +608,7 @@
       ],
       "flags": [
         "--config=race",
-        "--test_timeout=4200"
+        "--test_timeout=3000"
       ],
       "pattern_sets": [
         {
@@ -632,7 +632,7 @@
       ],
       "flags": [
         "--config=race",
-        "--test_timeout=3600",
+        "--test_timeout=1800",
         "--test_env=RACE_MEM_LIMIT_KB=8388608"
       ],
       "run_under": ".github/scripts/race_memory.py",

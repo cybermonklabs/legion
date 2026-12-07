@@ -885,6 +885,34 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 	}
 }
 
+// TestPlanRefusesAShardTestTimeoutTheJobEndsFirst: a shard configuration whose --test_timeout is
+// 3600 seconds or more, which the shard job's timeout-minutes of 60 end first, is refused before
+// any query, and the refusal names the configuration and its flag; one under it is taken.
+func TestPlanRefusesAShardTestTimeoutTheJobEndsFirst(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	for _, c := range []struct {
+		seconds string
+		refused bool
+	}{{"3600", true}, {"3000", false}} {
+		name, flag := "arm64-race-"+c.seconds, "--test_timeout="+c.seconds
+		config := configurations.Configuration{Name: name, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--config=race", flag},
+			PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//a:a_test"}}}}
+		file := configurations.File{Configurations: []configurations.Configuration{config}}
+		path := filepath.Join(t.TempDir(), "configurations.json")
+		writeJSON(t, path, file)
+		q := &fakeQuery{answers: map[string][]target{config.Expression(): {{Label: "//a:a_test"}}}}
+		var stdout, stderr bytes.Buffer
+		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", evenColdSeconds(t, file), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+		named := strings.Contains(stderr.String(), fmt.Sprintf("configuration %q has %s", name, flag))
+		if c.refused && (status != 2 || q.calls != 0 || !named) {
+			t.Errorf("a shard configuration with %s: exit %d after %d queries, want 2 before any, naming %s and the flag; stderr %s", flag, status, q.calls, name, stderr.String())
+		}
+		if !c.refused && status != 0 {
+			t.Errorf("a shard configuration with %s: exit %d, want 0; stderr %s", flag, status, stderr.String())
+		}
+	}
+}
+
 func writePreviousPin(t *testing.T, root, previous string) {
 	t.Helper()
 	file := filepath.Join(root, previousBuildPin)

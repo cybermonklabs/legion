@@ -103,7 +103,10 @@
 // its value from the workflow (`${{ ... }}`) is refused, a bare --test_env passes only a variable
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
-// tag is refused).
+// tag is refused). A shard configuration's --test_timeout, one whole number of seconds or Bazel's
+// four comma-separated ones, holds each under 3600, the shard job's timeout-minutes of 60, so
+// Bazel ends a hung test before the runner ends the job: a value of 3600 or more, or one that is
+// no whole number, is refused.
 //
 // # The cold-seconds file
 //
@@ -212,7 +215,7 @@
 // module's one skip counter, and runs no test. envoy-go's report reads the Go test logs of the
 // configuration arm64-envoy in internal/cipher and every package under it, cmd/cipherd and
 // internal/holdrecord, and hands the counter each package that has one, as ./<dir>.
-// envoy-go-race-api's reads arm64-race-4200's logs in internal/dispatch/api, and hands it
+// envoy-go-race-api's reads arm64-race-3000's logs in internal/dispatch/api, and hands it
 // ./internal/dispatch/api/. Each report runs on its own, and a failure of one leaves the other to
 // run.
 //

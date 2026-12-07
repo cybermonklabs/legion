@@ -10,9 +10,9 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: `skills/legion-worker/references/tools.md` says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` in the configuration arm64-race-4200 of `.github/ci/configurations.json`, whose `--test_timeout=4200` gives it 70 minutes;
+CI runs that package under `-race` in the configuration arm64-race-3000 of `.github/ci/configurations.json`, whose `--test_timeout=3000` gives it 50 minutes;
 the pattern set from envoy-go/legs leaves it out, and the one from text-checks runs its nineteen source-guard tests by name.
-`docs` runs under `-race` in arm64-race-docs, which gives it 60.
+`docs` runs under `-race` in arm64-race-docs, which gives it 30.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
