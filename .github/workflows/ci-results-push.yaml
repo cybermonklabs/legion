@@ -8,7 +8,8 @@ name: CI results push
 # whose referenced workflows name ci-results.yaml at refs/heads/main, so this job calls main's copy
 # and not the branch's own: a local path, or a call pinned to a commit SHA or at the branch, runs a
 # copy that gives no result. A pusher can edit this file on the branch, so Dispatch reads it at the
-# run's commit and takes the run only where its one job has exactly the shape below.
+# run's commit and takes the run only where its one job has the shape below, or that shape with
+# `with: {depth: ci | deep}`, which rule 27 (p) keeps out of this file on main.
 #
 # A push of any branch but main, the merge queue's and Dependabot's: Dispatch takes a push run of
 # this file of any branch, and main's results are those of ci-results.yaml's schedule, so

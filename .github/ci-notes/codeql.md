@@ -8,7 +8,7 @@ A `# why:` line of that workflow names the section its job or step rests on.
 Pushes to main and the weekly schedule start CodeQL runs.
 Pull requests and merge groups start none, so findings arrive after merge rather than before it.
 This removes pull-request analyses from the GitHub-hosted runner demand while keeping main's alerts current.
-The owner decision and ruleset change are recorded in `.github/ci-notes/ci.md#codeql-runs-only-on-main`.
+The owner decision and ruleset change are recorded in the [CI history](ci.md#codeql-runs-only-on-main).
 
 Both events share main's concurrency group, with no cancellation of the running analysis.
 At most one run waits, and a newer run replaces that waiting run.
@@ -25,7 +25,7 @@ Extraction fetches any missing modules.
 
 The gomod-superseded job keeps the key the save used and deletes this ref's other codeql-gomod entries of the same runner and Go.
 It runs `.github/scripts/cache-superseded.sh hash codeql-gomod`, the same hash-key case as envoy-infra-superseded.
-`.github/ci-notes/ci-caches.md#what-envoy-infra-superseded-deletes` explains that case.
+The [cache notes](ci-caches.md#what-envoy-infra-superseded-deletes) explain that case.
 Old unread entries otherwise hold cache space until GitHub removes them and can cause eviction of another family's live entry.
 Entries of another runner, Go version or family stay unchanged.
 A separate job keeps the token that may delete caches out of the analysis job.

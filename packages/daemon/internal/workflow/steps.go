@@ -57,7 +57,7 @@ func stepOfWalk(w Walk, place record.TaskPlace) (role stepRole, typ plan.Type, o
 }
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), and the
-// phase it is the step of (record.StandsAt).
+// phase it is the step of (record.PlacedAt).
 type standing struct {
 	place record.StepPlace
 	role  stepRole
@@ -65,19 +65,20 @@ type standing struct {
 	at    phase.Phase
 }
 
-// standingStep is the step issue stands in on w, the walk of its run: stepAt where it stands
-// (record.StandsAt, so a held issue's is the step of the phase its hold is from). Every writer
-// of a step's record takes the step it found, or, for a phase the issue has left, stepAt's
-// (reportEndedStep). An issue its plan holds stands in no step (planHold): a stopped task's run
-// ended with its stop, and a parent held for its children has not started its retro, so the end
-// rule ends the run each stood in (runOver) and no start is made for either. Nor does a task whose
-// step waits for its agent (Walk.Wait): nothing of that step has started, so no run of it is
-// opened, at the boot either (OpenUncountedRuns), and its start opens one when it is delivered.
+// standingStep is the step issue stands in on w, the walk of its run: stepAt where its task stands
+// (standingIn the phase of its task's place, record.PlacedAt, so a held issue's is the step of the
+// phase its hold is from). Every writer of a step's record takes the step it found, or, for a phase
+// the issue has left, stepAt's (reportEndedStep). An issue its plan holds stands in no step
+// (planHold): a stopped task's run ended with its stop, and a parent held for its children has not
+// started its retro, so the end rule ends the run each stood in (runOver) and no start is made for
+// either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step has
+// started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start opens
+// one when it is delivered.
 func standingStep(w Walk, issue record.Issue) (standing, bool) {
 	if planHold(issue, w.Stored) || w.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(w, issue, standingIn(record.StandsAt(issue)))
+	return stepAt(w, issue, standingIn(record.PlacedAt(issue)))
 }
 
 // stepSite is the place a caller of stepAt asks for, made by standingIn or placeNamed, with at,
@@ -96,9 +97,12 @@ func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 // placeNamed is place, which the caller names for at. On a stored walk the place is taken as it is
 // given and at is not read: a move to done names its row's place (Row.ToPlace). On a line that
 // merges, that place is the merge, which runs as merging, so the step at that site is the merge's
-// (placeOnWalk); on a line that does not merge, it is the last step. On a walk with no plan rows,
-// whose line holds each phase once, it is the place of at on today's line, so an issue that ran
-// before plan rows keeps the ids of its records.
+// (placeOnWalk); on a line that does not merge, it is the last step. The close on the checks of a
+// lingering tree's member (closeLingeringMember) names the task's own place instead (Walk.Place),
+// which may be a step where the end of a next change with no pull request left it (endChange), and
+// no step ends there: an issue in verifying runs no step, so no reader reads that end
+// (standingStep). On a walk with no plan rows, whose line holds each phase once, it is the place
+// of at on today's line, so an issue that ran before plan rows keeps the ids of its records.
 func placeNamed(place record.TaskPlace, at phase.Phase) stepSite {
 	return stepSite{at: at, place: place, named: true}
 }
