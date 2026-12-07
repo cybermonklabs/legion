@@ -367,7 +367,11 @@ func (p *deliveryRankProof) baseGitHub(gitRoot, head string) (string, string) {
 // upgrade boots the branch daemon over a pre-reader base's Dispatch durable. The durable keeps
 // its creation time and its acknowledgement floor, and its filter narrows to Dispatch's issue
 // events alone. The new project consumer hears every project's update and starts just after the
-// durable's floor as the base left it, so no update the base left pending is lost.
+// durable's floor as the base left it once stopped, which the branch daemon reads at its boot, so
+// no update the base left pending is lost. That floor is read once the base has stopped: the
+// pulse issue and its patch each publish an event, and the base may still deliver and acknowledge
+// one of them after the first read, which gives only the creation time and the floor the durable
+// must not fall below.
 func (p *deliveryRankProof) upgrade() {
 	a := p.board().project("A", rankPriority, 1)
 	stop := p.startBase(a)
@@ -390,6 +394,11 @@ func (p *deliveryRankProof) upgrade() {
 	}
 	p.note("base durable %s created %s, ack floor %+v", name, before.Created, before.AckFloor)
 	stop()
+	stopped, err := consumer.Info(p.t.Context())
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.note("base stopped with durable %s's ack floor %+v", name, stopped.AckFloor)
 	a.boot()
 	const issues, updates = "notifications.dispatch.issue.>", "notifications.dispatch.project.*.project.updated"
 	projectName := "legion-go-" + a.cfg.Project + "-project"
@@ -402,9 +411,9 @@ func (p *deliveryRankProof) upgrade() {
 		project = projectConsumer.CachedInfo()
 		return true
 	})
-	if start := before.AckFloor.Stream + 1; project.Config.FilterSubject != updates || len(project.Config.FilterSubjects) != 0 ||
+	if start := stopped.AckFloor.Stream + 1; project.Config.FilterSubject != updates || len(project.Config.FilterSubjects) != 0 ||
 		project.Config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || project.Config.OptStartSeq != start {
-		p.t.Fatalf("project consumer %s filters %q %v from %v at %d, want %s alone from stream sequence %d, just after %s's floor",
+		p.t.Fatalf("project consumer %s filters %q %v from %v at %d, want %s alone from stream sequence %d, just after %s's floor once the base stopped",
 			projectName, project.Config.FilterSubject, project.Config.FilterSubjects, project.Config.DeliverPolicy, project.Config.OptStartSeq, updates, start, name)
 	}
 	after, err := consumer.Info(p.t.Context())
