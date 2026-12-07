@@ -43,7 +43,7 @@ var ruleAskers = map[string]string{
 }
 
 // storedTaskReaders is every function of the three packages that may read the task a phase entry
-// stored when it was raised (storedTask: a phase worker's on the run its start opened,
+// stored when it was raised (readsStoredTask: a phase worker's on the run its start opened,
 // record.RunEntry.Task, and the architect's on its phases row, record.PhaseRow.EntryTask), with why
 // that read sends no person's review of a design document.
 var storedTaskReaders = map[string]string{
@@ -195,7 +195,7 @@ var decisionReviewSentences = []struct{ phrase, renderer string }{
 // TestDecisionSendersAllowAnUnaskedKeptLoopOnlyByItsOwnRow the rows of keptLoopReaders.
 //
 // A task a phase entry stored when it was raised is held to more as well: a function that reads
-// one (storedTask: a phase worker's on the run its start opened, record.RunEntry.Task, and the
+// one (readsStoredTask: a phase worker's on the run its start opened, record.RunEntry.Task, and the
 // architect's on its phases row, record.PhaseRow.EntryTask) can send a text rendered at the raise,
 // and no call it makes at the send can ask the predicate about what that text already says. The
 // resume renders a person's review into its architect's entry (workflow.Engine.ResumeAwaitedRoot),
@@ -373,7 +373,7 @@ type decisionFunc struct {
 	calls     []string // the FullName of every function the body calls or names
 	keptLoops []keptLoop
 	// storedTasks are the positions where the body reads a task an entry stored when it was
-	// raised (storedTask).
+	// raised (readsStoredTask).
 	storedTasks []string
 	// queuesResume is whether the body writes a record.SuperviseRequest that carries a person's
 	// answered wait, whose task the daemon renders at each send (resumeSend).
@@ -651,7 +651,7 @@ func readDecisionFunc(pkg *checkedPackage, fn *ast.FuncDecl) *decisionFunc {
 					f.calls = append(f.calls, resumeSend)
 				}
 			}
-			if sel, ok := node.(*ast.SelectorExpr); ok && !written[sel] && storedTask(info, sel) {
+			if sel, ok := node.(*ast.SelectorExpr); ok && !written[sel] && readsStoredTask(info, sel) {
 				f.storedTasks = append(f.storedTasks, pkg.pos(sel))
 			}
 			if call, ok := node.(*ast.CallExpr); ok && publishesNotice(info, call) {
@@ -838,11 +838,11 @@ func isRecordType(typ types.Type, name string) bool {
 	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == senderModule+"record" && named.Obj().Name() == name
 }
 
-// storedTask is whether sel reads the task a phase entry stored when it was raised: a phase
+// readsStoredTask is whether sel reads the task a phase entry stored when it was raised: a phase
 // worker's, on the run its start opened (record.RunEntry.Task, where every reader of a worker's
 // entry reads it), or the architect's, on its own phases row (record.PhaseRow.EntryTask), since the
 // architect runs no step.
-func storedTask(info *types.Info, sel *ast.SelectorExpr) bool {
+func readsStoredTask(info *types.Info, sel *ast.SelectorExpr) bool {
 	switch sel.Sel.Name {
 	case "Task":
 		return isRecordType(info.TypeOf(sel.X), "RunEntry")

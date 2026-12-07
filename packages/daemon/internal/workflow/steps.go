@@ -374,16 +374,19 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // have named (startAgent, so accepting's is the issue's own architect, record.OwnerClaim), and the
 // moment its phase worker's entry was raised, which is when the run the boot opens for it began:
 // the start of the place's latest run, which an earlier release marked uncounted
-// (record.RunUncounted) and the run the boot opens stands for, and the zero moment, unknown, for a
-// place with no run. Accepting's architect raises no entry, and so the moment is unknown there. A
-// merge whose merger's run began before the retro's completion that brought the issue there, the
-// one move into merging (the table's retro row), is one no merger of this visit started: its run
-// is an earlier visit's. Its moment is unknown too. Where GitHub had already made that merge it
-// answers "" (startAgent), for a merge that runs no step and starts no run (startNamedStep), so the
-// boot opens none there (OpenUncountedRuns); otherwise its run names the merger's own claim, the
-// role that works the merge, since every run names a claim. The worker is the role of the step at
-// s's task's place (Walk.endingRole), so at step, where every role of the deployment runs, it is
-// never another task's role.
+// (record.RunUncounted) and the run the boot opens stands for, and for a place with no run the
+// moment the release before raised its worker's entry on the row of that step (the worker's
+// phases row, whose entry columns no write of this release changes), as the boot read it before
+// the runs held entries; zero, unknown, where that row records none. Accepting's architect raises
+// no entry, and so the moment is unknown there. A merge whose merger's run began before the
+// retro's completion that brought the issue there, the one move into merging (the table's retro
+// row), is one no merger of this visit started: its run is an earlier visit's. Its moment is
+// unknown too. Where GitHub had already made that merge it answers "" (startAgent), for a merge
+// that runs no step and starts no run (startNamedStep), so the boot opens none there
+// (OpenUncountedRuns); otherwise its run names the merger's own claim, the role that works the
+// merge, since every run names a claim. The worker is the role of the step at s's task's place
+// (Walk.endingRole), so at step, where every role of the deployment runs, it is never another
+// task's role.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) (claim.Token, time.Time, error) {
 	issue, w, at := s.issue, s.walk, step.at
 	worker := w.endingRole(at)
@@ -395,17 +398,20 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	var raised time.Time
-	if ran && latest.Mark == record.RunUncounted {
+	switch {
+	case ran && latest.Mark == record.RunUncounted:
 		raised = latest.StartedAt
+	case !ran:
+		raised = phaseRowIn(rows, issue, w, worker).EntryRaisedAt
 	}
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro, its row
 		// at the retro.
-		rows, err := e.store.Phases(ctx, tx, issue.Key)
-		if err != nil {
-			return "", time.Time{}, err
-		}
 		retro := phaseRowIn(rows, issue, w, record.PlaceRole(record.PlaceRetro, record.PlanStep{}))
 		if raised.IsZero() || raised.Before(retro.CompletedAt) {
 			agent, err := e.startAgent(ctx, tx, s, at)

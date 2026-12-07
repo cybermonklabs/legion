@@ -664,13 +664,16 @@ func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, boo
 // after a rollback, which it marks ended first, so the record of the run that row counted keeps its
 // own id. The run it opens stands for that one, so it keeps the entry that run holds, which the
 // store's upgrade filled from the phases row of its step (store migration 20261207052831), where
-// start names none: the entry the earlier release raised is the one its worker stands on. No start
-// read the run's agent, so the run keeps no start totals, and no owner-step of it has reached
-// anybody. The run's end is then the end of an open run (EndRun), under the id of that count, and
-// the next start of the place counts one more. It queues nothing. It answers false, and writes
-// nothing, where the place's latest run is open or ended: a start of this release counted that
-// run, or a boot before this one opened it. A start that names no claim is refused, as StartRun
-// refuses it.
+// start names none: the entry the earlier release raised is the one its worker stands on. A place
+// with no run has no run to keep it from, so there the run takes the entry facts of the phases row
+// of its step, as that upgrade's fill takes them for a run it finds (legacyRowEntry): the release
+// before raised its worker's entry on that row, and every reader of this release reads it from the
+// run. No start read the run's agent, so the run keeps no start totals, and no owner-step of it has
+// reached anybody. The run's end is then the end of an open run (EndRun), under the id of that
+// count, and the next start of the place counts one more. It queues nothing. It answers false, and
+// writes nothing, where the place's latest run is open or ended: a start of this release counted
+// that run, or a boot before this one opened it. A start that names no claim is refused, as
+// StartRun refuses it.
 func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start RunStart) (bool, error) {
 	describe := fmt.Sprintf("open the uncounted step of %s %s/%s/%d", issue, place.Task, place.Kind, place.Place)
 	if start.Claim == "" {
@@ -688,6 +691,11 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue strin
 	starts := int64(0)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
+		if start.Entry == (RunEntry{}) {
+			if start.Entry, err = legacyRowEntry(ctx, tx, issue, start.Generation, place); err != nil {
+				return false, fmt.Errorf("%s: %w", describe, err)
+			}
+		}
 	case err != nil:
 		return false, fmt.Errorf("%s: %w", describe, err)
 	case mark != RunUncounted:
@@ -707,6 +715,36 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, issue strin
 		return false, err
 	}
 	return true, nil
+}
+
+// legacyRowEntry is the entry facts of the phases row of the step at place on issue, of the role
+// that works that step at generation (step_run_role, the rule each run's role is written by), as a
+// release before this one raised them there, and the zero RunEntry where that row holds no entry
+// or there is no such row. It reads the columns store migration 20261207052831's fill copies onto
+// each run it finds, the same ones, so a run the boot opens for a place with no run
+// (OpenUncountedStep) holds what that fill would have given it. No write of this release changes a
+// worker's entry columns (Postgres.PutPhase), so what it reads is what the release before wrote.
+func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
+	if generation > maxInt64 {
+		return RunEntry{}, fmt.Errorf("read the entry the release before raised on the row of %s %s/%s/%d: generation %d is above the store's range",
+			issue, place.Task, place.Kind, place.Place, generation)
+	}
+	var entry RunEntry
+	var from string
+	err := tx.QueryRow(ctx, `select p.entry, p.entry_task, coalesce(p.entry_given_task, ''), coalesce(p.entry_from, ''), p.entry_moved_back
+		from phases p
+		where p.issue = $1 and p.step_task = $3 and p.step_place = $5 and p.entry > 0
+			and p.role = step_run_role($1, $2, $3, $4, $5)`,
+		issue, int64(generation), place.Task, place.Kind, place.Place).Scan(&entry.Entry, &entry.Task, &entry.Given, &from, &entry.MovedBack)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RunEntry{}, nil
+	}
+	if err != nil {
+		return RunEntry{}, fmt.Errorf("read the entry the release before raised on the row of %s %s/%s/%d: %w",
+			issue, place.Task, place.Kind, place.Place, err)
+	}
+	entry.From = phase.Phase(from)
+	return entry, nil
 }
 
 // scanRun reads one row of runColumns.

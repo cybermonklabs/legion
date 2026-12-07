@@ -72,6 +72,22 @@ func pwApplied(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, i
 	}
 }
 
+// pwRouted is fact as the route that takes it builds it: an architect's request_backward_move names
+// what api's phaseBackward reads of its issue for the architect of the issue's tree
+// (rootArchitectsRead): that architect's claim, the issue's generation and the run of the step the
+// issue stands in, which the workflow holds to the run that stands under the fact's lock
+// (BACKWARD_STALE_ENTRY). A table builds its facts before its case seeds the issue, so the read is
+// made here, as the case applies the fact. Any other fact is applied as it was built.
+func pwRouted(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
+	t.Helper()
+	move, ok := fact.(intake.BackwardMove)
+	if !ok || move.Requester != claim.RoleArchitect {
+		return fact
+	}
+	move.By, move.Generation, move.Entry = rootArchitectsRead(t, pool, move.Issue)
+	return move
+}
+
 // pwRefused fails unless result is the refusal code.
 func pwRefused(t *testing.T, result intake.Result, code, what string) {
 	t.Helper()
@@ -231,6 +247,51 @@ func pwClaimState(t *testing.T, pool *pgxpool.Pool, token claim.Token) (supervis
 		t.Fatalf("read the claim %s: %v", token, err)
 	}
 	return supervise.ClaimState(state), supervise.SuspendSource(by)
+}
+
+// pwCountedTask is key's generation and the task whose counts of returns it keeps there: the one
+// task of its plan (the task default its seed placed it in, recordtest.SeedAt), or "" for a
+// generation with no plan rows, whose counts are its implementer's phases row's.
+func pwCountedTask(t *testing.T, pool *pgxpool.Pool, key string) (uint64, string) {
+	t.Helper()
+	generation := issue(t, pool, key).Generation
+	stored := storedPlanAt(t, pool, key, generation)
+	if stored == nil {
+		return generation, ""
+	}
+	if len(stored.Tasks) != 1 {
+		t.Fatalf("the plan of %s at generation %d holds %d tasks, want one to count the returns of", key, generation, len(stored.Tasks))
+	}
+	return generation, stored.Tasks[0].Task
+}
+
+// pwCounts is the counts of returns of key's one task (pwCountedTask) where the workflow keeps
+// them (record.Store.ReturnCounts): on the task of an issue with plan rows, which is every issue
+// these cases seed in a phase.
+func pwCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
+	t.Helper()
+	generation, task := pwCountedTask(t, pool, key)
+	var counts record.ReturnCounts
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if counts, err = record.NewStore().ReturnCounts(context.Background(), tx, key, generation, task); err != nil {
+			t.Fatalf("read the counts of returns of %s: %v", key, err)
+		}
+	})
+	return counts
+}
+
+// pwSeedCounts writes counts as the counts of returns of key's one task, where pwCounts reads them
+// and the workflow counts on from them (record.Store.PutReturnCounts): the returns behind the issue
+// before a case's own moves.
+func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.ReturnCounts) {
+	t.Helper()
+	generation, task := pwCountedTask(t, pool, key)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutReturnCounts(context.Background(), tx, key, generation, task, counts); err != nil {
+			t.Fatalf("seed the counts of returns of %s: %v", key, err)
+		}
+	})
 }
 
 // The words of R10 on a merge forward that a move into awaiting_children drops before it landed
@@ -538,15 +599,11 @@ func pwMoves(t *testing.T) []pwMove {
 		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: claim.Token(string(role)), Summary: summary,
 			Verdict: verdict, Commit: "head-42", HandoffRecord: rec, HandoffVersion: 1}
 	}
-	// The architect's own move names the claim that asked for it, which the request's refusals
-	// read (intake's BackwardMove.Request): a worker's move is judged by its role alone.
-	architect := pwRoleToken(t, spParent, claim.RoleArchitect)
+	// The architect's own move names what its route reads of the issue, the claim that asked for it
+	// among them (intake's BackwardMove.By), which the case reads once it has seeded the issue
+	// (pwRouted): a worker's move is judged by its role alone.
 	back := func(by claim.Role, to phase.Phase, reason string) intake.BackwardMove {
-		move := intake.BackwardMove{Issue: spParent, Requester: by, To: to, Reason: reason}
-		if by == claim.RoleArchitect {
-			move.By = architect
-		}
-		return move
+		return intake.BackwardMove{Issue: spParent, Requester: by, To: to, Reason: reason}
 	}
 	return []pwMove{
 		{name: "the planner's completion", from: phase.Planning, source: "api",
@@ -606,7 +663,7 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 		move.seed(t, pool)
 	}
 
-	pwApplied(t, pool, admission, move.source, "move", move.fact)
+	pwApplied(t, pool, admission, move.source, "move", pwRouted(t, pool, move.fact))
 
 	pwHeld(t, pool, spParent, move.start, move.cause, spChild+" (todo)")
 	notice := pwNotice(t, pool, move.from, move.start, move.cause, spChild+" (todo)")
@@ -618,10 +675,11 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 		t.Fatalf("notices by kind = %v, want %v: no phase-finished notice", kinds, want)
 	}
 	pwStatuses(t, pool, spParent, pwInProgressOver(workflow.PhaseStatus(move.from)))
-	implementer := spPhaseRow(t, pool, spParent, claim.RoleImplementer)
-	if implementer.Pass != move.pass || implementer.Rounds != move.rounds || !maps.Equal(implementer.BackwardMoves, move.pairs) {
-		t.Fatalf("the implementer's counts = pass %d, rounds %d, moves %v; want pass %d, rounds %d, moves %v", implementer.Pass,
-			implementer.Rounds, implementer.BackwardMoves, move.pass, move.rounds, move.pairs)
+	// The counts live on the task, where the workflow keeps them for an issue with plan rows
+	// (record.Store.ReturnCounts), not on the implementer's phases row.
+	if counts := pwCounts(t, pool, spParent); counts.Pass != move.pass || counts.Rounds != move.rounds || !maps.Equal(counts.BackwardMoves, move.pairs) {
+		t.Fatalf("the task's counts = pass %d, rounds %d, moves %v; want pass %d, rounds %d, moves %v", counts.Pass,
+			counts.Rounds, counts.BackwardMoves, move.pass, move.rounds, move.pairs)
 	}
 	if prompts := pwPayloads[record.HookPrompt](t, pool, spParent); len(prompts) != 0 {
 		t.Fatalf("hook prompts = %+v, want none while the parent waits", prompts)
@@ -704,7 +762,7 @@ func pwPaths(t *testing.T) []pwPath {
 				return admission
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, move.source, "move", move.fact)
+				pwApplied(t, pool, admission, move.source, "move", pwRouted(t, pool, move.fact))
 			}})
 	}
 	return append(paths,
@@ -1023,12 +1081,13 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
 		pwReviewed(t, pool)
-		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Rounds: pwRoundCap - 1})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"})
+		pwSeedCounts(t, pool, spParent, record.ReturnCounts{Rounds: pwRoundCap - 1})
 
 		pwApplied(t, pool, admission, "github", "changes", pwReview("CHANGES_REQUESTED", "rename the widget"))
 
 		pwHeld(t, pool, spParent, phase.Implementing, "a review asked for changes: rename the widget", spChild+" (todo)")
-		if rounds := spPhaseRow(t, pool, spParent, claim.RoleImplementer).Rounds; rounds != pwRoundCap {
+		if rounds := pwCounts(t, pool, spParent).Rounds; rounds != pwRoundCap {
 			t.Fatalf("rounds = %d, want %d: the request for changes counts its round", rounds, pwRoundCap)
 		}
 		posted := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, 0 conflict rounds not counted. %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s (todo)."+

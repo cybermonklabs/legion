@@ -107,38 +107,24 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 	}
 }
 
-// oneTaskPlans is a record store whose read of a run's plan answers its first task alone, the one
-// task a walk reads (record.StoredPlan.Task refuses a plan of several), while the plan rows an
-// issue's running steps are read from (pods.RunningColumn) keep each task.
-type oneTaskPlans struct{ record.Store }
-
-func (s oneTaskPlans) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	stored, err := s.Store.Plan(ctx, tx, issue, generation)
-	if err != nil || stored == nil || len(stored.Tasks) < 2 {
-		return stored, err
-	}
-	first := stored.Tasks[0]
-	stored.Tasks, stored.Steps = stored.Tasks[:1], map[string][]record.PlanStep{first.Task: stored.Steps[first.Task]}
-	return stored, nil
-}
-
 // A promotion starts the worker of each running step of a member on its work: LEGION-306, a member
 // of the running tree in implementing with task a at the implementer's step and task b at the
 // reviewer's (putThreeTasks), each worker's claim suspended by the daemon, has both owners started
-// by startMidPhaseMembers, the implementer and then the reviewer, in task id order. A plan of two
-// tasks cannot be walked in this release, so the store answers the walk with task a alone
-// (oneTaskPlans), which each owner's start reads.
+// by startMidPhaseMembers, the implementer and then the reviewer, in task id order, each on the
+// scope of its own task (workflow.Engine.PromotedScope, over the whole plan as the store reads it):
+// the implementer's start raises its entry on the run of task a's step 1, and the reviewer's on the
+// run of task b's step 2.
 //
 // The fault it catches is a promotion that starts its first owner alone (its control: the loop over
-// owners[:1]).
+// owners[:1]), and one that starts an owner on another task's scope than its step's.
 func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	plans := oneTaskPlans{record.NewStore()}
-	engine := workflow.New(plans, workflow.Config{Project: testProject, Repositories: testRepositories,
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Clock: func() time.Time { return fixedNow }}, log)
-	admission := New(plans, engine, 1, testProject, log)
+	admission := New(records, engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
 	const member = "LEGION-306"
@@ -164,9 +150,8 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("promote the members of %s: %v", rmRoot, err)
 	}
-	// Each owner's start raises its role's entry on the run it starts (workflow's enter), so the
-	// runs say each start ran, whichever start row the outbox keeps of two that the one task the walk
-	// reads places at one step.
+	// Each owner's start raises its role's entry on the run it starts at its own task's step
+	// (workflow's enter): the run every reader of that step's entry reads (record.EntryRunAt).
 	var runs []record.Run
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
@@ -174,16 +159,17 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 			t.Fatalf("read the entry runs of %s: %v", member, err)
 		}
 	})
-	var got []string
-	for _, run := range runs {
-		if run.Entry.Entry > 0 {
-			got = append(got, string(run.Role))
+	for _, owner := range []struct {
+		role  claim.Role
+		place record.StepPlace
+	}{
+		{claim.RoleImplementer, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}},
+		{claim.RoleReviewer, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}},
+	} {
+		if run := record.EntryRunAt(runs, member, 1, owner.role, owner.place, true); run.Entry.Entry == 0 || run.Ref.Place() != owner.place {
+			t.Fatalf("the %s's run of %s at %+v = %+v (entry runs %+v, starts %+v), want one whose start raised the %s's entry: the worker of each running step, on its own task",
+				owner.role, member, owner.place, run, runs, memberStarts(t, pool, member), owner.role)
 		}
-	}
-	slices.Sort(got)
-	if want := []string{string(claim.RoleImplementer), string(claim.RoleReviewer)}; !slices.Equal(got, want) {
-		t.Fatalf("the promotion of %s raised the entries of %v (runs %+v, starts %+v), want %v: the worker of each running step",
-			member, got, runs, memberStarts(t, pool, member), want)
 	}
 }
 
