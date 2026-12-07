@@ -129,7 +129,7 @@ func (w *workflowRuntime) queueBaseReads(repo ghrepo.Repository, base string, re
 		return
 	}
 	key := baseReadKey(repo, base)
-	now, first := time.Now().UTC(), 2*w.mergeStateWait()
+	now, first := w.ladderClock().Now().UTC(), 2*w.mergeStateWait()
 	starts := false
 	w.mergeStateMu.Lock()
 	for _, request := range requests {
@@ -391,7 +391,7 @@ func (w *workflowRuntime) climbBase(ctx context.Context, key string) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(w.mergeStateWait()):
+		case <-w.ladderClock().After(w.mergeStateWait()):
 		}
 	}
 }
@@ -434,27 +434,28 @@ func (w *workflowRuntime) followBase(ctx context.Context, key string) {
 // climb asked, at nothing owed, and at a pull request handed over that falls due sooner. A wake
 // that arrives after the request it was sent for was taken up leaves it waiting for the same read.
 func (w *workflowRuntime) baseFollowWait(ctx context.Context, key string) bool {
+	clock := w.ladderClock()
 	for {
 		w.mergeStateMu.Lock()
 		read := w.baseReads[key]
 		stop := read.climb || len(read.owed) == 0 || anyClimbing(read)
-		next := firstDue(read)
+		next := firstDue(read, clock.Now().UTC())
 		w.mergeStateMu.Unlock()
 		if stop {
 			return false
 		}
-		wait := time.Until(next)
+		wait := next.Sub(clock.Now())
 		if wait <= 0 {
 			return ctx.Err() == nil
 		}
-		timer := time.NewTimer(wait)
+		timer := clock.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return false
 		case <-read.wake:
 			timer.Stop()
-		case <-timer.C:
+		case <-timer.C():
 			return true
 		}
 	}
@@ -462,12 +463,12 @@ func (w *workflowRuntime) baseFollowWait(ctx context.Context, key string) bool {
 
 // firstDue is the soonest moment an owed pull request of read on its ladder falls due, now for
 // one with no due time yet. Under mergeStateMu, with nothing in a climb.
-func firstDue(read *baseRead) time.Time {
+func firstDue(read *baseRead, now time.Time) time.Time {
 	var first time.Time
 	for _, place := range read.owed {
 		due := place.due
 		if due.IsZero() {
-			due = time.Now().UTC()
+			due = now
 		}
 		if first.IsZero() || due.Before(first) {
 			first = due
@@ -510,7 +511,7 @@ func (w *workflowRuntime) readBase(ctx context.Context, key string) {
 	repo, base, owed := read.repo, read.base, maps.Clone(read.owed)
 	w.mergeStateMu.Unlock()
 
-	now := time.Now().UTC()
+	now := w.ladderClock().Now().UTC()
 	var together, alone []baseReading
 	for _, issue := range slices.Sorted(maps.Keys(owed)) {
 		place := owed[issue]
@@ -741,7 +742,7 @@ func (w *workflowRuntime) missed(key, issue string, place baseOwed, after time.D
 		w.leaveBase(key, issue, place.asked)
 		return
 	}
-	next := w.nextPlace(place, "", time.Now().UTC(), after)
+	next := w.nextPlace(place, "", w.ladderClock().Now().UTC(), after)
 	next.alone = alone
 	if !place.climb {
 		w.log.Warn(followReadLine, "issue", issue, "head", place.head, "attempt", next.attempt, "wait", place.waitBefore(w.mergeStateWait()),

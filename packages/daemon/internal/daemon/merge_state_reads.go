@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -299,7 +300,7 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(w.mergeStateWait()):
+		case <-w.ladderClock().After(w.mergeStateWait()):
 		}
 	}
 }
@@ -373,6 +374,26 @@ func (w *workflowRuntime) mergeStateWait() time.Duration {
 	return mergeStateLadderWait
 }
 
+// ladderClock is the clock the ladders wait and read the time on (workflowRuntime.mergeStateClock),
+// the wall clock where none is set. On it run the climbs' waits between their reads
+// (climbMergeState, climbBase), each batch's wait for its first owed read to fall due
+// (baseFollowWait) and the due times that wait and a read of the batch compare (queueBaseReads,
+// readBase, missed), and the moment a read's answer was in hand: the climb's (readMergeState) and
+// each GraphQL query's (queryChunk). The workflow drops an answer read before the one it holds
+// (workflow's mergeability), and a pull request's climb and its base's batch can read it at once
+// (queueMergeStateFollow), so both stamp their answers on this one clock: an answer stamped on a
+// clock a test holds, beside one stamped on the wall, would be dropped for the gap between the two.
+// The per-issue read stamps its REST answers on the wall clock (readIssuePullRequest), and a whole
+// answer it takes in place of one carries queryChunk's stamp, off this clock. The time each query
+// took (queryTimedOut) and the bounds of each call to GitHub stay on the wall clock, since GitHub
+// ends a query by its own.
+func (w *workflowRuntime) ladderClock() legionclock.Clock {
+	if w.mergeStateClock == nil {
+		return legionclock.Real()
+	}
+	return w.mergeStateClock
+}
+
 // errUnapplied marks a read GitHub answered whose answer the record did not take: the fact that
 // carries it failed (applyMergeability), as a write the database fails fails it. The record holds
 // what it held before the read, so the pull request is owed a read still.
@@ -407,7 +428,7 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, issue string) (rec
 	}
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(read, *recorded)
-	answeredAt := time.Now().UTC()
+	answeredAt := w.ladderClock().Now().UTC()
 	cancel()
 	if err != nil {
 		// The pull request the record holds, on the base it records, so a climb whose first read

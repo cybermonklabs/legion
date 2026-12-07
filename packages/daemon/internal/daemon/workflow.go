@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -392,7 +393,11 @@ type workflowRuntime struct {
 	// `unknown` for, the unit the reads after a ladder wait in, and how long the outbox's
 	// merge-queue read and second conflict read wait before they read again (mergeStateWait, which
 	// attach hands the outbox), mergeStateLadderWait when zero, which a test shortens
-	// (overrides.mergeStateRetry).
+	// (overrides.mergeStateRetry). mergeStateClock is the one clock the ladders wait and read the
+	// time on (ladderClock): the climbs' waits, each batch's wait for an owed read to fall due, the
+	// due times that wait and a read of the batch compare, and the moment each read's answer was in
+	// hand, which the workflow orders a pull request's answers by. Nil is the wall clock, production's;
+	// a test that must say when a ladder's wait ends hands it a clocktest.Fake and moves it.
 	//
 	// baseReads is each base of a repository whose owed pull requests the daemon reads in batches
 	// (merge_state_batches.go's baseRead): a push to that base owes them a read (queueBaseMergeStates,
@@ -409,6 +414,7 @@ type workflowRuntime struct {
 	mergeStateQueued  map[string]*record.PullRequest
 	mergeStateRunning map[string]*mergeStateRun
 	mergeStateRetry   time.Duration
+	mergeStateClock   legionclock.Clock
 	baseWake          *wakeSet[string]
 	baseReads         map[string]*baseRead
 	baseReadOf        map[string]string
