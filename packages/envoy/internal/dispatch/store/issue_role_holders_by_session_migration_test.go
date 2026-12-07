@@ -70,6 +70,7 @@ func wayBackOf(t *testing.T, file string) string {
 // its own write of issue_role_holders does not fire the trigger over a set it already wrote to
 // issue_role_session_holders.
 func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, roleHoldersBySessionVersion-1)
@@ -180,6 +181,7 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 // The way back drops the trigger, its function and the new table, and deletes the version row, so
 // the roll forward runs the migration again. It leaves issue_role_holders untouched.
 func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, roleHoldersBySessionVersion)
@@ -227,6 +229,7 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 // any size, as the previous additive role-holder migrations were; it is admitted because the tables
 // it reads are under the limit, as spec_writer_guard's fill is).
 func TestCensusOfTheBySessionMigrationAnswersZero(t *testing.T) {
+	t.Parallel()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, roleHoldersBySessionVersion-1)
 	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, roleHoldersBySessionVersion),
