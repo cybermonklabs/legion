@@ -60,14 +60,18 @@ const conditionalReadsLogEvery = time.Minute
 // not name. A reader that pages by GitHub's Link header reads conditionally all the same, and none
 // takes a kept Link's silence for the end of its list: Deliveries lists newest first, so a new
 // attempt changes the body of its first page, which GitHub then answers anew, Link and all;
-// ListIssueCommentsSince and NewestIssueCloseEventSince list oldest first by page number, and each
-// reads the page after a full one whatever its Link says (numberedPerPage). None of them reads a
-// page again without its validator. No read of ReadConditionalWithin is made conditional on a kept
-// answer (Unconditional), since its callers keep validators of their own and read the Link of each
-// answer as GitHub gave it, nor is a GET whose URL never repeats, which its caller marks so
-// (the delivery reconcile's listing of the runs created since its last pass). Every other GET is
-// conditional, the reads that page by whether a page came back full among them (the commit
-// listings, which the CI reconcile and the results read page by).
+// ListIssueCommentsSince and NewestIssueCloseEventSince list oldest first by page number.
+// ListIssueCommentsSince reads every page in turn, and the page after each full one
+// (numberedPerPage) whatever its Link says. NewestIssueCloseEventSince goes from the first page to
+// the furthest page a Link names by last or next, and reads the page after a full one only where
+// that page's Link names nothing further; it then walks back, reading a page it skipped only when
+// it needs it. None of them reads a page again without its validator. No read of
+// ReadConditionalWithin is made conditional on a kept answer (Unconditional), since its callers
+// keep validators of their own and read the Link of each answer as GitHub gave it, nor is a GET
+// whose URL never repeats, which its caller marks so (the delivery reconcile's listing of the runs
+// created since its last pass). Every other GET is conditional, the reads that page by whether a
+// page came back full among them (the commit listings, which the CI reconcile and the results read
+// page by).
 //
 // It sits in the client's transport above the request observer and the rate counter, so each of
 // them sees GitHub's own answer: the request observer counts a 304 as the 304 it was, and

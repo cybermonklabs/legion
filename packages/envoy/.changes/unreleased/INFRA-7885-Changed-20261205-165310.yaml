@@ -7,17 +7,21 @@ body: |-
   `listing_requests`, the listing requests it sent, and `deliveries_in_window`, the attempts
   GitHub made from two minutes before the last sweep's start on, each counted once and none
   older, so `listing_requests` is at most `deliveries_in_window` divided by 100, rounded down,
-  plus one. The delivery reconcile reads no jobs of a completed run whose jobs it stored after
-  the run ended, and logs `msg="dispatch delivery: reconcile workflow run jobs"` with
-  `jobs_read` and `jobs_skipped`. Every GET of the GitHub App client that GitHub answered `200`
-  with an `ETag` is kept in one cache in the process, bounded at 64 MiB, and the next GET of the
-  same URL, `Accept` header and scope sends `If-None-Match`, so an unchanged head, branch or
-  check-run list is a `304`, which GitHub charges no rate-limit point for. The readers that page
-  by GitHub's `Link` header (the webhook deliveries listing, an issue's comments and its close
-  events) are conditional too, and read the page after a full one whatever a kept `Link` says,
-  since a `304` carries none; `githubapp.Client.ReadConditionalWithin`, whose callers keep their
-  own validators, stays unconditional. The process logs `msg="github conditional reads"` with
-  `not_modified` and `kept_bytes`.
+  plus one. The delivery reconcile reads no jobs of a completed run whose jobs a listing stored
+  after that attempt of the run ended: it reads again a run whose jobs the job intake listed
+  while it ran, and a re-run once its new attempt ends. It logs
+  `msg="dispatch delivery: reconcile workflow run jobs"` with `jobs_read` and `jobs_skipped`.
+  Every GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one
+  cache in the process, bounded at 64 MiB, and the next GET of the same URL, `Accept` header and
+  scope sends `If-None-Match`, so an unchanged head, branch or check-run list is a `304`, which
+  GitHub charges no rate-limit point for. The readers that page by GitHub's `Link` header are
+  conditional too, though a `304` carries no `Link`: the webhook deliveries listing is newest
+  first, so a new attempt changes its first page; an issue's comments are read every page in
+  turn, and the page after each full one whatever a kept `Link` says; and the search of an
+  issue's close events reads the page after a full one only where that page's `Link` names no
+  later page. `githubapp.Client.ReadConditionalWithin`, whose callers keep their own validators,
+  stays unconditional. The process logs `msg="github conditional reads"` with `not_modified` and
+  `kept_bytes`.
 time: 2026-12-05T16:53:10Z
 custom:
     Issue: INFRA-7885

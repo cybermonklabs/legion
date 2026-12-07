@@ -291,7 +291,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 		if err != nil {
 			return err
 		}
-		if crSHA256Hex(raw) != o.Inputs.LatencyInputSHA256 {
+		if sha256Hex(raw) != o.Inputs.LatencyInputSHA256 {
 			return errors.New("-latency-input changed since validation")
 		}
 		if err := os.WriteFile(filepath.Join(o.Out, "latency-input.json"), raw, 0o600); err != nil {

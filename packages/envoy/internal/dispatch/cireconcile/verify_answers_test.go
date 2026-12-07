@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests below hold the verify loop to what the real-process run at the merge base showed of it
-// (INFRA-7885's c-requested-heads, at a chosen workload): a pass that answered one head at a time,
-// at the revision it listed each request at, fell behind the heads the listener asked about, and
-// every request it reached after the listener had written it again was stamped below that newer
-// request, whose delete then missed, so the head was listed and read again and the listener gave
-// it up unanswered.
-
 // answerWrite is one write of an answer a verify pass made: the head, and the revision it stamped
 // (MarkVerified) or deleted the request at (DoneVerifying).
 type answerWrite struct {
@@ -272,8 +265,7 @@ func (h *heldReads) mostInFlight() int {
 // Nine heads wait, and the verify pass answers eight of them at once: GitHub holds each head's
 // check-runs read until eight are held together, then answers them all, and the ninth is read
 // once one of the eight is done. Every head is answered, and no more than eight of those reads
-// were ever in flight at once. One at a time, in the real-process run at the merge base, the loop
-// answered at most some 29 heads a minute, below that run's chosen 38 new heads a minute.
+// were ever in flight at once.
 func TestAVerifyPassAnswersEightHeadsAtOnce(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)

@@ -206,10 +206,7 @@ type Report struct {
 	// start of the sweep's window, each once by its delivery ID: the running sweep's cursor less
 	// cursorOverlap, or the 72 hours GitHub keeps with no cursor, and Options.Since for a sweep
 	// given a window of its own. GitHub can make several attempts of one delivery GUID, and each is
-	// counted. The window is reckoned apart from Since, the moment the listing reaches back to, so
-	// an attempt older than the window is not counted whatever the listing returned: a listing that
-	// reached past the window would send more requests and add nothing here, and only one that ends
-	// where the window starts keeps ListingRequests at most DeliveriesInWindow/100+1.
+	// counted.
 	DeliveriesInWindow int
 	// ListingRequests counts the listing requests the sweep sent GitHub, one for each page of up
 	// to 100 attempts, which is what the listing cost the App's rate limit. A request a recorded
@@ -409,13 +406,6 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		// there and then (openRedelivered), however far off its index entry is.
 		since = floor
 	}
-	// window is where the sweep's window starts, which DeliveriesInWindow counts from: the running
-	// sweep's floor, and Options.Since for a sweep given a window of its own. It is set from floor
-	// and not from since, so the count is of the window whatever the listing reached back to.
-	window := opts.Since
-	if continuous {
-		window = floor
-	}
 	report := Report{Since: since, Complete: true}
 	read, recorded, err := s.readBackoff(ctx)
 	if err != nil {
@@ -439,14 +429,14 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		githubreads.NoteFailure(ctx, err)
 		return Report{}, err
 	}
-	// inWindow holds the delivery ID of each listed attempt GitHub made at or after window, so an
+	// inWindow holds the delivery ID of each listed attempt GitHub made at or after since, so an
 	// attempt the listing returned twice counts once.
 	inWindow := make(map[int64]struct{}, len(listed))
 	byGUID := map[string][]githubapp.Delivery{}
 	delivered := map[string]bool{}
 	var order []string
 	for _, delivery := range listed {
-		if !delivery.DeliveredAt.Before(window) {
+		if !delivery.DeliveredAt.Before(since) {
 			inWindow[delivery.ID] = struct{}{}
 		}
 		if delivery.Status == "OK" {

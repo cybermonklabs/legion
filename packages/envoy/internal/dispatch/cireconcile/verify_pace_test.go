@@ -44,7 +44,7 @@ func (r *timedReads) arrivals() []time.Time {
 // The verify loop starts its requests to GitHub at most one each VerifyPace, across every answer
 // it runs at once: the answers running at once bound how many requests are in flight, not how
 // many start, and at 281 ms a request, the fastest of six production check-run reads through
-// Dispatch's proxy on 2026-12-06, eight of them could start some 1,700 a minute, past the 900 a
+// Dispatch's proxy, eight of them could start some 1,700 a minute, past the 900 a
 // minute GitHub's secondary rate limit allows. Four heads wait, each read
 // in two requests (its check runs and its check suites), so the four answers run at once and take
 // the loop's starts in turn. The loop paces on the test's clock, which moves one VerifyPace at a

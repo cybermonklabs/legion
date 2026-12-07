@@ -207,14 +207,6 @@ func crReadJSONL[T any](path string) ([]T, error) {
 	}
 }
 
-func crReadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(b, v)
-}
-
 func crStampAnswers(request, verified uint64, expectedStream, verifiedStream int64, episode, claim uint64) bool {
 	return request > 0 && verified >= request && expectedStream != 0 && expectedStream == verifiedStream && episode == claim
 }
@@ -270,8 +262,7 @@ func crHeadSHAFromKey(key string) string {
 // crWindowNames are the windows crWindow names, in time order.
 var crWindowNames = []string{"preparation", "first-10m", "rest-first-hour", "10m-after-kill", "rest-second-hour", "drain"}
 
-// crBackgroundCase is one of the two reconcile passes a baseline must show
-// (dispatch://INFRA-7885/comment/36a64b0f-abd4-4fff-964b-9a0ca2bab244): a pass of the case's
+// crBackgroundCase is one of the two reconcile passes a baseline must show: a pass of the case's
 // lease holder that starts in the case's span, logs heads_held and heads_waiting above 0, and has
 // at least one listener verify request and one read request put between its start (its line time
 // less its duration) and its line time. A pass logs only counts for its whole run, so its requests
@@ -721,7 +712,7 @@ func crBuildReads(kv []crKVEntry, identity int64, logs []crLogLine, history []cr
 
 func crJudgeRun(dir string) (*crJudgment, error) {
 	var run crRunRecord
-	if err := crReadJSON(filepath.Join(dir, "run.json"), &run); err != nil {
+	if err := readJSONFile(filepath.Join(dir, "run.json"), &run); err != nil {
 		return nil, err
 	}
 	j := &crJudgment{Verdict: "INVALID", Inputs: run.InputLines, Binaries: run.BinaryRecords, Resources: run.Resources, T0: run.T0, MeasuredEnd: run.MeasuredEnd, Kill: run.Kill, Unmodelled: map[string]int{}, GitHubLatencyMs: float64(run.Options.Inputs.GitHubLatency) / float64(time.Millisecond)}

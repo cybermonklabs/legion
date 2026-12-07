@@ -930,7 +930,7 @@ func crPageBounds(total, page, perPage int) (int, int) {
 	return from, min(from+perPage, total)
 }
 
-func crETag(body []byte) string { return `W/"` + crSHA256Hex(body)[:40] + `"` }
+func crETag(body []byte) string { return `W/"` + sha256Hex(body)[:40] + `"` }
 
 func crConditional(r *http.Request, a crAnswer) crAnswer {
 	etag := crETag(a.body)

@@ -188,7 +188,7 @@ func (in *crInputs) check() error {
 		if input.Source == "" || input.Measurement == "" || !found {
 			return errors.New("-latency-input needs source, measurement, and a non_db_ms sample equal to -github-latency; latency is never increased automatically")
 		}
-		in.LatencyInputSHA256 = crSHA256Hex(raw)
+		in.LatencyInputSHA256 = sha256Hex(raw)
 		in.LatencyInputSource, in.LatencyMeasurement = input.Source, input.Measurement
 	}
 	return nil

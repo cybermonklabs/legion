@@ -18,17 +18,14 @@ const RequestPace = 500 * time.Millisecond
 
 // VerifyRequestPace is the least time between the starts of two of the verify loop's requests to
 // GitHub, across every answer it runs at once (Reconciler.VerifyPace, paceVerify): five a second,
-// 300 a minute, which at three requests a head is 100 heads a minute, some 2.6 times the 38 new
-// heads a minute of the real-process run that reproduced the listener's give-ups at the merge base
-// (INFRA-7885's c-requested-heads), a chosen workload and no measured production rate. The answers
-// running at once (verifyAnswerConcurrency) bound how many requests are in flight, not how many
-// start: at 281 ms a request, the fastest of six production check-run reads through Dispatch's
-// proxy on 2026-12-06, Dispatch's own time in it, eight of them could start some 1,700 a minute,
-// past the 900 points a minute GitHub's secondary rate limit allows REST requests (a GET costs
-// one), which every caller under the installation shares. The verify loop's 300 a minute and a
-// pass's 120 (RequestPace) come to 420, under that limit, and leave the rest to the installation's
-// other callers. A caller sets it on VerifyPace; a test sets VerifyPace to zero and waits for
-// nothing.
+// 300 a minute, which at three requests a head is 100 heads a minute. The answers running at once
+// (verifyAnswerConcurrency) bound how many requests are in flight, not how many start: at 281 ms a
+// request, the fastest of six production check-run reads through Dispatch's proxy, Dispatch's own
+// time in it, eight of them could start some 1,700 a minute, past the 900 points a minute GitHub's
+// secondary rate limit allows REST requests (a GET costs one), which every caller under the
+// installation shares. The verify loop's 300 a minute and a pass's 120 (RequestPace) come to 420,
+// under that limit, and leave the rest to the installation's other callers. A caller sets it on
+// VerifyPace; a test sets VerifyPace to zero and waits for nothing.
 const VerifyRequestPace = 200 * time.Millisecond
 
 // pace leaves the pause between REST requests GitHub asks a poller for (Reconciler.Pace) before

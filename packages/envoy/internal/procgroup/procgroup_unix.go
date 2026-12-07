@@ -35,7 +35,7 @@ func Kill(pid int) {
 }
 
 // SysProcAttr is the attribute Prepare starts a child with (procAttr), for a caller that starts
-// it with exec.Command and signals its group itself, such as the load test's process
+// it with exec.Command and signals the child's process itself, such as the load test's process
 // supervisor: a process group of its own, and SIGKILL as its parent-death signal where the
 // platform has one (Linux), with the same thread rule as Prepare's.
 func SysProcAttr() *syscall.SysProcAttr {
