@@ -85,8 +85,8 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 49 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(49);
+  test("names map both ways for all 60 tools, and no two flags of one command collide", () => {
+    expect(dispatchToolSpecs).toHaveLength(60);
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
@@ -264,12 +264,24 @@ describe("the dispatch command surface", () => {
     expect(
       parseCommand(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
     ).toMatchObject({ args: { body: "line one\nline two\n" } });
-    expect(
-      parseCommand(
-        ["issues", "--project", "LEGION", "--priority", "0", "--priority", "none"],
-        noFiles
-      )
-    ).toMatchObject({ args: { priority: [0, null] } });
+  });
+
+  test("a number-or-null list flag takes null and none as null and refuses other words", () => {
+    for (const value of ["none", "null"]) {
+      expect(
+        parseCommand(
+          ["issues", "--project", "ACME", "--priority", "0", "--priority", value],
+          noFiles
+        )
+      ).toMatchObject({ args: { priority: [0, null] } });
+    }
+    for (const value of ["nul", "NULL", "Null", "None"]) {
+      expect(parseCommand(["issues", "--project", "ACME", "--priority", value], noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_issues",
+        problems: [`--priority must be a number, not "${value}"`],
+      });
+    }
   });
 
   test("a single-value flag given twice is named twice whether or not its first value parsed", () => {
@@ -379,19 +391,29 @@ describe("the dispatch command surface", () => {
         "ask",
         "claim",
         "comment",
+        "constraint",
+        "constraints",
         "doc-edit",
         "doc-read",
+        "finding",
         "handoff-read",
         "handoff-write",
         "issue-update",
+        "lens",
         "message",
         "plan-approve",
+        "pointer",
+        "premortem-convert",
+        "proposed",
         "read",
         "request-approval",
         "review",
+        "risk",
         "result",
         "results",
+        "settle",
         "spec-form",
+        "state",
         "steps",
         "suggest",
       ].sort()

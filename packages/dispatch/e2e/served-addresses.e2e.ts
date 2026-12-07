@@ -1,4 +1,5 @@
-/** Which links are references is the origin list the server's /auth/whoami names, one list at
+/** @stack real
+ *  Which links are references is the origin list the server's /auth/whoami names, one list at
  *  every Host the server answers, and the row reads it under two servers started with two lists,
  *  where a recording would answer one list for both. */
 
@@ -343,11 +344,13 @@ async function openDocument(page: Page, issueKey: string): Promise<Locator> {
 /** `url`, a libpq URL of the stack's Postgres, naming the database `name` in place of its own. The
  *  harness's URL names its server by a socket directory in its query and no host
  *  (`postgres://<user>@/<database>?host=<dir>`, `socketUrl` in e2e/harness-postgres.ts), which
- *  WHATWG's `URL` refuses, so the path between the authority and the query is replaced as text. */
+ *  WHATWG's `URL` refuses, so the path between the authority and the query is replaced as text.
+ *  The authority, the path and the query or fragment each start at a character the part before
+ *  it cannot hold, so no two parts can match the same text and a URL is read in one pass. */
 function databaseUrl(url: string, name: string): string {
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(url);
+  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?([?#][\s\S]*)?$/.exec(url);
   if (parts === null) throw new Error("this stack's DATABASE_URL is no postgres:// URL");
-  return `${parts[1]}/${name}${parts[2]}`;
+  return `${parts[1]}/${name}${parts[2] ?? ""}`;
 }
 
 // A deployed run has no stack Postgres for a row to make its database on and start its servers

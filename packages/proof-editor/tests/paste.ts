@@ -1,5 +1,4 @@
-import type { ResolvedPos } from "@milkdown/kit/prose/model";
-import { Slice } from "@milkdown/kit/prose/model";
+import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -59,11 +58,12 @@ export function pastePlainText(view: EditorView, text: string): void {
  * `handlePaste(view, event, slice || Slice.empty)`), and this builds the same slice through the
  * module's own exported `__parseFromClipboard`.
  *
- * `pastePlainText` passes no slice at all, which is enough for a paste the clipboard plugin
- * parses out of `text/plain` and nothing else. Every other case needs the slice: the patched
- * handler reads it for the cells a copy of a table carries (`htmlLineCells(slice, schema)`,
- * `__pastedCells(slice)` in `patches/@milkdown%2Fplugin-clipboard@7.22.1.patch`), and a plain-text
- * paste onto selected cells reaches `__pastedCells(slice)` too.
+ * `pastePlainText` passes no slice at all, which is enough for a paste the editor parses out of
+ * `text/plain` and nothing else. The paste handlers are `clipboardPastePlugin`
+ * (src/clipboard-paste.ts) and, after it, Milkdown's unpatched clipboard plugin, and every other
+ * case needs the slice: the first reads it for the cells a copy of a table carries
+ * (`htmlLineCells(slice, schema)`, `__pastedCells(slice)`), and a plain-text paste onto selected
+ * cells reaches `__pastedCells(slice)` too.
  */
 export function pasteClipboard(view: EditorView, clipboard: Clipboard): void {
   const text = clipboard.text ?? "";
@@ -148,4 +148,15 @@ export function cellPositions(view: EditorView): Array<{ pos: number; text: stri
     return true;
   });
   return cells;
+}
+
+/** Each cell of each table row of `doc`, in document order, as its type and text. */
+export function tableRows(doc: ProseMirrorNode): string[][] {
+  const rows: string[][] = [];
+  doc.descendants((node) => {
+    if (!node.type.name.endsWith("_row")) return true;
+    rows.push(node.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
+    return false;
+  });
+  return rows;
 }
