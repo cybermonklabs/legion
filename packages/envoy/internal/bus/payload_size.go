@@ -23,11 +23,12 @@ import (
 // comes before either, so a caller whose time had run out read the refusal as a bus that did not
 // answer, though the bus was never asked. The sends that make it are every one a caller's payload
 // reaches: the stored and core publishes of an envelope (envelopeToSend: PublishStoredAck,
-// PublishAckOn, PublishCoreContext, StartRequestStoredTo), the raw stored writes
-// (publishStoredRaw, PublishRetained), a window's sends (window.send, window.request) and
-// SessionConsumers.Publish; PublishAckWithin asks TooLargeToPublish first where its transport's
-// judgement reads. A publish window reads its deadline before this check (WindowUntil). It reads
-// Client.maxPayload, whose comment says why that field and not nats.Conn.MaxPayload.
+// PublishAckOn, PublishCoreContext, StartRequestStoredTo, StartRequestStoredWithin), the raw
+// stored writes (publishStoredRaw, PublishRetained), a window's sends (window.send,
+// window.request) and SessionConsumers.Publish; PublishAckWithin asks TooLargeToPublish first
+// where its transport's judgement reads. A publish window reads its deadline before this check
+// (WindowUntil). It reads Client.maxPayload, whose comment says why that field and not
+// nats.Conn.MaxPayload.
 func (c *Client) checkSend(msg *nats.Msg) error {
 	return payloadTooLarge(int64(messageBytes(msg)), c.maxPayload.Load())
 }
