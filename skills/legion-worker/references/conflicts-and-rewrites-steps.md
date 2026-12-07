@@ -30,4 +30,4 @@ Replace `<KEY>`, `<message>`, `<n>` and `<owner>/<repo>` with the issue key, mer
 ```
 
 Leave the merge as `@` for step 2 of *Reintegrating the base*.
-If the block fails, stop and report its output to your architect.
+If the block fails, stop and report its output to your architect, naming the two heads that `jj -R "$LEGION_WORKSPACE" log -r 'heads(bookmarks(exact:"legion/<KEY>") | remote_bookmarks(exact:"legion/<KEY>", exact:"origin"))'` lists where they have diverged.

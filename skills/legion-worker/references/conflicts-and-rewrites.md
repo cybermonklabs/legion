@@ -12,7 +12,6 @@ Never with `jj rebase`, which rewrites pushed commits (*A wrong pushed commit*, 
 1. Merge the heads of the local `legion/<KEY>` and of GitHub's, never `@`, with the base in one new commit.
    Follow `skill://legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge`.
    `@` after a split is an empty commit with no description, which `jj git push` refuses.
-   Where the block exits non-zero, `jj -R "$LEGION_WORKSPACE" log -r 'heads(bookmarks(exact:"legion/<KEY>") | remote_bookmarks(exact:"legion/<KEY>", exact:"origin"))'` lists the two heads where they have diverged: then stop as *Workspaces and credentials* in your role prompt says, naming them.
 
 2. Resolve any conflict in that one commit, then `jj -R "$LEGION_WORKSPACE" new` to move off it.
 
