@@ -38,6 +38,7 @@ import {
   resetUserTurnAcceptsForTests,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
+import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -1329,6 +1330,91 @@ test("a Codex / Send a recovery pass recovers while its frame's accept is open i
   expect(replies).toHaveLength(1)
   expect(warnings).toEqual([])
 })
+
+// A `/` Send's frame answers it with Codex's refusal once the channel has started the command
+// (`startCommand`), and the refusal's post fails, so Dispatch stores no reply. The next recovery
+// pass finds the attempt accepted with no reply stored and posts the refusal, once; Dispatch holds
+// the attempt's outcome from then on, and no later pass asks Dispatch to recover the attempt.
+for (const [failure, error] of [
+  ["a network error", new TypeError("fetch failed")],
+  ["a 503", new DispatchServiceError("HANDLER_FAILED", 503, "the reply could not be stored")],
+] as const) {
+  test(`a Codex / Send whose frame's refusal failed with ${failure} is refused once by the next recovery pass, and no later pass recovers it`, async () => {
+    const file = userTurnStateFile(directory, `slash-refusal-failed-${failure}`)
+    const state = userTurnState(file, await readUserTurnState(file))
+    const key = `${MESSAGE}#1`
+    const body = "/unknown-command"
+    const refusal = typedInputReply(body, { error: CODEX_COMMAND_REFUSAL }) ?? CODEX_COMMAND_REFUSAL
+    const posted: { body?: string; error?: string }[] = []
+    const warnings: string[] = []
+    let stored = 0
+    let recoveries = 0
+    // Dispatch settles the attempt from the first reply it stores.
+    const answer = () => ({
+      body,
+      delivery: "steer",
+      message_id: MESSAGE,
+      write_receipt: "pending",
+      ...(stored > 0 ? { answered: true } : {}),
+    })
+    const router = createCodexUserTurnRouter({
+      sessionId: () => "s1",
+      state,
+      nativeAdmission: { ready: () => true, held: () => false },
+      dispatch: async () =>
+        ({
+          acceptMessageDelivery: async () => answer(),
+          recoverMessageDelivery: async () => {
+            recoveries++
+            return answer()
+          },
+        }) as unknown as DispatchClient,
+      reply: async (_delivery, result) => {
+        posted.push(result)
+        if (posted.length === 1) throw error
+        stored++
+      },
+      deliver: async () => {
+        throw new Error("a / Send was queued as a turn")
+      },
+      expect: () => {
+        throw new Error("a / Send expects no native row")
+      },
+      ask: async () => {
+        throw new Error("a / Send has no side question")
+      },
+      warn: (text) => {
+        warnings.push(text)
+      },
+    })
+    const prepared = await router.prepare(
+      frame("steer", body),
+      () => undefined,
+      () => undefined,
+    )
+    expect(prepared?.acceptedKind).toBe("command")
+    // The channel's command handoff (`createChannelDelivery`, `../src/envoy-channel-server`):
+    // it records the command queued, then started, and hands it to the router.
+    await state.queueCommand(key)
+    await state.startCommand(
+      key,
+      () => undefined,
+      () => prepared?.handoff(),
+      async (start) => start(),
+    )
+    expect(state.command(key)).toBe("started")
+    await until("the frame's refusal to fail", () => warnings.length > 0)
+    expect(posted).toEqual([{ body: refusal }])
+
+    await router.recover()
+    expect(recoveries).toBe(1)
+    expect(posted).toEqual([{ body: refusal }, { body: refusal }])
+    await router.recover()
+    await router.recover()
+    expect(recoveries).toBe(1)
+    expect(posted).toHaveLength(2)
+  })
+}
 
 // A Send a stopped process accepted and never wrote comes back to a resumed plugin whose hook
 // cannot take it, through its redelivered frame and through a recovery pass. The frame's refusal

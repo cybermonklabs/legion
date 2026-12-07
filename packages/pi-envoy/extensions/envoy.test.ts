@@ -2391,6 +2391,206 @@ describe("the live view's stop", () => {
     expect(written).toBe(false);
   });
 
+  // As in the row above, a second frame of a Send that waits in Oh My Pi's queue recovers its
+  // attempt, but Dispatch computes its answer before the Stop comes: the attempt accepted and
+  // unwritten, not answered. The Stop withdraws the Send from Oh My Pi's queue
+  // (`withdrawForStop`) and its answer names it, so the person sees it Not run. The recovery's
+  // answer arrives after that, and the second frame hands Oh My Pi nothing: the Send never runs
+  // after its Stop.
+  test("a recovery answer Dispatch computed before a Stop withdrew the Send from Oh My Pi's queue hands Oh My Pi nothing again", async () => {
+    const recovering = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    let written = false;
+    const slug = "handled-attempt-queued-stale-recovery";
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, inputs } = await bootStop(slug, {
+      ...host,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      dispatch: async (url, init) => {
+        if (url.pathname.endsWith("/written")) written = true;
+        else if (url.pathname.endsWith("/recover")) {
+          recovering.resolve();
+          await recovered.promise;
+        } else return undefined;
+        return keyedLayer(() => acceptResponse(1, { accepted: true, writeReceipt: "pending" }), {
+          judged: () => true,
+        })(url, init);
+      },
+    });
+    const again = `_INBOX.${slug}.again`;
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    agent.push(directDispatchEnvelope("steer", slug));
+    await delivered(1);
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+    try {
+      await settled("the second frame's recovery to reach Dispatch", recovering.promise);
+      await interrupt(turn, "stop-reply");
+      await emit("agent_end");
+      expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(host.queued).toEqual([]);
+    } finally {
+      recovered.resolve();
+    }
+    await until(
+      "the second frame to settle, or to hand the Send to Oh My Pi again",
+      () => relayAnswers(again).some((answer) => answer !== "received") || inputs.length > 1
+    );
+    expect(inputs).toHaveLength(1);
+    expect(host.queued).toEqual([]);
+    expect(fixture.userMessages).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+    expect(written).toBe(false);
+  });
+
+  // With no Stop, a second frame of a Send that still waits in Oh My Pi's queue recovers its
+  // attempt, and Dispatch answers the attempt accepted and unwritten. Oh My Pi has the Send
+  // already, so the frame hands it nothing again, and the Send is written once.
+  test("a second frame of a Send waiting in Oh My Pi's queue, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten", async () => {
+    let recoveries = 0;
+    let written = false;
+    const slug = "handled-attempt-queued-no-stop";
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, inputs } = await bootStop(slug, {
+      ...host,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      dispatch: (url, init) => {
+        if (url.pathname.endsWith("/written")) written = true;
+        else if (url.pathname.endsWith("/recover")) recoveries += 1;
+        else return undefined;
+        return keyedLayer(
+          () =>
+            acceptResponse(1, {
+              accepted: true,
+              writeReceipt: url.pathname.endsWith("/written") ? "written" : "pending",
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    const again = `_INBOX.${slug}.again`;
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", slug));
+    await delivered(1);
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+    await until("the second frame's recovery to reach Dispatch", () => recoveries === 1);
+    await settle();
+    expect(inputs).toHaveLength(1);
+    // Oh My Pi takes the Send out of its queue and writes it.
+    host.write(DIRECT_MESSAGE_ID);
+    await emit("message_end", {
+      message: {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 10,
+        content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+      },
+    });
+    await until(
+      "the second frame to settle and the Send's write receipt to post",
+      () => relayAnswers(again).some((answer) => answer !== "received") && written
+    );
+    expect(inputs).toHaveLength(1);
+    expect(fixture.userMessages).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+  });
+
+  // A Stop withdrew a Send whose accept was open: its withdrawal record is on disk, and the Stop's
+  // answer named the Send, from which Dispatch marks it Not run (`withdrawn_at`). Then the process
+  // died. Where that answer never reached Dispatch, Dispatch still holds the attempt accepted and
+  // unwritten, and after a restart a frame of the attempt under a new envelope and a heartbeat
+  // pass post on the attempt the error reply a Stop posts for a Send no stopped answer names, once:
+  // Dispatch then holds that reply. Where Dispatch held the answer before the process died, its
+  // recovery answers the attempt withdrawn, and nothing is posted. Neither hands the Send to Oh
+  // My Pi.
+  for (const [stopAnswer, dispatchHolds] of [
+    ["never reached Dispatch", false],
+    ["reached Dispatch before the process died", true],
+  ] as const) {
+    test(`a Send a Stop withdrew whose stopped answer ${stopAnswer} gets ${dispatchHolds ? "no reply" : "the Stop's error reply once"} from a frame and a heartbeat after a restart, and never reaches Oh My Pi`, async () => {
+      const accepting = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      const slug = `stop-restart-${dispatchHolds ? "recorded" : "lost"}`;
+      const first = await bootStop(slug, {
+        abort: () => undefined,
+        accept: async (count) => {
+          if (count > 1) return { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+          accepting.resolve();
+          await answered.promise;
+          return { accepted: true, writeReceipt: "pending" };
+        },
+      });
+      const inbox = `_INBOX.${slug}`;
+      await watch();
+      await first.emit("agent_start");
+      const turn = running();
+      first.agent.push(directDispatchEnvelope("steer", slug), inbox);
+      try {
+        await settled("the Send's accept to reach Dispatch", accepting.promise);
+        await interrupt(turn, "stop-reply");
+        await first.emit("agent_end");
+        expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+        expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
+      } finally {
+        answered.resolve();
+      }
+      await until("the withdrawn Send's frame to settle", () =>
+        relayAnswers(inbox).includes("done")
+      );
+      expect(first.replies).toEqual([]);
+
+      // The process dies here: a restored session reads its entries and its records back.
+      let written = false;
+      let replies = () => 0;
+      const restored = await bootDirectSession(`${slug}-restored`, {
+        entries: first.context.sessionManager.getEntries(),
+        sendUserInput: async () => ({ handled: "prompt" }),
+        accept: () => ({ code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }),
+        dispatch: (url, init) => {
+          if (url.pathname.endsWith("/written")) written = true;
+          else if (!url.pathname.endsWith("/recover")) return undefined;
+          // Dispatch settles the attempt from the Stop's answer, or from the first reply it stores.
+          return keyedLayer(
+            () =>
+              Response.json({
+                ...storedAttempt(1, "steer"),
+                accepted_as: "user_turn",
+                body: DIRECT_MESSAGE_BODY,
+                write_receipt: "pending",
+                ...(dispatchHolds
+                  ? { answered: true, withdrawn_at: "2026-12-07T00:00:01Z" }
+                  : replies() > 0
+                    ? { answered: true }
+                    : {}),
+              }),
+            { judged: () => true }
+          )(url, init);
+        },
+      });
+      replies = () => restored.replies.length;
+      // A frame of the attempt, then a heartbeat pass; then a later frame and pass post nothing
+      // more.
+      for (const pass of ["again", "later"] as const) {
+        const claim = `${inbox}.${pass}`;
+        restored.agent.push(directDispatchEnvelope("steer", `${slug}-${pass}`), claim);
+        await until(`the ${pass} frame to settle`, () =>
+          relayAnswers(claim).some((answer) => answer !== "received")
+        );
+        await restored.heartbeat();
+        expect(restored.replies).toEqual(dispatchHolds ? [] : [stopWithdrewReply]);
+      }
+      expect(restored.sends).toEqual([]);
+      expect(restored.accepts).toEqual([]);
+      expect(written).toBe(false);
+    });
+  }
+
   // One Stop withdraws both kinds of pending Send, each by its own mechanism alone: the input
   // waiting in Oh My Pi's queue (`withdrawForStop`) and the Send whose accept is still open
   // (`withdrawHeldSends`). The held Send's id is in the private Stop entry from the Stop on. When
