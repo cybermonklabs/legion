@@ -923,13 +923,11 @@ describe("the open of a window over the head read just before it", () => {
     payload: {},
     projectKey,
   });
-  // The observer receives the block.repaired window's class event (71) and marker (72) before
-  // that window's flush ends, and the issue page's own read-marker write answering 71 (73),
-  // committed before the child.added window opens, only after the open.
   const held = [
     event("71", "block.repaired", "hook"),
     event("72", "handoff.recorded", "hook", "MARK-1", "MARK"),
   ];
+  // `readMarker` (73) is the issue page's own read-marker write answering 71.
   const readMarker = event("73", "user_state.updated", "alice");
 
   /** Opens a `child.added` window as the measure does, over the head `head`: the observer holds
