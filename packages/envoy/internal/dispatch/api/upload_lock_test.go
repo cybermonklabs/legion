@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,8 +78,8 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTheirEvents(t *testing.T) {
 	t.Parallel()
 	ctx := uploadLockContext(t)
-	logs := &storetest.LockedLog{}
-	handler, database, _ := newTestServer(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
+	logs, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "COPY", "name": "Copies",
 	}, "alice"); response.Code != http.StatusCreated {

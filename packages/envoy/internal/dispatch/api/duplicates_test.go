@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -762,8 +761,8 @@ func (s gateBoundStandIn) read(ctx context.Context) error {
 func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
-	logs := &storetest.LockedLog{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: slog.New(slog.NewTextHandler(logs, nil))})
+	logs, logger := serverLog()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake, logger: logger})
 	createDuplicateTestProject(t, handler, "BOUND")
 	const title = "Astrolabe calibration drifts after a reseat"
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{

@@ -347,10 +347,12 @@ type Deps struct {
 	ParentStatusRule ParentStatusRule
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), the mention
-	// sender's lines (startMentionSender), and those of the routes and loops that call log. Nil
-	// means each of them goes to the handler slog.Default() has when the line is written, as every
-	// deployment runs; a line the package writes through slog itself goes there whatever Logger
-	// is. A test that reads the server's lines passes one of its own, so it runs beside the others.
+	// sender's lines (startMentionSender), and every line of each route, loop and helper that calls
+	// log, since a function that writes one line there writes all of its lines there. Nil means
+	// each of them goes to the handler slog.Default() has when the line is written, as every
+	// deployment runs; a line of any other function of the package, which writes through slog
+	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
+	// own, so it runs beside the others.
 	Logger *slog.Logger
 }
 

@@ -493,7 +493,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	live, retired, err := s.retiredBuild(r.Context(), build)
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
-		slog.Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
+		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
 	conn, err := upgrader.Upgrade(w, r, nil)

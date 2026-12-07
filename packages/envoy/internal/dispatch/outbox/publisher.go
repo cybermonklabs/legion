@@ -142,11 +142,14 @@ type Deps struct {
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
-	// Logger is where the outbox writes the ERROR line of an event it backs off (backOff): a
-	// publish that failed, or an event whose row it could not read or decode. Nil means each line
-	// goes to the handler slog.Default() has when the line is written, as cmd/dispatch runs it;
-	// every other line of the outbox goes there whatever Logger is. A test that reads those lines
-	// passes one of its own, so it runs beside the others.
+	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
+	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
+	// not read or decode; the INFO line of one it backs off to wait for its role's holder
+	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
+	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
+	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
+	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
+	// is. A test that reads those lines passes one of its own, so it runs beside the others.
 	Logger *slog.Logger
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
@@ -783,19 +786,19 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	}
 	switch {
 	case release:
-		slog.Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
+		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	case len(failures) > 0:
 		if len(holds) == len(failures) {
-			return waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
+			return d.waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
 		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
 	case len(blockers) > 0 || event.mentionPending:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
-			slog.Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
+			d.log().Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
 		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
@@ -811,7 +814,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 // backs it off (backOffAttempt).
 func (d Deps) backOff(result outcome, item pendingEvent, what string, cause error) outcome {
 	d.log().Error(what, "event_id", item.event.ID, "error", cause)
-	return backOffAttempt(result, item, cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
@@ -820,27 +823,27 @@ func (d Deps) backOff(result outcome, item pendingEvent, what string, cause erro
 // the holders and the states they were held on, and an operator who greps ERROR or alerts on the
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
-func waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
 		holders = append(holders, hold.holder)
 		states = append(states, hold.heldState)
 	}
-	slog.Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
+	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
 		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
-	return backOffAttempt(result, item, cause)
+	return d.backOffAttempt(result, item, cause)
 }
 
 // backOffAttempt returns result backed off by retry.Delay of the attempt it now counts, which the
 // record adds to the database's clock. Reaching the dead-letter threshold is reported at ERROR
 // however the attempt itself was reported: an event given up on is a failure, one held for a
 // holder that never answered among them.
-func backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
+func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) outcome {
 	result.state = backedOff
 	result.attempts = item.attempts + 1
 	if result.attempts == retry.DeadLetterAttempts {
-		slog.Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
+		d.log().Error("dispatch outbox: event reached dead-letter threshold", "event_id", item.event.ID, "attempts", result.attempts)
 	}
 	result.delay = new(retry.Delay(result.attempts))
 	result.failure = cause.Error()

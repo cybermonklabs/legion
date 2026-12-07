@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -435,7 +434,7 @@ func (s *server) duplicateGate(
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
 		return duplicateGateResult{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
 	}
-	slog.Error("dispatch: the near-copy check failed",
+	s.log().Error("dispatch: the near-copy check failed",
 		"project", project, "read_ms", *readMS, "read_stage", stage, "error", err)
 	return duplicateGateResult{NotMade: nearCopyNotMadeFailed, ReadMS: readMS, ReadStage: stage}
 }

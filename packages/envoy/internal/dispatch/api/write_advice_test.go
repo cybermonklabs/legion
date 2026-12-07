@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -983,8 +982,8 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 // The server must log that the savepoint's 500 ms statement_timeout ended the query first.
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	t.Parallel()
-	logs := &storetest.LockedLog{}
-	handler, database := newFailingAdviceHandlerLoggingTo(t, "session_writes_since_human", 0, slog.New(slog.NewTextHandler(logs, nil)))
+	logs, logger := serverLog()
+	handler, database := newFailingAdviceHandlerLoggingTo(t, "session_writes_since_human", 0, logger)
 	createAdviceProject(t, handler, "FAIL")
 	spec := "# Failure isolation\n"
 	issue := createAdviceIssue(t, handler, "FAIL", "Advice failure", &spec)

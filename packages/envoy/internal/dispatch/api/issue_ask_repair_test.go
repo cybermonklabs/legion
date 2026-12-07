@@ -407,8 +407,8 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
 	// The repair runs on the fixture's Deps (repairNow), so it writes its lines to this logger.
-	logs := &storetest.LockedLog{}
-	f.deps.Logger = slog.New(slog.NewTextHandler(logs, nil))
+	logs, logger := serverLog()
+	f.deps.Logger = logger
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed with no event", "Context\n")
 	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	// The creation's settlement is done before the close: one still running at the close would

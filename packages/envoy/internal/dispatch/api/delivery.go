@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -841,7 +840,7 @@ func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNa
 		return false
 	}
 	if err != nil {
-		slog.Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
+		s.log().Warn("dispatch delivery: could not record a configuration warning for every process, so this process logs it whether or not another already has",
 			"repo", key.repo, "run_id", key.runID, "error", err)
 	}
 	return true

@@ -390,7 +390,7 @@ func (s *server) runRelatedCheck(
 	// searchFailed answers a stage 1 read that failed: ended when the allowance context was done
 	// by then, failed otherwise.
 	searchFailed := func(err error) (*model.Suggestions, relatedRecord) {
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		if bounded.Err() != nil {
 			return ended(timedOut)
 		}
@@ -401,10 +401,10 @@ func (s *server) runRelatedCheck(
 		project, err := s.resolveSuggestionProject(bounded, input.source)
 		switch {
 		case err != nil && bounded.Err() != nil:
-			slog.Warn("dispatch: related-item check not made", "error", err)
+			s.log().Warn("dispatch: related-item check not made", "error", err)
 			return ended("the project lookup behind it did not answer within " + allowance.String())
 		case err != nil:
-			slog.Warn("dispatch: related-item check not made", "error", err)
+			s.log().Warn("dispatch: related-item check not made", "error", err)
 			return notMade(relatedReasonProjectUnresolved, "the project behind it could not be resolved")
 		case project == "":
 			// A document no project holds (a conversation's file): the terms' statistics and the
@@ -423,7 +423,7 @@ func (s *server) runRelatedCheck(
 
 	keywordCtx, err := store.ForConcurrentRead(bounded)
 	if err != nil {
-		slog.Warn("dispatch: related-item check not made", "error", err)
+		s.log().Warn("dispatch: related-item check not made", "error", err)
 		return notMade(relatedReasonSearchFailed, relatedSearchFailedMissing)
 	}
 	exclusion := relatedExclusion{issueKey: cmp.Or(input.source.issueKey, input.excludeIssue), artifactID: input.source.artifactID}
@@ -646,7 +646,7 @@ func (s *server) relatedMeaningStage(
 			reason = relatedReasonMeaningTimeout
 		}
 		if err != nil {
-			slog.Warn("dispatch: related-item check searches by keywords only", "reason", reason, "error", err)
+			s.log().Warn("dispatch: related-item check searches by keywords only", "reason", reason, "error", err)
 		}
 		return relatedStage{reason: reason}
 	}
@@ -922,7 +922,7 @@ func (s *server) fillRelatedItems(
 	picked := related[:min(len(related), suggestionRelatedCount)]
 	states, err := relatedAskStates(ctx, s.deps.Store.Pool, picked)
 	if err != nil {
-		slog.Warn("dispatch: related items carry no ask state", "error", err)
+		s.log().Warn("dispatch: related items carry no ask state", "error", err)
 	}
 	for _, result := range picked {
 		suggestions.Related = append(suggestions.Related, suggestionFromResult(result, states[result.ID]))

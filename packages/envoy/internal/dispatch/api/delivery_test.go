@@ -4,7 +4,6 @@ package api
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestGetDeliveryTimelineWithoutSettingsIs404(t *testing.T) {
@@ -740,8 +738,8 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 // or misconfigured job, and shows the capture sees the WARN when one is written.
 func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	t.Parallel()
-	logs := &storetest.LockedLog{}
-	handler, database, _ := newTestServer(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
+	logs, logger := serverLog()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -818,8 +816,8 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 // deploy, where a repeated one costs a log line.
 func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 	t.Parallel()
-	logs := &storetest.LockedLog{}
-	first, database, deps := newTestServer(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
+	logs, logger := serverLog()
+	first, database, deps := newTestServer(t, testServerOptions{logger: logger})
 	second := http.NewServeMux()
 	second.HandleFunc("GET /api/v1/delivery/timeline", directServer(deps).getDeliveryTimeline)
 	ctx := t.Context()

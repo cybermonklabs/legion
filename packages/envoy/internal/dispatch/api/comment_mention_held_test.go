@@ -2,7 +2,6 @@ package api
 
 import (
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,14 +58,14 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 // held gauges are registered again on that sender.
 func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
 	t.Parallel()
-	logs := &storetest.LockedLog{}
+	logs, logger := serverLog()
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	registry := metrics.New()
 	listener, state := newMentionListener(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, metrics: registry,
-		store: storetest.SentStore(t, database, sent), logger: slog.New(slog.NewTextHandler(logs, nil)),
+		store: storetest.SentStore(t, database, sent), logger: logger,
 	})
 	// A sender whose claim refresh cannot tick while the test runs, with the held gauges read off
 	// it on a registry of its own (the server's read the sender it replaces).

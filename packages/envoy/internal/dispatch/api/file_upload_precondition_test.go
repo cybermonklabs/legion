@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -477,9 +476,9 @@ func unguardedFileReplacementSample(t *testing.T, registry *metrics.Registry) st
 // and a document's counter counts none of it. It reads its own server's lines.
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	t.Parallel()
-	logs := &storetest.LockedLog{}
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: slog.New(slog.NewTextHandler(logs, nil))})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
 	artifactID, token := c.create(t)

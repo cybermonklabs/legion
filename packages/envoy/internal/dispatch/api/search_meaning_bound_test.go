@@ -176,7 +176,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginKeywordScan(ctx, SearchStatementBound)
+	tx, err := directServer(deps).beginKeywordScan(ctx, searchStatementBound)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -896,7 +896,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		meaning bool
 	}{
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginKeywordScan(ctx, SearchStatementBound)
+			return served.beginKeywordScan(ctx, searchStatementBound)
 		}, "15s", false},
 		{"meaning", served.beginMeaningScan, "9s", true},
 	} {

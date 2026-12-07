@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Test round 6 of this change: no writer that walks an issue's documents writes into a retired one.
@@ -32,8 +30,7 @@ import (
 // the sweep logs no error; and the retired document gets no version.
 func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
-	logs := &storetest.LockedLog{}
-	logger := slog.New(slog.NewTextHandler(logs, nil))
+	logs, logger := serverLog()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, logger: logger, documentLogger: logger})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
@@ -94,13 +91,7 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 		}
 	}
 	for _, line := range []string{"dispatch: sweep the ask blocks of a closed issue", "dispatch: refuse a write into a retired document"} {
-		var logged string
-		for held := range strings.Lines(logs.String()[mark:]) {
-			if strings.Contains(held, line) {
-				logged += held
-			}
-		}
-		if logged != "" {
+		if logged := loggedSince(logs, mark, line); logged != "" {
 			t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
 		}
 	}

@@ -201,14 +201,21 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("every-route-has-a-step", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		// The route table the tour's server mounts: routes() of a server with its test hooks in, which
+		// needs no store or tour, as the package's other tests of the table read it.
+		routes := map[string]bool{}
+		for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+			if route.v2Bound() {
+				routes[route.Method+" "+route.Pattern] = true
+			}
+		}
 		steps := tourSteps()
 		stepped := map[string]bool{}
 		for _, step := range steps {
 			stepped[step.route()] = true
 		}
 		var missing []string
-		for _, route := range slices.Sorted(maps.Keys(tour.routes)) {
+		for _, route := range slices.Sorted(maps.Keys(routes)) {
 			if !stepped[route] {
 				missing = append(missing, route)
 			}
@@ -216,7 +223,7 @@ func TestV2RouteTour(t *testing.T) {
 		if len(missing) > 0 {
 			t.Errorf("%d of the %d /api/v2 routes have no step of the route tour:\n\t%s\n"+
 				"Add each its step in its group's routes_v2_tour_<group>_test.go (addTourSteps).",
-				len(missing), len(tour.routes), strings.Join(missing, "\n\t"))
+				len(missing), len(routes), strings.Join(missing, "\n\t"))
 		}
 	})
 

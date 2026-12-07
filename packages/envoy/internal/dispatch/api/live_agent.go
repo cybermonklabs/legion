@@ -244,7 +244,7 @@ func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, 
 	if ctx.Err() != nil {
 		return
 	}
-	slog.Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
+	s.log().Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
 	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
 		return
 	}

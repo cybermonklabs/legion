@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -13,8 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A held send whose whole delivery cannot read the copy rule waits as a send behind an earlier
@@ -133,8 +130,7 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 		{name: "its first read of the rule failed", firstReadFails: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logs := &storetest.LockedLog{}
-			logger := slog.New(slog.NewTextHandler(logs, nil))
+			logs, logger := serverLog()
 			failer := &ruleReadsFail{}
 			listener, state := newMentionListener(t)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
