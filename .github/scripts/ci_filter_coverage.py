@@ -2102,18 +2102,15 @@ ENV_ALLOWED = frozenset({
     # that script would count as unreduced and go_notices would have to match every Go file of the
     # repository again. go reads it nowhere.
     "CI_FILTERS_FILE",
-    # BASE: the commit lint's base-fetch step and its combined daemon API contract and ShellCheck
-    # step read for ShellCheck, and the base commit envoy-go-build's edited-migrations check and
-    # pmdoc differential read from its migration-base step's output. IMAGE and CHECK: the
-    # ShellCheck image lint's combined step runs and the loop each container runs. GH_TOKEN,
-    # HEAD_SHA, CHECK_NAME, SUMMARY_FILE, DETAILS_URL and EXTERNAL_ID: lint's quality report
-    # (GH_TOKEN for the queue read) and .github/scripts/post-check-run.sh (which posts its check
-    # run). around_job reads the env of every step of the job that runs go-release-notices.sh, as
-    # for CI_FILTERS_FILE above, and envoy-go-build's pinned steps read their own env:, so without
-    # these names those go commands would count as unreduced or refuse the pin. go reads none of
-    # them.
-    "BASE", "CHECK", "CHECK_NAME", "DETAILS_URL", "EXTERNAL_ID", "GH_TOKEN", "HEAD_SHA", "IMAGE",
-    "SUMMARY_FILE",
+    # BASE: lint's comparison-base preparation, and envoy-go-build's edited-migrations check
+    # and pmdoc differential. GH_TOKEN and HEAD_SHA are still read by other CI steps.
+    # around_job reads every step's env in a job that runs a script Run, so these names
+    # must not turn its go commands into unreduced ones. go reads neither.
+    "BASE", "GH_TOKEN", "HEAD_SHA",
+    # These configure mise's checks, never the Go commands whose closures this engine lists.
+    # The boundary mode selects check or check --exact, not which packages go builds.
+    "MISE_TASK_CACHE", "MISE_TASK_RUN_AUTO_INSTALL", "GIT_NO_LAZY_FETCH",
+    "MISE_AFFECTED_BASE", "DISPATCH_MODULES_MODE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
@@ -2131,9 +2128,9 @@ ENV_ALLOWED = frozenset({
     "GOPROXY",
     # The job's state, success, failure or cancelled: the step "Wait for the script harnesses and
     # judge them" of envoy-go-checks, envoy-session-stall, text-checks, envoy-go-build and lint
-    # reads it to choose --allow-none for .github/scripts/harness-pool.sh, and lint's combined
-    # daemon API contract and ShellCheck step reads it to run the contract check only when the job
-    # is still in success. go reads it nowhere.
+    # reads it to choose --allow-none for .github/scripts/harness-pool.sh, and lint's daemon
+    # API contract step reads it to run the check only when the job is still in success.
+    # go reads it nowhere.
     "JOB_STATUS",
     # The job's timeout-minutes, which .github/scripts/gh-read.sh's wait for a spent API budget
     # stays within. Every job whose steps call GitHub's API sets it in its own env, the jobs that

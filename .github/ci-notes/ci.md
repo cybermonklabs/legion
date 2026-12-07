@@ -444,16 +444,6 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
-
-The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
-the README among them, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it
-spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
-tooling-checks job's filter names them too, since a job's `if:` tests one changes output and that
-step runs in no job the tooling_checks filter did not select. No other step of the job reads a
-guide, a testing page or a rollback file, so the step's own gate is what keeps it off every other
-change.
-
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
 One filter per `*.test.sh` step of the test job: that harness and the script it
@@ -478,7 +468,7 @@ fixture checkout it runs a copy of the script from.
 ## test: The test job: the script harnesses and the Bun suites of scripts/
 
 The test job: the script harnesses of the `release_push_test` to `go_test_step_expansion_test`
-filters and the Bun suites of scripts/. Its plugin build, changelog check, guide-layout step,
+filters and the Bun suites of scripts/. Its plugin build, changelog check,
 lints and typechecks are the tooling-checks job's, with the tooling_checks filter, so they come
 back on every push while these tests run in the merge queue
 (.github/ci-notes/ci.md#what-the-tooling-checks-job-runs). The daemon's Go tests are the
@@ -514,25 +504,11 @@ makes one of those gates true. The engine adds each step gate's reads to its job
 ## tooling_checks: The tooling-checks job: the Claude Code plugin build, the changelog
 
 The tooling-checks job: the Claude Code plugin build, check and pack, the plugin's build-input
-list check, the changelog fragments' render check, the guides' layout step, the typecheck of the
-guide checker and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of
+list check, the changelog fragments' render check, the typecheck of the guide checker and its tests
+(scripts/tsconfig.guide-layout.json), and the lints and typechecks of
 scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval and
 scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. This filter names what
 these steps read and none of the test job's harness groups, which stay on the `test` filter.
-
-## tooling_checks: The guides' layout step's own gate, named here so the job runs
-
-The guide-layout step's own files: its gate is the guide_layout filter, and a guide-only
-change has to select this job for it, since a job's `if:` tests one changes output and a
-step gate decides nothing in a job that was not selected.
-
-## guide_layout: The guides' layout step of the tooling-checks job (ci-job-test.yaml's
-
-The guides' layout step of the tooling-checks job (ci-job-test.yaml's
-"Check the guides' semantic line breaks"), gated on exactly the files that step
-reads, which the guide_layout_files group holds and the job's own filter names too.
-The job's other steps read none of the guides, so a run that changed none of them skips
-that step.
 
 ## docs: docs/site's typecheck, screenshots and build, with the sources its reference
 
@@ -2162,10 +2138,8 @@ that selects any of that job's harness steps.
 
 ## One list for the test job's step gates
 
-Each `*.test.sh` step of the test job, and tooling-checks' guides layout step, has a filter of its
-own naming that harness and the script it tests (the guides' step, the guides), so the step runs
-when either changes and skips when neither does. Each job's own filter names every one of these
-lists, since a step gate decides nothing in a job that was not selected.
+Each `*.test.sh` step of the test job has a filter of its own naming that harness and the script it tests, so the step runs when either changes and skips when neither does.
+The job's own filter names every one of these lists, since a step gate decides nothing in a job that was not selected.
 
 The steps read those filters out of one output of the changes job, `matched_filters`: the
 paths filter's own `changes` output, the JSON array of every filter that matched
@@ -3031,13 +3005,12 @@ It runs after the go-notices restore, since its go commands write the module cac
 The entry holds no golangci-lint: `ci-caches.yaml`'s notices job, which fills it, neither installs nor runs golangci-lint, so each run builds it.
 
 Rule 4 of `.github/scripts/check-ci-filters.sh` needs a Run of a gate on the job to claim each go command a step starts.
-The version read, the install and the run are outside the simple form, so `.github/ci-gates/lint.go_notices.py#GATE` pins the step whole to `.github/scripts/ci_job_reads.py#BOUNDARY_SCRIPT`, with one Run for `go run ./cmd/dispatch-modules` and one for what `golangci-lint` loads, the packages of `internal/dispatch/tables/lint-packages.txt` without their tests (mode `build`).
-The gate reads each input of the step's commands that can change a refusal: the module notes, the lint file, the list, `cmd/dispatch-modules` with its baseline, the `GolangciVersion` pin, the mode script, `fetch-depth-if-shallow.sh` and every non-test Go file.
-The Run of `go run ./cmd/dispatch-modules` reads the files beside the source of each package it builds, so it reads `internal/dispatch/tables`, the module reader that `check` and `prove` use.
-So a head that the gate does not select changes no input of those commands, and each command's result there is its base's; `.github/scripts/check-ci-filters.test.sh` holds the gate to each input.
-The gate reads no move map: a map changes no refusal, the mode script reads it only to choose `check` over `check --exact` for a change to an output, which the gate reads, and a move's Go files are reads of the gate.
-A test file is no input of those commands, so the gate need not read one: the Go test jobs, whose filters read test files, check that a package with a changed test file still loads.
-The cost of the shared filter: it also selects every file that sits beside the Go files of the packages the step builds from and every file they embed (`cmd/dispatch/README.md` among them), so a change to one of those, or to a module note or the configuration, also runs the notices step and the release-path check.
+The module preparation's `go list -deps` is outside the simple form, so `.github/ci-gates/lint.go_notices.py#GATE` pins that step whole to `.github/scripts/ci_job_reads.py#BOUNDARY_MODULES_SCRIPT`.
+Its build-mode Runs cover `go run ./cmd/dispatch-modules`, the packages of `internal/dispatch/tables/lint-packages.txt` without their tests, and the extra real imports of the proof's scratch packages.
+The gate reads the committed list for that module step, and the mode script, its fetch helper and the configuration for the separate mode step.
+The command's build closure also reads the files beside its source, the baseline among them.
+The boundary task itself runs without a filter, so neither its module notes nor mise's pins select the notices step just for that task.
+`.github/scripts/check-ci-filters.test.sh` holds these preparation inputs and task-only inputs to that distinction.
 
 ## Why every Biome step prints every warning and error
 
@@ -3288,8 +3261,8 @@ which the step reads out of the changes job's one list of the filters that match
 (#one-list-for-the-test-jobs-step-gates), so a change to one script runs one harness. The job's
 own filter names every one of those lists, since a job's `if:` tests one output and a step
 gate decides nothing in a job that was not selected. When `changes` did not succeed every step
-runs. The plugin build, the changelog check, the guides' layout step, the lints and the
-typechecks that ran beside these tests are the tooling-checks job's, in the same file. All but
+runs. The plugin build, the changelog check, the lints and the typechecks that ran beside these
+tests are the tooling-checks job's, in the same file. All but
 three of the test job's harness steps queue their harness through the harness pool
 (#the-harness-pool) and the job's verdict on them is its step "Wait for the script harnesses and
 judge them": gh-read.test.sh, whose last case reads the job's Runner.Worker among its parents,
@@ -3334,10 +3307,8 @@ and its report, never to pick a job
 
 The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
 runs them, the check that the plugin's build-input list covers what the build reads, the render
-check of every changelog fragment with the changie it installs, the guides' layout step behind
-its own guide_layout filter, read out of the same list of matched filters
-(#one-list-for-the-test-jobs-step-gates), the typecheck of the guide checker and its tests
-(scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
+check of every changelog fragment with the changie it installs, the typecheck of the guide checker
+and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
 scripts/github-apps, scripts/sessions and scripts/approval-eval, with the typecheck of
 scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in scripts/e2e
 beside it. They are builds, lints and typechecks, which a pull request runs

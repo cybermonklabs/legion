@@ -1079,18 +1079,12 @@ broken=$(copy_with "$work/misnamed" ci-job-test.yaml "'\"release_push_test\"'" "
 got=$(steps_of "$broken" --event pull_request --verdicts false --verdict test=true --verdict release_push_test=true)
 check "Test release scripts stays skipped" "$(is "$(running "$got")" "")"
 
-echo "case: tooling-checks, the file's other caller, runs its guides step on guide_layout alone"
+echo "case: tooling-checks, the file's other caller, has no step gated on the matched-filter list"
 # The file holds one job per caller, each `if: inputs.job == '<id>'`: each caller is read for its
 # own job's steps, and the test job's harness gates are none of tooling-checks'.
 tooling=$("$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" --filters "$filters" --steps tooling-checks \
   --event pull_request --verdicts false --verdict tooling_checks=true | sort)
-check "it reads one gated step" "$(is "$(grep -c . <<<"$tooling")" 1)"
-check "skipped when guide_layout did not match" "$(is "$(running "$tooling")" "")"
-tooling=$("$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" --filters "$filters" --steps tooling-checks \
-  --event pull_request --verdicts false --verdict tooling_checks=true --verdict guide_layout=true | sort)
-check "and run when it did" "$(is "$(running "$tooling")" "Check the guides' semantic line breaks")"
-got=$(steps --event pull_request --verdicts false --verdict test=true --verdict guide_layout=true)
-check "while the test job runs none of its harnesses on guide_layout" "$(is "$(running "$got")" "")"
+check "it reads no gated step" "$(is "$tooling" "")"
 
 echo "case: a list that is not all on a run that selects every job skips every step it gates there"
 broken=$(copy_with "$work/no-all" ci.yaml "steps.scope.outputs.every_job && 'all'" "steps.scope.outputs.every_job && '[]'")
@@ -1140,7 +1134,7 @@ check "the test job is selected" "$(is "$(value "$got" test)" true)"
 got=$(fallen "$repo/.github/workflows/ci.yaml" --event merge_group --steps test)
 check "the test job runs all $gated of its gated steps" "$(is "$(running "$got" | grep -c . || true)" "$gated")"
 got=$(fallen "$repo/.github/workflows/ci.yaml" --event merge_group --steps tooling-checks)
-check "and tooling-checks its guides step" "$(is "$(running "$got")" "Check the guides' semantic line breaks")"
+check "tooling-checks still has no step gated on the list" "$(is "$got" "")"
 got=$(fallen "$repo/.github/workflows/ci.yaml" --event workflow_dispatch --ref refs/heads/feature --steps test)
 check "and so does a dispatch of a branch whose filters fell open" "$(is "$(running "$got" | grep -c . || true)" "$gated")"
 
