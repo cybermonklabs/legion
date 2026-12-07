@@ -19,6 +19,8 @@
 //	bazel-shards tagged-tests --tag <memory|multiprocess|serverchange|natslive|twobuild>
 //	                  [--root <checkout>] <target or directory>...
 //	bazel-shards report-skips --plan <file> --configurations <file> --results <dir>
+//	                  [--event-name <event>] [--dispatch-mode <mode>] [--requested-job <job>]
+//	                  [--replaces-plan <file> --replaces-run <id> --source <id>=<dir>...]
 //	                  [--root <checkout>]
 //
 // # plan
@@ -267,7 +269,7 @@
 // and a job it did not re-run keeps its last one. A group of a report's configuration in the plan
 // is read from the invocation run collected for it, <configuration>-0000, with bep.ReadArtifact.
 // Its origin must name the plan's head, that job, that attempt and that token, and every invocation
-// read must be of one run.
+// read must be of one run, but in a replacement's family (below).
 //
 // Of each label of a counted package that Bazel configured as a go_test, report-skips takes the
 // test.log of the last attempt of each run and shard, a result the cache served among them, as the
@@ -277,12 +279,38 @@
 //
 // A report fails where a group's artifact or invocation is missing or the reader refuses it, and
 // where a counted go_test label has no such log. It fails where its build events end before
-// Bazel's last message, and where the counter refuses the count. A report whose group did not pass
-// counts nothing and passes: the shard job's own failure is the verdict, as the old reports ran
-// only after their legs passed. A report whose configuration no group of the plan runs passes only
-// where the configuration file names it as a shard configuration and holds back each of its
-// pattern sets, since the plan leaves out no other configuration. envoy-go's report with no
-// counted log prints database_skips=NONE; envoy-go-race-api's fails.
+// Bazel's last message, and where the counter refuses the count. Outside a replacement's family, a
+// report whose group did not pass counts nothing and passes: the shard job's own failure is the
+// verdict, as the old reports ran only after their legs passed. envoy-go's report with no counted
+// log prints database_skips=NONE; envoy-go-race-api's fails.
+//
+// What a report whose configuration no group of the plan runs answers depends on the plan, which
+// --event-name, --dispatch-mode and --requested-job name as plan takes them (each optional; with
+// no event, the reading of a pull request's plan). A pull request's plan leaves out only a
+// configuration whose every pattern set a lane holds back, so there the report passes only where
+// the configuration file names it as a shard configuration and holds back each of its sets. A
+// request, the release comparison and a deep or refused dispatch plan only what they name, so a
+// configuration they leave out ran nothing, and the report passes. Every other plan is a whole
+// one, which leaves out no configuration that gives a target, so the report fails.
+//
+// A replacement of a unit but changes (Decision 36) runs the one unit its replaced merge-group run
+// lost, so the work the reports owe is the replaced run's plan, --replaces-plan, and its
+// evidence is spread over the replacement's family: the replaced run, --replaces-run, and each of
+// its validated replacements, this run among them, every one at the replaced run's head. The
+// workflow lists the family by run name, takes a run only after it validates that run's own
+// record, head and replaces-run, and downloads each run's shard results apart from every other's:
+// this run's into --results and each other run's into its own --source <run id>=<dir>. This run's
+// --plan must be the replay of the replaced plan that plan makes for its unit, and its results
+// hold no other shard job. Each owed group is read from every run that holds it complete, the
+// newest (highest run id) first: each invocation must be of that run and its event (merge_group
+// for the replaced run, workflow_dispatch for a replacement), of the repository of every other,
+// and configure every label of the owed group, or the report fails. A run that holds no artifact
+// of the group's job, or holds the group without its invocation, with build events that end before
+// Bazel's last message, or on Bazel's interruption, holds no complete source of it; a group no run
+// holds complete is missing, and the report fails. Every complete source is counted, so no newer
+// run hides an older one's skip that the counter refuses, and a group that did not pass in any run
+// fails the report: a later run clears no test failure. A replacement of changes plans the whole
+// work again, and reads its own run alone.
 //
 // The counter and go tool test2json run with the directory of each executable the binary's
 // LEGION_TOOL_PATH names first on PATH (bazel/tools/defs.bzl, //bazel/tools:with_tools): under
@@ -325,7 +353,7 @@ type deps struct {
 const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file>] [--two-builds-previous <commit or tag>] [--github-output <file>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
-	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--root <checkout>]\n"
+	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--event-name <event>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file> --replaces-run <id> --source <id>=<dir>...] [--root <checkout>]\n"
 
 func runWith(args []string, stdout, stderr io.Writer, d deps) int {
 	if len(args) == 0 {

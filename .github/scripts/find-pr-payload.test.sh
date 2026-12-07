@@ -28,6 +28,8 @@ shopt -s inherit_errexit
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
+# A replacement run's identity, which only a case of it sets (replacement_entries_of, below).
+unset REPLACES_RUN MERGE_GROUP_BASE
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -284,5 +286,90 @@ entries_of merge_group "$alone" "$alone"
 check "no number: it refuses as a usage error" "$(is "$status" 2)"
 entries_of merge_group "$alone" "$alone" pr-2847
 check "a number that is no number: it refuses as a usage error" "$(is "$status" 2)"
+
+# The merge queue's replacement run of a group (plan of INFRA-7843, #replacement): a
+# workflow_dispatch on the group's queue branch whose step hands the reader the group's identity
+# that ci-replacement.sh accepted, REPLACES_RUN and MERGE_GROUP_BASE, main's commit under the group
+# as the replaced run recorded it. The reader reads that range as the group's own run read it:
+# edited-migrations-base.sh prints the recorded base and never finds main's commit again, which
+# once the group ahead of #2847's has merged is #2846's squash, whose range would leave #2846 out.
+# replacement_entries_of <recorded base> <group head> <head of the group ahead> <number>
+# [<scripts dir>]: runs merge-group-entries.sh (or a control's copy, beside its base script) as
+# entries_of does, on a workflow_dispatch on the group's queue branch that replaces run
+# 47251097814; sets out, err and status.
+replacement_entries_of() {
+  local dir
+  dir=$(checkout "$2")
+  set +e
+  out=$(cd "$dir" && GITHUB_EVENT_NAME=workflow_dispatch GITHUB_SHA="$2" \
+    GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-$4-$3" REPLACES_RUN=47251097814 \
+    MERGE_GROUP_BASE="$1" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    timeout 60 "${5:-$script_dir}/merge-group-entries.sh" "$4" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+}
+# The controls: copies of the reader and its base script. found-again's base script reads no
+# recorded base and finds main's commit under the group again; dispatch-refused's reader refuses
+# every event but merge_group, as it did at 4e46160e.
+for copy in found-again dispatch-refused; do
+  mkdir -p "$work/$copy"
+  cp "$script_dir/merge-group-entries.sh" "$script_dir/edited-migrations-base.sh" \
+    "$script_dir/fetch-depth-if-shallow.sh" "$work/$copy/"
+done
+sed 's/^if \[ "\$event" = workflow_dispatch \] && \[ -n "\${REPLACES_RUN:-}" \]; then$/if false; then/' \
+  "$script_dir/edited-migrations-base.sh" > "$work/found-again/edited-migrations-base.sh"
+sed 's/^  ! { \[ "\${GITHUB_EVENT_NAME:-}" = workflow_dispatch \] && \[ -n "\${REPLACES_RUN:-}" \]; }; then$/  true; then/' \
+  "$script_dir/merge-group-entries.sh" > "$work/dispatch-refused/merge-group-entries.sh"
+chmod +x "$work/found-again/"*.sh "$work/dispatch-refused/"*.sh
+if cmp -s "$script_dir/edited-migrations-base.sh" "$work/found-again/edited-migrations-base.sh"; then
+  check "the found-again control changes edited-migrations-base.sh" false
+fi
+if cmp -s "$script_dir/merge-group-entries.sh" "$work/dispatch-refused/merge-group-entries.sh"; then
+  check "the dispatch-refused control changes merge-group-entries.sh" false
+fi
+
+# Main moves to #2846's squash for these runs alone, as once the group ahead merged, and back after
+# them: every case above reads main at its tip.
+git_fixture -C "$origin" update-ref refs/heads/main "$ahead" "$main"
+echo "case: a replacement's reader lists its group from the base the group recorded, after the group ahead merged"
+# Negative control: the found-again copy, which takes #2846's squash, main's tip now, and lists
+# #2847 alone.
+replacement_entries_of "$main" "$behind" "$ahead" 2847
+recorded=$( [ "$status" -eq 0 ] && [ "$out" = "$ahead 2846"$'\n'"$behind 2847" ] && echo true || echo false)
+check "it answers" "$(is "$status" 0)"
+check "the lines are #2846's commit, the entry ahead, then #2847's, as the group's own run read them" \
+  "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
+check "it took the recorded base, and found no merge base with main" \
+  "$( [ "$(contains "$err" "^edited-migrations base: $main, the base the group of run 47251097814 recorded (MERGE_GROUP_BASE), ")" = true ] && [ "$(contains "$err" 'the merge base of HEAD')" = false ] && echo true || echo false)"
+replacement_entries_of "$main" "$behind" "$ahead" 2847 "$work/found-again"
+check "negative control: the found-again copy lists #2847 alone" \
+  "$( [ "$recorded" = true ] && [ "$status" -eq 0 ] && [ "$out" = "$behind 2847" ] && echo true || echo false)"
+
+echo "case: a replacement's dispatch is read as its group, not refused as a dispatch"
+# Negative control: the dispatch-refused copy, which refuses it as an event with no range.
+replacement_entries_of "$main" "$alone" "$main" 2847
+read_as_group=$( [ "$status" -eq 0 ] && [ "$out" = "$alone 2847" ] && echo true || echo false)
+check "it answers #2847's commit" "$read_as_group"
+replacement_entries_of "$main" "$alone" "$main" 2847 "$work/dispatch-refused"
+check "negative control: the dispatch-refused copy refuses it" \
+  "$( [ "$read_as_group" = true ] && [ "$status" -eq 1 ] && [ "$(contains "$err" "^::error::merge-group-entries.sh reads a merge group's range, and a workflow_dispatch run has none\$")" = true ] && echo true || echo false)"
+
+echo "case: a replacement whose recorded base is no commit fails by name, and finds no base of its own"
+# Negative control: the found-again copy, which finds main's commit under the group and answers.
+replacement_entries_of '' "$behind" "$ahead" 2847
+check "it fails" "$(is "$status" 1)"
+check "the base script names the missing base" \
+  "$(contains "$err" "^::error::this workflow_dispatch run on .* replaces run 47251097814, and MERGE_GROUP_BASE is '', not the whole commit id")"
+check "it prints no line" "$(is "$out" "")"
+replacement_entries_of '' "$behind" "$ahead" 2847 "$work/found-again"
+check "negative control: the found-again copy answers a range" "$(is "$status" 0)"
+git_fixture -C "$origin" update-ref refs/heads/main "$main" "$ahead"
+
+echo "case: a dispatch that replaces no run has no range"
+entries_of workflow_dispatch "$alone" "$alone" 2847
+check "it refuses" "$(is "$status" 1)"
+check "it says why" \
+  "$(contains "$err" "^::error::merge-group-entries.sh reads a merge group's range, and a workflow_dispatch run has none\$")"
 
 summary "the pull request payloads the pr-title job checks the text of, and the merge group's pull requests they come from"

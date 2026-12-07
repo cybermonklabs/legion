@@ -4,13 +4,14 @@ The captured GitHub answers here are the canonical ones of INFRA-7845. They were
 `tests/ci/ci-ok-replace/` at `edbe0750` (`refs/remotes/origin/legion/INFRA-7844-old-layout`), and
 that branch's `.github/scripts/testdata/ci-replacement/README.md` names them canonical.
 `README.md` here is their capture record, `tests/ci/ci-ok-replace/README.md`, copied unchanged.
-The five files of it that the selector's cases read are copied unchanged too, each byte for byte the
-file at `edbe0750` (compared by SHA-256):
+The four captures of it kept here are copied unchanged too, each byte for byte the file at
+`edbe0750` (compared by SHA-256):
 
 - `run-47251097814.json` and `jobs-47251097814.json`, fixture F-i of `README.md`: a `merge_group`
-  run of `ci.yaml` that ended `cancelled`, and its 99 jobs;
+  run of `ci.yaml` that ended `cancelled`, and its 99 jobs, which the cases read;
 - `artifacts-47251097814-ci-filters.json`, fixture F-l: one page of that run's artifacts list, as
-  `gh api` prints it;
+  `gh api` prints it. No case reads it: `artifacts-47251097814-replacement.json` (below) is
+  derived from it;
 - `job-140956701409.log.answer`, fixture F-c: a 404 answer as `gh api -i` printed it. The stand-in
   `gh` prints its body for every refused read.
 

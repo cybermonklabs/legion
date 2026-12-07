@@ -803,6 +803,30 @@ harness_test(
     ],
 )
 
+# Job test: the merge queue's replacement selector, ci-replacement.sh, which ci-request.sh hands
+# every dispatch that names replaces-run or attempt, or reconcile=true: its identity, record, unit
+# and base rules, over records in the format of INFRA-7845's spec v28 and shard plans the harness
+# derives (testdata/ci-replacement/DERIVED.md), against the stand-in gh of testdata/ci-replacement
+# and the captured answers it serves, and git histories it builds. A record with no base takes its
+# base through edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh.
+harness_test(
+    name = "ci_replacement_test",
+    src = "ci-replacement.test.sh",
+    data = [
+        "ci-replacement.sh",
+        "edited-migrations-base.sh",
+        "fetch-depth-if-shallow.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+        "testdata/ci-replacement/artifacts-47251097814-replacement.json",
+        "testdata/ci-replacement/gh",
+        "testdata/ci-replacement/job-140956701409.log.answer",
+        "testdata/ci-replacement/jobs-47251097814.json",
+        "testdata/ci-replacement/jobs-47251097814-entries.json",
+        "testdata/ci-replacement/run-47251097814.json",
+    ],
+)
+
 # Job test: the main bypass check's decision. A case reads the workflow that runs the check.
 harness_test(
     name = "main_bypass_check_test",

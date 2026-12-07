@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +24,9 @@ const proxyrulesAirlockTest = "//packages/envoy/internal/cipher/proxyrules:proxy
 const holdrecordTest = "//packages/envoy/internal/holdrecord:holdrecord_test"
 
 const dispatchAPITest = "//packages/envoy/internal/dispatch/api:api_test"
+
+// ledgerTest is a target of a package neither report counts.
+const ledgerTest = "//packages/envoy/internal/ledger:ledger_test"
 
 // airlockTests are the three proxyrules tests that EXPECTED_SKIPS of the real database-skips.sh
 // names, which skip in every run that has no AIRLOCK_MODEL.
@@ -168,10 +174,33 @@ func (f *skipsFixture) log(t *testing.T, label, dir, run string, env ...string) 
 	return append([]byte(header), out...)
 }
 
+// invocation is how collectAs writes one group's invocation: the run that made it, the directory
+// that run's results were downloaded into, and how Bazel ended it.
+type invocation struct {
+	// results is the run's download; f.results where it is empty.
+	results string
+	// run, event and head are the origin's run, event and head; 7, pull_request and skipsHead
+	// where they are zero.
+	run   int64
+	event string
+	head  string
+	// end is how the build events end: "" Bazel's last message after the build passed; failed,
+	// that message after a test failed (TESTS_FAILED); interrupted, that message after Bazel was
+	// interrupted (INTERRUPTED), as a cancel from outside the run ends it; cut, before Bazel's
+	// last message, as a lost runner leaves them.
+	end string
+}
+
 // collect writes the native files of one group's Bazel test command, each target passed, and
 // collects them with bep.Bundle, as bazel-shards run does, into the group's invocation directory
 // of the job's results artifact. A flat download extracts that artifact into f.results itself.
 func (f *skipsFixture) collect(t *testing.T, entry string, attempt int, configuration string, targets ...skipsTarget) {
+	t.Helper()
+	f.collectAs(t, invocation{}, entry, attempt, configuration, targets...)
+}
+
+// collectAs is collect of the invocation as inv says.
+func (f *skipsFixture) collectAs(t *testing.T, inv invocation, entry string, attempt int, configuration string, targets ...skipsTarget) {
 	t.Helper()
 	token := configuration + "-0000"
 	native := filepath.Join(t.TempDir(), token)
@@ -179,16 +208,29 @@ func (f *skipsFixture) collect(t *testing.T, entry string, attempt int, configur
 	for _, target := range targets {
 		events = append(events, map[string]any{"id": map[string]any{"targetConfigured": map[string]any{"label": target.label}}, "configured": map[string]any{"targetKind": "go_test rule"}})
 	}
+	status := "PASSED"
+	if inv.end == "failed" {
+		status = "FAILED"
+	}
 	for _, target := range targets {
 		pkg, name, _ := strings.Cut(strings.TrimPrefix(target.label, "//"), ":")
 		log := filepath.Join(native, "testlogs", filepath.FromSlash(pkg), name, "test.log")
 		writeSkipsFile(t, log, target.log, 0o644)
 		id := map[string]any{"label": target.label, "run": 1, "shard": 1, "attempt": 1, "configuration": map[string]any{"id": "arm64-fastbuild"}}
 		output := map[string]any{"name": "test.log", "uri": "file://" + filepath.ToSlash(log)}
-		events = append(events, map[string]any{"id": map[string]any{"testResult": id}, "testResult": map[string]any{"status": "PASSED", "testActionOutput": []any{output}}})
+		events = append(events, map[string]any{"id": map[string]any{"testResult": id}, "testResult": map[string]any{"status": status, "testActionOutput": []any{output}}})
 	}
-	events = append(events, map[string]any{"id": map[string]any{"buildFinished": map[string]any{}}, "finished": map[string]any{"overallSuccess": true, "exitCode": map[string]any{"name": "SUCCESS"}}})
-	events = append(events, map[string]any{"id": map[string]any{"buildToolLogs": map[string]any{}}, "lastMessage": true})
+	exit := map[string]map[string]any{
+		"":            {"overallSuccess": true, "exitCode": map[string]any{"name": "SUCCESS"}},
+		"failed":      {"overallSuccess": false, "exitCode": map[string]any{"name": "TESTS_FAILED", "code": 3}},
+		"interrupted": {"overallSuccess": false, "exitCode": map[string]any{"name": "INTERRUPTED", "code": 8}},
+	}
+	if finished, ok := exit[inv.end]; ok {
+		events = append(events, map[string]any{"id": map[string]any{"buildFinished": map[string]any{}}, "finished": finished})
+		events = append(events, map[string]any{"id": map[string]any{"buildToolLogs": map[string]any{}}, "lastMessage": true})
+	} else if inv.end != "cut" {
+		t.Fatalf("an invocation ends %q", inv.end)
+	}
 	var stream bytes.Buffer
 	for _, e := range events {
 		line, err := json.Marshal(e)
@@ -198,11 +240,13 @@ func (f *skipsFixture) collect(t *testing.T, entry string, attempt int, configur
 		stream.Write(append(line, '\n'))
 	}
 	writeSkipsFile(t, filepath.Join(native, "bep.json"), stream.Bytes(), 0o644)
-	artifact := filepath.Join(f.results, fmt.Sprintf("bazel-results-shard-%s-%d", entry, attempt))
-	if f.flat {
-		artifact = f.results
+	results := cmp.Or(inv.results, f.results)
+	artifact := filepath.Join(results, fmt.Sprintf("bazel-results-shard-%s-%d", entry, attempt))
+	if f.flat && inv.results == "" {
+		artifact = results
 	}
-	origin := bep.Origin{Repository: "example/legion", HeadSHA: skipsHead, Event: "pull_request", RunID: 7, Attempt: attempt, Job: "shard-" + entry, Invocation: token, Architecture: "arm64", Command: "test"}
+	origin := bep.Origin{Repository: "example/legion", HeadSHA: cmp.Or(inv.head, skipsHead), Event: cmp.Or(inv.event, "pull_request"), RunID: cmp.Or(inv.run, 7),
+		Attempt: attempt, Job: "shard-" + entry, Invocation: token, Architecture: "arm64", Command: "test"}
 	in := bep.BundleInput{BEP: filepath.Join(native, "bep.json"), ExecLog: f.execLog, Results: filepath.Join(artifact, token), Cache: filepath.Join(t.TempDir(), token), Origin: origin}
 	if _, err := bep.Bundle(in); err != nil {
 		t.Fatal(err)
@@ -221,10 +265,49 @@ func (f *skipsFixture) plan(t *testing.T, shard ...entry) string {
 }
 
 func (f *skipsFixture) report(plan string) (int, string, string) {
+	return f.reportWith(plan, f.results)
+}
+
+// reportWith is report-skips over the plan and the results directory, with the flags given.
+func (f *skipsFixture) reportWith(plan, results string, flags ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
-	args := []string{"report-skips", "--plan", plan, "--configurations", f.configurations, "--results", f.results, "--root", f.root}
+	args := append([]string{"report-skips", "--plan", plan, "--configurations", f.configurations, "--results", results, "--root", f.root}, flags...)
 	status := runWith(args, &stdout, &stderr, deps{})
 	return status, stdout.String(), stderr.String()
+}
+
+// apiPackage adds the fixture package internal/dispatch/api, whose test file passes one test and
+// skips each test that EXPECTED_SKIPS of the real database-skips.sh names in that package, so its
+// log is one that envoy-go-race-api's report counts no skip in; answers that log.
+func (f *skipsFixture) apiPackage(t *testing.T) skipsTarget {
+	t.Helper()
+	const dir = "internal/dispatch/api"
+	counter, err := os.ReadFile(filepath.Join(f.root, "packages", "envoy", "scripts", "database-skips.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, expected, _ := strings.Cut(string(counter), "\nEXPECTED_SKIPS='")
+	expected, _, _ = strings.Cut(expected, "'\n")
+	source := "package api\n\nimport \"testing\"\n\nfunc TestServes(t *testing.T) {}\n"
+	for _, line := range strings.Split(expected, "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "github.com/sjawhar/envoy/"+dir {
+			kind := "t *testing.T) { t"
+			if strings.HasPrefix(fields[1], "Fuzz") {
+				kind = "f *testing.F) { f"
+			}
+			source += fmt.Sprintf("\nfunc %s(%s.Skip(\"EXPECTED_SKIPS names it\") }\n", fields[1], kind)
+		}
+	}
+	module := filepath.Join(f.root, "packages", "envoy")
+	writeSkipsFile(t, filepath.Join(module, filepath.FromSlash(dir), "doc.go"), []byte("package api\n"), 0o644)
+	writeSkipsFile(t, filepath.Join(module, filepath.FromSlash(dir), "api_test.go"), []byte(source), 0o644)
+	f.bins[dir] = filepath.Join(t.TempDir(), "api.test")
+	build := exec.Command("go", "test", "-c", "-o", f.bins[dir], "./"+dir)
+	build.Dir = module
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go test -c ./%s: %v\n%s", dir, err, out)
+	}
+	return skipsTarget{dispatchAPITest, f.log(t, dispatchAPITest, dir, "")}
 }
 
 // arm64Entry is the arm64 shard entry arm64-<n> with the given groups.
@@ -399,5 +482,307 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 	if status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
 		!strings.Contains(stderr, "no results artifact of that job (bazel-results-shard-arm64-2-<attempt>) was downloaded") {
 		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+}
+
+// A request plans only its source job's pattern sets, so a configuration it leaves out ran no test
+// in the run, whichever sources its sets come from; here arm64-race-4200 holds a set of test, a
+// source no lane holds back, beside envoy-go-race-api's, and a request of envoy-go plans no group
+// of it. The reading of a pull request's plan, which leaves out only what a lane holds back,
+// refuses that plan, and a merge group's plan leaves out no configuration at all. A replacement of
+// browser-report plans no entry of its own: its report reads the plan of the run it replaces, and
+// fails where that run's results did not arrive.
+func TestReportSkipsReadsWhatARequestOrReplacementPlanLeavesOut(t *testing.T) {
+	f := newSkipsFixture(t)
+	setsOf := `[{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`
+	mixed := strings.Replace(skipsConfigurations, setsOf,
+		`[{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}, {"from": "test/race", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]`, 1)
+	if mixed == skipsConfigurations {
+		t.Fatal("the configuration file holds no envoy-go-race-api set to add test's beside")
+	}
+	writeSkipsFile(t, f.configurations, []byte(mixed), 0o644)
+	envoy := []skipsTarget{
+		{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")},
+		{proxyrulesAirlockTest, f.log(t, proxyrulesAirlockTest, "internal/cipher/proxyrules", airlockTests)},
+		{proxyrulesTest, f.log(t, proxyrulesTest, "internal/cipher/proxyrules", "^TestOrdinary$")},
+	}
+	envoyGroup := testGroup("arm64-envoy", holdrecordTest, proxyrulesAirlockTest, proxyrulesTest)
+	requested := entry{Entry: "request_envoy-go_arm64-envoy_1", Architecture: "arm64", RunsOn: "ubuntu-24.04-arm", Groups: []group{envoyGroup}}
+	f.collect(t, requested.Entry, 1, "arm64-envoy", envoy...)
+	request := f.plan(t, requested)
+
+	status, stdout, stderr := f.reportWith(request, f.results, "--event-name", "workflow_dispatch", "--dispatch-mode", "request", "--requested-job", "envoy-go")
+	if status != 0 || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
+		!strings.Contains(stdout, "envoy-go-race-api (arm64-race-4200): the request of envoy-go plans no group of it, so it ran no test in this run") {
+		t.Fatalf("the request of envoy-go: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+	status, stdout, stderr = f.report(request)
+	if status != 1 || !strings.Contains(stderr, "envoy-go-race-api (arm64-race-4200): the plan runs no group of it, and no lane holds back its pattern set from test/race") {
+		t.Fatalf("the same plan read as a pull request's: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+	status, stdout, stderr = f.reportWith(request, f.results, "--event-name", "merge_group")
+	if status != 1 || !strings.Contains(stderr, "envoy-go-race-api (arm64-race-4200): the plan runs no group of it, and the plan of a merge_group run leaves out no configuration that gives a target") {
+		t.Fatalf("the same plan read as a merge group's: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+
+	api := f.apiPackage(t)
+	replaced := f.plan(t, arm64Entry(1, envoyGroup), arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	original := t.TempDir()
+	f.collectAs(t, invocation{results: original, run: replacedRun, event: "merge_group"}, "arm64-1", 1, "arm64-envoy", envoy...)
+	f.collectAs(t, invocation{results: original, run: replacedRun, event: "merge_group"}, "arm64-2", 1, "arm64-race-4200", api)
+	reconcile := []string{"--event-name", "workflow_dispatch", "--dispatch-mode", "replacement", "--requested-job", "browser-report",
+		"--replaces-plan", replaced, "--replaces-run", strconv.FormatInt(replacedRun, 10)}
+	status, stdout, stderr = f.reportWith(f.plan(t), t.TempDir(), append(reconcile, "--source", fmt.Sprintf("%d=%s", replacedRun, original))...)
+	if status != 0 || strings.Count(stdout, "\ndatabase_skips=0\n") != 2 {
+		t.Fatalf("a replacement of browser-report over its replaced run's results: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+	status, stdout, stderr = f.reportWith(f.plan(t), t.TempDir(), append(reconcile, "--source", fmt.Sprintf("%d=%s", replacedRun, t.TempDir()))...)
+	if status != 1 || !strings.Contains(stderr, "envoy-go (arm64-envoy): the replaced run's plan gives shard-arm64-1 a group of it, and no run of the replacement's family holds its invocation arm64-envoy-0000 complete") {
+		t.Fatalf("a replacement of browser-report whose replaced run's results did not arrive: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+}
+
+// The runs of a replacement's family (Decision 36): the merge group's run that lost arm64-2 and
+// arm64-3, each lost unit's replacement, a second replacement of arm64-3, a later replacement of
+// arm64-1, and a reconcile replacement of browser-report. GitHub's run ids grow with the time it
+// made each run.
+const (
+	replacedRun        int64 = 47000000001
+	arm64TwoRun        int64 = 47000000012
+	arm64ThreeRun      int64 = 47000000013
+	arm64OneRun        int64 = 47000000014
+	arm64ThreeAgainRun int64 = 47000000015
+	reconcileRun       int64 = 47000000020
+)
+
+// familyFixture is a replacement's family over the plan of its replaced merge group: arm64-envoy
+// split over arm64-1 (holdrecord, proxyrules' ordinary test, and ledgerTest, which no report
+// counts) and arm64-2 (proxyrules' expected skips), and arm64-race-4200 in arm64-3, with each run's
+// results downloaded apart.
+type familyFixture struct {
+	*skipsFixture
+	replaced string
+	entries  []entry
+	logs     map[int][]skipsTarget
+	planted  skipsTarget
+	dirs     map[int64]string
+}
+
+func newFamilyFixture(t *testing.T) *familyFixture {
+	t.Helper()
+	f := newSkipsFixture(t)
+	ff := &familyFixture{skipsFixture: f, dirs: map[int64]string{}}
+	ff.entries = []entry{
+		arm64Entry(1, testGroup("arm64-envoy", holdrecordTest, ledgerTest, proxyrulesTest)),
+		arm64Entry(2, testGroup("arm64-envoy", proxyrulesAirlockTest)),
+		arm64Entry(3, testGroup("arm64-race-4200", dispatchAPITest)),
+	}
+	ff.replaced = f.plan(t, ff.entries...)
+	ff.logs = map[int][]skipsTarget{
+		1: {{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")}, {ledgerTest, []byte("a test.log no report reads\n")},
+			{proxyrulesTest, f.log(t, proxyrulesTest, "internal/cipher/proxyrules", "^TestOrdinary$")}},
+		2: {{proxyrulesAirlockTest, f.log(t, proxyrulesAirlockTest, "internal/cipher/proxyrules", airlockTests)}},
+		3: {f.apiPackage(t)},
+	}
+	ff.planted = skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "", "REPORT_SKIPS_PLANT=1")}
+	return ff
+}
+
+// dir is the run's download, made at its first use.
+func (ff *familyFixture) dir(t *testing.T, run int64) string {
+	if ff.dirs[run] == "" {
+		ff.dirs[run] = t.TempDir()
+	}
+	return ff.dirs[run]
+}
+
+// ran writes the invocation of arm64-<n>'s group as run made it, its events ending as end says,
+// into run's download: the replaced run's of a merge_group, every other's of a workflow_dispatch.
+// targets stand for the entry's own where given.
+func (ff *familyFixture) ran(t *testing.T, run int64, n int, end string, targets ...skipsTarget) {
+	t.Helper()
+	if len(targets) == 0 {
+		targets = ff.logs[n]
+	}
+	event := "workflow_dispatch"
+	if run == replacedRun {
+		event = "merge_group"
+	}
+	e := ff.entries[n-1]
+	ff.collectAs(t, invocation{results: ff.dir(t, run), run: run, event: event, end: end}, e.Entry, 1, e.Groups[0].Configuration, targets...)
+}
+
+// read is report-skips in run, the replacement of unit, whose own plan is the replay of the
+// family's for that unit, its download as --results and each source's as its --source.
+func (ff *familyFixture) read(t *testing.T, run int64, unit string, sources ...int64) (int, string, string) {
+	t.Helper()
+	var own []entry
+	if job, name, ok := strings.Cut(unit, ":"); ok && job == "shard" {
+		own = append(own, ff.entries[slices.IndexFunc(ff.entries, func(e entry) bool { return e.Entry == name })])
+	}
+	return ff.readPlan(t, ff.plan(t, own...), run, unit, sources...)
+}
+
+// readPlan is read with the plan given as run's own.
+func (ff *familyFixture) readPlan(t *testing.T, plan string, run int64, unit string, sources ...int64) (int, string, string) {
+	t.Helper()
+	flags := []string{"--event-name", "workflow_dispatch", "--dispatch-mode", "replacement", "--requested-job", unit,
+		"--replaces-plan", ff.replaced, "--replaces-run", strconv.FormatInt(replacedRun, 10)}
+	for _, source := range sources {
+		flags = append(flags, "--source", fmt.Sprintf("%d=%s", source, ff.dir(t, source)))
+	}
+	return ff.reportWith(plan, ff.dir(t, run), flags...)
+}
+
+// In a replacement, report-skips owes the replaced merge group's plan, and reads each of its groups
+// from the newest run of the replacement's family that holds it complete. The replaced run's
+// arm64-1 completed; a cancel from outside interrupted its Bazel in arm64-2, and a lost runner
+// ended arm64-3 before it collected the group's invocation, so its results artifact holds none.
+// arm64-3's first replacement lost its runner too, and cut its build events off. While no
+// replacement of arm64-3 has ended complete, no run holds arm64-3 complete, and that report fails
+// as missing evidence; once the second has, it and a reconcile replacement of browser-report each
+// read arm64-1 from the replaced run and the lost units from their newest complete replacements,
+// and pass. The same downloads read as this run's alone miss the groups of the other runs. A run
+// at another head, a download that holds another run's artifact, and two runs' downloads in one
+// directory are refused.
+func TestReplacementReportUsesNewestCompleteSources(t *testing.T) {
+	ff := newFamilyFixture(t)
+	ff.ran(t, replacedRun, 1, "")
+	ff.ran(t, replacedRun, 2, "interrupted")
+	writeSkipsFile(t, filepath.Join(ff.dir(t, replacedRun), "bazel-results-shard-arm64-3-1", requestRecord), []byte("{}\n"), 0o644)
+	ff.ran(t, arm64TwoRun, 2, "")
+	ff.ran(t, arm64ThreeRun, 3, "cut")
+
+	status, stdout, stderr := ff.read(t, arm64TwoRun, "shard:arm64-2", replacedRun, arm64ThreeRun)
+	if status != 1 || !strings.Contains(stdout, "arm64-2 from run 47000000012, the newest of 1 runs that hold it complete") || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
+		!strings.Contains(stderr, "envoy-go-race-api (arm64-race-4200): the replaced run's plan gives shard-arm64-3 a group of it, and no run of the replacement's family holds its invocation arm64-race-4200-0000 complete: "+
+			"bazel-results-shard-arm64-3-1 holds no invocation arm64-race-4200-0000; run 47000000013's build events end before Bazel's last message") {
+		t.Fatalf("no replacement of arm64-3 has ended complete: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+
+	ff.ran(t, arm64ThreeAgainRun, 3, "")
+	for _, row := range []struct {
+		name    string
+		run     int64
+		unit    string
+		sources []int64
+	}{
+		{"the second replacement of arm64-3, once it has ended", arm64ThreeAgainRun, "shard:arm64-3", []int64{replacedRun, arm64TwoRun, arm64ThreeRun}},
+		{"a reconcile replacement of browser-report after its inputs complete", reconcileRun, "browser-report", []int64{replacedRun, arm64TwoRun, arm64ThreeRun, arm64ThreeAgainRun}},
+	} {
+		status, stdout, stderr := ff.read(t, row.run, row.unit, row.sources...)
+		if status != 0 || strings.Count(stdout, "\ndatabase_skips=0\n") != 2 ||
+			!strings.Contains(stdout, "arm64-1 from run 47000000001,") || !strings.Contains(stdout, "arm64-2 from run 47000000012,") || !strings.Contains(stdout, "arm64-3 from run 47000000015,") {
+			t.Fatalf("%s: exit %d\nstdout:\n%s\nstderr:\n%s", row.name, status, stdout, stderr)
+		}
+	}
+	status, stdout, stderr = ff.reportWith(ff.plan(t, ff.entries...), ff.dir(t, arm64ThreeAgainRun))
+	if status != 1 || !strings.Contains(stderr, "no results artifact of that job (bazel-results-shard-arm64-1-<attempt>) was downloaded") {
+		t.Fatalf("the second replacement of arm64-3's download read as an ordinary run's: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+
+	const otherHead, otherRun, aliasRun int64 = 47000000030, 47000000031, 47000000032
+	ff.collectAs(t, invocation{results: ff.dir(t, otherHead), run: otherHead, event: "workflow_dispatch", head: strings.Repeat("c", 40)}, "arm64-1", 1, "arm64-envoy", ff.logs[1]...)
+	ff.collectAs(t, invocation{results: ff.dir(t, otherRun), run: arm64TwoRun, event: "workflow_dispatch"}, "arm64-2", 1, "arm64-envoy", ff.logs[2]...)
+	ff.dirs[aliasRun] = ff.dir(t, arm64TwoRun)
+	for _, row := range []struct {
+		name   string
+		source int64
+		want   string
+	}{
+		{"a run at another head", otherHead, "its origin is job shard-arm64-1, attempt 1, invocation arm64-envoy-0000, head " + strings.Repeat("c", 40)},
+		{"a download that holds another run's artifact", otherRun, "it is of run 47000000012, a workflow_dispatch run, and it was downloaded as the results of run 47000000031"},
+		{"two runs' downloads in one directory", aliasRun, "it is of run 47000000012, a workflow_dispatch run, and it was downloaded as the results of run 47000000032"},
+	} {
+		status, stdout, stderr := ff.read(t, arm64ThreeAgainRun, "shard:arm64-3", replacedRun, arm64TwoRun, row.source)
+		if status != 1 || !strings.Contains(stderr, row.want) {
+			t.Fatalf("%s: exit %d\nstdout:\n%s\nstderr:\n%s", row.name, status, stdout, stderr)
+		}
+	}
+}
+
+// No source of a replacement's family clears a test failure or a skip the counter refuses, of any
+// run. The replaced run lost arm64-2 and arm64-3, which their replacements ran; beside them, its
+// arm64-1 failed, or counted a skip no EXPECTED_SKIPS line names. Either fails the report, and
+// still fails it once a later replacement of arm64-1 passes it.
+func TestReplacementReportKeepsRealFailures(t *testing.T) {
+	ff := newFamilyFixture(t)
+	for _, row := range []struct {
+		name, end string
+		targets   []skipsTarget
+		failed    func(stdout, stderr string) bool
+	}{
+		{"a test failure beside the two lost units", "failed", nil, func(_, stderr string) bool {
+			return strings.Contains(stderr, "envoy-go (arm64-envoy): the group of arm64-1 in run 47000000001 (exit 3, TESTS_FAILED) did not pass, and no later run's source clears a test failure")
+		}},
+		{"a skip the counter refuses beside the two lost units", "", []skipsTarget{ff.planted, ff.logs[1][1], ff.logs[1][2]}, func(stdout, stderr string) bool {
+			return strings.Contains(stdout, "\nSKIP github.com/sjawhar/envoy/internal/holdrecord TestPlantedSkip\ndatabase_skips=1\n") &&
+				strings.Contains(stderr, "envoy-go (arm64-envoy): packages/envoy/scripts/database-skips.sh refused the count (exit 1)")
+		}},
+	} {
+		ff.dirs = map[int64]string{}
+		ff.ran(t, replacedRun, 1, row.end, row.targets...)
+		ff.ran(t, replacedRun, 2, "interrupted")
+		ff.ran(t, replacedRun, 3, "cut")
+		ff.ran(t, arm64TwoRun, 2, "")
+		ff.ran(t, arm64ThreeRun, 3, "")
+		status, stdout, stderr := ff.read(t, arm64ThreeRun, "shard:arm64-3", replacedRun, arm64TwoRun)
+		if status != 1 || !row.failed(stdout, stderr) || !strings.Contains(stdout, "arm64-3 from run 47000000013,") {
+			t.Fatalf("%s: exit %d\nstdout:\n%s\nstderr:\n%s", row.name, status, stdout, stderr)
+		}
+		ff.ran(t, arm64OneRun, 1, "")
+		status, stdout, stderr = ff.read(t, arm64OneRun, "shard:arm64-1", replacedRun, arm64TwoRun, arm64ThreeRun)
+		if status != 1 || !row.failed(stdout, stderr) {
+			t.Fatalf("%s, then a later replacement of arm64-1 that passes: exit %d\nstdout:\n%s\nstderr:\n%s", row.name, status, stdout, stderr)
+		}
+	}
+}
+
+// A replacement runs its lost entry alone, as the replaced run had it, and its report takes no
+// other work as evidence. The replacement of arm64-2 reads; one whose plan splits its entry anew,
+// or runs another entry beside it, and one whose download holds another shard job, are refused,
+// as is a source whose invocation of an owed group configures other labels than the replaced
+// run's plan gives it. A replacement that names no download of its replaced run reads nothing.
+func TestReplacementReplaysOnlyTheLostEntry(t *testing.T) {
+	ff := newFamilyFixture(t)
+	ff.ran(t, replacedRun, 1, "")
+	ff.ran(t, replacedRun, 2, "interrupted")
+	ff.ran(t, replacedRun, 3, "")
+	ff.ran(t, arm64TwoRun, 2, "")
+	if status, stdout, stderr := ff.read(t, arm64TwoRun, "shard:arm64-2", replacedRun); status != 0 || strings.Count(stdout, "\ndatabase_skips=0\n") != 2 {
+		t.Fatalf("the replay of arm64-2: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+	for _, row := range []struct {
+		name string
+		plan string
+		want string
+	}{
+		{"a plan that splits the lost entry anew", ff.plan(t, arm64Entry(2, testGroup("arm64-envoy", proxyrulesAirlockTest, proxyrulesTest))),
+			"this run's plan runs shard entries [arm64-2], and the replay of the replaced run's plan for shard:arm64-2 runs [arm64-2]"},
+		{"a plan that runs another entry beside it", ff.plan(t, ff.entries[0], ff.entries[1]),
+			"this run's plan runs shard entries [arm64-1 arm64-2], and the replay of the replaced run's plan for shard:arm64-2 runs [arm64-2]"},
+	} {
+		status, stdout, stderr := ff.readPlan(t, row.plan, arm64TwoRun, "shard:arm64-2", replacedRun)
+		if status != 1 || !strings.Contains(stderr, row.want) {
+			t.Fatalf("%s: exit %d\nstdout:\n%s\nstderr:\n%s", row.name, status, stdout, stderr)
+		}
+	}
+
+	const resplit, again int64 = 47000000040, 47000000041
+	ff.ran(t, again, 2, "")
+	ff.ran(t, resplit, 1, "", ff.logs[1][0], ff.logs[1][2])
+	status, stdout, stderr := ff.read(t, again, "shard:arm64-2", replacedRun, resplit)
+	if status != 1 || !strings.Contains(stderr, "its build events configure no "+ledgerTest+", which the replaced run's plan gives the group of arm64-1: it is no run of that group") {
+		t.Fatalf("a source of arm64-1 split anew: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+	ff.ran(t, arm64TwoRun, 1, "")
+	status, stdout, stderr = ff.read(t, arm64TwoRun, "shard:arm64-2", replacedRun)
+	if status != 1 || !strings.Contains(stderr, "this run's results hold a results artifact of shard-arm64-1, and its plan, the replacement of shard:arm64-2, runs no such job") {
+		t.Fatalf("a replacement of arm64-2 whose download holds arm64-1: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
+	}
+	status, stdout, stderr = ff.reportWith(ff.plan(t, ff.entries[1]), ff.dir(t, again), "--event-name", "workflow_dispatch", "--dispatch-mode", "replacement",
+		"--requested-job", "shard:arm64-2", "--replaces-plan", ff.replaced, "--replaces-run", strconv.FormatInt(replacedRun, 10))
+	if status != 2 || !strings.Contains(stderr, "its results as --source 47000000001=<dir>") {
+		t.Fatalf("a replacement that names no download of its replaced run: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
 }

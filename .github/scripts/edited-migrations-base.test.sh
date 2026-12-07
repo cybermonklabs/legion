@@ -30,9 +30,9 @@ shopt -s inherit_errexit
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
-# The event-mode cases run with no CI_BASE_SHA, which would put the script in its keyed mode; the
-# keyed cases set it themselves.
-unset CI_BASE_SHA
+# The event-mode cases run with no CI_BASE_SHA, which would put the script in its keyed mode, and
+# no replacement's identity; the keyed and replacement cases set them themselves.
+unset CI_BASE_SHA REPLACES_RUN MERGE_GROUP_BASE
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/edited-migrations-base.sh"
@@ -531,6 +531,101 @@ keyed "$dir" "$main_tip" --require-ancestor
 check "it exits 2" "$(is "$status" 2)"
 check "it names the base and HEAD" "$(contains "$err" "^::error::the base $main_tip is not an ancestor of $unrelated\$")"
 check "it prints no base" "$(is "$out" "")"
+
+# The merge queue's replacement run of a group (plan of INFRA-7843, #replacement): a
+# workflow_dispatch on the group's queue branch whose step hands the script REPLACES_RUN and
+# MERGE_GROUP_BASE, the base the replaced group's run recorded, as ci-replacement.sh accepted them.
+# replaced <checkout> <ref> <sha> <recorded base> <migration-base> [<script>]: runs the script (or a
+# control's copy) as pick does, on such a dispatch that replaces run 47251097814.
+replaced() {
+  local dir=$1 ref=$2 sha=$3 recorded=$4 base=$5 run=${6:-$script}
+  set +e
+  out=$(cd "$dir" && GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=$ref GITHUB_SHA=$sha MIGRATION_BASE=$base \
+    REPLACES_RUN=47251097814 MERGE_GROUP_BASE=$recorded GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    timeout 120 "$run" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+}
+# The controls: found-again, a copy that reads no recorded base and takes the replacement for a
+# dispatch of its branch, as the script did at 4e46160e; any-base, a copy that takes the recorded
+# base without its ancestry. Each beside the fetch helper it runs.
+for copy in found-again any-base; do
+  mkdir -p "$work/$copy"
+  cp "$script_dir/fetch-depth-if-shallow.sh" "$work/$copy/"
+done
+sed 's/^if \[ "\$event" = workflow_dispatch \] && \[ -n "\${REPLACES_RUN:-}" \]; then$/if false; then/' \
+  "$script" > "$work/found-again/edited-migrations-base.sh"
+sed '/^  deepen_until recorded_ready 64 "\$sha"$/d' "$script" > "$work/any-base/edited-migrations-base.sh"
+chmod +x "$work/found-again/edited-migrations-base.sh" "$work/any-base/edited-migrations-base.sh"
+for copy in found-again any-base; do
+  if cmp -s "$script" "$work/$copy/edited-migrations-base.sh"; then
+    check "the $copy control changes the script" false
+  fi
+done
+
+# Main moves to E1 for these runs alone, as once the group ahead merged, and back after them.
+echo "case: a replacement of a merge group takes the base its group recorded, after main moved, and can walk the group's range"
+# The group behind E1 recorded main's tip M; main is E1 now, which a base found again would take.
+# Negative control: the found-again copy, which answers E1.
+git_fixture -C "$origin" update-ref refs/heads/main "$entry" "$main_tip"
+dir=$(checkout "$queue2_ref")
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$main_tip" ''
+recorded_taken=$( [ "$status" -eq 0 ] && [ "$out" = "$main_tip" ] && echo true || echo false)
+check "it answers the recorded base, main's tip when the group ran, not E1" "$recorded_taken"
+check "it names the base and where it came from" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the base the group of run 47251097814 recorded (MERGE_GROUP_BASE), which this workflow_dispatch run on refs/heads/$queue2_ref replaces\$")"
+check "it finds no merge base with main" "$(is "$(contains "$err" 'the merge base of HEAD')" false)"
+check "both entries of the range, E1 and E2, read from the base to the group's head" \
+  "$(is "$(git -C "$dir" rev-list --first-parent --reverse "$main_tip..HEAD" | tr '\n' ' ')" "$entry $entry2 ")"
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$main_tip" "$main_tip"
+check "a migration-base that is the recorded base answers the same" \
+  "$( [ "$status" -eq 0 ] && [ "$out" = "$main_tip" ] && echo true || echo false)"
+dir=$(checkout "$queue2_ref")
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$main_tip" '' "$work/found-again/edited-migrations-base.sh"
+check "negative control: the found-again copy answers E1, main's tip now" \
+  "$( [ "$recorded_taken" = true ] && [ "$status" -eq 0 ] && [ "$out" = "$entry" ] && echo true || echo false)"
+git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$entry"
+
+echo "case: a replacement with no recorded base, or with a migration-base that is not it, exits 2 and finds none"
+# Negative control: the found-again copy, which finds a base, or takes the migration-base.
+dir=$(checkout "$queue2_ref")
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" '' ''
+none_refused=$( [ "$status" -eq 2 ] && [ -z "$out" ] && echo true || echo false)
+check "no recorded base: it exits 2 and prints no base" "$none_refused"
+check "no recorded base: it names MERGE_GROUP_BASE" \
+  "$(contains "$err" "^::error::this workflow_dispatch run on refs/heads/$queue2_ref replaces run 47251097814, and MERGE_GROUP_BASE is '', not the whole commit id of the base that group recorded")"
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "${main_tip:0:12}" ''
+check "a recorded base that is no whole commit id: it exits 2 and prints no base" \
+  "$( [ "$status" -eq 2 ] && [ -z "$out" ] && echo true || echo false)"
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$main_tip" "$early"
+other_refused=$( [ "$status" -eq 2 ] && [ -z "$out" ] && echo true || echo false)
+check "another migration-base: it exits 2 and prints no base" "$other_refused"
+check "another migration-base: it names both" \
+  "$(contains "$err" "^::error::this workflow_dispatch run on refs/heads/$queue2_ref names migration-base $early, and the group of run 47251097814, which it replaces, recorded the base $main_tip\$")"
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" '' '' "$work/found-again/edited-migrations-base.sh"
+check "negative control: the found-again copy finds a base where none is recorded" \
+  "$( [ "$none_refused" = true ] && [ "$status" -eq 0 ] && [ -n "$out" ] && echo true || echo false)"
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$main_tip" "$early" "$work/found-again/edited-migrations-base.sh"
+check "negative control: the found-again copy takes the other migration-base" \
+  "$( [ "$other_refused" = true ] && [ "$status" -eq 0 ] && [ "$out" = "$early" ] && echo true || echo false)"
+
+echo "case: a replacement whose recorded base is no ancestor of the group's head exits 2"
+# Negative control: the any-base copy, which takes the recorded base without its ancestry.
+dir=$(checkout "$queue2_ref")
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$unrelated" ''
+unrelated_refused=$( [ "$status" -eq 2 ] && [ -z "$out" ] && echo true || echo false)
+check "it exits 2 and prints no base" "$unrelated_refused"
+check "it names the base and the head" "$(contains "$err" "^::error::the base $unrelated is not an ancestor of $entry2\$")"
+dir=$(checkout "$queue2_ref")
+replaced "$dir" "refs/heads/$queue2_ref" "$entry2" "$unrelated" '' "$work/any-base/edited-migrations-base.sh"
+check "negative control: the any-base copy answers it" \
+  "$( [ "$unrelated_refused" = true ] && [ "$status" -eq 0 ] && [ "$out" = "$unrelated" ] && echo true || echo false)"
+
+echo "control: a dispatch of the queue branch that replaces no run finds its merge base with main"
+dir=$(checkout "$queue2_ref")
+pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" ''
+check "it answers main's tip" "$( [ "$status" -eq 0 ] && [ "$out" = "$main_tip" ] && echo true || echo false)"
 
 # whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
 # developer's clone, and each worktree that shares it, holds the history; prints the directory.

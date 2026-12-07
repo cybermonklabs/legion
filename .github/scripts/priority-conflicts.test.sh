@@ -29,6 +29,8 @@ shopt -s inherit_errexit
 while read -r name; do
   unset "$name"
 done < <(compgen -e GIT_)
+# A replacement run's identity, which only a case of it sets (run_replacement, below).
+unset REPLACES_RUN MERGE_GROUP_BASE MERGE_GROUP_EVENT_BASE
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/priority-conflicts.sh"
@@ -599,6 +601,178 @@ echo "case: a merge group branch that names no pull request fails before any rea
 run_group 20 "$main" "$g20" refs/heads/main
 check "it fails" "$(is "$status" 1)"
 check "it names the ref" "$(contains "$err" "^::error::merge_group.head_ref 'refs/heads/main' names no queued pull request ")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+
+# The merge queue's replacement run of a group (plan of INFRA-7843, #replacement; spec v44, "The
+# group's own entries"): a workflow_dispatch on the group's queue branch, whose ci.yaml job hands
+# the script the group's identity that ci-replacement.sh accepted: REPLACES_RUN, the replaced
+# merge_group run; MERGE_GROUP_BASE, main's commit under the group as that run recorded it; and
+# MERGE_GROUP_EVENT_BASE, the group's event base, the head of the group ahead. The script judges it
+# as that merge group, its branch read from GITHUB_REF and its range listed from the recorded base,
+# which edited-migrations-base.sh prints for merge-group-entries.sh in place of finding it again;
+# the group's own entry, the commits above the event base, must lie on that range and hold the
+# pull request the branch names. With REPLACES_RUN empty a dispatch lands nothing, as before.
+# run_replacement <number> <event base> <recorded base> <sha> [<GITHUB_REF>] [<script>]: the
+# script (or a control's copy) on a workflow_dispatch at <sha> that replaces run 47251097814,
+# GITHUB_REF the queue branch of #<number> on <event base> unless one is given; sets out, err and
+# status, as run_check does.
+run_replacement() {
+  local ref=${5:-refs/heads/gh-readonly-queue/main/pr-$1-$2}
+  jq -n '{inputs: {job: "priority-conflicts", "replaces-run": "47251097814", attempt: "1"}}' > "$work/event.json"
+  rm -rf "$work/gh-calls" "$work/temp"/*
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GH_RETRY_SECONDS=0 GITHUB_REPOSITORY=o/r \
+    GITHUB_SERVER_URL="file://$server" RUNNER_TEMP="$work/temp" GITHUB_EVENT_NAME=workflow_dispatch \
+    GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="$4" GITHUB_REF="$ref" REPLACES_RUN="${REPLACES-47251097814}" \
+    MERGE_GROUP_BASE="$3" MERGE_GROUP_EVENT_BASE="$2" \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow \
+    GIT_CONFIG_VALUE_0=always timeout 120 "${6:-$script}" 2> "$work/err")
+  status=$?
+  set -e
+  err=$(cat "$work/err")
+  answer "${standard[@]}"
+  rm -f "$work"/answer-c*.json "$work/gh-refuses"
+}
+# The control of most cases below: the script with REPLACES_RUN unset, a copy that reads no
+# replacement and so takes the run for a dispatch that lands nothing, as the script did at
+# 4e46160e.
+printf '#!/usr/bin/env bash\nunset REPLACES_RUN\nexec %q "$@"\n' "$script" > "$work/no-replacement"
+chmod +x "$work/no-replacement"
+# The controls of the recorded range and the group's identity: copies of the scripts the check
+# runs. found-again's edited-migrations-base.sh reads no recorded base and finds main's commit
+# under the group again, as a merge group's own run does; no-own-entry's check reads no own entry
+# of the group above its event base; unshaped's check takes any recorded base and event base.
+for copy in found-again no-own-entry unshaped; do
+  mkdir -p "$work/$copy"
+  cp "$script_dir/priority-conflicts.sh" "$script_dir/gh-read.sh" "$script_dir/merge-group-entries.sh" \
+    "$script_dir/edited-migrations-base.sh" "$script_dir/fetch-depth-if-shallow.sh" "$work/$copy/"
+done
+sed 's/^if \[ "\$event" = workflow_dispatch \] && \[ -n "\${REPLACES_RUN:-}" \]; then$/if false; then/' \
+  "$script_dir/edited-migrations-base.sh" > "$work/found-again/edited-migrations-base.sh"
+sed 's/^  if \[ -n "\$replacement" \]; then$/  if false; then/' "$script" > "$work/no-own-entry/priority-conflicts.sh"
+sed -E 's/^  \[\[ \$\{MERGE_GROUP_(EVENT_)?BASE:-\} =~ .* \]\] \|\|$/  true ||/' "$script" > "$work/unshaped/priority-conflicts.sh"
+chmod +x "$work/found-again/"*.sh "$work/no-own-entry/"*.sh "$work/unshaped/"*.sh
+if cmp -s "$script_dir/edited-migrations-base.sh" "$work/found-again/edited-migrations-base.sh"; then
+  check "the found-again control changes edited-migrations-base.sh" false
+fi
+for copy in no-own-entry unshaped; do
+  if cmp -s "$script" "$work/$copy/priority-conflicts.sh"; then
+    check "the $copy control changes priority-conflicts.sh" false
+  fi
+done
+
+echo "case: a replacement of the merge group of #20 checks its queue branch from the recorded bases, and fails as that group does"
+# Negative control: the copy that reads no replacement, which passes it as a dispatch.
+run_replacement 20 "$main" "$main" "$g20"
+replacement_fails=$( [ "$status" -eq 1 ] && [ "$(has_line "$err" "$(group_line 11 s.txt)")" = true ] && echo true || echo false)
+check "it fails" "$(is "$status" 1)"
+check "it names the group's pull request, the priority one, the file and the remedy" "$(has_line "$err" "$(group_line 11 s.txt)")"
+check "it reads the priority pull requests once" "$(is "$(gh_calls)" "$read_once")"
+run_replacement 20 "$main" "$main" "$g20" "" "$work/no-replacement"
+check "negative control: the copy that reads no replacement passes it" \
+  "$( [ "$replacement_fails" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: a replacement of #21's group, whose recorded range holds #11 ahead of it, passes as that group does"
+# #11, an approved priority pull request, is the entry ahead of #21: the event base is #11's squash
+# and main's commit under the group is main. Negative control: the copy that reads no
+# replacement, which says the dispatch lands nothing.
+answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
+run_replacement 21 "$q11" "$main" "$g21"
+own_says=$(has_line "$out" "#11 is a pull request of the merge group of #21 itself.")
+check "it passes" "$(is "$status" 0)"
+check "it says why" "$own_says"
+answer "$(pull 11 "$p11" '"APPROVED"' true)" "${standard[@]:1}"
+run_replacement 21 "$q11" "$main" "$g21" "" "$work/no-replacement"
+check "negative control: the copy that reads no replacement does not say it" \
+  "$( [ "$own_says" = true ] && [ "$(has_line "$out" "#11 is a pull request of the merge group of #21 itself.")" = false ] && echo true || echo false)"
+
+echo "case: a replacement lists its group's pull requests from the recorded base, and never finds main's commit under the group again"
+# #32's group stands on #20's, and its record names #20's squash as both bases (main under the
+# group then held #20, as once #20's group merged). The range from that base holds #32 alone,
+# which adds a file, so the replacement passes; main's commit under the group found now is main,
+# whose range holds #20's conflict with #11 too. Negative control: the found-again copy, which
+# reads that range and fails naming #20.
+run_replacement 32 "$g20" "$g20" "$g32"
+recorded_passes=$( [ "$status" -eq 0 ] && echo true || echo false)
+check "it passes" "$(is "$status" 0)"
+check "it says the range starts at the recorded base" \
+  "$(contains "$out" "^edited-migrations base: $g20, the base the group of run 47251097814 recorded (MERGE_GROUP_BASE), ")"
+check "it finds no merge base with main" "$(is "$(contains "$out" 'the merge base of HEAD')" false)"
+run_replacement 32 "$g20" "$g20" "$g32" "" "$work/found-again/priority-conflicts.sh"
+check "negative control: the found-again copy reads main's range and fails naming #20" \
+  "$( [ "$recorded_passes" = true ] && [ "$status" -eq 1 ] && [ "$(contains "$err" '^::error::the merge group of #32 conflicts with priority pull request #11 .* through the commit of #20\.')" = true ] && echo true || echo false)"
+
+echo "case: a replacement whose event base does not lie on its recorded range fails, naming the identity"
+# #11's squash is on main, beside #32's group, not under it. Negative control: the no-own-entry
+# copy, which fails on #20's conflict instead and never names the identity; and the same identity
+# with #20's squash as the event base, which lies between main and #32's head and passes that test.
+run_replacement 32 "$q11" "$main" "$g32"
+identity_line="^::error::the event base $q11 of the merge group of #32 does not lie between main's commit under it, $main, and its head $g32, so the group that run 47251097814 recorded is not this one"
+identity_named=$( [ "$status" -eq 1 ] && [ "$(contains "$err" "$identity_line")" = true ] && echo true || echo false)
+check "it fails" "$(is "$status" 1)"
+check "it says the event base does not lie on the range" "$(contains "$err" "$identity_line")"
+run_replacement 32 "$q11" "$main" "$g32" "" "$work/no-own-entry/priority-conflicts.sh"
+check "negative control: the no-own-entry copy does not name the identity" \
+  "$( [ "$identity_named" = true ] && [ "$(contains "$err" "$identity_line")" = false ] && echo true || echo false)"
+run_replacement 32 "$g20" "$main" "$g32"
+check "an event base on the range passes that test, and fails on #20's conflict" \
+  "$( [ "$(contains "$err" "does not lie between main's commit under it")" = false ] && [ "$(contains "$err" 'through the commit of #20\.')" = true ] && echo true || echo false)"
+
+echo "case: a replacement whose own entry does not hold the pull request its branch names fails"
+# The event base is #32's head itself, so no commit lies above it. Negative control: the
+# no-own-entry copy, which never names it; and #20's squash as the event base, whose own entry is
+# #32's commit.
+own_line="^::error::no commit of the merge group of #32 above its event base $g32 names #32, the pull request its branch names"
+run_replacement 32 "$g32" "$main" "$g32" "refs/heads/gh-readonly-queue/main/pr-32-$g20"
+own_named=$( [ "$status" -eq 1 ] && [ "$(contains "$err" "$own_line")" = true ] && echo true || echo false)
+check "it fails" "$(is "$status" 1)"
+check "it names the pull request" "$(contains "$err" "$own_line")"
+run_replacement 32 "$g32" "$main" "$g32" "refs/heads/gh-readonly-queue/main/pr-32-$g20" "$work/no-own-entry/priority-conflicts.sh"
+check "negative control: the no-own-entry copy does not name it" \
+  "$( [ "$own_named" = true ] && [ "$(contains "$err" "$own_line")" = false ] && echo true || echo false)"
+run_replacement 32 "$g20" "$main" "$g32" "refs/heads/gh-readonly-queue/main/pr-32-$g20"
+check "the event base under #32's commit holds it" \
+  "$(is "$(contains "$err" "names #32, the pull request its branch names")" false)"
+
+echo "case: a replacement with no recorded base, or no event base, fails before any read"
+# Negative control: the unshaped copy, which takes either base and reads the priority pull
+# requests; and the same run with main as both bases, which reads them.
+run_replacement 20 "$main" "" "$g20"
+no_base=$( [ "$status" -eq 1 ] && [ -z "$(gh_calls)" ] && echo true || echo false)
+check "no recorded base: it fails" "$(is "$status" 1)"
+check "no recorded base: it names the missing base" \
+  "$(contains "$err" "^::error::MERGE_GROUP_BASE '', main's commit under the merge group of #20 as run 47251097814 recorded it, is no commit")"
+check "no recorded base: it reads no route" "$(is "$(gh_calls)" "")"
+run_replacement 20 "$main" "" "$g20" "" "$work/unshaped/priority-conflicts.sh"
+check "negative control: the unshaped copy reads the priority pull requests with no recorded base" \
+  "$( [ "$no_base" = true ] && [ "$(gh_calls)" = "$read_once" ] && echo true || echo false)"
+run_replacement 20 "" "$main" "$g20" "refs/heads/gh-readonly-queue/main/pr-20-$main"
+no_event_base=$( [ "$status" -eq 1 ] && [ -z "$(gh_calls)" ] && echo true || echo false)
+check "no event base: it fails" "$(is "$status" 1)"
+check "no event base: it names the missing base" \
+  "$(contains "$err" "^::error::MERGE_GROUP_EVENT_BASE '', the event base of the merge group of #20 as run 47251097814 recorded it, is no commit")"
+check "no event base: it reads no route" "$(is "$(gh_calls)" "")"
+run_replacement 20 "" "$main" "$g20" "refs/heads/gh-readonly-queue/main/pr-20-$main" "$work/unshaped/priority-conflicts.sh"
+check "negative control: the unshaped copy reads the priority pull requests with no event base" \
+  "$( [ "$no_event_base" = true ] && [ "$(gh_calls)" = "$read_once" ] && echo true || echo false)"
+run_replacement 20 "$main" "$main" "$g20"
+check "with both bases it reads the priority pull requests" "$(is "$(gh_calls)" "$read_once")"
+
+echo "case: a replacement whose GITHUB_REF names no queued pull request fails before any read"
+# Negative control: the copy that reads no replacement, which passes it as a dispatch.
+run_replacement 20 "$main" "$main" "$g20" refs/heads/feature
+ref_refused=$( [ "$status" -eq 1 ] && [ "$(contains "$err" "^::error::GITHUB_REF 'refs/heads/feature' of the replacement of run 47251097814 names no queued pull request")" = true ] && echo true || echo false)
+check "it fails" "$(is "$status" 1)"
+check "it names the ref" "$(contains "$err" "^::error::GITHUB_REF 'refs/heads/feature' of the replacement of run 47251097814 names no queued pull request")"
+check "it reads no route" "$(is "$(gh_calls)" "")"
+run_replacement 20 "$main" "$main" "$g20" refs/heads/feature "$work/no-replacement"
+check "negative control: the copy that reads no replacement passes it" \
+  "$( [ "$ref_refused" = true ] && [ "$status" -eq 0 ] && echo true || echo false)"
+
+echo "case: a dispatch that replaces no run lands nothing, on a queue branch and beside the bases too"
+REPLACES='' run_replacement 20 "$main" "$main" "$g20"
+check "it passes" "$(is "$status" 0)"
+check "it says why" "$(has_line "$out" "A workflow_dispatch run lands nothing on a branch, so it cannot land ahead of a priority pull request: nothing to check.")"
 check "it reads no route" "$(is "$(gh_calls)" "")"
 
 summary "the priority pull request conflict check"

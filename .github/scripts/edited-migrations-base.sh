@@ -22,6 +22,14 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
+#   * the merge queue's replacement run of a group (a workflow_dispatch on the group's queue branch
+#     whose step sets REPLACES_RUN from the outputs of a replacement ci-replacement.sh accepted):
+#     the base that group's own run recorded, MERGE_GROUP_BASE, never found again. Main moves
+#     between the group's run and its replacement, and a merge base found later would measure
+#     against another main than the group's run did, as the case above shows. The script fetches
+#     that commit and the history between it and the group's head, every parent of it, so a caller
+#     can walk the group's range, and exits 2 where MERGE_GROUP_BASE is no whole commit id, is not
+#     the migration-base the dispatch names beside it, or is no ancestor of the group's head.
 #   * a workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -46,6 +54,10 @@
 #                      merge-group-entries.sh runs this script there.
 #   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
+#   REPLACES_RUN, MERGE_GROUP_BASE  workflow_dispatch only, on the merge queue's replacement run
+#                      alone: the merge_group run it replaces and the base that group recorded, as
+#                      ci-replacement.sh accepted them (its outputs replaces_run and base_sha); both
+#                      empty on every other run.
 #
 # Stdout holds the base's sha and nothing else. Every message goes to stderr: the line that names
 # the base and why, a refusal as an ::error:: line, and git's own output. Any other command that
@@ -170,6 +182,27 @@ else
   run="this workflow_dispatch run on $ref"
   why="$run names no migration-base, and a branch lands onto main"
   remedy="; name one with -f migration-base=<commit>"
+fi
+# The merge queue's replacement run of a group takes the base the group's own run recorded, and
+# never finds one again (the header says why).
+if [ "$event" = workflow_dispatch ] && [ -n "${REPLACES_RUN:-}" ]; then
+  recorded=${MERGE_GROUP_BASE:-}
+  if ! [[ $recorded =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error::$run replaces run $REPLACES_RUN, and MERGE_GROUP_BASE is '$recorded', not the whole commit id of the base that group recorded, so the check cannot tell which commits it lands" >&2
+    exit 2
+  fi
+  if [ -n "${MIGRATION_BASE:-}" ] && [ "$MIGRATION_BASE" != "$recorded" ]; then
+    echo "::error::$run names migration-base $MIGRATION_BASE, and the group of run $REPLACES_RUN, which it replaces, recorded the base $recorded" >&2
+    exit 2
+  fi
+  if ! git cat-file -e "$recorded^{commit}" 2>/dev/null; then
+    "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$recorded" >&2
+  fi
+  recorded_ready() { ancestor_ready "$recorded" "$sha"; }
+  deepen_until recorded_ready 64 "$sha"
+  echo "edited-migrations base: $recorded, the base the group of run $REPLACES_RUN recorded (MERGE_GROUP_BASE), which $run replaces" >&2
+  echo "$recorded"
+  exit 0
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
