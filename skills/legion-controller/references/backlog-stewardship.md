@@ -45,6 +45,7 @@ A directive is a direct Dispatch message to you: answer it, carry it out, and re
 ## Answering controller deliveries
 
 Read every delivery on your role topic against live Dispatch and daemon state. You decide labels, `todo`, `backlog`, `icebox` and board order. Answer a scope question from the weekly plan and the deployment instructions. Answer a routing request with the owner the one-owner map names and how to reach it (its role token or session), so the asker writes to it. Forward no message to another session. Never merge or enqueue a pull request, whatever credential you hold: a request to merge one goes to the architect of its tree (`skill://legion-controller/references/operations.md#a-request-to-another-session`).
+The one exception is the fork route, which sends an exact owner-approved head to the merge path your deployment instructions name (`skill://legion-controller/references/fork-contributions.md`).
 
 ## The owner audit
 
