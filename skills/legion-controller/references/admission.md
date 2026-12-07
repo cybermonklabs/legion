@@ -26,6 +26,7 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   In each band, returned work stands first, oldest first, then new starts in Dispatch's order.
   Under board rank alone there is one band.
   The daemon starts nothing from the line when Dispatch's decision is not current. Read `admission.rank.unread` for the reason.
+  Where that reason says Dispatch has no delivery-rank route, the daemon starts the line in the order before the reader release instead: priority first, then returned work oldest first, then new starts by board rank.
   `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves.
   `waitingLine.priority` gives the decision's band under priority first.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
