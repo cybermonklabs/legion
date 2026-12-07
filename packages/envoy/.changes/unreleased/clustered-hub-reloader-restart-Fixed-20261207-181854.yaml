@@ -1,0 +1,10 @@
+kind: Fixed
+body: |
+  The clustered NATS live test restarts each pod's config reloader with its
+  server, waiting for the old reloader to exit before stopping the server and
+  starting its replacement only after the new server listens. Delayed reload
+  events can no longer signal a server during restart. The real-reloader auth
+  checks and the session-user and store-limit reload refusals remain covered.
+time: 2026-12-07T18:18:54Z
+custom:
+  Issue: clustered-hub-reloader-restart
