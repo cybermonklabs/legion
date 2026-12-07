@@ -1,7 +1,7 @@
 # Notes for the CI router
 
 The derivations and the history of the CI router, `.github/workflows/ci.yaml`, and of how its
-`changes` job plans the required targets for each run into shard, browser and lint jobs. Each `# why:` line of ci.yaml names the notes
+`changes` job plans the required targets for each run into the jobs that the configurations of `.github/ci/configurations.json` name in their `job` field. Each `# why:` line of ci.yaml names the notes
 section (in this file, or in another note of .github/ci-notes/) that holds the derivation or the
 record its step, its job or its key rests on. In ci.yaml a
 comment block of at most two lines stays where it is, beside the step or key it is about, until
@@ -14,7 +14,7 @@ where every one of these comments first stood.
 
 ## What the changes job does: the image copy and the shard plan
 
-The same JSON envelope includes versioned `dispatch_admission` metadata for release readers.
+The shard plan's JSON envelope (.github/ci-notes/ci-job-changes.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan) includes versioned `dispatch_admission` metadata for release readers.
 It records the full configured compatibility suite from the existing `dispatch-two-builds/` source metadata, including labels held back from a pull request.
 It does not add a target to the run or select work from changed paths.
 
@@ -214,7 +214,7 @@ In the audit configuration, which `.bazelrc` defines, `build:audit --noremote_ac
 every action run again and read no result from a cache, so a test whose cached pass rests on an
 input its key does not hold runs again within a day of the change that broke it. A dispatch whose
 `audit` input is true runs the same mode on its ref.
-After their invocations, every shard, browser and lint entry runs `bazel-cache daily` against its results root, including after a failed group or collection.
+After their invocations, every entry of the plan runs `bazel-cache daily` against its results root, including after a failed group or collection.
 This comparison does not depend on whether setup-bazel enabled the remote reader.
 An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
@@ -406,7 +406,7 @@ docs-pages.yaml publishes the site to GitHub Pages.
 ci-ok holds every job CI_OK_EXEMPT does not name to success, and no list beside the jobs names
 them: ci-ok-classes.jq reads each job's own `if:`, and a job whose `if:` tests no output of
 `changes` is in its always-run list. No output of `changes` selects a job: `changes` plans the
-run's requested targets into the shard, browser and lint jobs, and the remote cache, not a selection,
+run's requested targets into the jobs that the configurations name, and the remote cache, not a selection,
 decides which targets run again. So a job whose `if:` tests an output of `changes`, for 'true' or
 for not, is in no class, and ci-ok.sh fails its result.
 The ci-ok job's "Read ci-ok's classes off each job's condition" step reads the list out of this
@@ -427,7 +427,17 @@ reads them from the always-run list ci-ok-classes.sh writes rather than knowing 
 
 ## The jobs outside ci-ok's accounting
 
-The jobs outside ci-ok's accounting, each for a reason of its own, which its note gives: [cancel-started](ci-job-cancel-started.md#the-jobs-outside-ci-oks-accounting), [ci-ok](ci-job-ci-ok.md#the-jobs-outside-ci-oks-accounting), [pr-title](ci-job-pr-title.md#the-jobs-outside-ci-oks-accounting), [changelog-fragments](ci-job-changelog-fragments.md#the-jobs-outside-ci-oks-accounting) and [private-names](ci-job-private-names.md#the-jobs-outside-ci-oks-accounting).
+The jobs outside ci-ok's accounting, each for a reason of its own, which its note gives:
+
+- [cancel-started](ci-job-cancel-started.md#the-jobs-outside-ci-oks-accounting)
+
+- [changelog-fragments](ci-job-changelog-fragments.md#the-jobs-outside-ci-oks-accounting)
+
+- [ci-ok](ci-job-ci-ok.md#the-jobs-outside-ci-oks-accounting)
+
+- [pr-title](ci-job-pr-title.md#the-jobs-outside-ci-oks-accounting)
+
+- [private-names](ci-job-private-names.md#the-jobs-outside-ci-oks-accounting)
 
 check-workflow-files.sh rule 16 asks none of the ci-ok rules of a job named in CI_OK_EXEMPT, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job in none of its
@@ -534,7 +544,7 @@ The rig's own refusals are `::error::ci-tools-proof:` lines, and the helper's ar
 ## The browser suite's targets in this router
 
 Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while ordinary pull requests hold back the full suite unless `lane:dispatch_browser` enables it, and keep `e2e_embedder` through the fast `dispatch-browser-pr/embedder` set.
-The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
+The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job has one entry for each configuration of `.github/ci/configurations.json` whose `job` is `browser`, each named `browser-<leg>`, and holds the other legs.
 No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 The `browser-report` job merges what the targets that ran wrote (.github/ci-notes/ci-job-browser-report.md#the-browser-report-job).
 
@@ -603,9 +613,9 @@ at the one resolution of the repository, as Bazel does
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
 None of the [text-checks targets](ci-job-text-checks.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch) opens a
-database or starts a container, so the job carries no service and no `bun install`, and the
-three Go lanes (`daemon-go`, `envoy-go` and `envoy-infra-build`) exclude those targets from their
-units (`.github/scripts/go_name_lists.py` holds the split targets in step).
+database or starts a container, so the job carries no service and no `bun install`, and each
+pattern set whose patterns subtract those targets excludes them from its
+unit (`.github/scripts/go_name_lists.py` holds the split targets in step).
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
@@ -640,12 +650,6 @@ the registry store, the session cache, kvwatch, natscred, the NATS auth service,
 code flow and the test NATS servers), envoy-go-race-api and envoy-go-race-docs, whose notes,
 .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-service-runs-alone-under-the-race-detector,
 say why the document service runs alone.
-
-The packages left in envoy-go-race shared one runner until their sum, about 4,000 s
-of package time over four slots, set that job's 20 minutes; they now run in six legs, a runner
-each, the listener's tests split over two of them and the Dispatch store's over two more
-([why](#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
-as its own job's, and leaves the others' numbers standing when one is red.
 
 pmdoc is not in this lane: its tests run plain only, in envoy-go's unit-test step
 (INFRA-1408). It sat here because LEGION-571's flakes - pmdoc's own under -race and load, not
@@ -1025,7 +1029,7 @@ What every job's `~/.bazelrc` holds, whether it reads the remote cache or not:
 - The two lines are setup-bazel's and not `.bazelrc`'s because Bazel 8.9.0 creates neither file's directory: in a pod on 2026-12-06, an invocation whose directory was missing printed `Unable to write to '…/bep.json'. Omitting --build_event_json_file.`, and one whose log's directory was missing failed with `Error initializing execution log: … (No such file or directory)`.
   setup-bazel makes `$RUNNER_TEMP/bazel-invocation` before it names it, and a `--config=ci` command outside CI writes neither file.
 
-- A `--build_event_json_file` or `--execution_log_compact_file` on a command line replaces the rc's: `bazel-shards run` passes both for each invocation, in a directory of its own, so no invocation of a shard, browser or lint job replaces another's.
+- A `--build_event_json_file` or `--execution_log_compact_file` on a command line replaces the rc's: `bazel-shards run` passes both for each invocation, in a directory of its own, so no invocation of a job that runs the plan's entries replaces another's.
 
 What `.bazelrc`'s ci configuration holds for the cache:
 

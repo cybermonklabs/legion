@@ -7,6 +7,12 @@ A value's own arithmetic stays beside the value.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 
+The packages left in envoy-go-race shared one runner until their sum, about 4,000 s
+of package time over four slots, set that job's 20 minutes; they now run in six legs, a runner
+each, the listener's tests split over two of them and the Dispatch store's over two more
+([why](ci.md#why-envoys-go-tests-run-in-legs)). Running a heavy package apart also reads its seconds
+as its own job's, and leaves the others' numbers standing when one is red.
+
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
 this runner. The

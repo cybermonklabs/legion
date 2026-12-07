@@ -112,7 +112,11 @@ build constraint keeps to one target links its imports into that target's binary
 what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
-Two checks hold the list: [daemon-go's release-list test](ci-job-daemon-go.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages) and [lint's release-paths check](ci-job-lint.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages).
+Two checks hold the list:
+
+- [daemon-go's release-list test](ci-job-daemon-go.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
+
+- [lint's release-paths check](ci-job-lint.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages)
 
 ## Why GOPROXY falls through to direct
 

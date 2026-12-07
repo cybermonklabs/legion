@@ -293,7 +293,7 @@ The step it was: the names census and the editor import rule of the Dispatch web
 The lint configuration's `//.github/scripts:quality_class_check` refuses a path with no class
 value and names it: `git ls-files ':(attr:!quality-class)' ':(attr:-quality-class)'
 ':(attr:quality-class)'` lists each path whose attribute is unspecified, unset (a line
-`x -quality-class`) or set with no value (a bare `quality-class`). The ShellCheck gate below reads
+`x -quality-class`) or set with no value (a bare `quality-class`). The [ShellCheck gate](ci-job-lint.md#the-census-of-file-classes-and-the-shellcheck-error-gate-1) reads
 the `shell` class, and a shell file with no class is one it would never read. The check also
 refuses a tracked .gitattributes outside the root: one could move files into or out of `shell`
 where the gate's sweep trigger, which watches the root file alone, cannot see it. A value the

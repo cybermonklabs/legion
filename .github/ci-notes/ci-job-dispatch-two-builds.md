@@ -10,8 +10,8 @@ A value's own arithmetic stays beside the value.
 
 ### The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 
-Then the browser half
-(packages/dispatch/e2e/cross-build.multiprocess.e2e.ts), which runs twice: the browser suite's
+The browser half of the two-build tests
+(packages/dispatch/e2e/cross-build.multiprocess.e2e.ts) runs twice: the browser suite's
 two-process mode with Dispatch B run from the previous build's envoy-dispatch and web dist, and
 from the first-rollout build's, and each direction's page served by one build against the other
 build's server. The two runs are two targets, so each writes under a directory of its own

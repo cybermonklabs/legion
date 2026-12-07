@@ -63,11 +63,11 @@
 #     term this check has not read decides reaches the job narrower than its answer, and
 #     crediting the job with the answer's whole coverage would assert a build the gate does not
 #     start. Two shapes are read (output_filter): the PLAIN one, where the reference is a `||`
-#     disjunct of its own — `${{ steps.select.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
-#     steps.scope.outputs.every_job && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
+#     disjunct of its own — `${{ steps.select.outputs.x }}`, and the widened shape, `${{
+#     <term> && 'true' || steps.select.outputs.x }}`, whose earlier disjunct can
 #     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape
-#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
+#     `&&` conjunct of its disjunct, `${{ <term> && steps.select.outputs.x || 'false' }}`, an
+#     output held back while its <term> is false. A narrowed output runs the job on fewer changes than its
 #     answer selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the answer selects publishes no
 #     image either way, so no pin can name the commit it skipped. Every other shape is refused.
@@ -1151,17 +1151,17 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
     shapes are read:
 
       * PLAIN, the reference being the whole disjunct: `${{ steps.select.outputs.x }}`, and
-        `${{ <term> && 'true' || steps.select.outputs.x }}`, the shape ci.yaml's
-        every-job term writes. An earlier disjunct may only widen, which `widening`
+        `${{ <term> && 'true' || steps.select.outputs.x }}`, the reference after a widening
+        disjunct. An earlier disjunct may only widen, which `widening`
         holds it to: `||` yields the first truthy operand, so one whose own last conjunct is
         the literal `'true'` either falls through to the reference or hands the job 'true',
         and the answer reaches the job's `if:` unnarrowed either way, whatever the
-        <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
+        <term> reads, another step's output among them.
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
-        `${{ <term> && steps.select.outputs.x || 'false' }}`, the shape of a held-back
-        output of `.github/workflows/ci.yaml#changes`, whose
-        <term> is every conjunct beside it. The job then runs on fewer changes than its answer
+        `${{ <term> && steps.select.outputs.x || 'false' }}`, an output held back while its
+        <term>, every conjunct beside the reference, is false. The job then runs on fewer
+        changes than its answer
         selects, which the build loop admits only for a build that publishes nothing
         (narrowed_refusals). A
         disjunct after the reference may only be the literal `'false'`, the fallback that
@@ -1198,7 +1198,7 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
 def widening(disjunct: str) -> bool:
     """True when a `||` disjunct before the reference can only widen the output: its value,
     when truthy, is the string 'true', which the job's `if:` tests for. `<term> && 'true'`
-    (ci.yaml's every-job term) and a bare `'true'` are the two."""
+    and a bare `'true'` are the two."""
     return unwrap(split_top(disjunct, "&&")[-1]) == "'true'"
 
 

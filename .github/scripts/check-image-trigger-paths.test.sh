@@ -715,7 +715,7 @@ check "names the building job's gate and that input" \
   "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated) does not cover .dockerignore')"
 
 echo "case: a narrowed output is read as narrowed, and admitted only where nothing is published"
-# The shape of a held-back output of `.github/workflows/ci.yaml#changes`: the answer reaches the job only while the term beside it holds, so
+# The narrowed shape, an output held back by a term beside the answer: the answer reaches the job only while that term holds, so
 # the job runs on fewer changes than the answer selects. Read as the plain shape — a search for
 # `steps.<id>.outputs.<name>` anywhere in the expression — it would credit the job with the
 # answer's whole coverage while the real gate is narrower. A job whose builds publish nothing has
@@ -767,7 +767,7 @@ check "names the job and the narrowing term" \
 check "says what the author must do" "$(contains "$out" 'drop the narrowing term from that output, which leaves the answer deciding the job, or keep the narrowed output for a job whose every docker/build-push-action step publishes nothing')"
 
 echo "case: a widening term may read another step's output, but not a second output of the answer's step"
-# ci.yaml's every-job term reads the scope step's output: `<term> && 'true'` can only hand the job
+# A widening term may read another step's output: `<term> && 'true'` can only hand the job
 # 'true', whatever <term> reads, so the answer still decides the build. A widening term that reads
 # the answer's step itself is a second holder of its verdict, which this check does not read, so
 # it stays refused.
