@@ -32,13 +32,19 @@ interface ExpectedRow {
   readonly call?: string
   readonly output?: string
   readonly reasoning?: string
+  /** The content item whose words the row shows, where its entry's items are rows of their own. */
+  readonly item?: number
 }
 
 // This is the expected conversation, not a list of transcriptEvents or a copy of its switch.
 // Each key names the source entry in the committed rollout, and an entry with no id of its own,
 // such as a compaction checkpoint, by its type and ordinal. Missing entries must publish no row.
 const expected: Record<string, readonly ExpectedRow[]> = {
-  "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [{ origin: "Codex instructions" }],
+  "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
+    { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", origin: "Codex instructions", item: 0 },
+    { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:1", origin: "Codex instructions", item: 1 },
+    { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2", origin: "Codex instructions", item: 2 },
+  ],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
   "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
   "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
@@ -56,8 +62,16 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   environments: [{ origin: "Codex instructions" }],
   "skills-catalog": [{ origin: "Codex instructions" }],
   "orchestrator-skills": [{ origin: "Codex instructions" }],
-  "model-switch": [{ origin: "Codex instructions changed", text: "" }],
-  personality: [{ origin: "Codex instructions changed", text: "" }],
+  "model-switch": [
+    { id: "model-switch:0", origin: "Codex instructions changed", text: "" },
+    { id: "model-switch:1", origin: "Codex instructions", item: 1 },
+    { id: "model-switch:2", origin: "Codex instructions", item: 2 },
+  ],
+  personality: [
+    { id: "personality:0", origin: "Codex instructions", item: 0 },
+    { id: "personality:1", origin: "Codex instructions", item: 1 },
+    { id: "personality:2", origin: "Codex instructions changed", text: "" },
+  ],
   "multi-mode": [{ origin: "Codex instructions" }],
   "multi-role": [{ origin: "Codex instructions" }],
   "multi-hint": [{ origin: "Codex instructions" }],
@@ -330,7 +344,8 @@ describe("the Codex conversation while a viewer watches", () => {
         expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
       }
       if (row.origin !== undefined && row.text === undefined) {
-        const words = rollout[index].payload.content
+        const content = rollout[index].payload.content
+        const words = (row.item === undefined ? content : [content[row.item]])
           .map((part: { text?: string }) => part.text ?? "")
           .filter(Boolean)
           .join("\n")
@@ -551,6 +566,7 @@ test.each(bundledInstructions)(
     for (const [index, kind] of kinds.entries()) {
       const marker = /BUNDLED-[A-Z]+-WORDS/.exec(words[kind] ?? "")?.[0]
       if (index === prompt) expect(shown).not.toContain("SYSTEM_PROMPT_PRIVATE")
+      else if (marker === undefined) throw new Error(`the words of ${kind} hold no marker`)
       else expect(shown).toContain(marker)
     }
   },

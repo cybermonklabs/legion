@@ -31,6 +31,8 @@ describe("transcriptEvents", () => {
       "turn-started",
       "event",
       "event",
+      "event",
+      "event",
       "paths",
       "settings",
       "event",

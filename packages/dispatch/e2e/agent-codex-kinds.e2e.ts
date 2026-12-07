@@ -6,7 +6,6 @@
  *  @stack real the row streams a session's frames to an open live view one at a time over the
  *  relay, then answers the view's replay with the same frames after a reload */
 import { readFileSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
 import {
   type AgentStreamFrame,
   type AgentStreamMessage,
@@ -18,6 +17,7 @@ import {
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -243,10 +243,12 @@ function rowIds(rows: Locator): Promise<string[]> {
 
 /** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview
  *  and each tool call's arguments and result. Called once the rows are drawn, since a row draws
- *  its controls in the render that draws it. */
-async function openFolds(rows: Locator): Promise<void> {
+ *  its controls in the render that draws it, and counted once two reads agree. `what` names the
+ *  rows, for the failure. */
+async function openFolds(rows: Locator, what: string): Promise<void> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  for (let left = await closed.count(); left > 0; left -= 1) await closed.first().click();
+  const folds = await settledValue(`${what}: its closed folds`, () => closed.count());
+  for (let left = folds; left > 0; left -= 1) await closed.first().click();
 }
 
 const softly = expect.configure({ soft: true });
@@ -257,23 +259,23 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
-  await openFolds(row);
-  // Read until the page settles on the row: drawn as expected, or drawn as a row of another
-  // kind, which a later read does not change.
-  let shown: ShownRow | undefined;
-  await softly
-    .poll(
-      async () => {
-        [shown] = await readRows(row);
-        return (
-          shown !== undefined &&
-          (shown.kind !== expected.row.kind || isDeepStrictEqual(shown, expected.row))
-        );
-      },
-      { message: `${label} never settled` }
-    )
-    .toBe(true);
-  softly(shown, label).toEqual(expected.row);
+  await openFolds(row, label);
+  // A row of its own kind is read until it is drawn as the frames say, since a later frame, such
+  // as a tool call's result, redraws it. A row of another kind never becomes one, so it is read
+  // once two reads agree rather than for the whole wait.
+  const own = view.locator(
+    `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
+  );
+  const drawn = await settledState(`${label}: its kind`, [
+    ["its own kind", own],
+    ["another kind", row],
+  ]);
+  if (drawn === "its own kind") {
+    await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
+  } else {
+    const [shown] = await settledValue(`${label}: the row`, () => readRows(row));
+    softly(shown, label).toEqual(expected.row);
+  }
 }
 
 // SLOW(>=2s): every frame of the committed file is published live one at a time and its row

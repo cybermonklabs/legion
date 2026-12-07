@@ -7,6 +7,8 @@ body: |-
     agent messages, compaction summaries, configuration updates, and built-in tool calls such as
     web search. Local paths in that context show as `[local path]`. The system prompt and
     picture bytes stay out. A plugin restart replays the same rows from the rollout.
+    Bundled developer instructions keep one row per content item in message order.
+    Only the prompt-bearing items hide their words. Public instructions in the same message remain visible.
 time: 2026-12-06T23:51:12.000000000Z
 custom:
     Issue: pr6995
