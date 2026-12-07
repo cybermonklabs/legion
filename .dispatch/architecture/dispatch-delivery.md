@@ -41,6 +41,7 @@ The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/
 `Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
 It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
 Each table notifies `dispatch_merge_window` only when a statement changes a row.
+`Intake` does not decode these events for other repositories.
 The listener's CI record (`cistore.Reader`) and check settlements use the same rule for each head (`window_checks.go`), without GitHub's check rollup.
 An approval counts only once a writers-only GitHub read returns it. A review event is not proof of write access.
 
