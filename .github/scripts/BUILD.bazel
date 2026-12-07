@@ -217,6 +217,7 @@ harness_test(
     src = "check-ci-images.test.sh",
     data = [
         "browser-image.sh",
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "check-ci-images.sh",
@@ -456,6 +457,7 @@ harness_test(
     src = "check-changelog-fragments.test.sh",
     data = [
         "check-changelog-fragments.py",
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "test-lib.sh",
@@ -1709,6 +1711,7 @@ step_test(
     data = [
         "check-ci-images.sh",
         "browser-image.sh",
+        "ci-log-guard.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "ci_images.py",

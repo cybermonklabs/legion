@@ -112,7 +112,7 @@ func TestMain(m *testing.M) {
 }
 
 // baseHelpers are the scripts the keyed mode of registryReport runs from the repository root.
-var baseHelpers = []string{"edited-migrations-base.sh", "fetch-depth-if-shallow.sh"}
+var baseHelpers = []string{"ci-log-guard.sh", "edited-migrations-base.sh", "fetch-depth-if-shallow.sh"}
 
 // baseHelperRepo makes a repository of files and of this checkout's base helpers under
 // .github/scripts, commits the helpers' executable bits, and returns the repository and that
