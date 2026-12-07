@@ -36,15 +36,18 @@ import (
 const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 
 // rankEarlierDispatchDefault is the earlier Dispatch release when
-// DELIVERY_RANK_EARLIER_DISPATCH_COMMIT names none: the later of the two merge commits of the
-// release before this change, the merge that stores the setting in a table, which came after the
-// merge that makes the window stand down on a setting it cannot read. It carries the release
-// before this change whole: the per-project rank route the earlier daemon reads, the setting's
-// table and the window's stand-down. This branch holds it, as build-dispatch-build.sh builds only
-// an ancestor of HEAD. It holds every text of an edited migration the branch's database records,
-// since a release refuses a text it has never seen (cmd/dispatch/README.md, "The limit"): an edit
-// main makes in place moves it to a later commit of main that holds the edit.
-const rankEarlierDispatchDefault = "c5465e6545e442bfd04d3bfad400a558108a42fe"
+// DELIVERY_RANK_EARLIER_DISPATCH_COMMIT names none: a commit of main that carries the release
+// before this change whole, as both of that release's merge commits are its ancestors (the merge
+// that stores the setting in a table, and the earlier merge that makes the window stand down on a
+// setting it cannot read), with the per-project rank route the earlier daemon reads. It is main's
+// commit that edits the migration 20261204150510_reference_excerpt_freshness in place, not the
+// setting's table merge: the branch's database records the text that edit gave the migration,
+// which the table merge has never seen and refuses. This branch holds it, as
+// build-dispatch-build.sh builds only an ancestor of HEAD. It holds every text of an edited
+// migration the branch's database records, since a release refuses a text it has never seen
+// (cmd/dispatch/README.md, "The limit"): an edit main makes in place moves it to a later commit of
+// main that holds the edit.
+const rankEarlierDispatchDefault = "418472b6fa26e85c7c43f3f8dd131553e1924216"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"
