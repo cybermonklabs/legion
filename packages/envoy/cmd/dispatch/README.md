@@ -3242,6 +3242,73 @@ The secrets broker's runner applies every migration in one transaction, so it do
 rolling one attempt back would roll back the migrations before it too.
 On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
 
+**Each forward migration that a change adds runs in CI on its merge base's schema while sessions hold the newest release's locks.**
+The job `dispatch-migration-locks` of the CI router (`.github/workflows/ci.yaml`) runs on the pull request and in the merge group wherever a change touches what it reads, each file under `internal/dispatch/store/migrations` among it, and `ci-ok` passes only when it passes.
+It runs the steps of `.github/workflows/ci-job-dispatch-multiprocess.yaml` with `job: dispatch-migration-locks`, its gate `.github/ci-gates/dispatch-migration-locks.py` lists what it reads, and it needs no lane label.
+Its base is `git merge-base HEAD origin/main`, on a pull request and in a merge group alike, and it judges each `.up.sql` file that the change adds under `internal/dispatch/store/migrations` since that base.
+Where the change adds none, it prints `no forward migration added` with the two commits it compared, and passes without opening a database.
+Otherwise it applies every migration file of the base, read from the base commit, to an empty PostgreSQL 18 database through the runner (`store.MigrateSet`), as setup:
+the log names each setup file, and the job judges none of their locks.
+Then it runs each added migration, one at a time and in the runner's order, on copies of that schema with the added migrations before it applied.
+
+The newest release is the commit that `packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve` prints:
+the newest `legion-envoy-v*` tag that is an ancestor of the merge base, which CI job `dispatch-two-builds` builds as its previous release.
+Sessions hold each existing table that the migration touches and that the release uses.
+The typed reader of `internal/pgmigrate` and the locks of a first run with no holder give the tables the migration touches, with their views, triggers and foreign keys.
+The release's non-test Go and SQL function bodies under `cmd/dispatch` and `internal/dispatch`, read at its commit, give the tables it uses, through views, called functions, triggers and foreign keys.
+A relation name that the release builds at run time keeps every existing table.
+A table that the migration creates gets no session.
+The log lists the selector's inputs and the tables it kept.
+Each kept table gets two runs, each with fresh runner processes:
+a holder run, in which a READ COMMITTED reader holds `ACCESS SHARE` and a writer holds `ROW EXCLUSIVE` on the table from before the migration starts, and an unheld run with no holder.
+In both runs, reader and writer probes run back to back until the migration's transaction ends, each probe a short transaction of its own, timed from its send to its return.
+
+The job judges each added migration by four rules and reports five verdicts, since the read bound has two:
+
+- `one-table`: no transaction holds or waits for `SHARE` or a stronger lock on more than one kept table, or writes or locks rows of more than one, its fills and the writes of its tables' triggers included.
+
+- `every-page-list`: no `ACCESS EXCLUSIVE` lock, requested or held, on a table of `cmd/dispatch-migration-locks/every_page_tables.json`, the tables that every page reads, each with its source.
+  The list holds `messages`, `server_processes` and `projects`, which serving processes hold locks on;
+  the tables that the Inbox count and the unread replies read (`asks`, `issues`, `artifacts`, `user_ask_snooze`, `user_agent_read`, `user_agent_state` and `user_agent_reply_read`), which the web shell asks for on every page;
+  and `people` and `user_sessions`, which the identity path reads on every signed-in browser request.
+  The browser suite's `packages/dispatch/e2e/every-page-tables.e2e.ts` replays each request that two pages sharing only the shell both make through `POST /api/v1/statements/_test/read` (Routes, below), and fails, naming the request and the table, where a table that the request reads is not on the list.
+
+- `read-probe`: no reader probe waits, in one attempt, longer than the lock bound of the migration's request plus 500 ms.
+  Each reader probe's own `lock_timeout` is that bound plus 1.5 s, so that a longer wait is seen.
+
+- `hold-timer`: no lock that blocks the release's reads or writes is held more than 500 ms from its grant to the end of its transaction, by commit or by rollback, apart from the wait before the grant.
+  Each transaction of the migration is timed on its own, each batch of a fill among them.
+  The grant lies between two observations 10 ms apart, and the job judges the upper bound of the hold, with no allowance.
+
+- `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe, whose own `lock_timeout` is 500 ms, times out, also while the migration holds a granted lock until its transaction ends.
+
+A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement in the migration, else the runner's five seconds (`pgmigrate.LockTimeout`), or a concurrent build's five minutes.
+A `reset`, a `set … to default`, a `discard`, a `set_config` call, a dynamic `execute`, or called code that can change `lock_timeout`, leaves the bound of each later request unknown until a later `set`.
+Each failure names the migration, the table, the lock mode and the rule, with its remedy:
+`set local lock_timeout = '500ms'` in the migration, before the statement, for the write bound, and one transaction per table, or a table of its own, for the other three rules.
+The job's step summary names the base, the newest release's commit, the setup files and, for each added migration, each table, each lock mode, each request's bound, each wait and each verdict.
+
+With a session holding its lock through every attempt, the job also proves the runner's bounded retry for each added migration that touches an existing table:
+three attempts, a failed exit and no row in `schema_migrations`, then, once the lock is released, a fresh process on the same database that runs the migration and completes.
+A transactional migration takes that proof from a holder run whose holders outlasted every attempt.
+Where the release's reads and writes block none of its statements, the proof's session blocks the statement where the migration's shape allows, and otherwise holds `ACCESS EXCLUSIVE` on a table that the migration touches.
+That lock can block the runner's first lock, before any of the migration's SQL is sent, and the log then names the first-lock phase and does not claim that the migration's SQL ran.
+A concurrent index build's proof holds a writer on its table, and that proof alone gives the build a lock bound of one second (`apply --index-build-timeout`), so its three attempts take seconds.
+Every safety run keeps production's five-minute bound (`pgmigrate.IndexBuildLockTimeout`), and the log names both bounds.
+So the proof shows the attempts, the drop of the INVALID index and the restart, and it does not measure production's five-minute wait.
+
+From `packages/envoy`, `go run ./cmd/dispatch-migration-locks check --database-url <url> [--repository <dir>] [--summary <file>]` checks the checkout at `<dir>` (default `.`), which needs `origin/main` and the release tags fetched.
+`<url>` names a PostgreSQL 18 server, on which the check creates the databases it needs and drops them at its end, and a change that adds no migration needs none.
+`--summary` appends the output, as Markdown, to a file such as `$GITHUB_STEP_SUMMARY`.
+The check exits 0 when every added migration passed or none was added, 1 when a rule failed or a migration failed for another reason, which it names, and 2 when it could not take the check.
+Its `apply` command is the runner process that each run starts, not a command to run by hand.
+
+The job builds the schema that the base's migrations make, and reads nothing of the production deployment.
+Production can lag the base: it then applies the base's pending migrations in the runner's order before the added one, and each of them that was added after the job became required passed this job.
+The job judges added migrations only: `edited-migrations` (above) refuses an edit of a migration that the base holds.
+Production can also drift from the base, by a change that no migration made, such as an index left invalid, and it can serve a build other than the newest release.
+That drift, that build, real data and production's hold times stay the rollout's checks.
+
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.
 A `set` without `local` in a migration stays on its connection after the migration's transaction ends, until the runner resets the connection's session (below).
@@ -7581,6 +7648,19 @@ Each item below names a path with its method and identity, then its purpose.
   `{"queued": [{subject, dedupe_key, event_id, source, payload_summary, payload, urgency}]}`.
   A process with `DISPATCH_NATS_DISABLED=1` keeps them in its own memory, where this route reads them.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
+  Not mounted otherwise.
+
+- `/api/v1/statements/_test/read` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `{method, path, frames}` serves one GET request again, alone, through every layer the server serves it through and with the caller's own credentials, and answers the SQL that the request sent:
+  `{method, path, status, error_code, statements, relations, reasons}`.
+  `method` is `GET`, and `path` is a path on this server with its query.
+  For `GET /ws/live` the hook opens a live socket on a loopback listener of its own, sends `frames`, each a subscribe frame's JSON text, and waits for each subscription's first answer.
+  `statements` holds the text of each statement, with no argument values, those of work the request left running after its answer included, and none of the server's own work.
+  `status` and `error_code` are the replayed request's own answer.
+  `relations` is every relation the statements read, write or lock, with their views, functions, triggers and foreign keys, as `internal/pgmigrate` resolves them, and a statement it cannot resolve selects every table, with the reason in `reasons`.
+  Another method or path, and this hook's own path, is `400 INVALID_BODY`, and an `Idempotency-Key` keeps nothing.
+  The browser suite's test of the tables that every page reads asks it for the relations of each request (Database migrations, above).
   Not mounted otherwise.
 
 - `/ws/live` (GET; cookie, trusted header, or bearer)

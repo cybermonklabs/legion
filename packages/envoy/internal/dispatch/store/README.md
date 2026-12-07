@@ -60,6 +60,34 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and what the census is held to.
 
+**CI runs each forward migration that a change adds on its merge base's schema while sessions hold the newest release's locks.**
+The CI router's job `dispatch-migration-locks` runs the command `../../../cmd/dispatch-migration-locks`, and `ci-ok` passes only when it passes.
+It applies every migration of the merge base with `main`, read from that commit, to an empty PostgreSQL 18 database through the runner (`MigrateSet`), as setup whose locks it never judges.
+Then it runs each forward migration that the change adds, in the runner's order, while READ COMMITTED reader and writer sessions hold `ACCESS SHARE` and `ROW EXCLUSIVE` on each existing table that the migration touches and the newest release uses, and once more with no session holding the table.
+The newest release is the commit that `packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve` prints.
+Its non-test Go and SQL function bodies, through views, called functions, triggers and foreign keys, select the tables, and a relation name that it builds at run time selects every existing table.
+Each added migration gets five verdicts for four rules, since the read bound has two:
+
+- `one-table`: no transaction locks more than one such table with `SHARE` or stronger, or writes or locks rows of more than one, fills and the writes of triggers included.
+
+- `every-page-list`: no `ACCESS EXCLUSIVE` lock on a table of `../../../cmd/dispatch-migration-locks/every_page_tables.json`, the committed list of the tables every page reads, which the browser suite holds to the tables that the web shell's every-page requests read.
+
+- `read-probe`: no reader probe waits longer than the request's lock bound plus 500 ms.
+
+- `hold-timer`: no lock that blocks the release's reads or writes is held more than 500 ms from its grant to the end of its transaction.
+
+- `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe waits past 500 ms.
+
+A failure names the migration, the table, the lock mode, the rule and its remedy:
+`set local lock_timeout = '500ms'` in the migration for the write bound, and one transaction per table, or a table of its own, for the other three.
+With a session holding its lock through every attempt, the job also proves the runner's three bounded attempts, its failed exit with no row in `schema_migrations`, and a fresh process on the same database that completes once the lock is released.
+Where the session can block only the runner's first lock, the attempts time out in that phase, and the log names it.
+Only a concurrent index build's proof gives the build a lock bound of one second, so that proof shows the retry, the cleanup and the restart, and it does not measure production's five-minute wait, which every safety run keeps.
+Where the change adds no forward migration, the job says so and passes.
+From `packages/envoy`, `go run ./cmd/dispatch-migration-locks check --database-url <url> [--repository <dir>] [--summary <file>]` runs the check, and `../../../cmd/dispatch/README.md` ("Database migrations") describes it whole.
+The job reads nothing of the production deployment: production can lag the base, drift from it or serve another build, and those, with real data and production's hold times, stay the rollout's checks.
+It judges added migrations only, since `edited-migrations` refuses an edit of a migration that the base holds.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
