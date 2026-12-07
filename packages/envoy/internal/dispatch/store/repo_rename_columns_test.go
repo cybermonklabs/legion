@@ -37,6 +37,7 @@ var repoColumnsThePassNeverWrites = map[string]string{
 	"merge_window_merge_groups.repo":  mergeWindowRepository,
 	"merge_window_passes.repo":        mergeWindowRepository,
 	"merge_window_post_attempts.repo": mergeWindowRepository,
+	"merge_window_queues.repo":        mergeWindowRepository,
 	"merge_window_repositories.repo":  mergeWindowRepository,
 	"merge_window_verdicts.repo":      mergeWindowRepository,
 	"pull_request_reviews.repo":       mergeWindowRepository,
@@ -60,7 +61,7 @@ const mergeWindowRepository = "the merge window's record of a repository, under 
 func TestEveryRepositoryColumnIsAFieldOfThePass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := migratedEmptyStore(t)
+	store := openTestStore(t)
 	rows, err := store.Pool.Query(ctx, `
 		select c.table_name || '.' || c.column_name
 		from information_schema.columns c
