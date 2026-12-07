@@ -1603,23 +1603,32 @@ func cutKeepsEditedComment(t *testing.T, arm cutWalkArm, comment, label string) 
 }
 
 // cutControlEditedComment plants, on a copy of search's head statement (the search narrowed by the
-// updated_since, at its cut), the comment arms' read of a comment's edited_at at the cut
-// (searchAsOfEditedAt over the comments shadow, one in the keyword comment arm and one in the
-// meaning comment arm, each inside searchAsOfWrittenSince) replaced by null, by its text, so that
-// each keeps a comment by its created_at alone. The copy drops comment, the comment
-// cutReadsEditedComment edited, which main keeps, and the control fails the test unless rule 5 on
-// the meaning comment arm's representative windows (cutStageProblems), the copy's against main's
-// side of arm, the comment arm cutSearchHolds read for search, then finds a problem that names
-// it, label naming the case.
+// updated_since, at its cut), null::timestamptz in place of each comment arm's edited_at at the cut
+// inside its updated_since filter (searchAsOfWrittenSince), by its text, so that each keeps a
+// comment by its created_at alone: first the meaning comment arm's
+// (searchAsOfMeaningCommentEditedAt, the comment's present row's where no state event of it is
+// after the cut, else the comments shadow's), then the keyword comment arm's read of the comments
+// shadow (searchAsOfEditedAt), which the meaning arm's held in its else. Each must stand in the
+// statement once when the control plants it, or the control has nothing to plant on and fails the
+// test. comment, the comment cutReadsEditedComment edited, was created before the updated_since and
+// edited before the cut, with no state event after it, so the meaning arm reads its present row's
+// edited_at, the path the control plants on. The copy drops comment, which main keeps, and the
+// control fails the test unless rule 5 on the meaning comment arm's representative windows
+// (cutStageProblems), the copy's against main's side of arm, the comment arm cutSearchHolds read
+// for search, then finds a problem that names it, label naming the case.
 func cutControlEditedComment(t *testing.T, database *store.Store, search cutSearch, arm cutWalkArm, comment, label string) {
 	t.Helper()
-	read := searchAsOfEditedAt("comments", "c.id")
-	if count := strings.Count(search.live.SQL, read); count != 2 {
-		t.Fatalf("%s: the head's statement holds %d of the comment arms' read of a comment's edited_at at the cut, want 2, one in the keyword comment arm and one in the meaning comment arm: the control has nothing to plant on",
-			label, count)
-	}
 	planted := search.live
-	planted.SQL = strings.ReplaceAll(planted.SQL, read, "null::timestamptz")
+	for _, read := range []struct{ arm, text string }{
+		{"meaning comment arm's edited_at at the cut", searchAsOfMeaningCommentEditedAt},
+		{"keyword comment arm's read of a comment's edited_at at the cut from the comments shadow", searchAsOfEditedAt("comments", "c.id")},
+	} {
+		if count := strings.Count(planted.SQL, read.text); count != 1 {
+			t.Fatalf("%s: the head's statement holds %d of the %s, want 1 where the control plants it: the control has nothing to plant on",
+				label, count, read.arm)
+		}
+		planted.SQL = strings.Replace(planted.SQL, read.text, "null::timestamptz", 1)
+	}
 	head := cutWalkSide{representatives: cutWalkRepresentatives(t, database, planted, "comment")}
 	problems := cutStageProblems(label+" representative windows of the comment arm", head.representativeRows(), arm.main.representativeRows())
 	found := make([]string, len(problems))
@@ -1660,8 +1669,8 @@ func cutReadsCutNow(t *testing.T, database *store.Store, tables ...string) asof.
 // (cutWalkRules): no arm reads more blocks under the head's statement than under main's. It
 // answers a problem of rule 6 for each arm that reads more, and for each arm that either side
 // measured no blocks of, each naming the arm and both numbers, by the arm's kind, and none for an
-// arm that holds. It logs each arm both sides measured, label naming the case, and the head's arm
-// by scan where it reads more.
+// arm that holds. It logs each arm both sides measured, label naming the case, and, where the
+// head's arm reads more, that arm by scan under each side's statement, so a failure shows both.
 func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label string) map[string]cutRuleProblem {
 	t.Helper()
 	problems := make(map[string]cutRuleProblem)
@@ -1679,6 +1688,7 @@ func cutReadsCostProblems(t *testing.T, head, main map[string]cutReadsArm, label
 			problems[kind] = cutRuleProblem{rule: 6, text: fmt.Sprintf("rule 6: the %s arm reads %.0f blocks under the head's statement at the cut, %.3f times the %.0f it reads under main's",
 				kind, headArm.blocks, ratio, mainArm.blocks)}
 			t.Logf("%s: the %s arm under the head's statement at the cut, by scan:\n%s", label, kind, headArm.reads)
+			t.Logf("%s: the %s arm under main's statement at the cut, by scan:\n%s", label, kind, mainArm.reads)
 		}
 	}
 	return problems

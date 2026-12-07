@@ -250,21 +250,46 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
-// CommentCreatedAtCut is the SQL test that an event that creates the comment whose row the alias
-// comment names (commentCreatedTypes) began at or before the cut cut (a timestamptz literal): the
-// shadow's own test of a comment at the cut (commentsShadow's created), true or false, false for a
-// comment with no such event. It reads the comment's creating events by the comment's id in their
-// payload, through events_comment_state, and tests the time outside that read (ownEvents says
-// why), as the shadow does. A reader that takes a comment's present row at the cut makes this test
-// beside it, where the shadow makes it for each comment it holds (api's searchAsOfMeaningBody).
-func CommentCreatedAtCut(comment, cut string) string {
-	return `coalesce((
-                   select true from (
-                     select e.created_at from public.events e
-                      where e.payload->>'id' = ` + comment + `.id::text and e.type in ` + commentCreatedList + `
-                     offset 0
-                   ) created where created.created_at <= ` + cut + ` limit 1
-                 ), false)`
+// CommentCreatedAndUnchanged is the select of one row of two booleans, the tests at the cut cut (a
+// timestamptz literal) of the events of the comment whose present row the alias comment names. A
+// reader that takes a comment's present row at the cut joins it laterally beside that row (api's
+// searchAsOfMeaningBody), where the comments shadow reads the comment's events for each comment
+// it holds:
+//
+//   - created: an event that creates the comment (commentCreatedTypes) began at or before the
+//     cut, the shadow's own test of a comment at the cut (commentsShadow's created). It is false
+//     for a comment with no such event.
+//   - unchanged: nothing the shadow reads from the comment's events changed after the cut: every
+//     state event of the comment (commentStateTypes) began at or before the cut, and one of them
+//     creates it, which the shadow requires of a comment at the cut. It is false for a comment
+//     with no state event, which the shadow holds at no cut. Where it holds, created holds too.
+//
+// Those are all the inputs the shadow reads of one comment beside its row. With no state event
+// after the cut, the newest state event at the cut (p) is the comment's newest of all, so each
+// column the shadow takes from a payload is that event's; no edit or delete is after the cut (f,
+// commentRewriteTypes being state types), so the body at the cut is the row's (postBodyAtCut) and
+// neither post_body_history, the history's start in schema_migrations nor the count of earlier
+// edits is read; and every other column is the row's own. That newest payload is not the whole
+// present row: two writes change a comment's anchor with no event
+// (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
+// that takes a column of the present row in place of the shadow's where unchanged holds says why
+// that column is the newest payload's (api's searchAsOfWrittenSince, for edited_at).
+//
+// It reads the comment's state events through events_comment_state alone, one probe of the
+// comment's id, which answers both booleans, where the shadow reads that index three times, and
+// once more for the body that an edit after the cut replaced. Its where clause names the comment's
+// id and its state types alone, which the index serves, and tests no time (ownEvents says why).
+// It tests each event's time inside the aggregate, with bool_or and bool_and, never as
+// max(created_at) against the cut: PostgreSQL answers a max alone from events_created_at, read
+// from the newest event of the whole log down until one of the post's, which for the asks of
+// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327 blocks for each ask. An
+// aggregate with no group by answers one row, of no event as of many, so a lateral join of it
+// keeps each comment, and the reader tests created.
+func CommentCreatedAndUnchanged(comment, cut string) string {
+	return `select coalesce(bool_or(e.type in ` + commentCreatedList + ` and e.created_at <= ` + cut + `), false) as created,
+                         coalesce(bool_and(e.created_at <= ` + cut + `) and bool_or(e.type in ` + commentCreatedList + `), false) as unchanged
+                    from public.events e
+                   where e.payload->>'id' = ` + comment + `.id::text and e.type in ` + commentStateList
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or

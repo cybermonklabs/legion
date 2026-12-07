@@ -80,10 +80,11 @@ var cutReadsCounts = asOfSyntheticCounts{
 //   - the document arm reads the document through the artifacts shadow (its row, and its renames
 //     after the cut) and its newest artifact_versions row;
 //   - the comment arm reads the comment's present row (comments_pkey), its version at the cut
-//     (search_text_versions_item_start, searchAsOfVersionThen), its creating event at or before
-//     the cut (events_comment_state, asof.CommentCreatedAtCut), in a search of one project the
-//     project_key of its issue's present row (issues_pkey, searchAsOfIssueProject), and, for a
-//     comment on a document, that document through the artifacts shadow;
+//     (search_text_versions_item_start, searchAsOfVersionThen), its state events in one probe, for
+//     its creating event at or before the cut and whether any is after it (events_comment_state,
+//     asof.CommentCreatedAndUnchanged), its issue's present row for its project (issues_pkey, the
+//     arm's join present_issue), and, for a comment on a document, that document through the
+//     artifacts shadow;
 //   - the ask and message arms look the window's post up in their item map and test whether the
 //     post's issue exists at the cut (asof.IssueAtCut, a probe of events_issue_state:
 //     searchAsOfAskWindowProject, searchAsOfEntryIssueAtCut).

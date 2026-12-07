@@ -11,7 +11,9 @@ body: |-
   edit time at the cut only for a post created before that time. Each candidate limit still counts
   only windows that pass the text, project, row and visibility tests, with no separate cap on
   rejected windows, and the search finds the same messages and asks on an issue that does not
-  exist at the cut.
+  exist at the cut. The meaning comment arm at a cut reads each comment's issue once and its
+  events once, and takes `edited_at` from the present row where no state event of the comment is
+  after the cut.
 time: 2026-12-06T18:40:00Z
 custom:
     Issue: INFRA-1150
