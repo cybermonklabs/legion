@@ -147,17 +147,38 @@ export async function readAskThrough(
   await markThreadRead(askId, replies[through - 1]?.created_at ?? "");
 }
 
-/** The names of `items`, in the order the page draws them down the screen. */
+/** The names of `items`, in the order the page draws them down the screen. Every part's top is
+ *  read in one call, so all of them come from one layout: read one at a time, a relayout the page
+ *  corrects before it paints (the margin's card hold, `useCardHold.ts`) can fall between two
+ *  reads and put two parts of one card in two places. */
 export async function verticalOrder(items: Record<string, Locator>): Promise<string[]> {
-  const placed: [string, number][] = [];
-  for (const [name, locator] of Object.entries(items)) {
-    await expect(locator.first()).toBeVisible();
-    // The wait above drew the part, and a drawn element has a box, so the box is there.
-    const box = await locator.first().boundingBox();
-    if (box === null) throw new Error(`${name} is not on the page`);
-    placed.push([name, box.y]);
-  }
-  return placed.sort((left, right) => left[1] - right[1]).map(([name]) => name);
+  const parts = Object.entries(items);
+  for (const [, locator] of parts) await expect(locator.first()).toBeVisible();
+  const page = parts[0]?.[1].page();
+  if (page === undefined) return [];
+  let read: number[] | null | undefined;
+  const readTops = async (): Promise<number[] | null> => {
+    const nodes = await Promise.all(parts.map(([, locator]) => locator.first().elementHandle()));
+    // A node the page replaced after its handle was taken has left the page or lost its box:
+    // take the handles again.
+    read = await page.evaluate(
+      (elements) =>
+        elements.every((element) => element.getClientRects().length > 0)
+          ? elements.map((element) => element.getBoundingClientRect().y)
+          : null,
+      nodes
+    );
+    await Promise.all(nodes.map((node) => node.dispose()));
+    return read;
+  };
+  await expect
+    .poll(readTops, { message: "a part never stood on the page for one read" })
+    .not.toBeNull();
+  const tops = read ?? [];
+  return parts
+    .map(([name], index): [string, number] => [name, tops[index] ?? 0])
+    .sort((left, right) => left[1] - right[1])
+    .map(([name]) => name);
 }
 
 /** The parts of a collapsing thread, named: the root, the fold, the two newest replies, and the
