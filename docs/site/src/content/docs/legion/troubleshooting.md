@@ -1957,23 +1957,30 @@ legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold,
   out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
   daemon reads the pod again after an hour, and a clean read ends the hold.
 - **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
-  its workspace, and the pod's launcher did not say `readsWorkspace` in its hello. `podHold.detail`
-  says what the read shows. `the role shims of pod <uid> cannot read the workspace: ` means that a
-  role's shim refused the read in a `response` frame, so the pod's shims are older than the read.
-  `no role shim of pod <uid> was asked to read the workspace: ` means that no shim was asked,
-  since no role process runs in the pod, or only the reviewer's does. This hold does not end with
-  time: the daemon makes no hourly read of the pod. A start or a turn of a role of the issue,
-  another pod, or a person's confirmation ends it. `podReleaseRecords` names the pod's uid, the
-  act that read it, each reader that could not read, and how the issue's architect's and the
-  controller's `workspace-no-reader` notices ended: `delivered`, or why not.
+  its workspace, and the pod's launcher did not say `readsWorkspace` in its hello. The
+  `workspace-no-reader` notice says what the read shows, and so does the first line of the
+  observation's `evidence` in `podReleaseRecords`. Where that line is a shim's refusal, a role's
+  shim refused the read in a `response` frame, so the pod's shims are older than the read. Where
+  the evidence names only launchers, no shim was asked, since no role process runs in the pod, or
+  only the reviewer's does. `podHold.detail` begins with
+  `the role shims of pod <uid> cannot read the workspace: ` or
+  `no role shim of pod <uid> was asked to read the workspace: ` only until the next pass, which
+  writes the same hold with no detail. This hold does not end with time: the daemon makes no
+  hourly read of the pod. A start or a turn of a role of the issue, another pod, or a person's
+  confirmation ends it. `podReleaseRecords` names the pod's uid, the act that read it, each reader
+  that could not read, and how the issue's architect's and the controller's `workspace-no-reader`
+  notices ended: `delivered`, or why not.
 
 For a pod with no reader:
 
 1. Where no shim was asked, start one role of the issue in the pod first, other than the
    reviewer: `legion claims resume --claim <token>`, or the controller's `resume_agent`. Once its
    turn has ended and the pod is idle again, the daemon reads the workspace through that role's
-   shim, where that shim knows the read. Go on only where `podHold` then reads the same hold for
-   the same pod again, with an `at` after the start.
+   shim, where that shim knows the read. Where that read also finds no reader, it sends no
+   notice: it writes its time and its evidence on the pod's observation (`lastReadAt`,
+   `lastEvidence`). Go on only where the observation's `lastReadAt` in `podReleaseRecords` is then
+   after the start, and `podHold.reason` still reads `workspace_no_reader` or
+   `unowned_workspace_no_reader`.
 2. Decide whether its workspace can hold work that its branch on GitHub lacks, such as commits no
    role pushed. Where it can, or where nobody can say, copy that work out first with
    [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod),
@@ -1994,13 +2001,13 @@ For a pod with no reader:
 A confirmation lets the daemon delete a disk whose work nobody can trace, and it is for one pod
 alone: a new pod of the issue is told again and needs a confirmation of its own. A start or a turn
 of a role of the issue after the confirmation ends the confirmation, and the pod stays: an update
-round over live roles starts their turns, so such a pod goes at its idle release. Where
-`podHold.reason` reads `workspace_no_reader` or `unowned_workspace_no_reader` again for the same
-pod uid after the confirmation, with an `at` later than its `confirmedAt`, that confirmation no
-longer holds. Record it again from the same person's answer only where that answer also covers
-the work written in the pod after it, and otherwise ask the person again. The controller's
-`replace_pod` does not clear the hold: its round reads the same pod, finds no reader again, and
-keeps the pod.
+round over live roles starts their turns, so such a pod goes at its idle release. Where the pod's
+observation has a `lastReadAt` later than the confirmation's `confirmedAt`, a read after the
+confirmation found no reader and the confirmation did not let it through, so that confirmation no
+longer holds. Read neither `podHold` nor `usedAct` for this. Record it again from the same
+person's answer only where that answer also covers the work written in the pod after it, and
+otherwise ask the person again. The controller's `replace_pod` does not clear the hold: its round
+reads the same pod, finds no reader again, and keeps the pod.
 
 ## The work loops or stops
 

@@ -12371,24 +12371,53 @@ Where no reader of the pod can read it, the daemon records the decline `workspac
 That decline keeps the head, the count of commits and the change that an earlier read of the same pod found, as a read that failed keeps them, so work that a read through a role's shim found stays on record after a read that finds no reader.
 The pod is held as `workspace_no_reader` where a role of the issue is live, and as `unowned_workspace_no_reader` where none is.
 A pod no claim owns whose decline names such work is held as `unowned_unpushed_work` instead, as the release of a pod no claim owns holds every pod whose decline names work, until a start or a turn of a claim of the issue ([Idle release](#idle-release)).
-The hold's detail, of which `podHold.detail` shows the first 200 characters, begins with one of two phrases, and the quoted evidence follows it:
+The workspace check writes the hold with a detail that begins with one of two phrases, and the quoted evidence follows it:
 
 - `the role shims of pod <uid> cannot read the workspace: `, where a role's shim refused the read, so the pod's shims are older than the read;
 
 - `no role shim of pod <uid> was asked to read the workspace: `, where no shim was asked: no role process runs in the pod, or the read went through the reviewer and no other role's process runs in it.
 
+`podHold.detail` shows the first 200 characters of that detail only until the next pass, which holds the pod under the same reason with no detail, and an update round's keep writes no hold at all.
+`podHold.at` moves on at every pass of the streak, and the hold records no pod uid.
+A streak can run on across a turn shorter than the idle tick, so `podHold.firstAt` need not follow a read that a start caused.
+So a reader tells the case and the pod from what stays: the notice, which says the case in sentences and names the pod's uid, and each claim's `locator.sandbox.podUid`, the issue's pod now.
+The observation in `podReleaseRecords` stays too: its `evidence` begins with the shim's refusal where a shim refused, `observedAt` is its first read, and `lastReadAt` and `lastEvidence` are the time and the evidence of the newest read of the same pod that found no reader again, absent until such a second read.
+A read that a confirmation lets through records no decline, and so no `lastReadAt`.
+
 The daemon tells two recipients once for each pod, each with a `workspace-no-reader` notice: the architect that owns the issue, by the notice route that walks up the tree, and the project's controller.
 It queues both rows in one transaction with its record of the read (`workspace_no_reader_observations`), so a later read of the same pod tells nobody again, after a turn, a start, a restart of the daemon or the end of the decline.
 A new pod of the issue is a new record, with two new notices.
 The notice names the issue, the pod's uid, the act, the read that failed and the evidence of each reader that could not read, and it says in sentences which of the two cases the evidence shows.
-Where no shim was asked, it says that a start of one role of the issue in the pod reads the workspace through that role's shim, where that shim knows the read.
-So the controller starts one role of the issue first, other than the reviewer (its `resume_agent`, or the operator's `legion claims resume --claim <token>`), and a person is asked only where that read also finds no reader.
-Where the decline on record for the same pod names work that an earlier read found, the notice names that work, and says that a confirmation is refused until a role pushes it.
-It says that the daemon does not read the pod again on a timer, that the pod stays until a person confirms that its workspace may go, and that a confirmation can lose work nobody can trace.
-It gives both ways to confirm, below, and names [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod), which keeps the work first.
+It says that the daemon does not read the pod again on a timer, and it names [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod), which keeps the work first.
+Then it says one of three things:
+
+- Where the decline on record for the same pod names work that an earlier read found, it names that work and says that a confirmation is refused until a role pushes it.
+  It says how a role of the issue starts in the pod to push that work, and it gives no way to confirm.
+
+- Where no shim was asked, it says that a start of one role of the issue in the pod reads the workspace through that role's shim, where that shim knows the read.
+  So the controller starts one role of the issue first, other than the reviewer (its `resume_agent`, or the operator's `legion claims resume --claim <token>`), and a person is asked only where that read also finds no reader.
+
+- Where a role's shim refused the read, it says that the pod stays until a person confirms that its workspace may go.
+
+In the last two cases it says that a confirmation can lose work nobody can trace, and it gives both ways to confirm, below.
 The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
 The architect's copy waits while that architect is absent.
-Where the architect's copy ends with no delivery, the record says why: that architect will not hold its role again or stopped with its finished tree, its session does not take the notice's delivery mode, the listener's grant denied the forward, or the listener could not forward it and it was sent again the most times a notice is.
+Where the architect's copy ends with no delivery, the `outcome` of its record begins `not delivered: ` and names one of these causes:
+
+- `its outbox row was deleted before it ran`
+
+- `the issue has no architect the notice can reach`
+
+- `its architect <architect> will not hold its role again: <why>`
+
+- `its architect stopped with its finished tree`
+
+- `its architect's session does not take the notice's delivery mode`
+
+- `the listener's NATS grant denied the forward to its architect`
+
+- `the listener could not forward it (<why>), and it was sent again the most times a notice is`
+
 A listener's report of a failed forward after the publish takes back the record's `delivered`: while a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends; where no copy is queued, the record says why the notice was not delivered.
 The same report can reach the daemon before the listener's answer to that publish, and that answer then writes no `delivered` over what the report wrote.
 Where the architect's copy ended with no delivery, the controller asks the person in the architect's place (`skills/legion-controller/references/workspace-notices.md`).
@@ -12399,9 +12428,9 @@ The daemon makes no hourly read of a pod with no reader: the same read of the sa
 While the decline stands, each pass holds the pod with no read, no workspace check row, no reader call and no new decline.
 A start or a turn of a role of the issue after the read, or another pod, ends the decline as it ends every decline, and the next pass reads the pod once more.
 That read goes to the shim connection that remembers its refusal, which is sent no frame, or, after a relaunch, to a new connection, which is asked once.
-Where no shim was asked before, it goes to the shim of the role that started, where that role is not the reviewer: a shim that knows the read makes a read as any role's shim does, and a shim that refuses makes the hold's detail begin with the first phrase above.
+Where no shim was asked before, it goes to the shim of the role that started, where that role is not the reviewer: a shim that knows the read makes a read as any role's shim does, and a shim that refuses holds the pod again, with a detail that begins with the first phrase above until the next pass, and the pod's observation records that read as its newest.
 
-Where no read can show the workspace, the pod stays until a person confirms that its workspace may go.
+Where no read can show the workspace, the pod stays until a person confirms that its workspace may go, unless a round over a drift that breaks the pod replaces it (below).
 A confirmation lets the daemon delete a disk whose work nobody can trace, so keep that work first with [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod).
 Two callers confirm, and each names the issue and the pod's uid:
 
@@ -12441,7 +12470,7 @@ The record stays, and the pod stays until a confirmation given after that start 
 So a round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn.
 Such a pod goes at its idle release, once a confirmation given after its last turn stands.
 The controller therefore confirms once the pod is idle.
-The rule for a second confirmation reads the hold and never `usedAct`: where `podHold.reason` reads `workspace_no_reader` or `unowned_workspace_no_reader` again for the same pod uid after a confirmation (its `at` later than the confirmation's `confirmedAt`), that confirmation no longer holds, since a start or a turn ended it.
+The rule for a second confirmation reads the observation, never `podHold` or `usedAct`: where the observation's `lastReadAt` is later than the confirmation's `confirmedAt`, a read after the confirmation found no reader and the confirmation did not let it through, so that confirmation no longer holds, since a start or a turn ended it.
 The controller then confirms again from the same person's answer and for the same pod uid only where that answer's ask said that `Done` also covers the work a role of the issue writes in that pod after the answer, until the daemon releases the pod; where it did not, the controller asks the person again and does not confirm again.
 A read that finds work keeps the pod whatever a confirmation says, and the act's own fences still hold: its lease, a pause, a turn after its mark and the pod's uid at the teardown.
 

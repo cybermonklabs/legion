@@ -19,16 +19,14 @@ On `volume-near-full`, sort the bytes by where they are:
 
 ## A pod no reader can read
 
-On `workspace-no-reader`, the daemon keeps a pod of the issue that no reader could read, and does not read it again on a timer.
-The project's controller gets the same notice.
-What the notice and the pod's hold show, and what the controller does, are in `skill://legion-controller/references/workspace-notices.md#workspace-no-reader`: read it first.
+On `workspace-no-reader`, the daemon keeps a pod of the issue that no reader could read.
+What the notice shows, which facts of the issue stay, and what the controller does, are in `skill://legion-controller/references/workspace-notices.md#workspace-no-reader`: read it first.
 
 1. Find each pod by its name and its UID.
    The notice names the UID, and a claim of the issue in `read_record` gives both (`locator.sandbox.name`, `locator.sandbox.podUid`).
 
 2. Where no role shim of the pod was asked to read it, ask no person.
-   Ask the controller to resume one role of the issue in that pod, not the reviewer, as "An agent of your tree that needs an action" in `skill://legion-architect/references/operations.md` says, because no shim was asked.
-   The controller asks the person only where the read through that role also finds no reader.
+   Ask the controller to resume one role of the issue in that pod, other than the reviewer, as "An agent of your tree that needs an action" in `skill://legion-architect/references/operations.md` says, because no shim was asked.
 
 3. Where a role's shim refused the read, open one `dispatch ask` on your root, its question's first line `Pod release of <KEY>`.
    Name each pod by its name and UID, and quote the read that failed from the notice's `reason`.
@@ -50,8 +48,8 @@ What the notice and the pod's hold show, and what the controller does, are in `s
 
    On `Can't`, tell nobody: the pods stay.
 
-5. Never confirm the release and never delete the pod yourself.
-   Only a person's `Done` lets the pod go.
+5. Never confirm the release, and never delete the pod or its Sandbox yourself.
+   The controller confirms only on a person's `Done`, and it never deletes the pod or its Sandbox either.
    An answer that asks to keep the pod, or to carry its work out first, lets nothing go.
    The controller decides when to confirm, and whether to confirm again or to ask again, so ask the person nothing more for the same pod.
 
