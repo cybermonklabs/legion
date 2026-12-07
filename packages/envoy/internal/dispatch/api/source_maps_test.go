@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -90,7 +90,7 @@ type sourceMapRig struct {
 func newSourceMapRig(t *testing.T, assets DashboardAssets, onClock clock.Clock) sourceMapRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	handler, _, _ := newTestServer(t, testServerOptions{
 		store: database, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		dashboardAssets: assets, clock: onClock,

@@ -28,7 +28,8 @@ const maxQueuedConditionalEdits = 32
 // (the api package's testHookLockNamespace), a person's marks' (the api package's
 // personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
 // deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the boot's
-// repository rename pass's (the store package's repoRenameLockNamespace), none of them this one.
+// repository rename pass's (the reporename package's repoRenameLockNamespace), none of them
+// this one.
 const conditionalEditQueueLockNamespace int32 = 0x51554555
 
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional

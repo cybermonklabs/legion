@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -65,9 +66,9 @@ type startupState struct {
 	fileStore      files.Store
 
 	signIn          *oidc.CodeFlow
-	people          *store.PgPeopleStore
+	people          *peoplestore.PgPeopleStore
 	signingKey      auth.SigningKeys
-	sessions        *store.PgSessionStore
+	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
 	broker          *events.Broker
 	documentService *docs.Service

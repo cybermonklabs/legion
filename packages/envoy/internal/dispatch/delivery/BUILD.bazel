@@ -244,6 +244,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/reporename",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/explaintest",

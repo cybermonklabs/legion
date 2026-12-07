@@ -746,7 +746,7 @@ func (l Locking) migrationLockTimeouts(sql string) []string {
 
 // RecordedVersions reads every version versionTable records; none when the table does not exist.
 // The census reads it so, and so does a reader that holds a database to the migrations its binary
-// embeds (dispatch's store.UnappliedMigrations).
+// embeds (dispatch's migrationcensus.UnappliedMigrations).
 func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
 	recorded := map[int]bool{}
 	var exists bool

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -323,7 +324,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL: broker.Server.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:   []string{testServerURL},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 			// What Dispatch itself passes: the check keys its bucket on the address
 			// Dispatch's own proxy-trust rule reads, never one of its own, and serves a
 			// read-only token on the reads of its read class, a results token on the routes its

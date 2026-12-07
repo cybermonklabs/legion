@@ -1321,7 +1321,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 // server, as no route writes one (renamedRepositoryStore). The default is written under the old
 // name by SQL, as a build before this one writes it during a roll: PUT
 // /api/v1/projects/{key}/default-repository stores the new name, and the next boot's rename pass
-// rewrites the old one (store.RewriteRenamedRepositories). The row is stored under the repository
+// rewrites the old one (reporename.RewriteRenamedRepositories). The row is stored under the repository
 // as the run names it. The lowercase run of every other test is the control.
 func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	t.Parallel()

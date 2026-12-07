@@ -1,4 +1,4 @@
-package store
+package peoplestore
 
 import (
 	"context"
@@ -8,15 +8,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PgSessionStore records the generation used to revoke signed browser sessions.
 type PgSessionStore struct {
-	pool *Pool
+	pool *store.Pool
 }
 
 // NewPgSessionStore returns a SessionStore backed by pool.
-func NewPgSessionStore(pool *Pool) *PgSessionStore {
+func NewPgSessionStore(pool *store.Pool) *PgSessionStore {
 	return &PgSessionStore{pool: pool}
 }
 

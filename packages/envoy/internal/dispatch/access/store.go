@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/principal"
 )
 
@@ -239,7 +240,7 @@ func OwnerAllowed(ctx context.Context, q Querier, owner string) (string, error) 
 // it before. It appends project.access_changed in tx, whose principal is the person the project was
 // taken from, when that is another: a reader that held the project's rows through its ownership
 // alone learns from it that it no longer reads them. Where that person no longer sees the project,
-// every session tied to them keeps it as a project it reached (store.RecordReachedProjects). A
+// every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	login, err := OwnerAllowed(ctx, tx, owner)
@@ -267,7 +268,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
-		if err := store.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
+		if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
 	}
@@ -276,7 +277,7 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 
 // GiveOwnerless gives project key to owner, as SetOwner does, when the project still has no owner
 // under its owner lock, and writes nothing where it has one by then, or no longer exists. It is the
-// boot's fill (store.EnsureProjectOwners): a project the access migration left with no owner goes to
+// boot's fill (projectowners.EnsureProjectOwners): a project the access migration left with no owner goes to
 // DISPATCH_PROJECT_OWNER_FALLBACK's full member, with the same project.access_changed event and
 // project_access_changes record an operator's `envoy-dispatch project-owner` writes.
 func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) error {
@@ -571,9 +572,9 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 
 // RemovePrincipal takes a person or a group off project key's access list; one the list does not
 // name leaves it as it was. It appends project.access_changed in tx. Each person the list admitted
-// through the principal - the person, or a group's full members (store.PersonSeesProjectSQL's
+// through the principal - the person, or a group's full members (accessrule.PersonSeesProjectSQL's
 // group arm) - who no longer sees the project leaves it on every session tied to them as a project
-// it reached (store.RecordReachedProjects).
+// it reached (accessrule.RecordReachedProjects).
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -610,14 +611,14 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := store.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
+	if err := accessrule.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
 }
 
 // groupFullMembersSQL is the members of the group nameExpr names that it admits to a project, as
-// a text[]: those whose people row is a full member's (store.PersonSeesProjectSQL's group arm).
+// a text[]: those whose people row is a full member's (accessrule.PersonSeesProjectSQL's group arm).
 func groupFullMembersSQL(nameExpr string) string {
 	return `array(select member.person from access_group_members member
 		join people full_member on full_member.email = member.person and full_member.member_kind = 'full'
@@ -696,9 +697,9 @@ end
 // canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
 // (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
 // already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's store.SessionOwnerLock shared for the statement,
+// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
 // so it is ordered with a change that takes a project from that person
-// (store.RecordReachedProjects).
+// (accessrule.RecordReachedProjects).
 func TieSession(ctx context.Context, q Querier, session, login string) error {
 	var written int
 	if err := q.QueryRow(ctx, `
@@ -712,7 +713,7 @@ func TieSession(ctx context.Context, q Querier, session, login string) error {
 			returning 1
 		)
 		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, store.SessionOwnerLock).Scan(&written, nil); err != nil {
+	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
@@ -848,7 +849,7 @@ func ListGroups(ctx context.Context, q Querier, after string, limit int) (model.
 // model.MaxGroupsPerOwner groups already (roomForAGroup); a write that keeps the owner is not. Each
 // full member it takes out of the group who no longer sees a project whose list names the group
 // leaves that project on every session tied to them as a project it reached
-// (store.RecordReachedProjects).
+// (accessrule.RecordReachedProjects).
 func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner string, members []string, by model.Actor) (model.AccessGroup, model.Event, error) {
 	if !ValidGroupName(name) {
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
@@ -902,7 +903,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 		return model.AccessGroup{}, model.Event{}, fmt.Errorf("write group %s: %w", name, err)
 	}
 	// The members the write takes out of the group, each a full member it admitted to every
-	// project whose list names it, and those projects, which store.RecordReachedProjects keeps on
+	// project whose list names it, and those projects, which accessrule.RecordReachedProjects keeps on
 	// the sessions of each such member who no longer sees one.
 	var gone, listing []string
 	if err := tx.QueryRow(ctx, `
@@ -935,7 +936,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
-	if err := store.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
+	if err := accessrule.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
 	return group, event, nil
@@ -976,7 +977,7 @@ func groupChangeEvent(name, change string, by model.Actor) model.Event {
 // ordered first, and appends one project.access_changed for each project, in key order, and then
 // access_group.changed, all in tx. Who may delete the group is the caller's to decide first. Each
 // full member the group admitted to those projects who no longer sees one leaves it on every
-// session tied to them as a project it reached (store.RecordReachedProjects); the members are
+// session tied to them as a project it reached (accessrule.RecordReachedProjects); the members are
 // read before the delete, which takes them with the group.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
 	if err := LockGroupName(ctx, tx, name); err != nil {
@@ -1037,7 +1038,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := store.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {
+	if err := accessrule.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {
 		return nil, err
 	}
 	return appended, nil

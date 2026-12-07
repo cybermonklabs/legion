@@ -17,7 +17,7 @@ type bootConfig struct {
 	// token, the first the current one.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
-	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
+	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE=on: main runs R25's one-time fix at boot

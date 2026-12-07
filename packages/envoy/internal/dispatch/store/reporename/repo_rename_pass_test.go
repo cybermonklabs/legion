@@ -1,4 +1,4 @@
-package store
+package reporename
 
 import (
 	"bytes"
@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -228,25 +230,25 @@ var noneLeft = RepoRenamesLeft{Counted: true}
 
 // openRenamedRepositoriesStore is a migrated store holding seed, and the pairs the boot reads
 // from it.
-func openRenamedRepositoriesStore(t *testing.T, seed string) (*Store, []RepoRename) {
+func openRenamedRepositoriesStore(t *testing.T, seed string) (*store.Store, []store.RepoRename) {
 	t.Helper()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
-	if _, err := store.Pool.Exec(ctx, seed); err != nil {
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	pairs, err := ReadRepoRenames(ctx, store.Pool)
+	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read the pairs: %v", err)
 	}
-	return store, pairs
+	return database, pairs
 }
 
 // readText answers query's one text value.
-func readText(t *testing.T, store *Store, query string) string {
+func readText(t *testing.T, database *store.Store, query string) string {
 	t.Helper()
 	var value *string
-	if err := store.Pool.QueryRow(context.Background(), query).Scan(&value); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), query).Scan(&value); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	if value == nil {
@@ -262,26 +264,26 @@ func readText(t *testing.T, store *Store, query string) string {
 func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
-	untouched := readText(t, store, untouchedByThePass)
+	database, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
+	untouched := readText(t, database, untouchedByThePass)
 	const runColumns = `select (to_jsonb(r) - 'repo' - 'url')::text from delivery_runs r where run_id = 100`
-	run := readText(t, store, runColumns)
+	run := readText(t, database, runColumns)
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if pass.Pairs != 1 || pass.Deleted != 0 || pass.Failures != 0 || pass.Left != noneLeft || pass.Err() != nil {
 		t.Fatalf("the pass = %+v (%v), want one pair, nothing deleted, no failure and nothing left", pass, pass.Err())
 	}
 	for query, want := range renamedRepositoriesAfter {
-		if got := readText(t, store, query); got != want {
+		if got := readText(t, database, query); got != want {
 			t.Errorf("%s\n= %s\nwant %s", query, got, want)
 		}
 	}
-	if got := readText(t, store, untouchedByThePass); got != untouched {
+	if got := readText(t, database, untouchedByThePass); got != untouched {
 		t.Errorf("the mapping, the events or an updated_at changed:\nbefore %s\nafter  %s", untouched, got)
 	}
-	if got := readText(t, store, runColumns); got != run {
+	if got := readText(t, database, runColumns); got != run {
 		t.Errorf("the moved run's other columns:\nbefore %s\nafter  %s", run, got)
 	}
 	written := map[string]float64{}
@@ -317,18 +319,18 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 		t.Errorf("the field lines sum to %d rows, the pass counted %d", rows, pass.Rows)
 	}
 
-	changes := readText(t, store, `select count(*)::text from delivery_changes`)
-	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	changes := readText(t, database, `select count(*)::text from delivery_changes`)
+	again := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 	if again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
 		t.Errorf("a second pass = %+v, want one pair and nothing written, deleted, failed or left", again)
 	}
 	if lines := named(logs(), rewroteLine); len(lines) != 0 {
 		t.Errorf("a second pass logged writes: %v", lines)
 	}
-	if got := readText(t, store, `select count(*)::text from delivery_changes`); got != changes {
+	if got := readText(t, database, `select count(*)::text from delivery_changes`); got != changes {
 		t.Errorf("a second pass logged %s delivery changes, want the %s the first left", got, changes)
 	}
-	if got := readText(t, store, untouchedByThePass); got != untouched {
+	if got := readText(t, database, untouchedByThePass); got != untouched {
 		t.Errorf("a second pass changed the mapping, the events or an updated_at:\nbefore %s\nafter  %s", untouched, got)
 	}
 }
@@ -340,34 +342,34 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
-	if first := RewriteRenamedRepositories(ctx, store.Pool, pairs); first.Failures != 0 || first.Left != noneLeft {
+	database, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
+	if first := RewriteRenamedRepositories(ctx, database.Pool, pairs); first.Failures != 0 || first.Left != noneLeft {
 		t.Fatalf("the first pass = %+v, want no failure and nothing left", first)
 	}
-	if _, err := store.Pool.Exec(ctx, `
+	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_rename_pass() returns trigger language plpgsql as $$
 		begin raise exception '% refuses statements', tg_table_name; end $$`); err != nil {
 		t.Fatalf("create the refusing trigger function: %v", err)
 	}
 	tables := map[string]bool{}
-	r := repoRename{RepoRename: pairs[0], url: NewRepoURLRule(pairs[0].From, pairs[0].To)}
+	r := repoRename{RepoRename: pairs[0], url: store.NewRepoURLRule(pairs[0].From, pairs[0].To)}
 	for _, line := range repoRenameLines {
 		for _, step := range line.steps(r) {
 			tables[step.table] = true
 		}
 	}
 	for table := range tables {
-		if _, err := store.Pool.Exec(ctx, `create trigger refuse_rename_pass before insert or update or delete on `+table+`
+		if _, err := database.Pool.Exec(ctx, `create trigger refuse_rename_pass before insert or update or delete on `+table+`
 			for each statement execute function refuse_rename_pass()`); err != nil {
 			t.Fatalf("make %s refuse statements: %v", table, err)
 		}
 	}
-	if _, err := store.Pool.Exec(ctx, `update issues set repo = repo where false`); err == nil {
+	if _, err := database.Pool.Exec(ctx, `update issues set repo = repo where false`); err == nil {
 		t.Fatal("a statement that meets no row went past the trigger, so the test cannot tell a line ran")
 	}
 	logs := capturePassLogs(t)
 
-	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	again := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) || again.Err() != nil {
 		t.Fatalf("a second pass = %+v (%v), want one pair and nothing written, deleted, failed or left", again, again.Err())
@@ -461,10 +463,10 @@ const renameCollisionsSeed = `
 func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renameCollisionsSeed)
+	database, pairs := openRenamedRepositoriesStore(t, renameCollisionsSeed)
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if pass.Deleted != 15 || pass.Failures != 0 || pass.Left != noneLeft {
 		t.Fatalf("the pass = %+v, want 15 rows deleted, no failure and nothing left", pass)
@@ -489,7 +491,7 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 		`select string_agg(repo || ' ' || left(commit_sha, 1) || ' ' || coalesce(generation::text, 'none'), ' | ' order by deployed_at) from deploys`:          "cybermonklabs/legion 1 none | cybermonklabs/legion 2 3 | cybermonklabs/legion 3 4",
 		`select string_agg(a.repo || '#' || a.number || ' ' || left(d.commit_sha, 1), ' | ') from pull_request_deploys a join deploys d on d.id = a.deploy_id`: "cybermonklabs/legion#11 2",
 	} {
-		if got := readText(t, store, query); got != want {
+		if got := readText(t, database, query); got != want {
 			t.Errorf("%s\n= %s\nwant %s", query, got, want)
 		}
 	}
@@ -571,38 +573,38 @@ const linkReadsSelected = `
 func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
+	database, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	const seeded = "cybermonklabs/legion#7 40 00:01:00 | cybermonklabs/legion#8 43 00:00:30 | sjawhar/legion#7 41 00:00:00 | " +
 		"sjawhar/legion#8 42 00:02:00 | sjawhar/legion#9 44 00:03:00 | sjawhar/legion-smoke#9 45 00:04:00"
-	if got := readText(t, store, linkReads); got != seeded {
+	if got := readText(t, database, linkReads); got != seeded {
 		t.Fatalf("the seed's link reads = %s, want %s", got, seeded)
 	}
-	if got := readText(t, store, linkReadsUnderTheOldName); got != "3" {
+	if got := readText(t, database, linkReadsUnderTheOldName); got != "3" {
 		t.Fatalf("the link reads under the old name before the pass = %s, want 3, or the count after it can see nothing", got)
 	}
-	if got := readText(t, store, linkReadsSelected); got != "6" {
+	if got := readText(t, database, linkReadsSelected); got != "6" {
 		t.Fatalf("the rows a selected read ends before the pass = %s, want all 6, or the count after it can see nothing", got)
 	}
-	renames := []repoRename{{RepoRename: pairs[0], url: NewRepoURLRule(pairs[0].From, pairs[0].To)}}
-	if left, err := countRepoRenamesLeft(ctx, store.Pool, renames); err != nil || left != 3 {
+	renames := []repoRename{{RepoRename: pairs[0], url: store.NewRepoURLRule(pairs[0].From, pairs[0].To)}}
+	if left, err := countRepoRenamesLeft(ctx, database.Pool, renames); err != nil || left != 3 {
 		t.Errorf("the pass's count of the rows left before it = %d (%v), want the 3 link reads under the old name", left, err)
 	}
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Left: noneLeft}) {
 		t.Errorf("the pass = %+v, want one pair, the 3 link reads written, nothing deleted or failed and nothing left", pass)
 	}
 	const want = "cybermonklabs/legion#7 new 00:00:00 | cybermonklabs/legion#8 new 00:00:30 | " +
 		"cybermonklabs/legion#9 44 00:03:00 | sjawhar/legion-smoke#9 45 00:04:00"
-	if got := readText(t, store, linkReads); got != want {
+	if got := readText(t, database, linkReads); got != want {
 		t.Errorf("the link reads after the pass = %s, want %s", got, want)
 	}
-	if got := readText(t, store, linkReadsUnderTheOldName); got != "0" {
+	if got := readText(t, database, linkReadsUnderTheOldName); got != "0" {
 		t.Errorf("the link reads under the old name after the pass = %s, want 0", got)
 	}
-	if got := readText(t, store, linkReadsSelected); got != "1" {
+	if got := readText(t, database, linkReadsSelected); got != "1" {
 		t.Errorf("the rows a read selected before the pass ends after it = %s, want only sjawhar/legion-smoke#9's", got)
 	}
 	records := logs()
@@ -614,10 +616,10 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 		t.Errorf("the pass logged deletions %v, want none: a link read under the old name is folded, not dropped", deleted)
 	}
 
-	if again := RewriteRenamedRepositories(ctx, store.Pool, pairs); again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
+	if again := RewriteRenamedRepositories(ctx, database.Pool, pairs); again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
 		t.Errorf("a second pass = %+v, want one pair and nothing written, deleted, failed or left", again)
 	}
-	if got := readText(t, store, linkReads); got != want {
+	if got := readText(t, database, linkReads); got != want {
 		t.Errorf("the link reads after a second pass = %s, want %s", got, want)
 	}
 }
@@ -628,7 +630,7 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 // generation and due time. #7 and #9 are written as with no read in flight.
 func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T) {
 	t.Parallel()
-	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
+	database, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	// Every statement below runs on a context cancelled when the test ends, and the pass has
 	// returned before the cleanups end.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -637,7 +639,7 @@ func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T
 		cancel()
 		running.Wait()
 	})
-	answer, err := store.Pool.Begin(ctx)
+	answer, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the window's answer: %v", err)
 	}
@@ -651,7 +653,7 @@ func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T
 	// The channel has one slot and the goroutine sends once, so len shows the pass's end until the
 	// test takes it.
 	passed := make(chan RepoRenamePass, 1)
-	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) })
+	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, database.Pool, pairs) })
 	testwait.Until(t, "the pass to wait behind the window's answer, or to end", func() (string, bool) {
 		if len(passed) == 1 {
 			return "", true
@@ -673,7 +675,7 @@ func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T
 	}
 	const want = "cybermonklabs/legion#7 new 00:00:00 | cybermonklabs/legion#8 42 00:02:00 | " +
 		"cybermonklabs/legion#9 44 00:03:00 | sjawhar/legion-smoke#9 45 00:04:00"
-	if got := readText(t, store, linkReads); got != want {
+	if got := readText(t, database, linkReads); got != want {
 		t.Errorf("the link reads after the pass = %s, want %s", got, want)
 	}
 }
@@ -681,7 +683,7 @@ func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T
 func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, `
+	database, pairs := openRenamedRepositoriesStore(t, `
 		insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice');
 		insert into repo_projects (repo, project, created_by, renamed_to) values
 			('example/old', 'ACME', '{"kind":"user","id":"alice"}', 'example/new');
@@ -699,17 +701,17 @@ func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
 			('Example/Old', 1, 'ACME-2', 'idle', 'todo', null, now(), now(), 16, now(), now(), now());
 	`)
 	const movedRows = `select jsonb_agg(to_jsonb(c) - 'repo' order by id)::text from pull_request_closes c where comment_id in (12, 15, 16)`
-	before := readText(t, store, movedRows)
+	before := readText(t, database, movedRows)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Deleted: 2, Left: noneLeft}) {
 		t.Fatalf("rename pass = %+v, want three writes, two collisions, and nothing left", pass)
 	}
 	const kept = `select string_agg(repo || ':' || comment_id, ' ' order by comment_id) from pull_request_closes`
-	if got, want := readText(t, store, kept), "example/new:11 example/new:12 example/new:14 example/new:15 example/new:16"; got != want {
+	if got, want := readText(t, database, kept), "example/new:11 example/new:12 example/new:14 example/new:15 example/new:16"; got != want {
 		t.Errorf("close attempts after rename = %q, want %q", got, want)
 	}
-	if after := readText(t, store, movedRows); after != before {
+	if after := readText(t, database, movedRows); after != before {
 		t.Errorf("renamed close attempts changed more than repo:\nbefore %s\nafter  %s", before, after)
 	}
 }
@@ -720,8 +722,8 @@ func TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry(t *testing.T) {
 func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
 	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
-	if _, err := store.Pool.Exec(ctx, `
+	database, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
+	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_branch_commits() returns trigger language plpgsql as $$
 		begin raise exception 'branch_commits refuses writes'; end $$;
 		create trigger refuse_branch_commits before update or delete on branch_commits
@@ -731,7 +733,7 @@ func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
 	}
 	logs := capturePassLogs(t)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if pass.Failures != 1 || pass.Left != (RepoRenamesLeft{Rows: 1, Counted: true}) || pass.Err() == nil {
 		t.Fatalf("the pass = %+v (%v), want one failure and the one branch commit left", pass, pass.Err())
@@ -741,26 +743,26 @@ func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
 		!strings.Contains(failed[0]["error"].(string), "branch_commits refuses writes") {
 		t.Fatalf("the failure's lines = %v, want one ERROR naming branch_commits.repo and the trigger's error", failed)
 	}
-	if got := readText(t, store, `select string_agg(repo, ' ' order by repo collate "C") from branch_commits`); got != "SJawhar/Legion sjawhar/dotfiles" {
+	if got := readText(t, database, `select string_agg(repo, ' ' order by repo collate "C") from branch_commits`); got != "SJawhar/Legion sjawhar/dotfiles" {
 		t.Errorf("branch_commits = %s, want it as the seed wrote it", got)
 	}
 	for query, want := range renamedRepositoriesAfter {
 		if strings.Contains(query, "branch_commits") {
 			continue
 		}
-		if got := readText(t, store, query); got != want {
+		if got := readText(t, database, query); got != want {
 			t.Errorf("%s\n= %s\nwant %s", query, got, want)
 		}
 	}
 
-	if _, err := store.Pool.Exec(ctx, `drop trigger refuse_branch_commits on branch_commits`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_branch_commits on branch_commits`); err != nil {
 		t.Fatalf("let branch_commits take writes: %v", err)
 	}
-	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	again := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 	if again != (RepoRenamePass{Pairs: 1, Rows: 1, Left: noneLeft}) {
 		t.Fatalf("the pass after the trigger went = %+v, want the one branch commit written and nothing left", again)
 	}
-	if got := readText(t, store, `select string_agg(repo, ' ' order by repo collate "C") from branch_commits`); got != "cybermonklabs/legion sjawhar/dotfiles" {
+	if got := readText(t, database, `select string_agg(repo, ' ' order by repo collate "C") from branch_commits`); got != "cybermonklabs/legion sjawhar/dotfiles" {
 		t.Errorf("branch_commits after the trigger went = %s, want the old name written", got)
 	}
 }
@@ -769,7 +771,7 @@ func TestARenamePassLineThatFailsLeavesTheOthersWritten(t *testing.T) {
 // left, under a bound of its own: the count is the true count, never a 0 nothing counted.
 func TestARenamePassOutOfTimeStillCountsWhatItLeft(t *testing.T) {
 	t.Parallel()
-	store, pairs := openRenamedRepositoriesStore(t, `
+	database, pairs := openRenamedRepositoriesStore(t, `
 		insert into projects (key, name, default_assignee, default_repo) values ('INFRA', 'Infra', 'alice', 'sjawhar/legion');
 		insert into repo_projects (repo, project, created_by, renamed_to)
 			values ('sjawhar/legion', 'INFRA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
@@ -782,7 +784,7 @@ func TestARenamePassOutOfTimeStillCountsWhatItLeft(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	pass := RewriteRenamedRepositories(ended, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ended, database.Pool, pairs)
 
 	want := RepoRenamePass{Pairs: 1, Failures: len(repoRenameLines), Left: RepoRenamesLeft{Rows: 4, Counted: true}}
 	if pass != want || pass.Err() == nil {
@@ -795,9 +797,9 @@ func TestARenamePassOutOfTimeStillCountsWhatItLeft(t *testing.T) {
 func TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed+`drop table ci_reconcile_passes;`)
+	database, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed+`drop table ci_reconcile_passes;`)
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if pass.Failures != 2 || pass.Left != (RepoRenamesLeft{}) || pass.Err() == nil {
 		t.Fatalf("the pass = %+v (%v), want the line of the dropped table and the count failed, and the rows left unknown", pass, pass.Err())
@@ -817,17 +819,17 @@ func TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown(t *testing.T) {
 func TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed+`drop table repo_projects;`)
+	database, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed+`drop table repo_projects;`)
 	if len(pairs) != 0 {
 		t.Fatalf("the pairs with repo_projects dropped = %+v, want none", pairs)
 	}
 
-	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+	pass := RewriteRenamedRepositories(ctx, database.Pool, pairs)
 
 	if pass != (RepoRenamePass{Left: noneLeft}) || pass.Err() != nil {
 		t.Fatalf("the pass with no pairs = %+v (%v), want nothing done and no error", pass, pass.Err())
 	}
-	if got := readText(t, store, `select string_agg(coalesce(repo, ''), ' ' order by key) from issues`); got != "SJawhar/Legion sjawhar/legion sjawhar/legion-smoke sjawhar/dotfiles" {
+	if got := readText(t, database, `select string_agg(coalesce(repo, ''), ' ' order by key) from issues`); got != "SJawhar/Legion sjawhar/legion sjawhar/legion-smoke sjawhar/dotfiles" {
 		t.Errorf("issues.repo with no pairs = %s, want each as the seed wrote it", got)
 	}
 }

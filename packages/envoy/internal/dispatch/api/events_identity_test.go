@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -239,8 +240,8 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 type documentSocketRig struct {
 	database   *store.Store
 	pool       *oidctest.Issuer
-	people     *store.PgPeopleStore
-	sessions   *store.PgSessionStore
+	people     *peoplestore.PgPeopleStore
+	sessions   *peoplestore.PgSessionStore
 	documents  *docs.Service
 	logins     *countedLogins
 	server     *httptest.Server
@@ -302,8 +303,8 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 
 	database := storetest.Open(t)
 	rig.database = database
-	rig.people = store.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	rig.sessions = store.NewPgSessionStore(database.Pool)
+	rig.people = peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	rig.sessions = peoplestore.NewPgSessionStore(database.Pool)
 	if err := rig.people.SignIn(ctx, rig.email, signIn.RefreshToken); err != nil {
 		t.Fatalf("record the sign-in: %v", err)
 	}

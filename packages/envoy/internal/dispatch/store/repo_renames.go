@@ -108,6 +108,9 @@ func (r RepoURLRule) RewriteSQL(url string) string {
 		QuoteLiteral(`\1`+strings.ReplaceAll(r.to, `\`, `\\`)+`\2`) + `)`
 }
 
+// Pattern is the rule's regular expression, the one Rewrite and RewriteSQL match.
+func (r RepoURLRule) Pattern() string { return r.pattern }
+
 // QuoteLiteral is s as a SQL string literal: in single quotes, with each single quote in s
 // doubled. It is for text a statement is built from once, such as a rename pair, where a bound
 // parameter cannot go. A backslash stays as it is, because standard_conforming_strings is on,

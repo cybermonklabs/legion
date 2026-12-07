@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
 
 // MaintenanceSweepInterval is how often one process deletes the Idempotency-Keys and spent DPoP
@@ -26,7 +27,7 @@ const MaintenanceSweepInterval = time.Minute
 const maintenanceLease = "suggestion-outcomes"
 
 // RunMaintenanceSweep deletes every Idempotency-Key past its window (sweepRequestKeys) and every
-// spent DPoP proof past its acceptance window (store.DPoPProofs.Sweep), ends every answer run
+// spent DPoP proof past its acceptance window (dpopreplay.DPoPProofs.Sweep), ends every answer run
 // past its window that stored no terminal event, states gone every run past the hour and removes
 // its rows (sweepGoingRequests), deletes the oldest search records past their 90 days with their
 // opened hits, at most 1,000 a pass (sweepSearchRecords), and then sends every delivery a process
@@ -78,7 +79,7 @@ func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries fun
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
-	if _, err := store.NewDPoPProofs(pool).Sweep(ctx); err != nil {
+	if _, err := dpopreplay.NewDPoPProofs(pool).Sweep(ctx); err != nil {
 		slog.Warn("dispatch: DPoP proof sweep failed", "error", err)
 	}
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {

@@ -1,4 +1,5 @@
-package store
+// Package reporename holds the boot's repository rename pass (RewriteRenamedRepositories).
+package reporename
 
 import (
 	"context"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
+// The rename pass writes the new name of each rename pair (store.RepoRename) in place of its old name,
 // in every stored repository field of Dispatch but those it never writes (below). The boot runs
 // it once before it serves (cmd/dispatch/main.go). Writers that use refs.Renames store the new
 // name from then on. Delivery intake and reconcile can still use the old name until the pass
@@ -24,7 +27,7 @@ import (
 //
 //   - a name matches when its lower case is the pair's old name, and the pass writes the new
 //     name;
-//   - a URL matches by RepoURLRule, and the pass writes the new owner/name in place of the old
+//   - a URL matches by store.RepoURLRule, and the pass writes the new owner/name in place of the old
 //     one and keeps every other character;
 //   - a token of delivery_reconcile_progress.scope matches the old name, in any case, after the
 //     start, a space, `=` or `,` and before the end, a space or `,`. That is how delivery's
@@ -60,8 +63,8 @@ import (
 // takes ("RNAM"), with 0 as its second key. Two processes that boot at once take turns on each
 // line, and the second finds nothing left to write. It is the two-key form, which Postgres keeps
 // apart from the single-key locks. The other first keys of the two-key space are the copy locks'
-// (docs.copiedAsksLockNamespace), the owner locks' (OwnerLockNamespace), the owner lock gate's
-// (OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks' (the api
+// (docs.copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock gate's
+// (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks' (the api
 // package's testHookLockNamespace), a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
 // lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
@@ -134,7 +137,7 @@ func (p RepoRenamePass) Err() error {
 // It first counts those rows too, under repoRenamesLeftTimeout. Where that count finds none, it
 // runs no line and answers none left, as a pass after a pass that wrote everything would. Where
 // that count fails, it runs every line, and the failure is not counted.
-func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRename) RepoRenamePass {
+func RewriteRenamedRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename) RepoRenamePass {
 	pass := RepoRenamePass{Pairs: len(pairs)}
 	if len(pairs) == 0 {
 		pass.Left = RepoRenamesLeft{Counted: true}
@@ -142,7 +145,7 @@ func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRen
 	}
 	renames := make([]repoRename, 0, len(pairs))
 	for _, pair := range pairs {
-		renames = append(renames, repoRename{RepoRename: pair, url: NewRepoURLRule(pair.From, pair.To)})
+		renames = append(renames, repoRename{RepoRename: pair, url: store.NewRepoURLRule(pair.From, pair.To)})
 	}
 	if left, err := countRepoRenamesLeftBounded(ctx, pool, renames); err == nil && left == 0 {
 		pass.Left = RepoRenamesLeft{Counted: true}
@@ -168,7 +171,7 @@ func RewriteRenamedRepositories(ctx context.Context, pool *Pool, pairs []RepoRen
 	return pass
 }
 
-func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repoRename) (int64, error) {
+func countRepoRenamesLeftBounded(ctx context.Context, pool *store.Pool, renames []repoRename) (int64, error) {
 	countCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), repoRenamesLeftTimeout)
 	defer cancel()
 	return countRepoRenamesLeft(countCtx, pool, renames)
@@ -182,10 +185,10 @@ func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repo
 // A line that holds its rows (hold) gives each statement after hold the keys of the rows it holds
 // as $1 (heldRow): the rows hold locked, and each row a statement of the line has written since,
 // under the key the write left it with.
-func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine, renames []repoRename) (int64, int64, error) {
+func rewriteRepoRenameLine(ctx context.Context, pool *store.Pool, line repoRenameLine, renames []repoRename) (int64, int64, error) {
 	// A line is a transaction like any other, so it is marked like any other: nothing it runs may
 	// take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = store.WithTransactionTracking(ctx)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin: %w", err)
@@ -325,7 +328,7 @@ func returnedKeys(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]st
 // statement over every line and pair. It reads them from the line's steps for the pair: a row of a
 // step's table is left where it meets the step's where. A row counts once for its line and pair,
 // however many of that line's steps it meets.
-func countRepoRenamesLeft(ctx context.Context, pool *Pool, renames []repoRename) (int64, error) {
+func countRepoRenamesLeft(ctx context.Context, pool *store.Pool, renames []repoRename) (int64, error) {
 	type tableRows struct {
 		table  string
 		wheres []string
@@ -357,18 +360,18 @@ func countRepoRenamesLeft(ctx context.Context, pool *Pool, renames []repoRename)
 }
 
 // repoRename is one pair, as the statements of the pass are built from it. The names go into the
-// statements as literals (QuoteLiteral), as RewriteSQL puts the URL rule there, so no statement
+// statements as literals (store.QuoteLiteral), as store.RepoURLRule.RewriteSQL puts the URL rule there, so no statement
 // takes them as parameters. In a line that holds its rows (hold), each statement after hold takes
 // one parameter, $1, the keys of the rows the line holds (heldRow); every other statement takes
 // none.
 type repoRename struct {
-	RepoRename
-	url RepoURLRule
+	store.RepoRename
+	url store.RepoURLRule
 }
 
 // from and to are the pair's old and new name as SQL literals.
-func (r repoRename) from() string { return QuoteLiteral(r.From) }
-func (r repoRename) to() string   { return QuoteLiteral(r.To) }
+func (r repoRename) from() string { return store.QuoteLiteral(r.From) }
+func (r repoRename) to() string   { return store.QuoteLiteral(r.To) }
 
 // named is true where column, a repository name, is the old name in any case.
 func (r repoRename) named(column string) string {
@@ -379,20 +382,20 @@ func (r repoRename) named(column string) string {
 // replaces. The rewrite changes each URL it matches, as the new name differs from the old one in
 // lower case.
 func (r repoRename) urlNamed(column string) string {
-	return column + ` ~ ` + QuoteLiteral(r.url.pattern)
+	return column + ` ~ ` + store.QuoteLiteral(r.url.Pattern())
 }
 
 // token is the pattern of the old name as a token of a reconcile progress scope, as a SQL literal.
 // Its lookahead leaves the separator after the name for the next match, so `,old,old` matches
 // twice.
 func (r repoRename) token() string {
-	return QuoteLiteral(`(^|[ =,])` + regexp.QuoteMeta(r.From) + `(?=$|[ ,])`)
+	return store.QuoteLiteral(`(^|[ =,])` + regexp.QuoteMeta(r.From) + `(?=$|[ ,])`)
 }
 
 // tokenReplacement puts the new name in place of a match of token, after the separator the match
 // began with.
 func (r repoRename) tokenReplacement() string {
-	return QuoteLiteral(`\1` + strings.ReplaceAll(r.To, `\`, `\\`))
+	return store.QuoteLiteral(`\1` + strings.ReplaceAll(r.To, `\`, `\\`))
 }
 
 // repoRenameLine is one line of the pass: the fields it writes in one transaction.

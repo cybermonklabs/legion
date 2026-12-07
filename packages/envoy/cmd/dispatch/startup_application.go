@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/projectowners"
 )
 
 func (startup *startupState) buildAppContext() bool {
@@ -40,7 +41,7 @@ func (startup *startupState) buildAppContext() bool {
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
 	// just before it), and before the outbox, every loop and the listen, so the server serves no
 	// project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := projectowners.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}

@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/reporename"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -41,7 +43,7 @@ func (startup *startupState) prepareServices() {
 		os.Exit(1)
 	}
 	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
 		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
@@ -266,13 +268,13 @@ func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time
 }
 
 // repoRenamePassTimeout bounds the boot's repository rename pass: one short transaction for each
-// line of fields (store.repoRenameLines). A pass that reaches the bound fails the transaction in
+// line of fields (reporename.repoRenameLines). A pass that reaches the bound fails the transaction in
 // flight and the lines after it, and the next boot writes what is left. The pass's count of the
 // rows left has a bound of its own after this one, so the summary says what the bound left.
 const repoRenamePassTimeout = 30 * time.Second
 
 // renameRepositories is the boot's pass that writes, in every stored repository field, the new
-// name of each rename pair in place of its old name (store.RewriteRenamedRepositories), bounded by
+// name of each rename pair in place of its old name (reporename.RewriteRenamedRepositories), bounded by
 // timeout. pairs and readErr are what the boot's read of the pairs answered. A read that failed is
 // one failure of the pass, which then has no pairs and writes nothing, and the rows left on an old
 // name are unknown, since the pairs are. The pass logs its own lines; this logs its summary at
@@ -282,10 +284,10 @@ const repoRenamePassTimeout = 30 * time.Second
 func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
 	const summary = "dispatch: rewrote renamed repositories' old names"
 	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
+		pass := reporename.RewriteRenamedRepositories(ctx, pool, pairs)
 		if readErr != nil {
 			pass.Failures++
-			pass.Left = store.RepoRenamesLeft{}
+			pass.Left = reporename.RepoRenamesLeft{}
 		}
 		return pass.LogArgs(), pass.Err()
 	})

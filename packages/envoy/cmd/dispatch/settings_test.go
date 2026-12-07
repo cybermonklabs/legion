@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -452,7 +453,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 	t.Helper()
 	built.SigningKey = testSigningKey
 	if built.People == nil {
-		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
 	built.Sessions = currentSessions{}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
@@ -477,7 +478,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 // test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
 // by the database's clock.
 type testPeople struct {
-	*store.PgPeopleStore
+	*peoplestore.PgPeopleStore
 	pool *store.Pool
 }
 
@@ -486,7 +487,7 @@ type testPeople struct {
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: store.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
 // currentSessions is a session store holding every login's session at generation 0, as a fresh

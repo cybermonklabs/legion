@@ -27,6 +27,6 @@ package graphcensus
 // applicationName is how this package's own connection appears in pg_stat_activity: an operator
 // reading the activity of a database the census is being taken of sees which pass holds it. The
 // census opens that one connection (store.Connect) and uses no pool and migrates nothing: it is
-// taken before a deployment rolls, exactly as the pre-deploy census is (store.Census). The
+// taken before a deployment rolls, exactly as the pre-deploy census is (migrationcensus.Census). The
 // backfill writes and holds the server's own pool instead (cmd/dispatch's openMigrated).
 const applicationName = "envoy-dispatch census --store"

@@ -1,14 +1,16 @@
-package store
+package peoplestore
 
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestPgSessionStoreAdvancesGenerationOnRevocation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := openTestStore(t)
+	database := storetest.Open(t)
 	sessions := NewPgSessionStore(database.Pool)
 	login := "session-" + randomDatabaseSuffix(t)
 

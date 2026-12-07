@@ -86,7 +86,7 @@ const ChangesChannel = "delivery_changes"
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
 //     the update that locks the row.
-//   - After its row locks, in the repository rename pass (store.RewriteRenamedRepositories):
+//   - After its row locks, in the repository rename pass (reporename.RewriteRenamedRepositories):
 //     the pass locks the rows each delivery line finds naming an old name, which it then updates
 //     or deletes, before any of its triggers can run. It locks runs before jobs and locks a run's
 //     jobs in name order. The rows it writes under a new key, each run and each pull request

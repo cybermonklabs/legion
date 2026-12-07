@@ -1588,7 +1588,7 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 // canonicalises the key first (refs.Renames.Canonical, over the pairs read after the seed as a
 // boot reads them): one pass leaves one row, keyed by the name the App can read, attributed to the
 // issue, with the old row gone and a result at that head standing at it. A stamped row under an
-// old name is the boot's rename pass's to rewrite (store.RewriteRenamedRepositories), and every
+// old name is the boot's rename pass's to rewrite (reporename.RewriteRenamedRepositories), and every
 // open row was left unread once by 20261129203708_pull_request_heads_open_unread.
 func TestReconcileRekeysAHeadStoredUnderARepositorysOldName(t *testing.T) {
 	fastPageRetries(t)

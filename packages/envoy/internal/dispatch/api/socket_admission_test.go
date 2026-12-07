@@ -82,7 +82,7 @@ func (c *statementCounter) count(since int, text, first string) int {
 }
 
 // The statements a socket's admission sends for the document's issue (docs.Service.issueOpen) and,
-// with cookie identity, for the caller's session (store.PgSessionStore.CurrentSessionGeneration,
+// with cookie identity, for the caller's session (peoplestore.PgSessionStore.CurrentSessionGeneration,
 // which identity.CookieIdentity.Login reads once per resolution of the caller).
 const (
 	issueReadText = "coalesce(i.closed_at is null, true)"

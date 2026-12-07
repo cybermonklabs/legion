@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
@@ -324,7 +325,7 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 }
 
 // openUnmigrated opens the database a dry run works on without writing to it: where this
-// binary's migrations are not all applied (store.Census, which migrates nothing and reads in a
+// binary's migrations are not all applied (migrationcensus.Census, which migrates nothing and reads in a
 // read-only transaction), it refuses on out under the subcommand's label, since applying them is a
 // write; otherwise it opens the store and installs its block schema, as openMigrated does after
 // its migration run. The caller closes the returned store's pool.
@@ -335,7 +336,7 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	report, err := store.Census(ctx, databaseURL)
+	report, err := migrationcensus.Census(ctx, storeSchema(), databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "%s: read which migrations the database has still to apply: %v\n", label, err)
 		return nil, false

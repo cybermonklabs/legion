@@ -46,7 +46,7 @@ type Store struct {
 	// locking is the store's one lock discipline: every runner call of the migrate path that the
 	// pgmigrate package offers as a method of pgmigrate.Locking (Pin, PinSession, Exec,
 	// ExecNonTransactional, RetryLockTimeouts and RetryVersionTableLockTimeouts) runs on it, and so
-	// does a test's census of the store's database (censusUnder). Its Timeout is the lock_timeout
+	// does a test's census of the store's database (migrationcensus.Under). Its Timeout is the lock_timeout
 	// each lock wait of a transactional migration's statements, of the runner's own statements and
 	// of the store's census runs under; the runner's first lock waits under the lesser of it and
 	// pgmigrate.FirstLockTimeout; and it bounds the close of a connection the runner ends
@@ -146,7 +146,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 // its startup message (applySessionSettings): every pool PoolConfig configures, Open's shared pool
 // among them, and so every pool Pool.separate copies from its configuration and every connection
 // opened from Pool.Config (the server process registry's pool, the migration runner's lock watch,
-// the test helpers' pools), and every connection opened from ConnConfig (Census, CheckVersions,
+// the test helpers' pools), and every connection opened from ConnConfig (migrationcensus.Census, migrationcensus.CheckVersions,
 // the measurements of benchtime, the reads of horizontest.Dialed). Sent at startup, a setting is
 // the session's default rather than a SET: `discard all` (pgmigrate.ResetSession) and `reset all`
 // keep it, and it replaces whatever the connection string sets for the same name.
@@ -188,7 +188,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 
 // ConnConfig is the configuration of one connection of its own on the Dispatch database
 // databaseURL names, carrying sessionSettings as every connection of a PoolConfig pool does: for a
-// connection that is not opened from a Store's Pool.Config, as Census's and CheckVersions' are.
+// connection that is not opened from a Store's Pool.Config, as migrationcensus.Census's and migrationcensus.CheckVersions' are.
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
@@ -334,8 +334,8 @@ func MigrationsDigest() (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// versionTable is the table this runner records each applied migration in.
-const versionTable = "schema_migrations"
+// VersionTable is the table this runner records each applied migration in.
+const VersionTable = "schema_migrations"
 
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateThrough(ctx, fsys, math.MaxInt)
@@ -623,7 +623,7 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
 	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
-	err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
+	err := s.locking.RetryVersionTableLockTimeouts(ctx, VersionTable, func(ctx context.Context) error {
 		fixes = nil
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := s.locking.Pin(ctx, tx); err != nil {
@@ -638,7 +638,7 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 			`); err != nil {
 				return fmt.Errorf("create schema migrations table: %w", err)
 			}
-			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, func(columns map[string]string) []string {
+			if err := pgmigrate.EnsureIdentityColumns(ctx, tx, VersionTable, func(columns map[string]string) []string {
 				if widen && columns["version"] == "integer" {
 					return []string{"alter column version type bigint"}
 				}
@@ -646,9 +646,9 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 			}); err != nil {
 				return err
 			}
-			rows, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, versionTable, migrations)
+			rows, reconciled, err := pgmigrate.ReconcileRecorded(ctx, tx, VersionTable, migrations)
 			if err != nil {
-				return pgmigrate.Labelled(versionTable, err)
+				return pgmigrate.Labelled(VersionTable, err)
 			}
 			fixes = reconciled
 			clear(applied)
@@ -661,7 +661,7 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 	if err != nil {
 		return nil, err
 	}
-	pgmigrate.LogFixes(versionTable, fixes)
+	pgmigrate.LogFixes(VersionTable, fixes)
 	return applied, nil
 }
 
@@ -705,7 +705,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		// have recorded any version since. RecheckRecorded judges this version's row where there is
 		// one, and, before this migration applies, every row against the whole set again, so no
 		// migration is applied while the table records a version the set refuses.
-		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, VersionTable, migrations, migration)
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -716,12 +716,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		if err := s.locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return fmt.Errorf("execute migration: %w", err)
 		}
-		return pgmigrate.Record(ctx, tx, versionTable, migration)
+		return pgmigrate.Record(ctx, tx, VersionTable, migration)
 	})
 	if err != nil {
 		return err
 	}
-	pgmigrate.LogFixes(versionTable, fixes)
+	pgmigrate.LogFixes(VersionTable, fixes)
 	return nil
 }
 
@@ -773,11 +773,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	}
 	// As in applyMigrationOnce. Each fill commits as its own statement here, so it is logged at
 	// once, whether or not the build then succeeds.
-	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
+	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, VersionTable, migrations, migration)
 	if err != nil {
 		return fmt.Errorf("check migration: %w", err)
 	}
-	pgmigrate.LogFixes(versionTable, fixes)
+	pgmigrate.LogFixes(VersionTable, fixes)
 	if applied {
 		return nil
 	}
@@ -789,5 +789,5 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 			return err
 		}
 	}
-	return pgmigrate.Record(ctx, conn, versionTable, migration)
+	return pgmigrate.Record(ctx, conn, VersionTable, migration)
 }

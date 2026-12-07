@@ -12,12 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/migrationcensus"
 )
+
+// storeSchema is the store's migrations and connection, as migrationcensus reads them.
+func storeSchema() migrationcensus.Schema {
+	return migrationcensus.Schema{Migrations: store.Migrations(), VersionTable: store.VersionTable, DSNSetting: store.DSNSetting, ConnConfig: store.ConnConfig}
+}
 
 // census is `envoy-dispatch census`, in three forms, each reading DATABASE_URL and each
 // writing nothing:
 //
-//   - with no flag, the pre-deploy migration census (store.Census). A deployment runs it, as a
+//   - with no flag, the pre-deploy migration census (migrationcensus.Census). A deployment runs it, as a
 //     one-off task under the service's own database credentials, before it rolls the service to
 //     this binary's image.
 //   - `--store`, the node and tuple store held against the tables that project it
@@ -78,7 +84,7 @@ func census(ctx context.Context, args []string, databaseURL string, out, errOut 
 	if *storeSide {
 		return storeCensus(ctx, databaseURL, *sizing, *verbose, out, errOut)
 	}
-	report, err := store.Census(ctx, databaseURL)
+	report, err := migrationcensus.Census(ctx, storeSchema(), databaseURL)
 	if err != nil {
 		writeCensusFailure(errOut, err)
 		return 2
@@ -126,7 +132,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing, verbose bool, 
 
 // versions is `envoy-dispatch versions`: what schema_migrations, on the database DATABASE_URL
 // names, records of each version against the migrations this binary embeds, and what this
-// binary's next boot would do with each row (store.CheckVersions), written to out. It reads in a
+// binary's next boot would do with each row (migrationcensus.CheckVersions), written to out. It reads in a
 // read-only transaction and migrates nothing, so a deployment runs it, as a one-off task of the
 // image it means to roll out, before it rolls the service. Exit 0 when every recorded version has
 // a file of this image and the next boot refuses none, 1 when one has no file, a row would be
@@ -136,7 +142,7 @@ func versions(ctx context.Context, databaseURL string, out, errOut io.Writer) in
 		fmt.Fprintln(errOut, "versions: DATABASE_URL is required")
 		return 2
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := migrationcensus.CheckVersions(ctx, storeSchema(), databaseURL)
 	if err != nil {
 		fmt.Fprintf(errOut, "versions: %v\n", err)
 		return 2

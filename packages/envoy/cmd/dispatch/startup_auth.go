@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -105,7 +106,7 @@ func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
 // (DISPATCH_SERVED_ORIGINS), so an agent whose Dispatch URL is a served address signs for it,
 // whatever Host its request arrives under. A former address (DISPATCH_FORMER_ORIGINS) is never
 // one, so a proof naming it is refused everywhere. Spent proofs are recorded in Dispatch's own
-// database (store.DPoPProofs), which the maintenance pass sweeps.
+// database (dpopreplay.DPoPProofs), which the maintenance pass sweeps.
 //
 // It serves a read-only token (ciphertoken.Options.ServesReadOnly): one that holds read, which
 // the broker mints from a read entry or narrows when a trade asks for read. Dispatch is the one
@@ -132,7 +133,7 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		BrokerURL: boot.AgentSecretsURL,
 		Account:   ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:   proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
-		Replay:    store.NewDPoPProofs(database.Pool),
+		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 		// Dispatch's own rule for which address a request came from, the one its access log and
 		// its other buckets read; the check itself has none, so this says whose proxy header is
 		// trusted here: the address the router resolved under DISPATCH_TRUSTED_PROXY_RANGES

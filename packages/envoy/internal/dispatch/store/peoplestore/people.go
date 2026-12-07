@@ -1,4 +1,5 @@
-package store
+// Package peoplestore holds the people and session stores of Dispatch's sign-in, on Postgres.
+package peoplestore
 
 import (
 	"context"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RefreshTokenRevoker revokes a refresh token at the sign-in pool that issued it; *oidc.CodeFlow
@@ -23,7 +25,7 @@ type RefreshTokenRevoker interface {
 // (migration 0068), its refresh token sealed (refreshTokenSeal), with the Google account that last
 // signed in to the address for a Workspace domain (migration 0112).
 type PgPeopleStore struct {
-	pool    *Pool
+	pool    *store.Pool
 	seal    refreshTokenSeal
 	revoker RefreshTokenRevoker
 }
@@ -33,7 +35,7 @@ type PgPeopleStore struct {
 // (DISPATCH_SIGNING_KEY), opens one sealed under any of them, and retires one stored in plain text
 // by revoking it through revoker, the sign-in pool's code flow; a nil revoker (no sign-in pool)
 // revokes nothing, so such a token stays. keys must not be empty.
-func NewPgPeopleStore(pool *Pool, keys auth.SigningKeys, revoker RefreshTokenRevoker) *PgPeopleStore {
+func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTokenRevoker) *PgPeopleStore {
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 

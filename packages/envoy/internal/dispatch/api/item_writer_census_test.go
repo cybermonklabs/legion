@@ -220,7 +220,7 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
-	"internal/dispatch/store/repo_rename_pass.go": {
+	"internal/dispatch/store/reporename/repo_rename_pass.go": {
 		"collisionsOn": repoRenamePassException,
 		"nameWrite":    repoRenamePassException,
 		"urlWrite":     repoRenamePassException,
@@ -249,14 +249,14 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"server serves it would take the owner lock like every serving writer"
 
 // repoRenamePassException is why the boot rename pass's three statement builders are on the
-// census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
+// census with no lock. They build the statements of reporename.RewriteRenamedRepositories from a table
 // name, which is the shape this scan cannot read (unspelledTableWrites), and every table they are
 // given holds one of the stored repository fields repoRenameLines lists, none of them an item
 // row: the pass writes no comment, message or ask and no block-state row of one, so there is no
 // owner lock for it to take. The only advisory lock it takes is its own, one line at a time
 // (repoRenameLockNamespace), and cmd/dispatch runs it once at boot, before the process serves.
 const repoRenamePassException = "none, and none to take: these build the statements of the boot " +
-	"rename pass (store.RewriteRenamedRepositories), whose tables are those of the stored " +
+	"rename pass (reporename.RewriteRenamedRepositories), whose tables are those of the stored " +
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
 	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
@@ -493,7 +493,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
-	"internal/dispatch/store/repo_rename_pass.go": {
+	"internal/dispatch/store/reporename/repo_rename_pass.go": {
 		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,
 		"urlWrite":     itemRowNoOwnerLock,

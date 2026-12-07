@@ -45,7 +45,7 @@ func sessionActor(session string) string {
 // default holds it to a people row (allowedLogin, internal/dispatch/api/issue_assignee.go), so
 // the person a seeded project's unowned questions reach is one the server knows, offers in the
 // assignee picker and can hand a question back to. The row is written as
-// store.PgPeopleStore.Record writes one, and left alone where somebody signed in under that
+// peoplestore.PgPeopleStore.Record writes one, and left alone where somebody signed in under that
 // address before the seed ran.
 func (r *seedRun) writeProjects(ctx context.Context) error {
 	return r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
