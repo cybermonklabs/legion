@@ -23,6 +23,7 @@ import (
 // deadline. No job or script runs this test (approved-version-news.sh runs only
 // TestRealSessionsTellAndAnswerANewVersionLive): it is run by hand, with -tags e2e and -run.
 func TestSessionsNATSURLNamesNatsdsOwnAddress(t *testing.T) {
+	t.Parallel()
 	raw := startSessionsNATS(t, t.TempDir())
 	parsed, err := url.Parse(raw)
 	if err != nil {

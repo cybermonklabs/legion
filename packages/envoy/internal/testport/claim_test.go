@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -61,6 +62,7 @@ func draws(t *testing.T, hosts ...string) func() net.IP {
 // A claim is a loopback address that answers a bind, held in a file that names its owner, and two
 // claims of this process are two addresses.
 func TestAClaimIsAnAddressThatIsUpAndNamesItsOwner(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("off Linux Claim gives 127.0.0.1 and claims nothing")
 	}
@@ -93,6 +95,7 @@ func TestAClaimIsAnAddressThatIsUpAndNamesItsOwner(t *testing.T) {
 
 // An address a live process holds is not taken; one whose owner has exited is.
 func TestAClaimSkipsALiveOwnerAndTakesADeadOnes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	live := filepath.Join(dir, "127.9.9.9")
 	writeClaim(t, live, os.Getpid())
@@ -123,6 +126,7 @@ func TestAClaimSkipsALiveOwnerAndTakesADeadOnes(t *testing.T) {
 
 // Claim removes every claim whose owner has exited, and leaves a live owner's.
 func TestClaimSweepsTheClaimsOfExitedOwners(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("off Linux Claim claims nothing")
 	}
@@ -147,6 +151,7 @@ func TestClaimSweepsTheClaimsOfExitedOwners(t *testing.T) {
 
 // Release removes its owner's claim, and leaves one another process holds.
 func TestReleaseRemovesOnlyItsOwnersClaim(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeClaim(t, filepath.Join(dir, "127.7.7.7"), os.Getpid())
 	if err := Release(dir, "127.7.7.7", os.Getpid()+1); err != nil {
@@ -170,6 +175,7 @@ func TestReleaseRemovesOnlyItsOwnersClaim(t *testing.T) {
 // that only ever meets held addresses ends, naming the last; and an address that does not bind
 // fails at once, naming itself, with nothing claimed.
 func TestClaimDrawsPastALiveOwnersAddressAndRefusesOneThatIsNotUp(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("off Linux Claim gives 127.0.0.1 and claims nothing")
 	}
@@ -212,6 +218,7 @@ func TestClaimDrawsPastALiveOwnersAddressAndRefusesOneThatIsNotUp(t *testing.T) 
 // Claim takes its directory only when it is a directory, not a link, that this user owns with
 // mode 0700: the shared /tmp lets another user make it first.
 func TestClaimRefusesADirectoryAnotherUserCouldEnter(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("off Linux Claim claims nothing")
 	}
@@ -242,17 +249,23 @@ func TestClaimRefusesADirectoryAnotherUserCouldEnter(t *testing.T) {
 		t.Fatalf("Claim through a link to a directory gave %v; want a refusal naming the link", err)
 	}
 
-	// Another user's directory of mode 0700: /root, where a run as any other user reads it.
-	if os.Getuid() == 0 {
-		t.Log("run as root, so /root is this user's own; the owner check is not exercised")
-		return
-	}
+	// Another user's directory of mode 0700: /root, whose owner is read here, since a machine need
+	// not give it to root (a pod's /root can be uid 65534's).
 	info, err := os.Lstat("/root")
 	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Logf("/root is no directory of mode 0700 here (%v, %v); the owner check is not exercised", info, err)
 		return
 	}
-	if _, err := Claim("/root", os.Getpid()); err == nil || !strings.Contains(err.Error(), "owned by uid 0") {
-		t.Fatalf("Claim in root's /root gave %v; want a refusal naming its owner", err)
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("the Lstat of /root gave %T, no *syscall.Stat_t to read its owner from", info.Sys())
+	}
+	if int(stat.Uid) == os.Getuid() {
+		t.Logf("/root is this user's own (uid %d); the owner check is not exercised", stat.Uid)
+		return
+	}
+	owner := "owned by uid " + strconv.FormatUint(uint64(stat.Uid), 10)
+	if _, err := Claim("/root", os.Getpid()); err == nil || !strings.Contains(err.Error(), owner) {
+		t.Fatalf("Claim in /root, a directory of uid %d, gave %v; want a refusal naming its owner (%s)", stat.Uid, err, owner)
 	}
 }

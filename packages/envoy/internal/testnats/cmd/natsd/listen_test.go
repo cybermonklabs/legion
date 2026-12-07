@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +30,11 @@ const natsdArgsEnv = "NATSD_TEST_ARGS"
 // separated, before LoopbackIP's: a row forces the address a second natsd meets.
 const natsdDrawsEnv = "NATSD_TEST_DRAWS"
 
+// TestMain runs this binary as natsd where natsdArgsEnv is set, and runs the tests otherwise. Only
+// TestMain makes natsd of a copy a test starts: in a build of these tests without it, such a copy
+// runs the tests, each of which starts copies that run them again. natsdCopy refuses to start a
+// copy in such a process (natsdCopyRefusal), and TestACopyStartedAsNatsdRunsAsNatsd fails in such
+// a build by name.
 func TestMain(m *testing.M) {
 	if args, ok := os.LookupEnv(natsdArgsEnv); ok {
 		if draws := os.Getenv(natsdDrawsEnv); draws != "" {
@@ -41,6 +47,56 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// natsdCopy is the path of this test binary, which a test runs as natsd with natsdArgsEnv in the
+// copy's environment. It fails t where natsdCopyRefusal refuses.
+func natsdCopy(t *testing.T) string {
+	t.Helper()
+	if err := natsdCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	return os.Args[0]
+}
+
+// natsdCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
+// process that has natsdArgsEnv set was started as natsd, and TestMain runs such a process as
+// natsd, so one that runs the tests runs in a build without TestMain, and a copy started there
+// would run the tests again.
+func natsdCopyRefusal() error {
+	if args, ok := os.LookupEnv(natsdArgsEnv); ok {
+		return fmt.Errorf("this process has %s=%q, so a test started it as natsd, but it runs the tests: this build of the tests has no TestMain that runs natsd, and a copy started here would run the tests again", natsdArgsEnv, args)
+	}
+	return nil
+}
+
+// natsdCopyRefusal, which natsdCopy asks before any copy starts, refuses a process that has
+// natsdArgsEnv set and no other. While TestMain is in the build no copy reaches it, so this test
+// is what holds the refusal.
+func TestAProcessStartedAsNatsdStartsNoCopy(t *testing.T) {
+	// Not parallel: it unsets and sets natsdArgsEnv (fixtureenv.Unset and t.Setenv).
+	fixtureenv.Unset(t, natsdArgsEnv)
+	if err := natsdCopyRefusal(); err != nil {
+		t.Fatalf("with %s unset: %v, want no refusal", natsdArgsEnv, err)
+	}
+	t.Setenv(natsdArgsEnv, "-h")
+	if err := natsdCopyRefusal(); err == nil || !strings.Contains(err.Error(), natsdArgsEnv+`="-h"`) {
+		t.Fatalf("with %s=-h: %v, want a refusal that names it", natsdArgsEnv, err)
+	}
+}
+
+// A copy started as natsd runs as natsd: given -h in natsdArgsEnv, it prints natsd's own flags,
+// -claim-for among them, and exits 0. Its command line is -h too: in a build without TestMain, the
+// testing package reads that -h before any test runs, prints its own flag usage and exits 0, so
+// this test fails there by name and its copy starts no copy of its own.
+func TestACopyStartedAsNatsdRunsAsNatsd(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command(natsdCopy(t), "-h")
+	cmd.Env = append(os.Environ(), natsdArgsEnv+"=-h")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "-claim-for") {
+		t.Fatalf("a copy started as natsd with -h: %v, want exit 0 and natsd's flags, -claim-for among them\n%s", err, out)
+	}
 }
 
 // drawsFirst draws hosts in order, then what testport.LoopbackIP draws.
@@ -70,7 +126,7 @@ func startNatsd(t *testing.T, args ...string) (*exec.Cmd, string) {
 // deadline.
 func startNatsdWith(t *testing.T, env []string, args ...string) (*exec.Cmd, string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0])
+	cmd := exec.Command(natsdCopy(t))
 	cmd.Env = append(append(os.Environ(), env...), natsdArgsEnv+"="+strings.Join(args, "\n"))
 	out, err := cmd.StdoutPipe()
 	require.NoError(t, err)
