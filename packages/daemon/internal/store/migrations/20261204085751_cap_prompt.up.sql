@@ -20,8 +20,9 @@
 -- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
 -- First run 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
 -- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run 20261205212853_claim_launch_failure_times, 20261205174728_release_cyber_policy_holds,
--- 20261205154717_claim_starting_since, then this cap-prompt way back.
+-- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
+-- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since, then this
+-- cap-prompt way back.
 -- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
 -- before 20261203030347_outbox_kinds, which drops outbox_kinds. The three run first because their
 -- release reached main later, not because of their stamps. It deletes the queued cap_prompt rows

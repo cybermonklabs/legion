@@ -30,8 +30,9 @@
 --
 -- At a rollback, run this way back first, then 20261203182604_pod_resume_claim, then
 -- 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run 20261205212853_claim_launch_failure_times, 20261205174728_release_cyber_policy_holds,
--- 20261205154717_claim_starting_since, 20261204085751_cap_prompt, then the older releases, in that order.
+-- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
+-- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
+-- 20261204085751_cap_prompt, then the older releases, in that order.
 -- Newest means the newest to reach main, not the largest migration stamp.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
