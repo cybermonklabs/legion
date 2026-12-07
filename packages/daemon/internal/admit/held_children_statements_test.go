@@ -27,6 +27,7 @@ import (
 // starts nothing and writes nothing, and no tree holds an open gate, so no child starts: the
 // statements counted are the judgement itself.
 func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne(t *testing.T) {
+	t.Parallel()
 	run := func(t *testing.T, trees int) int64 {
 		t.Helper()
 		pool := migratedPool(t)
@@ -76,6 +77,7 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 // first slot, so a judgement that stops at the first tree or child it does not start leaves the
 // open tree's child behind and fails here.
 func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	closed, open := "LEGION-300", "LEGION-400"
 	for _, root := range []string{closed, open} {
