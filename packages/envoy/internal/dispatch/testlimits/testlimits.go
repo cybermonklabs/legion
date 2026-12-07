@@ -32,11 +32,6 @@ import "github.com/sjawhar/envoy/internal/dispatch/store"
 // of the CPUs. The server cost is connections: 8 x ConnectionsPerProcess + SuiteHeadroom + 3
 // reserved = 1015, the 1015 every CI lane's service allows
 // (.github/scripts/postgres-service-settings.sh).
-//
-// The peak of each binary of cmd/dispatch with a tag: 3 with multiprocess
-// (TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables); 2 with twobuild and with
-// basebuild. A test that comes to need more than this is refused by name, and this number is
-// raised to what it runs.
 const MaxProcessesAtOnce = 8
 
 // RequiredConnections is what MaxProcessesAtOnce Dispatch processes may open together.

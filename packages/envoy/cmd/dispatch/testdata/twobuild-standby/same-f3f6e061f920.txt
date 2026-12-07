@@ -1,0 +1,3 @@
+time=2026-12-04T14:54:06.735Z level=INFO msg="dispatch delivery: NATS consumer held by another process; standing by" name=delivery-jobs
+time=2026-12-04T14:54:06.741Z level=INFO msg="dispatch delivery: NATS consumer held by another process; standing by" name=delivery-events
+time=2026-12-04T14:54:06.769Z level=INFO msg="dispatch delivery: NATS consumer held by another process; standing by" name=legion-state-events
