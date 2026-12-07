@@ -950,15 +950,17 @@ func (r *intakeRig) waitingOn(project string) int {
 // delivered stream sequence at or past stored, publishEnvelope), and each one the durable has not
 // acknowledged waits on project's runner (waitingOn) or is parked to come back on the rig's clock
 // (park), and answers what it read, for a wait's failure to print. The durable's count of messages
-// not delivered does not say every message was delivered: between a publish's acknowledgement and
-// the stream's signal of the message it counts none (rigState.received says why). A message keyed
-// beside the runner, to project's crowded key, has then been judged there (judgeCrowded): a
-// message judged there is acknowledged or handed back, and one not judged yet is neither and waits
-// on no runner's count. A message delivered and not keyed yet waits on no runner's count either, so
-// it is keyed by then. It reads the durable first, so a message that moves from the runner's count
-// to its acknowledgement meanwhile counts on the durable's side, and a message stored meanwhile
-// counts as not delivered. The durable's counts are every project's, so it is for a test whose
-// messages are all project's.
+// not delivered does not say every message was delivered: the server answers a publish before it
+// counts the message among the durable's pending ones (nats-server v2.15.1, stream.go:
+// processJetStreamMsg sends the PubAck, then queues the signal that signalConsumersLoop applies
+// through consumer.go's processStreamSignal), so between the two the durable counts none
+// (rigState.received). A message keyed beside the runner, to project's crowded key, has then been
+// judged there (judgeCrowded): a message judged there is acknowledged or handed back, and one not
+// judged yet is neither and waits on no runner's count. A message delivered and not keyed yet waits
+// on no runner's count either, so it is keyed by then. It reads the durable first, so a message
+// that moves from the runner's count to its acknowledgement meanwhile counts on the durable's side,
+// and a message stored meanwhile counts as not delivered. The durable's counts are every
+// project's, so it is for a test whose messages are all project's.
 func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	r.t.Helper()
 	info := r.consumerInfo()

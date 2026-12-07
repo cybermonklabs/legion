@@ -314,17 +314,27 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 func TestTheRefsFormsDrainReadsItsIndexInOrder(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
-	const read = `select o.kind, o.id::text, o.enqueued_at from refs_forms_owed o order by o.enqueued_at, o.kind, o.id limit 200`
+	requireOwedReadFollowsItsIndex(t, store, "refs_forms_owed")
+}
+
+// requireOwedReadFollowsItsIndex requires the drain's reads of queue, exactly as
+// refs.ListOwedAfter runs them, to go through the queue's own index (queue + "_enqueued") in the
+// order the index holds: no sort, and the read past a cursor bounds that index scan with the
+// cursor (an index condition, not a filter).
+func requireOwedReadFollowsItsIndex(t *testing.T, store *Store, queue string) {
+	t.Helper()
+	index := queue + "_enqueued"
+	read := `select o.kind, o.id::text, o.enqueued_at from ` + queue + ` o order by o.enqueued_at, o.kind, o.id limit 200`
 	plan := explainWithoutSeqScan(t, store, read)
-	if !strings.Contains(plan, "refs_forms_owed_enqueued") || strings.Contains(plan, "Sort") {
-		t.Errorf("the owed read's plan does not read refs_forms_owed_enqueued in order:\n%s", plan)
+	if !strings.Contains(plan, index) || strings.Contains(plan, "Sort") {
+		t.Errorf("the owed read's plan does not read %s in order:\n%s", index, plan)
 	}
-	const past = `select o.kind, o.id::text, o.enqueued_at from refs_forms_owed o
+	past := `select o.kind, o.id::text, o.enqueued_at from ` + queue + ` o
 		where (o.enqueued_at, o.kind, o.id) > ('2026-01-01T00:00:00Z'::timestamptz, 'comment', '00000000-0000-4000-8000-000000000000'::uuid)
 		order by o.enqueued_at, o.kind, o.id limit 200`
 	plan = explainWithoutSeqScan(t, store, past)
-	if !strings.Contains(plan, "refs_forms_owed_enqueued") || strings.Contains(plan, "Sort") ||
+	if !strings.Contains(plan, index) || strings.Contains(plan, "Sort") ||
 		!strings.Contains(plan, "Index Cond") || strings.Contains(plan, "Filter") {
-		t.Errorf("the read past a cursor does not start at the cursor in refs_forms_owed_enqueued:\n%s", plan)
+		t.Errorf("the read past a cursor does not start at the cursor in %s:\n%s", index, plan)
 	}
 }

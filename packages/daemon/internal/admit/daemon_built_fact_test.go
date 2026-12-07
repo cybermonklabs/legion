@@ -27,6 +27,7 @@ import (
 // copy does not hold: a write of the fact would pass every value's sequence and show. After the
 // fact, the row holds every value, every sequence and its dispatch_seq as that reading wrote them.
 func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
+	t.Parallel()
 	// Admission's promotion of a root re-enters the child stranded in its tree with the child's
 	// own recorded values (reenterStrandedChildren, Engine.ReenterChild): the setting of
 	// TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff, whose events before the
