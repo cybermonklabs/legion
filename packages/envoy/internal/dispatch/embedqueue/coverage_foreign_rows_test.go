@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -236,7 +238,10 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	mustExec(t, database.Pool, `alter table embeddings alter column embedding set storage extended`)
-	mustExec(t, database.Pool, `
+	// The fixture's write runs with statement_timeout off, as a corpus write; the statements under
+	// test keep the role's default.
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding,
 		                        embedded_at, dead, dead_model, confirmed_failures)
 		select k.kind, k.kind || '-' || g, s.text, s.hash,
@@ -246,7 +251,11 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		from unnest($1::text[]) k(kind), generate_series(1, $4::int) g,
 		     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
 		     lateral (select t.text, `+contentHash("t.text")+` as hash) s`,
-		coverageKinds, configuredIdentity, zeroVector, foreignRowsPlanRowsPerKind)
+			coverageKinds, configuredIdentity, zeroVector, foreignRowsPlanRowsPerKind)
+		return err
+	}); err != nil {
+		t.Fatalf("write the plan fixture: %v", err)
+	}
 	// A plan is chosen on the table's statistics, which a table just filled has none of until it
 	// is analyzed; the vacuum marks its pages all-visible, as autovacuum has production's.
 	mustExec(t, database.Pool, `vacuum analyze embeddings`)

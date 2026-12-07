@@ -204,6 +204,9 @@ var lockWaitExemptions = map[string]map[string][]lockWaitExemption{
 	"internal/dispatch/textversions/fill.go": {
 		"lockCursor":      {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}},
 		"lockCursorQuery": {{"from public.search_text_versions_fill where id = 1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/textversions/restore.go": {
+		"lockCursorRow":      {{"select 1 from public.search_text_versions_fill where id = 1 for update", rowLockReadsWhetherARowAnswered}},
+		"lockCursorRowQuery": {{"select 1 from public.search_text_versions_fill where id = 1 for update", rowLockReadsWhetherARowAnswered}}},
 	"internal/dispatch/workflowstore/write.go": {
 		"putNode": {{"select attributes from workflow_nodes where kind = $1 and id = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
