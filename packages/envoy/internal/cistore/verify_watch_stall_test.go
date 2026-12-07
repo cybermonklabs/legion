@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -142,8 +143,9 @@ func consumerSent(fields [][]byte) bool {
 	return len(fields) == withReply && bytes.HasPrefix(fields[3], []byte("$JS.ACK."))
 }
 
-// watchCount is a bucket's jetstream handle that counts the watches asked of it and how many of
-// them have been stopped.
+// watchCount is a bucket's jetstream handle that counts the watches asked of it, of one key pattern
+// (Watch) or of several (WatchFiltered, which bus.KeyValue.WatchKeysAndBarrier calls for the verify
+// keys and the read barrier's key), and how many of them have been stopped.
 type watchCount struct {
 	jetstream.KeyValue
 	asked   atomic.Int32
@@ -152,8 +154,18 @@ type watchCount struct {
 }
 
 func (w *watchCount) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	return w.counted(func() (jetstream.KeyWatcher, error) { return w.KeyValue.Watch(ctx, keys, opts...) })
+}
+
+func (w *watchCount) WatchFiltered(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	return w.counted(func() (jetstream.KeyWatcher, error) { return w.KeyValue.WatchFiltered(ctx, keys, opts...) })
+}
+
+// counted counts a watch asked for, makes it with watch, and answers its watcher with a Stop that
+// is counted once it returns.
+func (w *watchCount) counted(watch func() (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
 	w.asked.Add(1)
-	watcher, err := w.KeyValue.Watch(ctx, keys, opts...)
+	watcher, err := watch()
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +284,11 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	defer cleanup()
 	writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), stalledRequestSHA)
 	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
-	verifyFilter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
+	// verifySubject is the verify keys' filter subject. A watch of the verify requests filters to it
+	// and to the read barrier's key (bus.KeyValue.WatchKeysAndBarrier), so its create carries both
+	// as its filter subjects, and the subject the create is sent on names neither. The listener's
+	// watch of every key filters to `$KV.<bucket>.>` alone, so no create of it matches.
+	verifySubject := testnats.KVSubject(bus.CIStateBucket, verifyRequestKeys)
 
 	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
 	t.Cleanup(relayed.Close)
@@ -295,7 +311,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	var seen []testnats.ConsumerCreate
 	takeCreates := func() int {
 		for _, create := range creates.Take(t) {
-			if strings.HasSuffix(create.Subject, verifyFilter) {
+			if create.FilterSubject == verifySubject || slices.Contains(create.FilterSubjects, verifySubject) {
 				seen = append(seen, create)
 			}
 		}

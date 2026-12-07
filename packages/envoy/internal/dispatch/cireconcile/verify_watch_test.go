@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,8 +30,10 @@ import (
 // over a NATS restart with no new walk, reads a bucket created again, and lets go of a request
 // that left the bucket with no marker.
 
-// verifyWatchFilter is the filter subject of a watch of the verify requests, the last tokens of the
-// subject its consumer's create is sent on (`$JS.API.CONSUMER.CREATE.<stream>.<name>.<filter>`).
+// verifyWatchFilter is the verify keys' filter subject. A watch of the verify requests filters to
+// it and to the read barrier's key, bus.BarrierKey (bus.KeyValue.WatchKeysAndBarrier), so its
+// consumer carries both as its filter subjects, and the subject its create is sent on
+// (`$JS.API.CONSUMER.CREATE.<stream>.<name>`) names neither.
 var verifyWatchFilter = testnats.KVSubject(bus.CIStateBucket, "verify.*.*.*.*")
 
 // followVerifyCreates follows the consumer creates of the CI bucket's stream on the harness's own
@@ -43,19 +44,20 @@ func (h *harness) followVerifyCreates() *testnats.ConsumerCreates {
 	return testnats.FollowConsumerCreates(h.t, h.bus.Conn, "KV_"+bus.CIStateBucket)
 }
 
-// verifyCreatesOf is the creates of a watch of the verify requests among creates, in their order,
-// leaving out the creates of other consumers of the stream (the listener's watch of every key among
-// them).
+// verifyCreatesOf is the creates of a watch of the verify requests among creates, in their order:
+// those filtered to the verify keys (verifyWatchFilter), beside bus.BarrierKey, leaving out the
+// creates of other consumers of the stream (the listener's watch of every key among them).
 func verifyCreatesOf(creates []testnats.ConsumerCreate) []testnats.ConsumerCreate {
 	return slices.DeleteFunc(creates, func(create testnats.ConsumerCreate) bool {
-		return !strings.HasSuffix(create.Subject, "."+verifyWatchFilter)
+		return create.FilterSubject != verifyWatchFilter && !slices.Contains(create.FilterSubjects, verifyWatchFilter)
 	})
 }
 
 // verifyWatchConsumer is the name of the consumer of the verify requests' watch, nats.go's ordered
-// consumer: the one consumer of the CI bucket's stream that reads the verify keys alone
-// (verifyWatchFilter), beside the listener's watch of every key. A listing that fails fails the
-// test, so one that read nothing is never taken for a stream with no such consumer.
+// consumer: the one consumer of the CI bucket's stream filtered to the verify keys
+// (verifyWatchFilter), beside bus.BarrierKey, next to the listener's watch of every key. A listing
+// that fails fails the test, so one that read nothing is never taken for a stream with no such
+// consumer.
 func (h *harness) verifyWatchConsumer() string {
 	h.t.Helper()
 	js, err := jetstream.New(h.bus.Connection(), testnats.RequestTimeout(h.t))
@@ -69,7 +71,7 @@ func (h *harness) verifyWatchConsumer() string {
 	lister := stream.ListConsumers(h.natsGiveUp)
 	var names []string
 	for info := range lister.Info() {
-		if info.Config.FilterSubject == verifyWatchFilter {
+		if info.Config.FilterSubject == verifyWatchFilter || slices.Contains(info.Config.FilterSubjects, verifyWatchFilter) {
 			names = append(names, info.Name)
 		}
 	}
