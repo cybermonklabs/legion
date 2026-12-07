@@ -102,6 +102,7 @@ var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_premortem_convert", "dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place"},
 	{"dispatch_project_update", "dispatch_project_update turns a check of a project on or off (its proven-sessions setting)"},
 	{"dispatch_spec_source", "dispatch_spec_source names which repositories' approved spec a project holds (its spec sources)"},
+	{"dispatch_architecture_source", "dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources)"},
 	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
 	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
 	{"dispatch_reject_suggestion", "dispatch_reject_suggestion rejects a suggestion"},
