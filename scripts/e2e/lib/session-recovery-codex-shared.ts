@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
-import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
+import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
   codexNativeQueue,
   codexUserRows,
@@ -10,6 +10,8 @@ import {
   type ServedCodexSession,
 } from "./session-recovery-codex";
 import {
+  type Attempt,
+  type Gate,
   type HttpObservation,
   type OwnedProcess,
   type RecoverySurface,
@@ -32,7 +34,55 @@ export interface ServedSharedCodex extends ServedCodexSession {
   client: OwnedProcess;
   hooks: { event: string; trust: string; enabled: boolean }[];
   hookReview: number;
+  // The plugin's own texts: its reply to a `/` Send, and its refusal of a Send its admission hook
+  // cannot admit.
+  commandRefusal: string;
+  admissionRefusal: string;
 }
+
+/** The fixture's answer to `end`: each process of the shared app server it ended. */
+export interface SharedCodexEnded {
+  kind: "served-codex-app-server-ended";
+  processes: (OwnedProcess & { role: string })[];
+}
+
+/** The fixture's answer to `resume`. `pid` and `start` name the new app server, which runs the
+ *  thread now. */
+export interface SharedCodexResumed extends OwnedProcess {
+  kind: "served-codex-resumed";
+  admission: "trusted" | "untrusted";
+  appServer: string[];
+  pluginServer: OwnedProcess & { parent: number; standby: boolean };
+  client: OwnedProcess;
+  hooks: { event: string; trust: string; enabled: boolean }[];
+  hookReview: number;
+  transcriptPaths: string[];
+}
+
+/** What a case of the app server's end asks of the shared fixture. */
+export interface SharedCodexHost {
+  end: () => Promise<SharedCodexEnded>;
+  resume: (admission: "trusted" | "untrusted") => Promise<SharedCodexResumed>;
+}
+
+export interface SharedCodexRecoverySetup extends RecoverySurface {
+  listener: string;
+  heartbeatMs: number;
+  // How long after the app server's end (or the resume, for a reply the resumed plugin owes) the
+  // Send's outcome must be stored and shown.
+  boundMs: number;
+  // `drop` defaults to true for a reply and to false for an accept.
+  arm: (kind: Gate["kind"], drop?: boolean) => Gate;
+}
+
+export const SHARED_CODEX_RECOVERY_CASES = [
+  "accept-never",
+  "before-bound",
+  "slash-never",
+  "recovery-slash",
+  "recovery-untrusted",
+] as const;
+export type SharedCodexRecoveryCase = (typeof SHARED_CODEX_RECOVERY_CASES)[number];
 
 /** Runs `codex queue` for the fixture's thread with `text`, as Dispatch message `id`'s marked
  *  prompt when `id` is given, and resolves once Codex has stored it. */
@@ -202,6 +252,564 @@ export async function codexSharedRefused(
     "codex-shared",
     fixture.readyForced ? "shared-control-b" : "shared-untrusted"
   );
+}
+
+/**
+ * Steps (8)(c) to (8)(g): the shared app server that runs the thread ends while a person's Send is
+ * in flight, with the driver's proxy holding the Send's accept or its refusal reply
+ * (`endInFlight`), and the plugin's recovery must leave the person told what became of it. Each
+ * case copies the assertions of the case its name names:
+ *
+ * - `accept-never` (c): nothing resumes the app server. Within the bound Dispatch stores the Send
+ *   unconfirmed, and the live view says it did not reach the agent and may still arrive.
+ * - `before-bound` (d): the app server is resumed at once. The Send arrives once as the thread's
+ *   user turn, written, and the live view never shows it not delivered.
+ * - `slash-never` (e): a `/` Send whose refusal reply is held and dropped, and nothing resumes the
+ *   app server. The person is told within the bound, as in (c).
+ * - `recovery-slash` (f): (e), then the app server is resumed. The resumed plugin posts the refusal
+ *   once, and Dispatch stores it as the thread's answer.
+ * - `recovery-untrusted` (g): (c), but the app server is resumed with the plugin's
+ *   `UserPromptSubmit` hook no longer trusted. Dispatch stores the plugin's admission refusal,
+ *   posted once, and the live view shows it with the `/hooks` step.
+ *
+ * Every outcome the person waits for must come within the bound (`withinBound`): past it, the case
+ * records what the Send shows and fails.
+ */
+export async function codexSharedRecovery(
+  scenario: SharedCodexRecoveryCase,
+  setup: SharedCodexRecoverySetup,
+  fixture: ServedSharedCodex,
+  host: SharedCodexHost,
+  wire: readonly HttpObservation[]
+): Promise<void> {
+  requireCondition(
+    fixture.version === "codex-cli 0.173.0",
+    "the served shared Codex version changed"
+  );
+  requireCondition(
+    fixture.capability === "trusted" && !fixture.readyForced,
+    `the ${scenario} case runs on a trusted fixture`
+  );
+  const name = `shared-${scenario}`;
+  const sent = await endInFlight(
+    setup,
+    fixture,
+    host,
+    wire,
+    name,
+    scenario === "slash-never" || scenario === "recovery-slash" ? "reply" : "accept"
+  );
+  const { page, latest } = setup;
+  const { sessionId: session } = fixture;
+  const { id } = sent;
+  const sinceEnd = {
+    scenario: name,
+    session,
+    id,
+    since: sent.endedAt,
+    from: "the app server's end",
+  };
+  if (scenario === "accept-never" || scenario === "slash-never") {
+    const expiry = await requireExpiry(setup, fixture, sinceEnd);
+    const rows = codexUserRows(fixture.transcriptPath, id);
+    requireCondition(rows === 0, `the Send became ${rows} user rows with no app server to run it`);
+    const recovers = requests(wire, id, "recover");
+    requireCondition(recovers === 0, `Dispatch was asked ${recovers} times to recover the Send`);
+    const answers = await answersTo(setup, id);
+    requireCondition(answers.length === 0, "Dispatch stored an answer to the Send");
+    const replies = replyPosts(wire, id);
+    if (scenario === "slash-never")
+      requireCondition(
+        replies.length === 2 &&
+          replies.some((row) => row.phase === "request") &&
+          replies.some((row) => row.phase === "dropped"),
+        `the Send's reply posts are ${JSON.stringify(replies)}, not the one dropped refusal`
+      );
+    complete(setup, fixture, name, sent, {
+      accepts: requests(wire, id, "accept"),
+      recovers,
+      replyPosts: replies.map(({ phase, status }) => ({ phase, status })),
+      nativeUserRows: rows,
+      ...expiry,
+    });
+    return;
+  }
+
+  if (scenario === "before-bound") {
+    // Any Not delivered notice the Send's row shows from now on fails the case. The next page
+    // load drops the observer.
+    await page.evaluate((selector) => {
+      const state = window as Window & { recoveryExpired?: boolean };
+      state.recoveryExpired = false;
+      new MutationObserver(() => {
+        if (document.querySelector(selector)?.textContent?.includes("Not delivered:"))
+          state.recoveryExpired = true;
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    }, sendRowSelector(id));
+    const resumeFrom = wire.length;
+    const resumed = await resume(host, "trusted");
+    const resumedAfterMs = Date.now() - sent.endedAt;
+    const paths = [fixture.transcriptPath, ...resumed.transcriptPaths];
+    const receipt = await withinBound(
+      setup,
+      sinceEnd,
+      "the Send's one user row in the resumed thread and its written receipt",
+      async () => {
+        requireCondition(setup.alive(resumed), `the resumed app server ${resumed.pid} exited`);
+        const rows = userRows(paths, id);
+        requireCondition(rows <= 1, `the Send became ${rows} user rows in the resumed thread`);
+        const attempt = await latest(id);
+        return rows === 1 && attempt.write_receipt === "written" && attempt.state === "sent"
+          ? attempt
+          : undefined;
+      }
+    );
+    const writtenAfterMs = Date.now() - sent.endedAt;
+    await waitFor("the resumed thread's consumer to acknowledge every pending frame", () =>
+      setup.drained(session)
+    );
+    await requireDelivered(page, sent.token);
+    const sawExpired = await page.evaluate(
+      () => (window as Window & { recoveryExpired?: boolean }).recoveryExpired
+    );
+    requireCondition(!sawExpired, "the resume before the bound showed the Send not delivered");
+    const settled = await settledRequests(setup, wire, id, resumeFrom);
+    const rows = userRows(paths, id);
+    requireCondition(rows === 1, `the Send became ${rows} user rows in the resumed thread`);
+    const screenshot = join(
+      setup.evidence,
+      "screenshots",
+      `codex-shared-${name}-${id}-written.png`
+    );
+    await page.screenshot({ path: screenshot });
+    complete(setup, fixture, name, sent, {
+      resumed: resumedProcesses(resumed),
+      resumedAfterMs,
+      writtenAfterMs,
+      nativeUserRows: rows,
+      accepts: requests(wire, id, "accept"),
+      recovers: settled.recovers,
+      receipt,
+      screenshot,
+    });
+    return;
+  }
+
+  if (scenario === "recovery-slash") {
+    const expiry = await requireExpiry(setup, fixture, sinceEnd);
+    const resumeFrom = wire.length;
+    const resumedAt = Date.now();
+    const resumed = await resume(host, "trusted");
+    await withinBound(
+      setup,
+      { ...sinceEnd, since: resumedAt, from: "the resume" },
+      "Dispatch's answer to the resumed plugin's refusal reply",
+      () => replyPosts(wire.slice(resumeFrom), id).find((row) => row.phase === "response")
+    );
+    await waitFor("the resumed thread's consumer to acknowledge every pending frame", () =>
+      setup.drained(session)
+    );
+    const settled = await settledRequests(setup, wire, id, resumeFrom);
+    requireCondition(
+      settled.posted === 1,
+      `the resumed plugin posted ${settled.posted} refusal replies, not 1`
+    );
+    const stored = await latest(id);
+    const answers = await answersTo(setup, id);
+    requireCondition(
+      answers.length === 1 &&
+        stored.reply_id === answers[0]?.id &&
+        answers[0].author.kind === "session" &&
+        answers[0].author.id === session &&
+        answers[0].body === fixture.commandRefusal &&
+        stored.state === "sent" &&
+        !stored.write_receipt_expired_at,
+      `Dispatch did not store exactly one refusal of the slash Send from the resumed thread: ${JSON.stringify({ stored, answers })}`
+    );
+    const rows = userRows([fixture.transcriptPath, ...resumed.transcriptPaths], id);
+    requireCondition(rows === 0, `the refused slash Send became ${rows} user rows`);
+    // As a person coming back to the thread's live view.
+    await page.goto(`${setup.dispatch}/agents/${session}/live`);
+    await page.getByText(fixture.commandRefusal).first().waitFor();
+    const screenshot = join(
+      setup.evidence,
+      "screenshots",
+      `codex-shared-${name}-${id}-answered.png`
+    );
+    await page.screenshot({ path: screenshot });
+    complete(setup, fixture, name, sent, {
+      ...expiry,
+      resumed: resumedProcesses(resumed),
+      replyPosts: settled.replies,
+      recovers: settled.recovers,
+      receipt: stored,
+      reply: answers[0],
+      nativeUserRows: rows,
+      screenshot,
+    });
+    return;
+  }
+
+  const resumeFrom = wire.length;
+  const resumed = await resume(host, "untrusted");
+  const stored = await withinBound(
+    setup,
+    sinceEnd,
+    "the plugin's admission refusal of the accepted Send",
+    async () => {
+      requireCondition(setup.alive(resumed), `the resumed app server ${resumed.pid} exited`);
+      const attempt = await latest(id);
+      return attempt.state === "failed" && !attempt.write_receipt_expired_at ? attempt : undefined;
+    }
+  );
+  const refusedAfterMs = Date.now() - sent.endedAt;
+  // The fixture took the hook's trust away before the resume, and checked Codex resolved it so.
+  const admissionHook = resumed.hooks.filter((hook) => hook.event === "userPromptSubmit");
+  requireCondition(
+    admissionHook.length === 1 && admissionHook[0]?.trust === "untrusted",
+    `the resumed app server resolved the plugin's UserPromptSubmit hook as ${JSON.stringify(admissionHook)}`
+  );
+  requireCondition(
+    stored.error === fixture.admissionRefusal &&
+      stored.error.includes("/hooks") &&
+      !stored.reply_id &&
+      stored.write_receipt !== "written",
+    `Dispatch stored ${JSON.stringify(stored)}, not the plugin's admission refusal of the accepted Send`
+  );
+  const notice = page.locator(sendRowSelector(id)).getByTestId("agent-delivery-notice");
+  await notice.filter({ hasText: `Failed: ${stored.error}` }).waitFor();
+  requireCondition(
+    (await notice.filter({ hasText: /Waiting for the session|Not delivered:/ }).count()) === 0,
+    "the refused Send still shows Waiting or Not delivered"
+  );
+  await waitFor("the resumed thread's consumer to acknowledge every pending frame", () =>
+    setup.drained(session)
+  );
+  const settled = await settledRequests(setup, wire, id, resumeFrom);
+  requireCondition(
+    settled.posted === 1,
+    `the resumed plugin posted ${settled.posted} refusal replies, not 1`
+  );
+  const rows = userRows([fixture.transcriptPath, ...resumed.transcriptPaths], id);
+  requireCondition(rows === 0, `the refused Send became ${rows} user rows`);
+  const screenshot = join(setup.evidence, "screenshots", `codex-shared-${name}-${id}-failed.png`);
+  await page.screenshot({ path: screenshot });
+  complete(setup, fixture, name, sent, {
+    resumed: resumedProcesses(resumed),
+    hooks: resumed.hooks,
+    hookReview: resumed.hookReview,
+    refusedAfterMs,
+    replyPosts: settled.replies,
+    recovers: settled.recovers,
+    receipt: stored,
+    notice: await notice.allTextContents(),
+    nativeUserRows: rows,
+    screenshot,
+  });
+}
+
+// A Send in flight when the shared app server ended, once its held request was let go.
+interface InFlight {
+  id: string;
+  token: string;
+  body: string;
+  ended: SharedCodexEnded;
+  endedAt: number;
+  // Dispatch's attempt once the held request was let go.
+  accepted: Attempt;
+}
+
+// Sends from the thread's live view while the proxy holds the Send's `held` request: its accept,
+// or the refusal reply of a `/` Send, which the thread refuses. With it held, the shared app server
+// ends; then the request goes on. An accept is forwarded, so Dispatch commits it after the end; a
+// reply is answered 503 unforwarded, so Dispatch never stores it. Before the end (a held reply's
+// accept has committed) and after it, Dispatch must hold the Send accepted as a user turn, with no
+// native write or reply, and the thread's rollout no user row of it.
+async function endInFlight(
+  setup: SharedCodexRecoverySetup,
+  fixture: ServedSharedCodex,
+  host: SharedCodexHost,
+  wire: readonly HttpObservation[],
+  scenario: string,
+  held: "accept" | "reply"
+): Promise<InFlight> {
+  await openCodexLiveView(setup, fixture, setup.listener, scenario);
+  const token = `codex-shared-${crypto.randomUUID()}`;
+  const body = held === "reply" ? `/unknown-${token}` : `${token}. Reply ok.`;
+  const gate = setup.arm(held);
+  const id = await sendFromBrowser(setup, "codex-shared", fixture.sessionId, body);
+  await waitFor(`the held ${held} of the ${scenario} Send`, () => {
+    requireCondition(
+      setup.alive(fixture),
+      `the shared app server ${fixture.pid} exited before the Send's ${held} was held`
+    );
+    return gate.id !== undefined;
+  });
+  requireCondition(gate.id === id, `the proxy held another message's ${held}`);
+  if (held === "reply") await requireUnanswered(setup, fixture, id, "before the app server's end");
+  const ended = await host.end();
+  const endedAt = Date.now();
+  requireCondition(
+    ended.kind === "served-codex-app-server-ended" &&
+      ended.processes.some((row) => row.pid === fixture.pid && row.start === fixture.start),
+    `the fixture did not end the shared app server ${fixture.pid}: ${JSON.stringify(ended)}`
+  );
+  setup.emit({ kind: "shared-app-server-ended", scenario, id, processes: ended.processes });
+  gate.release.resolve();
+  if (held === "accept")
+    await waitFor(
+      "the held accept to commit after the app server's end",
+      async () => (await setup.latest(id)).accepted_as === "user_turn"
+    );
+  else
+    await waitFor("the proxy to answer the held refusal unforwarded", () =>
+      replyPosts(wire, id).some((row) => row.phase === "dropped")
+    );
+  const accepted = await requireUnanswered(setup, fixture, id, "after the app server's end");
+  return { id, token, body, ended, endedAt, accepted };
+}
+
+async function requireUnanswered(
+  setup: SharedCodexRecoverySetup,
+  fixture: ServedSharedCodex,
+  id: string,
+  when: string
+): Promise<Attempt> {
+  const attempt = await setup.latest(id);
+  const rows = codexUserRows(fixture.transcriptPath, id);
+  requireCondition(
+    attempt.accepted_as === "user_turn" &&
+      attempt.write_receipt !== "written" &&
+      !attempt.written_at &&
+      !attempt.reply_id &&
+      rows === 0,
+    `invalid premise ${when}: Dispatch holds the Send accepted as ${attempt.accepted_as ?? "nothing"}, write receipt ${attempt.write_receipt ?? "none"}, reply ${attempt.reply_id ?? "none"}, with ${rows} user rows`
+  );
+  return attempt;
+}
+
+// A bounded wait of a case: its Send, and when its bound started and from what.
+interface Bound {
+  scenario: string;
+  session: string;
+  id: string;
+  since: number;
+  from: string;
+}
+
+// Waits for `probe` to answer while `boundMs` since `bound.since` has not passed. Past it, the
+// case records what the person is shown, Dispatch's stored attempt and the Send's row in the open
+// live view with a screenshot (`send-after-bound`), and fails.
+async function withinBound<T>(
+  setup: SharedCodexRecoverySetup,
+  bound: Bound,
+  what: string,
+  probe: () => T | undefined | Promise<T | undefined>
+): Promise<T> {
+  const value = await waitFor(what, async () => {
+    const answer = await probe();
+    if (answer !== undefined) return { answer };
+    if (Date.now() - bound.since <= setup.boundMs) return undefined;
+    const attempt = await setup.latest(bound.id);
+    const row = setup.page.locator(sendRowSelector(bound.id));
+    const notices = await row.getByTestId("agent-delivery-notice").allTextContents();
+    const screenshot = join(
+      setup.evidence,
+      "screenshots",
+      `codex-shared-${bound.scenario}-${bound.id}-after-bound.png`
+    );
+    await setup.page.screenshot({ path: screenshot });
+    setup.emit({
+      kind: "send-after-bound",
+      host: "codex-shared",
+      scenario: bound.scenario,
+      session: bound.session,
+      id: bound.id,
+      waitingFor: what,
+      boundMs: setup.boundMs,
+      from: bound.from,
+      attempt,
+      notices,
+      row: await row.allInnerTexts(),
+      screenshot,
+    });
+    throw new Error(
+      `${what} did not come within ${setup.boundMs} ms of ${bound.from}: Dispatch holds the Send ${attempt.state}, accepted as ${attempt.accepted_as ?? "nothing"}, write receipt ${attempt.write_receipt ?? "none"}, and its row in the live view shows ${JSON.stringify(notices)}; see ${screenshot}`
+    );
+  });
+  return value.answer;
+}
+
+// Dispatch's own expiry of a Send nothing resumed, within the bound: the attempt unconfirmed with
+// `write_receipt_expired_at`, and the open live view's notice that the Send did not reach the
+// agent and may still arrive if the session resumes, with its composer still usable. The thread is
+// then gone at the listener: nothing started its app server again.
+async function requireExpiry(
+  setup: SharedCodexRecoverySetup,
+  fixture: ServedSharedCodex,
+  bound: Bound
+) {
+  const { page } = setup;
+  const expired = await withinBound(
+    setup,
+    bound,
+    "Dispatch's unconfirmed outcome of the Send",
+    async () => {
+      const attempt = await setup.latest(bound.id);
+      return attempt.write_receipt === "unconfirmed" && attempt.write_receipt_expired_at
+        ? attempt
+        : undefined;
+    }
+  );
+  const unconfirmedAfterMs = Date.now() - bound.since;
+  const notice = page
+    .locator(sendRowSelector(bound.id))
+    .getByTestId("agent-delivery-notice")
+    .filter({ hasText: /Not delivered:.*may still arrive if the session resumes/s });
+  await withinBound(
+    setup,
+    bound,
+    "the live view's notice that the Send was not delivered",
+    async () => ((await notice.count()) > 0 ? true : undefined)
+  );
+  const noticeAfterMs = Date.now() - bound.since;
+  requireCondition(
+    await page.getByTestId("agent-composer").locator("textarea").isEditable(),
+    "expiry suppressed the new-message composer"
+  );
+  const registry = await fetch(
+    `${setup.listener}/v1/registry/${fixture.sessionId}?include=unresponsive`
+  );
+  requireCondition(
+    registry.status === 404 && (await registry.json()).state === "gone",
+    `the listener reads the thread ${registry.status}, not gone, after its app server ended`
+  );
+  const deadlineScreenshot = join(
+    setup.evidence,
+    "screenshots",
+    `codex-shared-${bound.scenario}-${bound.id}-deadline.png`
+  );
+  await page.screenshot({ path: deadlineScreenshot });
+  return {
+    expired,
+    unconfirmedAfterMs,
+    noticeAfterMs,
+    notice: await notice.first().textContent(),
+    deadlineScreenshot,
+  };
+}
+
+async function resume(
+  host: SharedCodexHost,
+  admission: "trusted" | "untrusted"
+): Promise<SharedCodexResumed> {
+  const resumed = await host.resume(admission);
+  requireCondition(
+    resumed.kind === "served-codex-resumed" && resumed.admission === admission,
+    `the fixture did not resume the thread: ${JSON.stringify(resumed)}`
+  );
+  return resumed;
+}
+
+function resumedProcesses(resumed: SharedCodexResumed) {
+  return {
+    pid: resumed.pid,
+    start: resumed.start,
+    pluginServer: resumed.pluginServer,
+    client: resumed.client,
+  };
+}
+
+// The resumed plugin's requests about the Send since `from`, once five heartbeats' recovery passes
+// have run after its outcome: it may have asked `/recover` at most twice, once from its recovery
+// pass and once from the redelivered frame, posted at most one reply, and must ask and post
+// nothing more in those heartbeats.
+async function settledRequests(
+  setup: SharedCodexRecoverySetup,
+  wire: readonly HttpObservation[],
+  id: string,
+  from: number
+): Promise<{ recovers: number; posted: number; replies: { phase: string; status?: number }[] }> {
+  const read = () => {
+    const since = wire.slice(from);
+    const replies = replyPosts(since, id);
+    return {
+      recovers: requests(since, id, "recover"),
+      replies: replies.map(({ phase, status }) => ({ phase, status })),
+      posted: replies.filter((row) => row.phase === "request").length,
+    };
+  };
+  const settled = read();
+  await span(
+    5 * setup.heartbeatMs,
+    "a heartbeat's recovery pass that asks Dispatch nothing and posts nothing leaves no event to wait for"
+  );
+  const total = read();
+  requireCondition(
+    total.recovers === settled.recovers && total.posted === settled.posted,
+    `the resumed plugin asked /recover ${settled.recovers} times and posted ${settled.posted} replies before five heartbeats, ${total.recovers} and ${total.posted} after`
+  );
+  requireCondition(
+    total.recovers <= 2,
+    `the resumed plugin asked /recover ${total.recovers} times, more than once from its recovery pass and once from the redelivered frame`
+  );
+  const statuses = total.replies.filter((row) => row.phase === "response");
+  requireCondition(
+    total.posted <= 1 && statuses.every((row) => row.status !== undefined && row.status < 300),
+    `the resumed plugin posted ${total.posted} replies, answered ${JSON.stringify(statuses)}`
+  );
+  return total;
+}
+
+function complete(
+  setup: SharedCodexRecoverySetup,
+  fixture: ServedSharedCodex,
+  scenario: string,
+  sent: InFlight,
+  outcome: Record<string, unknown>
+): void {
+  setup.emit({
+    kind: "scenario-complete",
+    host: "codex-shared",
+    scenario,
+    session: fixture.sessionId,
+    id: sent.id,
+    // The app server that ended.
+    pid: fixture.pid,
+    start: fixture.start,
+    ended: sent.ended.processes,
+    accepted: sent.accepted,
+    ...outcome,
+    fixtureEvidence: fixture.evidence,
+  });
+}
+
+// The messages Dispatch stores in reply to `id`.
+async function answersTo(setup: SharedCodexRecoverySetup, id: string) {
+  const thread = await setup.getThread(id);
+  return [thread.message, ...(thread.replies ?? [])].filter(
+    (message) => message.in_reply_to === id
+  );
+}
+
+// The Send's user rows across the thread's rollouts.
+function userRows(paths: readonly string[], id: string): number {
+  let rows = 0;
+  for (const path of new Set(paths)) rows += codexUserRows(path, id);
+  return rows;
+}
+
+function requests(
+  wire: readonly HttpObservation[],
+  id: string,
+  kind: HttpObservation["kind"]
+): number {
+  return wire.filter((row) => row.id === id && row.kind === kind && row.phase === "request").length;
+}
+
+// The proxy's observations of the reply POSTs for the message `id`.
+function replyPosts(wire: readonly HttpObservation[], id: string): HttpObservation[] {
+  return wire.filter((row) => row.id === id && row.kind === "reply");
 }
 
 // The live view shows the person the Send once, as delivered. It draws a Send its session's own

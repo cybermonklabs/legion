@@ -22,12 +22,21 @@
 // A wrapper around the shipped admission hook records each `UserPromptSubmit` decision, and a
 // prelude of the installed `dist/envoy-channel.js` records each plugin process with its parent.
 // Once the thread's first turn has ended, the fixture prints one `served-codex-shared-ready` record
-// with the thread id (the Dispatch session id), the processes and the paths the driver reads. It
-// then reads one JSON command per line on stdin until EOF:
+// with the thread id (the Dispatch session id), the processes and the paths the driver reads, and
+// the plugin's own refusal texts. It then reads one JSON command per line on stdin until EOF, and
+// answers each with one record that carries the command's `sequence`:
 //
 //   {"op":"queue","sequence":<n>,"text":"...","dispatchMessageId":"..."}
 //     runs `codex queue` for the thread with `text`, as that Dispatch message's marked prompt when
 //     `dispatchMessageId` is given, and prints `served-codex-queued` or `served-codex-queue-failed`.
+//   {"op":"end","sequence":<n>}
+//     ends the shared app server as a killed process ends (`endAppServer`), and prints
+//     `served-codex-app-server-ended` with each process it ended.
+//   {"op":"resume","sequence":<n>,"admission":"trusted"|"untrusted"}
+//     starts the daemon again on the same Codex home and resumes the thread in a new plain client
+//     (`resumeThread`), with the plugin's `UserPromptSubmit` hook no longer trusted where
+//     `admission` is untrusted, and prints `served-codex-resumed` with the new app server, its
+//     plugin server and the client.
 //
 // At EOF, and on any failure, it stops the client, the daemon and its app server, the daemon's
 // updater and every plugin process, each by its exact pid and start, then prints its result.
@@ -55,6 +64,7 @@ import {
 } from "../src/codex/codex-cli"
 import { dispatchPrompt } from "../src/codex/codex-message-id"
 import { sharedCodexRecordFile } from "../src/codex/codex-session-record"
+import { CODEX_ADMISSION_REFUSAL, CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const USAGE = "usage: codex-shared-admission.ts trusted|untrusted|control [--force-ready]"
@@ -354,9 +364,9 @@ function rolloutRows(path: string): { type?: string; payload?: { type?: string }
  *  placement as a new line, and every other escape sequence taken out. */
 const ESCAPE = String.fromCharCode(27)
 const BELL = String.fromCharCode(7)
-function screen(): string {
-  if (!existsSync(terminalLog)) return ""
-  return readFileSync(terminalLog, "utf8")
+function screen(log: string): string {
+  if (!existsSync(log)) return ""
+  return readFileSync(log, "utf8")
     .replaceAll(new RegExp(`${ESCAPE}\\[(\\d*)C`, "g"), (_, count: string) =>
       " ".repeat(Number(count || "1")),
     )
@@ -370,7 +380,8 @@ function screen(): string {
     )
 }
 
-/** The menus the client may show before its first turn, and the option this fixture takes. */
+/** The menus the client may show before its first turn or its resume, and the option this fixture
+ *  takes. */
 const MENUS = [
   // Shown only for a hook that is not trusted; `untrusted` leaves it untrusted.
   { caption: "Hooks need review", choice: "Continue without trusting" },
@@ -379,19 +390,24 @@ const MENUS = [
 
 let terminal: Bun.Terminal | undefined
 let client: Subprocess | undefined
+/** The plain client attached to the shared app server now. */
+let attachedClient: Running | undefined
 let daemonStarted = false
 let thread: string | undefined
+/** The shared app server that runs the thread; undefined once `end` has ended it, until `resume`
+ *  starts another. */
+let appServer: Running | undefined
 const failures: unknown[] = []
 
-/** Starts Codex's daemon for this Codex home. The daemon, and every plugin server its app server
- *  starts, run in this fixture's environment. */
-async function startDaemon(): Promise<void> {
+/** Starts Codex's daemon for this Codex home, its output in `<label>.log`. The daemon, and every
+ *  plugin server its app server starts, run in this fixture's environment. */
+async function startDaemon(label: string): Promise<void> {
   const start = Bun.spawn([codex, "app-server", "daemon", "start"], {
     env,
     cwd,
     stdin: "ignore",
-    stdout: Bun.file(join(root, "daemon-start.log")),
-    stderr: Bun.file(join(root, "daemon-start-stderr.log")),
+    stdout: Bun.file(join(root, `${label}.log`)),
+    stderr: Bun.file(join(root, `${label}-stderr.log`)),
   })
   daemonStarted = true
   const code = await Promise.race([start.exited, Bun.sleep(60_000).then(() => undefined)])
@@ -423,6 +439,212 @@ async function stopDaemon(): Promise<void> {
   if (stop.exitCode === null && stop.signalCode === null) {
     stop.kill("SIGKILL")
     await stop.exited
+  }
+}
+
+/** Sends `name` to the process with this exact pid and start, if it still runs. */
+function signalProcess(known: { pid: number; start: string }, name: NodeJS.Signals): void {
+  if (!alive(known)) return
+  try {
+    process.kill(known.pid, name)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+  }
+}
+
+/** A process `endAppServer` ended, and what it was. */
+interface Ended {
+  readonly role: string
+  readonly pid: number
+  readonly start: string
+}
+
+/**
+ * Ends the shared app server that runs the thread as a killed process ends: nothing of it takes
+ * another step after the end. Alone, a killed app server leaves processes that act for it: the
+ * plugin server sees its stdin close and stops, a standby deregisters the thread once the app
+ * server has exited, and the plain client attached to it starts the daemon again itself. So the
+ * app server, every plugin process still running and that client are each stopped (SIGSTOP) first,
+ * then each is killed (SIGKILL) and awaited, each by its exact pid and start.
+ */
+async function endAppServer(server: Running): Promise<Ended[]> {
+  const ended: Ended[] = [
+    { role: "shared app server", pid: server.pid, start: server.start },
+    ...pluginProcesses().map((row) => ({
+      role: row.standby ? "plugin standby" : "plugin server",
+      pid: row.pid,
+      start: row.start,
+    })),
+    ...(attachedClient === undefined
+      ? []
+      : [{ role: "plain client", pid: attachedClient.pid, start: attachedClient.start }]),
+  ].filter((known) => alive(known))
+  for (const known of ended) signalProcess(known, "SIGSTOP")
+  for (const known of ended) await kill(known, known.role)
+  attachedClient = undefined
+  terminal?.close()
+  terminal = undefined
+  return ended
+}
+
+/**
+ * Starts a plain `codex` client with `args` in a terminal of its own, whose screen goes to `log`,
+ * and answers the menus it shows until `done` returns a value. A menu is answered with its
+ * option's number, never Enter, once the client has drawn nothing for 300 ms, and again when the
+ * client drew nothing in the 2 s after a press. Once the client draws after a press without
+ * drawing the menu again, the menu is left: later menus are read from there on. The hook review is
+ * left with "Continue without trusting" where `review` allows one, and fails the fixture where not.
+ */
+async function runClient<T>(
+  what: string,
+  args: readonly string[],
+  log: string,
+  review: boolean,
+  done: () => T | undefined,
+): Promise<{ readonly value: T; readonly process: Running; readonly hookReview: number }> {
+  const term = new Bun.Terminal({
+    cols: 120,
+    rows: 40,
+    data(answer, bytes) {
+      const text = new TextDecoder().decode(bytes)
+      appendFileSync(log, bytes)
+      if (text.includes("\x1b[6n")) answer.write("\x1b[1;1R")
+      if (text.includes("\x1b[c")) answer.write("\x1b[?1;2c")
+      if (text.includes("]10;?")) answer.write("\x1b]10;rgb:ffff/ffff/ffff\x1b\\")
+      if (text.includes("]11;?")) answer.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
+    },
+  })
+  terminal = term
+  const plain = Bun.spawn([codex, ...args], { env, cwd, terminal: term })
+  client = plain
+  const started = running(plain.pid)
+  if (started === undefined) throw new Error(`the plain codex client ${args[0]} exited at once`)
+  attachedClient = started
+
+  let readFrom = 0
+  let drawn = 0
+  let drawnAt = Date.now()
+  let pressed: { at: number; length: number } | undefined
+  const presses: Record<string, number> = {}
+  const value = await until(what, () => {
+    if (plain.exitCode !== null || plain.signalCode !== null)
+      throw new Error(`the plain codex client exited; its screen is in ${log}`)
+    const found = done()
+    if (found !== undefined) return found
+    const now = Date.now()
+    const size = existsSync(log) ? readFileSync(log).byteLength : 0
+    if (size !== drawn) {
+      drawn = size
+      drawnAt = now
+    }
+    const text = screen(log)
+    if (pressed !== undefined && drawnAt > pressed.at && text.length > pressed.length) {
+      const after = text.slice(pressed.length)
+      if (!MENUS.some((menu) => after.includes(menu.caption))) {
+        readFrom = text.length
+        pressed = undefined
+      }
+    }
+    const shown = text.slice(readFrom)
+    for (const menu of MENUS) {
+      const at = shown.lastIndexOf(menu.caption)
+      if (at < 0) continue
+      if (menu.caption === "Hooks need review" && !review)
+        throw new Error(`${what}: the client asked for a hook review; see ${log}`)
+      const option = new RegExp(`(\\d+)\\.\\s*${menu.choice}`).exec(shown.slice(at))
+      if (option?.[1] === undefined) return undefined
+      const due =
+        pressed === undefined
+          ? now - drawnAt >= 300
+          : drawnAt <= pressed.at && now - pressed.at >= 2_000
+      if (due) {
+        term.write(option[1])
+        presses[menu.caption] = (presses[menu.caption] ?? 0) + 1
+        pressed = { at: now, length: text.length }
+      }
+      return undefined
+    }
+    return undefined
+  })
+  return { value, process: started, hookReview: presses["Hooks need review"] ?? 0 }
+}
+
+/** The thread's rollouts under this Codex home. */
+function rollouts(session: string): string[] {
+  const sessions = join(codexHome, "sessions")
+  if (!existsSync(sessions)) return []
+  return [...new Bun.Glob("**/rollout-*.jsonl").scanSync({ cwd: sessions, absolute: true })].filter(
+    (path) => path.endsWith(`-${session}.jsonl`),
+  )
+}
+
+/** A running plugin server whose parent is a shared app server of this Codex home, and that app
+ *  server, once the thread's record names it. */
+function threadServer(
+  session: string,
+): { readonly server: PluginProcess; readonly appServer: Running } | undefined {
+  for (const server of pluginProcesses()) {
+    if (server.standby || !alive(server)) continue
+    const found = managedAppServer(server.parent)
+    if (
+      found !== undefined &&
+      existsSync(sharedCodexRecordFile(stateDirectory, found.pid, session))
+    )
+      return { server, appServer: found }
+  }
+  return undefined
+}
+
+/**
+ * Starts the daemon again on this Codex home and resumes the thread in a new plain client, as a
+ * person comes back to it and types: `codex resume <thread> <prompt>`. Codex runs a resumed
+ * thread's `SessionStart` hooks, whose record the plugin registers the thread from, at its first
+ * turn, not at the resume. Where `admission` is untrusted, the plugin's `UserPromptSubmit` hook is
+ * first left with no trusted hash, through Codex's own `config/batchWrite`, and the client's hook
+ * review is left with "Continue without trusting". Resolves once a plugin server of the new app
+ * server runs and the thread's record names that app server.
+ */
+async function resumeThread(session: string, admission: "trusted" | "untrusted", order: number) {
+  if (admission === "untrusted")
+    await batchWrite(
+      pluginHooks(await listNativeHooks(command, cwd))
+        .filter((listed) => listed.eventName === "userPromptSubmit")
+        .map((listed) => ({
+          keyPath: `hooks.state.${JSON.stringify(listed.key)}`,
+          value: {},
+          mergeStrategy: "replace",
+        })),
+    )
+  const resolved = await listNativeHooks(command, cwd)
+  const hooks = pluginHooks(resolved).map((listed) => ({
+    event: listed.eventName,
+    trust: listed.trustStatus,
+    enabled: listed.enabled,
+  }))
+  const admissionHooks = hooks.filter((listed) => listed.event === "userPromptSubmit")
+  if (
+    admissionHooks.length !== 1 ||
+    admissionHooks[0]?.trust !== admission ||
+    admissionHookResolved(resolved, installed) !== (admission === "trusted")
+  )
+    throw new Error(`Codex resolved the resumed plugin's hooks as ${JSON.stringify(hooks)}`)
+  await startDaemon(`daemon-start-resume-${order}`)
+  const prompt = `codex-shared-resume-${crypto.randomUUID()}. Reply ok.`
+  const resumed = await runClient(
+    `the resume of thread ${session}`,
+    ["resume", session, prompt, "--no-alt-screen"],
+    join(root, `terminal-resume-${order}.log`),
+    admission === "untrusted",
+    () => threadServer(session),
+  )
+  if (resumed.hookReview > 0 !== (admission === "untrusted"))
+    throw new Error(`the resumed client's hook review took ${resumed.hookReview} presses`)
+  return {
+    ...resumed.value,
+    client: resumed.process,
+    prompt,
+    hooks,
+    hookReview: resumed.hookReview,
   }
 }
 
@@ -553,92 +775,27 @@ ${bundle}`,
   )
     throw new Error(`Codex resolved the ${capability} plugin's hooks as ${JSON.stringify(hooks)}`)
 
-  await startDaemon()
+  await startDaemon("daemon-start")
 
   const control = `codex-shared-control-${crypto.randomUUID()}`
-  const term = new Bun.Terminal({
-    cols: 120,
-    rows: 40,
-    data(answer, bytes) {
-      const text = new TextDecoder().decode(bytes)
-      appendFileSync(terminalLog, bytes)
-      if (text.includes("\x1b[6n")) answer.write("\x1b[1;1R")
-      if (text.includes("\x1b[c")) answer.write("\x1b[?1;2c")
-      if (text.includes("]10;?")) answer.write("\x1b]10;rgb:ffff/ffff/ffff\x1b\\")
-      if (text.includes("]11;?")) answer.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
-    },
-  })
-  terminal = term
-  const plain = Bun.spawn([codex, control, "--no-alt-screen"], { env, cwd, terminal: term })
-  client = plain
-  const clientProcess = running(plain.pid)
-  if (clientProcess === undefined) throw new Error("the plain codex client exited at once")
-
-  // A menu is answered with its option's number, never Enter, once the client has drawn nothing
-  // for 300 ms, and again when the client drew nothing in the 2 s after a press. Once the client
-  // draws after a press without drawing the menu again, the menu is left: later menus are read
-  // from there on.
-  let readFrom = 0
-  let drawn = 0
-  let drawnAt = Date.now()
-  let pressed: { at: number; length: number } | undefined
-  const presses: Record<string, number> = {}
-  const first = await until(`the first turn of the ${capability} client`, () => {
-    if (plain.exitCode !== null || plain.signalCode !== null)
-      throw new Error(`the plain codex client exited; its screen is in ${terminalLog}`)
-    const found = requests.find(
-      (row) => row.thread !== null && row.source !== "thread_title" && row.whole.includes(control),
-    )
-    if (found !== undefined) return found
-    const now = Date.now()
-    const size = existsSync(terminalLog) ? readFileSync(terminalLog).byteLength : 0
-    if (size !== drawn) {
-      drawn = size
-      drawnAt = now
-    }
-    const text = screen()
-    if (pressed !== undefined && drawnAt > pressed.at && text.length > pressed.length) {
-      const after = text.slice(pressed.length)
-      if (!MENUS.some((menu) => after.includes(menu.caption))) {
-        readFrom = text.length
-        pressed = undefined
-      }
-    }
-    const shown = text.slice(readFrom)
-    for (const menu of MENUS) {
-      const at = shown.lastIndexOf(menu.caption)
-      if (at < 0) continue
-      if (menu.caption === "Hooks need review" && capability !== "untrusted")
-        throw new Error(`the ${capability} client asked for a hook review; see ${terminalLog}`)
-      const option = new RegExp(`(\\d+)\\.\\s*${menu.choice}`).exec(shown.slice(at))
-      if (option?.[1] === undefined) return undefined
-      const due =
-        pressed === undefined
-          ? now - drawnAt >= 300
-          : drawnAt <= pressed.at && now - pressed.at >= 2_000
-      if (due) {
-        term.write(option[1])
-        presses[menu.caption] = (presses[menu.caption] ?? 0) + 1
-        pressed = { at: now, length: text.length }
-      }
-      return undefined
-    }
-    return undefined
-  })
-  const hookReview = presses["Hooks need review"] ?? 0
-  if (hookReview > 0 !== (capability === "untrusted"))
-    throw new Error(`the ${capability} client's hook review took ${hookReview} presses`)
-  const session = first.thread
+  const first = await runClient(
+    `the first turn of the ${capability} client`,
+    [control, "--no-alt-screen"],
+    terminalLog,
+    capability === "untrusted",
+    () =>
+      requests.find(
+        (row) =>
+          row.thread !== null && row.source !== "thread_title" && row.whole.includes(control),
+      ),
+  )
+  if (first.hookReview > 0 !== (capability === "untrusted"))
+    throw new Error(`the ${capability} client's hook review took ${first.hookReview} presses`)
+  const session = first.value.thread
   if (session === null) throw new Error("the first turn named no thread")
   thread = session
 
-  const transcriptPath = await until("the thread's rollout", () => {
-    const sessions = join(codexHome, "sessions")
-    if (!existsSync(sessions)) return undefined
-    return [...new Bun.Glob("**/rollout-*.jsonl").scanSync({ cwd: sessions, absolute: true })].find(
-      (path) => path.endsWith(`-${session}.jsonl`),
-    )
-  })
+  const transcriptPath = await until("the thread's rollout", () => rollouts(session)[0])
   await until("the thread's first turn to end", () =>
     rolloutRows(transcriptPath).some((row) => row.payload?.type === "task_complete")
       ? true
@@ -646,14 +803,11 @@ ${bundle}`,
   )
   // The thread runs in the shared app server: the plugin server's parent is the app server
   // Codex's daemon manages, not the client.
-  const pluginServer = await until("the plugin server of the shared app server", () =>
-    pluginProcesses().find((row) => !row.standby && managedAppServer(row.parent) !== undefined),
+  const setUp = await until(
+    "the plugin server of the shared app server and its thread record",
+    () => threadServer(session),
   )
-  const appServer = managedAppServer(pluginServer.parent)
-  if (appServer === undefined) throw new Error("the shared app server exited")
-  await until("the thread's record of the shared app server", () =>
-    existsSync(sharedCodexRecordFile(stateDirectory, appServer.pid, session)) ? true : undefined,
-  )
+  appServer = setUp.appServer
   emit({
     kind: "served-codex-shared-ready",
     capability,
@@ -661,46 +815,85 @@ ${bundle}`,
     version,
     sessionId: session,
     // The process that runs the thread.
-    pid: appServer.pid,
-    start: appServer.start,
-    appServer: appServer.argv.filter(Boolean),
-    pluginServer,
-    client: { pid: clientProcess.pid, start: clientProcess.start },
+    pid: setUp.appServer.pid,
+    start: setUp.appServer.start,
+    appServer: setUp.appServer.argv.filter(Boolean),
+    pluginServer: setUp.server,
+    client: { pid: first.process.pid, start: first.process.start },
     hooks,
-    hookReview,
+    hookReview: first.hookReview,
     transcriptPath,
     codexHome,
     stateDirectory,
     installed,
     decisions,
     modelRequests,
+    commandRefusal: CODEX_COMMAND_REFUSAL,
+    admissionRefusal: CODEX_ADMISSION_REFUSAL,
     evidence: root,
   })
 
-  const Command = z.object({
-    op: z.literal("queue"),
-    sequence: z.number().int(),
-    text: z.string().min(1),
-    dispatchMessageId: z.string().min(1).optional(),
-  })
+  const Sequence = z.number().int()
+  const Command = z.discriminatedUnion("op", [
+    z.object({
+      op: z.literal("queue"),
+      sequence: Sequence,
+      text: z.string().min(1),
+      dispatchMessageId: z.string().min(1).optional(),
+    }),
+    z.object({ op: z.literal("end"), sequence: Sequence }),
+    z.object({
+      op: z.literal("resume"),
+      sequence: Sequence,
+      admission: z.enum(["trusted", "untrusted"]),
+    }),
+  ])
   // The parent holds stdin open until it has its browser and HTTP evidence.
   for await (const line of console) {
     if (line.trim() === "") continue
     const order = Command.parse(JSON.parse(line))
-    try {
-      await queueMessage(
-        command,
-        session,
-        order.dispatchMessageId === undefined
-          ? order.text
-          : dispatchPrompt(order.dispatchMessageId, order.text),
-      )
-      emit({ kind: "served-codex-queued", sequence: order.sequence })
-    } catch (error) {
-      emit({ kind: "served-codex-queue-failed", sequence: order.sequence, error: String(error) })
+    if (order.op === "end") {
+      if (appServer === undefined) throw new Error("end: the shared app server has already ended")
+      const ended = await endAppServer(appServer)
+      appServer = undefined
+      emit({ kind: "served-codex-app-server-ended", sequence: order.sequence, processes: ended })
+    } else if (order.op === "resume") {
+      if (appServer !== undefined) throw new Error("resume: the shared app server still runs")
+      const resumed = await resumeThread(session, order.admission, order.sequence)
+      appServer = resumed.appServer
+      emit({
+        kind: "served-codex-resumed",
+        sequence: order.sequence,
+        admission: order.admission,
+        // The process that runs the thread now.
+        pid: resumed.appServer.pid,
+        start: resumed.appServer.start,
+        appServer: resumed.appServer.argv.filter(Boolean),
+        pluginServer: resumed.server,
+        client: { pid: resumed.client.pid, start: resumed.client.start },
+        prompt: resumed.prompt,
+        hooks: resumed.hooks,
+        hookReview: resumed.hookReview,
+        transcriptPaths: rollouts(session),
+      })
+    } else {
+      try {
+        await queueMessage(
+          command,
+          session,
+          order.dispatchMessageId === undefined
+            ? order.text
+            : dispatchPrompt(order.dispatchMessageId, order.text),
+        )
+        emit({ kind: "served-codex-queued", sequence: order.sequence })
+      } catch (error) {
+        emit({ kind: "served-codex-queue-failed", sequence: order.sequence, error: String(error) })
+      }
     }
   }
-  if (!alive(appServer)) throw new Error("the shared app server must stay live during the proof")
+  // An app server the proof ended stays ended; the one that runs the thread must still run.
+  if (appServer !== undefined && !alive(appServer))
+    throw new Error("the shared app server must stay live during the proof")
 } catch (error) {
   failures.push(error)
 } finally {

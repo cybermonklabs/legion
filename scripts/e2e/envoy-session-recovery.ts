@@ -24,8 +24,13 @@ import { claudeRecovery } from "./lib/session-recovery-cc";
 import { codexAdmission, codexRecovery, type ServedCodex } from "./lib/session-recovery-codex";
 import {
   codexSharedDelivered,
+  codexSharedRecovery,
   codexSharedRefused,
   type ServedSharedCodex,
+  SHARED_CODEX_RECOVERY_CASES,
+  type SharedCodexEnded,
+  type SharedCodexRecoveryCase,
+  type SharedCodexResumed,
 } from "./lib/session-recovery-codex-shared";
 import {
   type Attempt,
@@ -59,22 +64,34 @@ const runsCodexAdmission = selection === "all" || selection === "codex-admission
 const runsCodexRecovery = selection === "all" || selection === "codex-recovery";
 // The shared-app-server cases a selection runs, each on a served fixture of its own. The negative
 // controls run alone, never in `all`.
+type SharedCodexCase =
+  | "trusted"
+  | "untrusted"
+  | "control-a"
+  | "control-b"
+  | SharedCodexRecoveryCase;
 const sharedCodexCases =
   (
     {
-      all: ["trusted", "untrusted"],
-      "codex-shared": ["trusted", "untrusted"],
+      all: ["trusted", "untrusted", ...SHARED_CODEX_RECOVERY_CASES],
+      "codex-shared": ["trusted", "untrusted", ...SHARED_CODEX_RECOVERY_CASES],
       "codex-shared-control-a": ["control-a"],
       "codex-shared-control-b": ["control-b"],
-    } as Record<string, readonly ("trusted" | "untrusted" | "control-a" | "control-b")[]>
+    } as Record<string, readonly SharedCodexCase[]>
   )[selection] ?? [];
-// The arguments of `packages/claude-envoy/tests/codex-shared-admission.ts` for each case.
-const sharedCodexFixture = {
+// The arguments of `packages/claude-envoy/tests/codex-shared-admission.ts` for each case. Every
+// case of the app server's end starts on a trusted thread.
+const sharedCodexFixture: Record<SharedCodexCase, readonly string[]> = {
   trusted: ["trusted"],
   untrusted: ["untrusted"],
   "control-a": ["control"],
   "control-b": ["untrusted", "--force-ready"],
-} as const;
+  "accept-never": ["trusted"],
+  "before-bound": ["trusted"],
+  "slash-never": ["trusted"],
+  "recovery-slash": ["trusted"],
+  "recovery-untrusted": ["trusted"],
+};
 const codexExecutable = process.env.LEGION_TEST_CODEX;
 if (runsCodexAdmission && (!codexExecutable?.startsWith("/") || !existsSync(codexExecutable)))
   throw new Error("LEGION_TEST_CODEX must name the published absolute Codex 0.154.0 executable");
@@ -272,6 +289,9 @@ try {
   );
   // The run's heartbeat, which the stack's sessions beat at and the recovery windows wait in.
   const heartbeatMs = 1000;
+  // The run's gone horizon: a session that sent no heartbeat for this long reads gone, and Dispatch
+  // expires an accepted Send of it that has no native write once its due time has passed.
+  const goneHorizonMs = 30_000;
   const harness = Bun.spawn(
     [
       "setsid",
@@ -292,7 +312,7 @@ try {
         SESSION_DELIVERY_OMP: wrapper,
         SESSION_DELIVERY_HEARTBEAT_MS: String(heartbeatMs),
         SESSION_DELIVERY_LIVE_WINDOW: "10s",
-        SESSION_DELIVERY_GONE_HORIZON: "30s",
+        SESSION_DELIVERY_GONE_HORIZON: `${goneHorizonMs / 1000}s`,
         SESSION_DELIVERY_REAP_INTERVAL: "1s",
         ANTHROPIC_BASE_URL: model.url.origin,
       },
@@ -756,33 +776,17 @@ try {
     );
     emit({ ...fixture.ready, kind: "codex-shared-ready", controller: fixture.controller });
     let sequence = 0;
-    const queue = async (text: string, id?: string) => {
+    // Gives the fixture one command and resolves with its answer: its record of that sequence.
+    const command = async (op: Record<string, unknown>) => {
       const order = ++sequence;
-      fixture.input(
-        JSON.stringify({
-          op: "queue",
-          sequence: order,
-          text,
-          ...(id === undefined ? {} : { dispatchMessageId: id }),
-        })
-      );
-      const answer = await waitFor(`the shared fixture's codex queue ${order}`, () => {
+      fixture.input(JSON.stringify({ ...op, sequence: order }));
+      return waitFor(`the shared fixture's answer to ${op.op} ${order}`, () => {
         requireCondition(
           alive(fixture.controller),
           `served ${sharedCase} shared Codex fixture exited; evidence ${evidence}`
         );
-        return fixture
-          .records()
-          .find(
-            (row) =>
-              row.sequence === order &&
-              (row.kind === "served-codex-queued" || row.kind === "served-codex-queue-failed")
-          );
+        return fixture.records().find((row) => row.sequence === order);
       });
-      requireCondition(
-        answer.kind === "served-codex-queued",
-        `codex queue failed: ${answer.error}`
-      );
     };
     if (sharedCase === "trusted" || sharedCase === "control-a")
       await codexSharedDelivered(
@@ -790,10 +794,41 @@ try {
         fixture.ready,
         wire,
         configs.pi.envoy.url,
-        queue,
+        async (text, id) => {
+          const answer = await command({
+            op: "queue",
+            text,
+            ...(id === undefined ? {} : { dispatchMessageId: id }),
+          });
+          requireCondition(
+            answer.kind === "served-codex-queued",
+            `codex queue failed: ${answer.error}`
+          );
+        },
         sharedCase === "control-a"
       );
-    else await codexSharedRefused(surface, fixture.ready, wire, configs.pi.envoy.url);
+    else if (sharedCase === "untrusted" || sharedCase === "control-b")
+      await codexSharedRefused(surface, fixture.ready, wire, configs.pi.envoy.url);
+    else
+      await codexSharedRecovery(
+        sharedCase,
+        {
+          ...surface,
+          listener: configs.pi.envoy.url,
+          heartbeatMs,
+          // Dispatch expires the Send at its first due check after the session reads gone, one
+          // horizon after its last heartbeat; twice the horizon leaves room for the checks' pace.
+          boundMs: 2 * goneHorizonMs,
+          arm,
+        },
+        fixture.ready,
+        {
+          end: async () => (await command({ op: "end" })) as unknown as SharedCodexEnded,
+          resume: async (admission) =>
+            (await command({ op: "resume", admission })) as unknown as SharedCodexResumed,
+        },
+        wire
+      );
     await fixture.close();
   }
   await nats.close();

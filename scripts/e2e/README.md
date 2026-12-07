@@ -4952,11 +4952,45 @@ The fixture hands the plugin the run's heartbeat as `ENVOY_HEARTBEAT_MS`, as the
 - `shared-untrusted`: every plugin hook but `UserPromptSubmit` is trusted, so the thread still registers, and the fixture leaves the client's hook review with "Continue without trusting".
   The browser sends a unique plain Send, and the case requires what the 0.154.0 cases require while the app server lives: the plugin's admission refusal naming `/hooks`, stored at once and shown as `Failed: ` with no Waiting or Not delivered notice, and no accept request, native user row, marked inbox file, host-queue record, native queue change or model request.
 
-Two negative controls show that the cases can fail; neither is part of `all`, and each must exit nonzero.
+Five more cases, `codexSharedRecovery` in the same file, end the shared app server while a person's Send is in flight, each on a trusted fixture of its own.
+The proxy holds the Send's accept, or the refusal reply of a `/` Send, while the fixture ends the app server, and then lets it go: a held accept is forwarded, so Dispatch commits it after the end, and a held reply is answered 503 unforwarded, so Dispatch never stores it.
+The fixture ends the app server as a killed process ends: it stops (SIGSTOP) and then SIGKILLs, each by its exact PID and start, the app server, every plugin process (the plugin server and any standby) and the plain client attached to it.
+A lone SIGKILL of the app server would leave processes that act for it: the plugin server sees its stdin close and stops, a standby deregisters the thread once the app server has exited, and the plain client starts the daemon again itself.
+With all of them frozen first, nothing of the app server takes a step after its end, as when its process is killed with no chance to clean up: the listener learns of the end only from the thread's missing heartbeats, and Dispatch only from the listener.
+A resume runs `codex app-server daemon start` on the same Codex home and a new plain client, `codex resume <thread> <prompt>`, and the plugin server of the new app server registers the thread again and runs its recovery.
+The resume carries a prompt of its own, as a person who comes back and types: Codex runs a resumed thread's `SessionStart` hooks, whose record the plugin registers the thread from, at the thread's first turn, not at the resume.
+
+- `shared-accept-never` (step (8)(c)), as `accept-never`: the accept is held and nothing resumes the app server.
+  Dispatch must store the Send `unconfirmed` with `write_receipt_expired_at`, the open live view must show "Not delivered: … It may still arrive if the session resumes" with its composer still usable, and the listener must read the thread gone.
+  The rollout holds no user row of the Send, and Dispatch was asked to recover nothing.
+
+- `shared-before-bound` ((8)(d)), as `before-bound`: the accept is held and the app server is resumed at once.
+  The Send must arrive as one user row of the thread, written and sent, with a drained consumer, and the live view must show it delivered, never once Not delivered.
+  The resumed plugin may ask `/recover` about it at most twice, once from its recovery pass and once from the redelivered frame, and never again in the five heartbeats after the write.
+
+- `shared-slash-never` ((8)(e)), as `slash-never`: an unknown `/unknown-<token>` command, whose refusal reply is held, and nothing resumes the app server.
+  Before the end and after it, the Send must be an accepted user turn with no user row, written receipt or reply; the person is then told as in `shared-accept-never`, and Dispatch stores no answer.
+
+- `shared-recovery-slash` ((8)(f)), as `recovery-slash`: `shared-slash-never`, then the app server is resumed.
+  The resumed plugin must post one reply, answered with success, and no more in five heartbeats, and Dispatch must store it as the thread's one answer to the Send: the plugin's command refusal.
+  The live view, opened again, shows that answer.
+
+- `shared-recovery-untrusted` ((8)(g)), as `recovery-untrusted`: the accept is held, and the app server is resumed after the fixture has taken the trust of the plugin's `UserPromptSubmit` hook away through `config/batchWrite`; the resumed client's hook review is left with "Continue without trusting".
+  Dispatch must store the plugin's admission refusal, naming `/hooks`, as the attempt's failure, posted once and not again in five heartbeats, and the live view must show it as `Failed: ` with no Waiting or Not delivered notice.
+
+Each outcome the person waits for must come within the bound: twice the run's gone horizon (60 s) from the app server's end, or from the resume for the reply of `shared-recovery-slash`.
+Dispatch expires an accepted Send at its first due check after the thread reads gone, one horizon after its last heartbeat.
+An outcome that does not come within the bound fails the case after a `send-after-bound` record of Dispatch's stored attempt, the Send's row and its notices in the live view, and a screenshot.
+
+Two negative controls show that `shared-trusted` and `shared-untrusted` can fail; neither is part of `all`, and each must exit nonzero.
 Each forces the plugin's admission readiness to answer ready in its fixture's installed copy of `dist/envoy-channel.js`, whose `nativeAdmissionReady` then returns true at once; the shipped bundle has no such switch.
 `codex-shared-control-a` runs `shared-trusted` with the plugin's `UserPromptSubmit` hook taken out of the installed plugin.
 It must fail on the one-row assertion with two user rows; a run that finds one row fails on a line of its own, saying the control did not take the hook's deduplication away.
 `codex-shared-control-b` runs `shared-untrusted` with the hook still not trusted: the plugin queues the Send, and the case fails on its first assertion, with no `/hooks` refusal stored.
+
+The negative control of the five cases that end the app server is a run of a copy of this driver and fixture against the stack and the Codex plugin built at the commit before the fix, in a scratch clone outside this checkout.
+There, each Send shows accepted with no word after the bound, and each case ends on its `send-after-bound` record.
+That run is recorded evidence; this proof has no mode that builds another commit.
 
 Run from the authoritative checkout.
 `TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
@@ -4982,7 +5016,7 @@ Omitting the selection selects `all`.
 `silent-command` runs only Pi's silent command.
 `codex-admission` runs only the three live served Codex cases.
 `codex-recovery` runs only the two Codex recovery cases.
-`codex-shared` runs only the two shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
+`codex-shared` runs only the seven shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
 
 The hybrid model forwards only the stack's initial subscription/role setup to the configured gateway, because Claude's deferred MCP tools need its real ToolSearch setup.
@@ -5022,9 +5056,11 @@ The final `all-scenarios-passed` record appears only after every browser/process
 Neither file contains request bodies, credentials or process environments.
 `codex-<capability>.jsonl` holds the served fixture's start, ready and exit records, and the untrusted fixture's hook-review record; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
 Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt, the row's notice and screenshot.
-`codex-shared-<case>.jsonl` holds the shared fixture's ready, queue and exit records, and a `served-codex-leftover` record for each process it ended after the daemon's stop; its `evidence` path holds the Codex home with the thread's rollout, the hook decisions, the model-request identities, the plugin-process log and the terminal log.
-Shared `scenario-complete` records (host `codex-shared`) carry the thread id as `session` and the app server's identity.
+`codex-shared-<case>.jsonl` holds the shared fixture's ready, queue, end, resume and exit records, and a `served-codex-leftover` record for each process it ended after the daemon's stop; its `evidence` path holds the Codex home with the thread's rollout, the hook decisions, the model-request identities, the plugin-process log and each client's terminal log.
+Shared `scenario-complete` records (host `codex-shared`) carry the thread id as `session` and the app server's identity; in the five cases that end it, that is the app server that ended.
 `shared-trusted` adds the user rows before and after the second copy, the hook's decisions, the accept count, the receipt, the row's notices and both screenshots; `shared-untrusted` adds the admission fields above.
+The five cases that end the app server add each process the fixture ended and Dispatch's attempt once the held request went on; `shared-accept-never` and `shared-slash-never` add the times from the end to the unconfirmed outcome and to the notice, the stored attempt, the notice, the deadline screenshot, the accept, recover and reply counts and the user rows.
+`shared-before-bound` adds the resumed app server, plugin server and client, the times from the end to the resume and to the written receipt, the user rows, the accept and `/recover` counts, the receipt and a screenshot; `shared-recovery-slash` adds to the expiry fields the resumed processes, the reply POSTs, the `/recover` count, the receipt, the stored reply and a screenshot; `shared-recovery-untrusted` adds the resumed processes, the hooks Codex resolved, the hook-review presses, the time from the end to the refusal, the reply POSTs, the `/recover` count, the receipt, the notice and a screenshot.
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
 `recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.

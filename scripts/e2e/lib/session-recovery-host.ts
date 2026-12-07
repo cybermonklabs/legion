@@ -21,6 +21,9 @@ export interface Attempt {
   accepted_at?: string | null;
   write_receipt?: string | null;
   written_at?: string | null;
+  // When Dispatch itself expired the attempt unconfirmed; cleared by a later host failure, stored
+  // reply or native write.
+  write_receipt_expired_at?: string | null;
   reply_id?: string | null;
   error?: string | null;
 }
