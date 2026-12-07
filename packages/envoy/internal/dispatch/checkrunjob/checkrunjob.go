@@ -390,15 +390,10 @@ type reading struct {
 }
 
 // sameOutcome reports whether r and other give one outcome (JobOf): the same jobs make both, and
-// both map to one job name or both are refusals of one kind.
+// both map to one job name or both are refused. The makers alone decide whether judgeCandidate
+// maps a candidate and the kind of its refusal, so two refusals by the same jobs are of one kind.
 func (r reading) sameOutcome(other reading) bool {
-	if !slices.Equal(r.makers, other.makers) {
-		return false
-	}
-	if r.err == nil || other.err == nil {
-		return r.err == nil && other.err == nil && r.job == other.job
-	}
-	return sameRefusal(r.err, other.err)
+	return slices.Equal(r.makers, other.makers) && r.job == other.job
 }
 
 // text says what r reads as, for a *TwoJobsError's Readings: the job it maps to, with the one job
@@ -408,16 +403,6 @@ func (r reading) text(all []fileJob) string {
 		return fmt.Sprintf("%q refused (%v)", r.candidate, r.err)
 	}
 	return fmt.Sprintf("%q as the job %q (%s)", r.candidate, r.job, all[r.makers[0]])
-}
-
-// sameRefusal reports whether a and b, refusals of judgeCandidate, are of one kind: both a
-// *SharedJobNameError, both a *TwoJobsError, or both an error of no type of this package.
-func sameRefusal(a, b error) bool {
-	_, sharedA := a.(*SharedJobNameError)
-	_, sharedB := b.(*SharedJobNameError)
-	_, twoA := a.(*TwoJobsError)
-	_, twoB := b.(*TwoJobsError)
-	return sharedA == sharedB && twoA == twoB
 }
 
 // judgeCandidate is what JobOf reads candidate as, a candidate of checkRun that the jobs at makers,

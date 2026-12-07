@@ -154,8 +154,10 @@ step, asks GitHub for the job's own OIDC token, for the audience Dispatch's resu
 (Dispatch's `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
-`merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
-`head_sha` the result's commit, and to the checks whose job that check run's name maps to. The
+`merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
+`large-pr-lanes.yaml`, which runs a large pull request's slow jobs of `ci.yaml` at its approval:
+it holds the result to the token's check run, its `head_sha` the result's commit, and to the
+checks whose job that check run's name maps to. The
 action's own description says what it reads and when it joins no network and writes nothing.
 
 ## The Go producer and the broker's grant

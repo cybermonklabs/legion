@@ -829,10 +829,10 @@ func TestCheckrunjobReachesNoStore(t *testing.T) {
 
 // TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn holds that a name only one job of the
 // file can make, though under two of its candidates, gets that job's own refusal and never the
-// refusal of two jobs (409 CHECK_RUN_TWO_JOBS at the route), which says two jobs can make it and
-// names the one job twice. The job here has no matrix and a name that starts with an expression,
-// so it has no job name (R5), as a called workflow's job named ${{ inputs.os }} build has; the
-// expression can read the calling job's name and its " / " too (INFRA-6586's tester, at 4cd24837).
+// refusal of two jobs (409 CHECK_RUN_TWO_JOBS at the route), which says two jobs can make it. The
+// job here has no matrix and a name that starts with an expression, so it has no job name (R5), as
+// a called workflow's job named ${{ inputs.os }} build has; the expression can read the calling
+// job's name and its " / " too.
 func TestJobOfRefusesANameOneJobMakesTwoWaysAsThatJobsOwn(t *testing.T) {
 	t.Parallel()
 	jobs := ReadJobs([]byte("jobs:\n  b:\n    name: ${{ inputs.os }} build\n    runs-on: x\n    steps: []\n"))
