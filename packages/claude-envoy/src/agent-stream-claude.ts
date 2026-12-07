@@ -143,13 +143,15 @@ export interface ClaudeAgentStreamDeps {
    */
   readonly tagFor?: (row: string) => string | undefined
   /**
-   * Whether a row of the `command` door is the echo row a `$.command.run` of this session's
-   * claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id. Claude Code echoes
-   * the command it ran rather than the one that was asked for - `/cost` ran as `/usage`, and
-   * `/model anthropic/haiku` as `/model haiku`, measured live on 2.1.310 - so the echo row
-   * drawn is a second message the person never wrote, beside Dispatch's stored copy of the one
-   * they did send (INFRA-1026). Absent where no run of this session's can exist, and every
-   * command row is a person's own.
+   * Whether a row of the `command` door is a row of a `$.command.run` of this session's, which
+   * the run claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id: its echo, or
+   * the output behind that echo. Claude Code echoes the command it ran rather than the one that
+   * was asked for - `/cost` ran as `/usage`, and `/model anthropic/haiku` as `/model haiku`,
+   * measured live on 2.1.310 - so the echo row drawn is a second message the person never
+   * wrote, beside Dispatch's stored copy of the one they did send (INFRA-1026); and the output
+   * reaches the person as the run's Dispatch reply, so drawn it shows them the output twice.
+   * Absent where no run of this session's can exist, and every command row is a person's own
+   * or Claude Code's.
    */
   readonly runsCommandRow?: (row: string) => boolean
   /**
@@ -320,15 +322,15 @@ function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): bo
 
 /** What a row of the `command` door says a command printed, and the origin the view shows it
  *  under, or `undefined` where the row is no output row: a `!` command's output
- *  (`claudeBashOutput`), and a slash command's, read only off a row that starts with its tag
- *  (`isCommandBookkeeping`; the caveat is bookkeeping too and holds no output). Claude Code
- *  writes either row itself, and the model reads it, whoever ran the command. */
+ *  (`claudeBashOutput`), and a slash command's (`claudeCommandOutput`), each read only off a
+ *  row whose whole text is the shape Claude Code writes. Claude Code writes either row itself,
+ *  and the model reads it, whoever ran the command. */
 function commandPrinted(
   content: readonly ModContentBlock[],
 ): { readonly origin: string; readonly words: string } | undefined {
   const bash = claudeBashOutput(content)
   if (bash !== undefined) return { origin: "Claude Code bash output", words: bash }
-  const printed = isCommandBookkeeping(content) ? claudeCommandOutput(content) : undefined
+  const printed = claudeCommandOutput(content)
   return printed === undefined
     ? undefined
     : { origin: "Claude Code command output", words: printed }
@@ -574,20 +576,29 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     }
     if (door === "command") {
       if (foreignMeta) return
-      // Each row of a command is read by the tag it starts with (`./claude-rows`). A `!` command
-      // a person ran in bash mode is their row, drawn as the line they typed - `!ls` - rather
-      // than as the tags Claude Code wrote it in.
+      // Each row of a command is read by its whole text (`./claude-rows`): Claude Code files any
+      // user row that starts with one of its command tags by this door under the row's own
+      // origin, so a person's words after a tag they quoted go the way every other row does,
+      // below. A `!` command a person ran in bash mode is their row, drawn as the line they
+      // typed - `!ls` - rather than as the tags Claude Code wrote it in, after whatever they put
+      // before it, such as a picture.
       const typed = claudeBashCommandLine(message.content)
       if (typed !== undefined) {
-        recordRow(subject, event, "user", [{ text: typed, type: "text" }], timestamp, dispatchId)
+        const content = message.content.map(
+          (block, index): ClaudeStreamPart =>
+            index === typed.at ? { text: typed.line, type: "text" } : partOf(block),
+        )
+        recordRow(subject, event, "user", content, timestamp, dispatchId)
         return
       }
       // What a command printed is Claude Code's own row, which the model reads: drawn under the
       // person's name, a `!` command's output was a message they never wrote. It shows under
       // Claude Code with its words and none of its tags, and a row with no words shows nothing.
+      // The output of a command this session ran for a person is their Dispatch reply, and is
+      // not drawn beside it.
       const printed = commandPrinted(message.content)
       if (printed !== undefined) {
-        if (printed.words === "") return
+        if (printed.words === "" || deps.runsCommandRow?.(uuid) === true) return
         record(
           subject,
           {
@@ -604,10 +615,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         return
       }
       // A slash command a person ran writes its caveat, the echo of what was typed and its output
-      // (`./claude-rows`, `COMMAND_BOOKKEEPING_TAGS`). The echo is the person's message, drawn as
-      // the plain command line the person would have typed - `/clear`, `/effort low` - rather
-      // than as the tags Claude Code wrote it in; the caveat is drawn nowhere. A row that is
-      // neither goes the way every other row does, below.
+      // (`./claude-rows`, `COMMAND_OUTPUT_TAGS`). The echo is the person's message, drawn as the
+      // plain command line the person would have typed - `/clear`, `/effort low` - rather than
+      // as the tags Claude Code wrote it in; the caveat is drawn nowhere. A row that is neither
+      // goes the way every other row does, below.
       const line = claudeEchoedCommandLine(message.content)
       if (line !== undefined) {
         if (isPane && isPaneSeededRename(line)) return

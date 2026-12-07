@@ -232,8 +232,9 @@ export function answerBtw(
 
 /** A message whose row of the conversation has not arrived yet: the person's own words, which
  *  is what the row will say, and the Dispatch message that row is. A `/` message has no such
- *  row - the only row it writes is the one Claude Code echoes the command it ran in, which the
- *  live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). */
+ *  row - the rows it writes are the one Claude Code echoes the command it ran in and the output
+ *  behind it, which the live view draws nothing of (`./agent-stream-claude`,
+ *  `runsCommandRow`). */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
@@ -606,8 +607,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         options.effortPicked(inForce)
         said = thinkingPicked(inForce)
       } else {
-        // The person sees this command once, as the message Dispatch stored: the row Claude
-        // Code echoes the run in is drawn nowhere (`pickModel`), so no row is expected for it.
+        // The person sees this command once, as the message Dispatch stored, and its output once,
+        // as this reply: the rows Claude Code writes of the run, its echo and its output, are
+        // drawn nowhere (`pickModel`), so no row is expected for it.
         const output = await session.runCommand(name, value, body)
         // A command that printed nothing is answered all the same: `typedInputReply` has
         // nothing to say for an empty output, and silence is what the person was left with.

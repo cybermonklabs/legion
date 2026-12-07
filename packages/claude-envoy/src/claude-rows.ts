@@ -27,16 +27,16 @@ import type { ModContentBlock } from "../hooks/mod-protocol"
  * caveat row, which says the command's output went to the person rather than to the model and
  * carries `isMeta: true`; the echo row, which holds what was typed; and the output row. The
  * output row's `message.type` is `user` in some runs and `system` (`name: "local_command"`) in
- * others, so the tag its text starts with is the only safe discriminator
+ * others, so its text is the only safe discriminator
  * (`/legion/scratch/tmp/infra-1026-spike/config/projects/-legion-scratch-tmp-infra-1026-proof-work/22a2c318-8433-4659-9568-a5ce1a873926.jsonl:42-44`,
  * this plugin's own mod running `/usage`).
+ *
+ * Claude Code files any user row whose last text starts with one of these tags under the
+ * `command` door, keeping the row's own origin, so a person's words after a tag they quoted come
+ * in by that door too. A row is Claude Code's own only where its whole text is the one tag
+ * (`wholeTagged`).
  */
-const COMMAND_BOOKKEEPING_TAGS = [
-  "<local-command-caveat>",
-  "<local-command-stdout>",
-  "<local-command-stderr>",
-] as const
-
+const COMMAND_CAVEAT_TAG = "local-command-caveat"
 const COMMAND_OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr"] as const
 
 export function claudeRowText(value: unknown): string {
@@ -69,6 +69,17 @@ function taggedValue(text: string, tag: string): string | undefined {
   return text.slice(from + open.length, to).trim()
 }
 
+/** The value `text` holds where all of it, but the whitespace around it, is the one tag `tag` -
+ *  the shape of a row Claude Code writes itself - trimmed as `taggedValue` trims; `undefined`
+ *  where the text holds anything beside that tag, as a person's words after a tag they quoted. */
+function wholeTagged(text: string, tag: string): string | undefined {
+  const whole = text.trim()
+  const open = `<${tag}>`
+  const close = `</${tag}>`
+  if (!whole.startsWith(open) || !whole.endsWith(close)) return undefined
+  return whole.slice(open.length, whole.length - close.length).trim()
+}
+
 /**
  * The plain command line a row of the `command` door echoes, or `undefined` where the row is not
  * the echo of a command a person ran.
@@ -76,7 +87,7 @@ function taggedValue(text: string, tag: string): string | undefined {
  * Measured on 2.1.310: the echo row holds one text block naming `<command-name>/usage</command-
  * name>`, `<command-message>usage</command-message>` and `<command-args></command-args>`,
  * newline-separated, each tag on its own line (same transcript as
- * `COMMAND_BOOKKEEPING_TAGS`). The command line is the name, and the arguments after a space
+ * `COMMAND_OUTPUT_TAGS`). The command line is the name, and the arguments after a space
  * where there are any - `/clear`, `/effort low` - which is what the person typed and all of the
  * command the live view shows.
  */
@@ -98,49 +109,54 @@ export function claudeEchoedCommandLine(content: readonly ModContentBlock[]): st
  * wrote to stderr), and most commands put their whole output there and nowhere else -
  * `/effort low` resolves `$.command.run` with `{}` and writes
  * `<local-command-stdout>Set effort level to low …</local-command-stdout>` 158 ms later
- * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q2-310.jsonl:98-102`).
+ * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q2-310.jsonl:98-102`). Every writer of the row
+ * in the pinned 2.1.310 bundle writes one of the two tags and nothing beside it, so a row holding
+ * more is a person's words (`COMMAND_OUTPUT_TAGS`).
  */
 export function claudeCommandOutput(content: readonly ModContentBlock[]): string | undefined {
   const text = claudeRowText(content)
   for (const tag of COMMAND_OUTPUT_TAGS) {
-    const value = taggedValue(text, tag)
+    const value = wholeTagged(text, tag)
     if (value !== undefined) return value
   }
   return undefined
 }
 
-/** Whether a row of the `command` door is Claude Code's bookkeeping of the command rather than
- *  anything a person wrote: the caveat it records before the command runs, and the command's own
- *  output, whose raw tags published would show a reader inside the agent's conversation
- *  (INFRA-1026). The live view draws the output's words (`claudeCommandOutput`) and nothing of
- *  the caveat. */
+/** Whether a row is Claude Code's bookkeeping of a slash command rather than anything a person
+ *  wrote: the caveat it records before the command runs, and the command's own output, whose
+ *  raw tags published would show a reader inside the agent's conversation (INFRA-1026). The live
+ *  view draws the output's words (`claudeCommandOutput`) and nothing of the caveat. */
 export function isCommandBookkeeping(content: readonly ModContentBlock[]): boolean {
-  const text = claudeRowText(content)
-  return COMMAND_BOOKKEEPING_TAGS.some((tag) => text.startsWith(tag))
+  return (
+    wholeTagged(claudeRowText(content), COMMAND_CAVEAT_TAG) !== undefined ||
+    claudeCommandOutput(content) !== undefined
+  )
 }
 
 /** The tag the row of a person's `!` command holds the command in. */
 const BASH_INPUT_TAG = "bash-input"
 
-/** The tags of what a `!` command printed, in the order Claude Code writes them, and the tags
- *  the row it writes of that may start with. */
-const BASH_OUTPUT_TAGS = ["bash-stdout", "bash-stderr"] as const
-const BASH_OUTPUT_STARTS = ["<bash-stdout>", "<bash-stderr>", "<bash-exit-code>"] as const
+/** The whole text of the row Claude Code writes of what a `!` command printed: stdout, stderr,
+ *  or both in that order, then the exit code where it writes one (`claudeBashOutput`). */
+const BASH_OUTPUT_ROW =
+  /^(?:<bash-stdout>([\s\S]*?)<\/bash-stdout>)?(?:<bash-stderr>([\s\S]*?)<\/bash-stderr>)?(?:<bash-exit-code>-?\d+<\/bash-exit-code>)?$/
 
 /**
- * The line a person typed in bash mode, `!` and the command, or `undefined` where the row is not
- * the row of a `!` command.
+ * The line a person typed in bash mode, `!` and the command, and which block of the row holds
+ * it, or `undefined` where the row is not the row of a `!` command.
  *
- * Read in the pinned 2.1.310 bundle: the row is the person's input whose text is
- * `<bash-input>CMD</bash-input>`, after any blocks the person put before it (a pasted picture),
- * so its last text block is the one that starts with the tag, which is also where Claude Code's
- * own rule for the `command` door looks.
+ * Read in the pinned 2.1.310 bundle: the row is the person's input whose last text block is
+ * `<bash-input>CMD</bash-input>` and nothing else, after any blocks the person put before it (a
+ * pasted picture). A last text block holding more is a person's words after a tag they quoted,
+ * which Claude Code files under the same door.
  */
-export function claudeBashCommandLine(content: readonly ModContentBlock[]): string | undefined {
-  const last = content.findLast((block) => block.type === "text")?.["text"]
-  if (typeof last !== "string" || !last.startsWith(`<${BASH_INPUT_TAG}>`)) return undefined
-  const command = taggedValue(last, BASH_INPUT_TAG)
-  return command === undefined ? undefined : `!${command}`
+export function claudeBashCommandLine(
+  content: readonly ModContentBlock[],
+): { readonly at: number; readonly line: string } | undefined {
+  const at = content.findLastIndex((block) => block.type === "text")
+  const text = content[at]?.["text"]
+  const command = typeof text === "string" ? wholeTagged(text, BASH_INPUT_TAG) : undefined
+  return command === undefined ? undefined : { at, line: `!${command}` }
 }
 
 /**
@@ -151,18 +167,19 @@ export function claudeBashCommandLine(content: readonly ModContentBlock[]): stri
  * `<bash-input>` row, one text block
  * `<bash-stdout>OUT</bash-stdout><bash-stderr>ERR</bash-stderr>`, with
  * `<bash-exit-code>N</bash-exit-code>` after them for a command sent from outside the terminal,
- * and stderr alone where it ran nothing: `<bash-stderr>Not run: …</bash-stderr>`. The exit code
- * is a number and no words, so it is not shown.
+ * and stderr alone where it did not run the command or the command failed:
+ * `<bash-stderr>Not run: …</bash-stderr>`, `<bash-stderr>Command failed: …</bash-stderr>`. Any
+ * other text is no such row (`BASH_OUTPUT_ROW`). The exit code is a number and no words, so it
+ * is not shown.
  */
 export function claudeBashOutput(content: readonly ModContentBlock[]): string | undefined {
-  const text = claudeRowText(content)
-  if (!BASH_OUTPUT_STARTS.some((tag) => text.startsWith(tag))) return undefined
-  const words: string[] = []
-  for (const tag of BASH_OUTPUT_TAGS) {
-    const value = taggedValue(text, tag)
-    if (value !== undefined && value !== "") words.push(value)
-  }
-  return words.join("\n")
+  const row = BASH_OUTPUT_ROW.exec(claudeRowText(content).trim())
+  if (row === null) return undefined
+  const [, stdout, stderr] = row
+  if (stdout === undefined && stderr === undefined) return undefined
+  return [stdout, stderr]
+    .flatMap((value) => (value === undefined || value.trim() === "" ? [] : [value.trim()]))
+    .join("\n")
 }
 
 /**

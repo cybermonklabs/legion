@@ -159,7 +159,7 @@ function appendRow(
 
 /** The echo row Claude Code writes of a slash command, as 2.1.310 records it: one text block
  *  naming the command, the message it carries and its arguments, newline-separated, with every
- *  tag after the first indented (the transcripts `COMMAND_BOOKKEEPING_TAGS` names in
+ *  tag after the first indented (the transcripts `COMMAND_OUTPUT_TAGS` names in
  *  `../src/claude-rows`).
  *
  *  `origin` says nothing about who ran it, and the default is what a terminal writes: measured
@@ -958,6 +958,75 @@ test.each([
   },
 )
 
+// Claude Code files any user row whose last text starts with one of its command tags by the
+// `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
+// `asUser` for a Dispatch Send. Read by the tag it starts with, such a row lost the person's
+// words and its Dispatch id, and showed what they quoted as a command of theirs or as Claude
+// Code's output. Only a row whose whole text is the shape Claude Code writes is its row.
+const quotedTags = [
+  ["a `!` command's line", "<bash-input>ls</bash-input> explain this"],
+  ["a `!` command's output", "<bash-stderr>ENOENT</bash-stderr> what does this mean?"],
+  [
+    "a slash command's output",
+    "<local-command-stdout>Set model to sonnet</local-command-stdout> why?",
+  ],
+] as const
+test.each(quotedTags)(
+  "a person's words after %s they quoted stay their own whole message",
+  (_label, words) => {
+    const live = harness({ tagFor: (row) => (row === "row-sent" ? "dispatch-sent" : undefined) })
+    live.feed(
+      appendRow("command", [{ text: words, type: "text" }], {
+        origin: { kind: "composer" },
+        uuid: "row-typed",
+      }),
+      appendRow("command", [{ text: words, type: "text" }], {
+        origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
+        uuid: "row-sent",
+      }),
+    )
+
+    expect(
+      messages(live.replay()).map((message) => [
+        message.id,
+        message.role,
+        message.dispatchMessageId,
+        message.parts,
+      ]),
+    ).toEqual([
+      ["u1000:row-typed", "user", undefined, [{ text: words, type: "text" }]],
+      ["u1000:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]],
+    ])
+  },
+)
+
+// Claude Code writes a `!` command's line after whatever the person put before it in the
+// prompt, such as a pasted picture (`processBashCommand`'s `precedingInputBlocks` in the pinned
+// 2.1.310 bundle). The person's row keeps it, as every other row of theirs does.
+test("a `!` command with a picture put before it shows the picture, then the line typed", () => {
+  const live = harness()
+  live.feed(
+    appendRow(
+      "command",
+      [
+        { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
+        { text: "<bash-input>file shot.png</bash-input>", type: "text" },
+      ],
+      { origin: { kind: "composer" }, uuid: "row-bash-picture" },
+    ),
+  )
+
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "u1000:row-bash-picture",
+      [
+        { text: "[image]", type: "text" },
+        { text: "!file shot.png", type: "text" },
+      ],
+    ],
+  ])
+})
+
 // A person's `/` message from Dispatch runs as `$.command.run`, and the row Claude Code writes
 // of it echoes the command it ran rather than the one they sent: `/cost` ran as `/usage`, and
 // `/model anthropic/haiku` as `/model haiku`, both measured live on 2.1.310 (INFRA-1026).
@@ -1042,7 +1111,7 @@ test("a command typed at the terminal shows although its origin is the run's own
 })
 
 test.each(["ordinary", "recovered"] as const)(
-  "a %s command hides its early or late echo without hiding terminal commands",
+  "a %s command hides its early or late echo and its output without hiding terminal commands",
   async (kind) => {
     for (const early of [true, false]) {
       const finishing = Promise.withResolvers<ModCallResults["composer.run"]>()
@@ -1116,15 +1185,17 @@ test.each(["ordinary", "recovered"] as const)(
         }
         expect(await printed).toBe("Total cost:            $0.0993")
         feed(commandEcho("config", "", "row-terminal-after"))
+        feed(commandStdout("Config dialog dismissed", "row-terminal-after-stdout"))
 
         expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
-        // The run's output is Claude Code's own row, which the model reads, so it shows under
-        // Claude Code although the run's echo does not.
+        // The run's output is the person's Dispatch reply, so it is not drawn beside it either;
+        // the output of a command typed at the terminal is drawn.
+        expect(session.runsCommandRow("row-recovered-stdout")).toBe(true)
         expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
           ["user", "/help"],
           ["user", "/config"],
-          ["user", "Claude Code command output:Total cost:            $0.0993"],
           ["user", "/config"],
+          ["user", "Claude Code command output:Config dialog dismissed"],
         ])
       } finally {
         jest.useRealTimers()

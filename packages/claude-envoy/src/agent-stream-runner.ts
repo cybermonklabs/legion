@@ -141,11 +141,12 @@ export interface AgentStreamOptions {
   /** The Dispatch message a row of the conversation is, which tags that row so the Agents page
    *  shows a person's own message once rather than beside its stored copy. */
   readonly tagFor?: (row: string) => string | undefined
-  /** Whether a row of the `command` door is the echo row a `$.command.run` of this session's
-   *  claimed (`./mod-session`, `runsCommandRow`), asked by the row's own id: the view draws
-   *  nothing of it, since Claude Code echoes the command it ran rather than the one the person
-   *  sent. The order below is what makes it answer for the row being recorded - `observe`
-   *  hands the session each event before this stream records it. */
+  /** Whether a row of the `command` door is a row a `$.command.run` of this session's claimed -
+   *  its echo, or the output behind it (`./mod-session`, `runsCommandRow`) - asked by the row's
+   *  own id: the view draws nothing of it, since Claude Code echoes the command it ran rather
+   *  than the one the person sent, and the output is the run's Dispatch reply. The order below is
+   *  what makes it answer for the row being recorded - `observe` hands the session each event
+   *  before this stream records it. */
   readonly runsCommandRow?: (row: string) => boolean
   /** Whether a row of the `prompt` door is the row Claude Code wrote for this session's prompt
    *  at the messages a turn never read (`./mod-session`, `runsUnreadPrompt`), asked by the

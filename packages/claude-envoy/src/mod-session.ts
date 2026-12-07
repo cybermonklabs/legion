@@ -138,16 +138,18 @@ export interface ModSession extends ModStopSession {
   /** Take one of the mod's events. The live view hands over every event it reads, in order. */
   observe(event: ModEvent): void
   /**
-   * Whether the row `row` names is the echo row a `$.command.run` of this session's claimed,
-   * which is the row the live view must not draw as a person's message: Claude Code echoes the
-   * command it ran rather than the one that was asked for - `/cost` ran as `/usage`, and
-   * `/model anthropic/haiku` as `/model haiku`, measured live on 2.1.310 (INFRA-1026) - so the
-   * echo drawn is a second message the person never wrote, beside Dispatch's stored copy of the
-   * one they did send.
+   * Whether the row `row` names is a row a `$.command.run` of this session's claimed - its echo,
+   * or the output row behind that echo - which are rows the live view must not draw. Claude Code
+   * echoes the command it ran rather than the one that was asked for - `/cost` ran as `/usage`,
+   * and `/model anthropic/haiku` as `/model haiku`, measured live on 2.1.310 (INFRA-1026) - so
+   * the echo drawn is a second message the person never wrote, beside Dispatch's stored copy of
+   * the one they did send; and the output is what the run answers the person with on Dispatch,
+   * so drawn it shows them the output twice.
    *
-   * One echo row per run, claimed inside `COMMAND_ECHO_MS` of the native command's completion:
-   * `origin` separates nothing, since both reach `{"kind":"engine"}` (measured on live
-   * Claude Code 2.1.310). Every other command row is a person's own.
+   * One echo row per run, claimed inside `COMMAND_ECHO_MS` of the native command's completion,
+   * and the output row that comes next: `origin` separates nothing, since both reach
+   * `{"kind":"engine"}` (measured on live Claude Code 2.1.310). Every other command row is a
+   * person's own or Claude Code's.
    */
   runsCommandRow(row: string): boolean
   /**
@@ -268,7 +270,8 @@ interface CommandRun {
   rows?: Promise<string>
   /** Whether this run may claim its one echo within the completion's bounded window. */
   claiming: boolean
-  /** The echo row this run claimed, which is the row the live view draws nothing of. */
+  /** The echo row this run claimed, which is the row the live view draws nothing of, as it
+   *  draws nothing of the output row behind it. */
   echo?: string
   claimed?: () => void
   output?: string
@@ -387,7 +390,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     }
   }
   const commandRuns: CommandRun[] = []
-  const claimedEchoes = new Set<string>()
+  const claimedCommandRows = new Set<string>()
   const claimedUnreadPrompts = new Set<string>()
   const claimedAppends = new Set<string>()
   let behindEcho: CommandRun | undefined
@@ -395,7 +398,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   const echoMs = options.commandEchoMs ?? COMMAND_ECHO_MS
   const showMs = options.showMs ?? SHOW_TIMEOUT_MS
 
-  const runsCommandRow = (row: string): boolean => claimedEchoes.has(row)
+  const runsCommandRow = (row: string): boolean => claimedCommandRows.has(row)
   const runsUnreadPrompt = (row: string): boolean => claimedUnreadPrompts.has(row)
   const appendedRow = (row: string): boolean => claimedAppends.has(row)
 
@@ -409,7 +412,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (claiming === undefined) return
       claiming.claiming = false
       claiming.echo = uuid
-      rememberBounded(claimedEchoes, uuid, CLAIMED_ROWS_MAX)
+      rememberBounded(claimedCommandRows, uuid, CLAIMED_ROWS_MAX)
       claiming.claimed?.()
       return
     }
@@ -417,6 +420,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     behindEcho = undefined
     const output = claudeCommandOutput(content)
     if (output === undefined || run === undefined) return
+    rememberBounded(claimedCommandRows, uuid, CLAIMED_ROWS_MAX)
     run.output = output
     run.arrived?.()
   }
