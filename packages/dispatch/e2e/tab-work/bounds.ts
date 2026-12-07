@@ -735,6 +735,8 @@ export function listAnswerOf(text: string): ListAnswer {
   } catch {
     return { itemsAnswered: null };
   }
+  // The count reads response bytes the measure already captured, not live page state, so no wait
+  // comes before it.
   const items = listItems(body);
   return items === null ? { itemsAnswered: null } : { itemsAnswered: items };
 }
