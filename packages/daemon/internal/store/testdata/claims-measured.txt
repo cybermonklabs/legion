@@ -29,6 +29,7 @@ changed	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1
 changed	internal/store Store.IssueClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.IssuesClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.LiveClaimsTx 1	internal/store Store.ClaimsTx 1
+changed	internal/store Store.MergedHeads 1	internal/store Store.MergedHeads 1
 changed	internal/store Store.PausePodHoldsSince 1	internal/store Store.PausePodHoldsSince 1
 changed	internal/store Store.RecordClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.ReleasedOwnersWithNoBackstop 1	internal/store Store.ReleasedOwnersWithNoBackstop 1

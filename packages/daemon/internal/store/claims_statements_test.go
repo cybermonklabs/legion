@@ -477,6 +477,10 @@ func fixtureRows() []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
+		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
+			return err
+		}),
 		one("internal/store Store.OwedLaunchesWithNoIssueRecord 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.OwedLaunchesWithNoIssueRecord(ctx, Pause{ID: 1, Project: "LEGION", Since: at})
 			return err

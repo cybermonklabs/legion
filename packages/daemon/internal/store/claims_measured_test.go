@@ -180,7 +180,7 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // beside a statement's own included, and a marked statement with no pair, each fail it.
 //
 // testdata/claims-statements-at-main.txt holds each text of each statement of the measurement's
-// main source, 8e961beb11c11a026ebb7451afc514909a70033c, one line per text. Regenerate it with
+// main source, 15e474ad3a43479f726a8e02c1d01d264518ff4c, one line per text. Regenerate it with
 // historical walker a68109f6b4d313c483be319289e8779be8dfbdee and `go test ./internal/textcheck/ -run
 // '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
 // -dump-statements=<file>`. The current walk refuses main's untyped package string variables,
@@ -652,6 +652,10 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"internal/store Store.IssueClaimsTx 1": func() error { _, err := nowStore.IssueClaims(ctx, "alpha", "ALPHA-7"); return err },
 		"internal/store Store.IssuesClaimsTx 1": func() error {
 			_, err := nowStore.IssuesClaims(ctx, "alpha", []string{"ALPHA-7", "ALPHA-8"})
+			return err
+		},
+		"internal/store Store.MergedHeads 1": func() error {
+			_, err := nowStore.MergedHeads(ctx, "alpha", "ALPHA-7")
 			return err
 		},
 		"internal/store Store.ReleasedOwnersWithNoBackstop 1": func() error { _, err := nowStore.ReleasedOwnersWithNoBackstop(ctx, "alpha"); return err },

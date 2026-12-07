@@ -186,8 +186,14 @@ type Matcher struct {
 	patterns   []*regexp.Regexp
 }
 
-// Unread matches a nonempty placeholder. SQL's empty array literal '{}' is none.
-var Unread = regexp.MustCompile(`\{[^{}]+\}`)
+// Unread matches a placeholder, the braced label of a part the walk could
+// not read: a source expression ({*limit}) or a call's name
+// ({strconv.Itoa()}). A label always holds a character other than a digit or
+// a comma, since digits and commas alone are a readable constant or no Go
+// expression. Braces around digits and commas alone are SQL's own, a regular
+// expression's repeat count ({40}, {2,4}, {2,}) among them, and so is the
+// empty array literal '{}'; the text keeps each literally.
+var Unread = regexp.MustCompile(`\{[^{}]*[^{}0-9,][^{}]*\}`)
 
 // Matcher compiles this result's runtime text alternatives, not its migrations.
 func (r Result) Matcher() *Matcher {
