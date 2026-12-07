@@ -31,9 +31,7 @@ type serverDeliveryState struct {
 	// waits for them (waitBackground) before the database pool closes, so a deploy finishes them as
 	// http.Server.Shutdown finishes the requests in flight. A send bound to lifetime instead
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
-	// Nothing stops it, so its Go always runs the work it is handed: a request still in flight
-	// when shutdown stops waiting for the HTTP drain starts its keyed run then, and the wait
-	// waits for that run too.
+	// Nothing stops it, so its Begin and Go never refuse, and their callers drop the answer.
 	detached duty.Work
 	// warnedUnmatchedRuns holds a warnedProductionRun for each deploy run productionApplies has
 	// asked about - one with no production job or no configured apply step - so this process asks
