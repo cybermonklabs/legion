@@ -29,7 +29,9 @@ name: PR Title repair
 # its helper needs (`contents: read`, `pull-requests: read`). It is an exception to
 # skill://developing-ci's rule against re-runs, and bounded: one native re-run of a one-job
 # `pr-title` run, only for a head whose newest pr-title.yaml row failed or was cancelled before a
-# newer text edit.
+# newer text edit. Rule 20 of .github/scripts/check-workflow-files.sh holds this file to its
+# trigger, condition, permissions and steps
+# (`.github/scripts/ci_workflow_rules.py#check_private_name_workflows`).
 on:
   workflow_run:
     workflows: [PR Title]

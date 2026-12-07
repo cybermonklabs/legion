@@ -1,12 +1,13 @@
 """The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
-12 to 19 and 30 (its header numbers and says each): what no condition in ci.yaml may say, what every
+12 to 20 and 30 (its header numbers and says each): what no condition in ci.yaml may say, what every
 job's condition must say, what the cache fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml
 restores, that no other workflow of this repository runs on a merge group, the shape of ci.yaml's
 jobs that ci-ok's accounting reads, what a job that runs the results action may run go test with,
 what .github/workflows/ci-results.yaml, the workflow that reports CI results, with
-ci-results-push.yaml, which calls it, and the program checks of .dispatch/spec must hold, and the
-merge-group terms the merge queue's replacement run reads. None of them reads which files a change
-touched.
+ci-results-push.yaml, which calls it, and the program checks of .dispatch/spec must hold, the fixed
+shapes of private-names.yaml's two jobs, which read the deployment's list of private names, and of
+pr-title-repair.yaml, and the merge-group terms the merge queue's replacement run reads. None of
+them reads which files a change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the rules that
 hold the router (ROUTER_RULES) over ci.yaml and every workflow its jobs call, where ci.yaml holds
@@ -253,9 +254,10 @@ def _read_directory_workflows() -> dict:
 
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The five rules that walk the directory - the push-condition rule (through
+    in path order. The six rules that walk the directory - the push-condition rule (through
     ci_only_documents), the cache rule, the merge-group rule, the report rule
-    (check_report_steps) and the results-workflow rule (check_ci_results_workflow) - read this
+    (check_report_steps), the results-workflow rule (check_ci_results_workflow) and the
+    private-name workflows' rule (check_private_name_workflows) - read this
     one answer: parsing each file for each of them is a second read of every workflow in the
     repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
     reused directly without re-parsing from disk."""
@@ -1937,12 +1939,443 @@ def check_merge_group_terms(documents: dict, problems: list) -> None:
                                          problems)
 
 
+# ------------------------------------------------- the private-name workflows (rule 20)
+# Rule 20. .github/workflows/private-names.yaml is where the deployment's list of private names,
+# the stored secret PRIVATE_NAME_TERMS, meets a pull request: on pull_request_target GitHub runs
+# main's copy of the file, with a token that can write to this repository, beside a head the pull
+# request's author chose. So its two jobs, the scan job private-names and the edit job pr-title,
+# hold a fixed shape, and a change of the file that would run the head's code, read the list on a
+# fork's path or outside the steps that read it, or add a job, a step or a scope is refused
+# (.github/ci-notes/private-names.md#the-four-steps-and-why-the-heads-files-are-only-read).
+# .github/workflows/pr-title-repair.yaml, the completion handler of old pr-title.yaml rows, names
+# no stored secret and holds its fixed shape all the same: a workflow_run job runs main's file, and
+# this one holds `actions: write` to re-run another workflow's run
+# (.github/ci-notes/private-names.md#the-completion-handler-pr-title-repairyaml).
+#
+# The rule reads those two files alone, each by its path and each job by its id, whether or not a
+# job names the list, so a job that drops the list cannot leave its shape unread. Ported from
+# bf7dee05's check-workflow-secrets.py (scanner_gap, steps_gap and handler_gap) to this checker.
+# That file's rules over every other workflow, a list of the stored secrets a job may read and a
+# ban on forwarding one to a called workflow, are not: on this layout each Bazel job of ci.yaml
+# reads the remote cache's three named secrets, and a trusted caller forwards them
+# (.github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads).
+#
+# The scan job's check is the private-names check, posted by the job of that id in the file
+# MERGE_GROUP_CHECKS names. No name here holds the word CodeQL's clear-text logging query reads as
+# a secret ("trusted"), since the rule prints its reasons.
+SCAN_JOB, EDIT_JOB = "private-names", "pr-title"
+SCANNER_PATH = MERGE_GROUP_CHECKS[SCAN_JOB]
+HANDLER_PATH = f"{WORKFLOW_DIR}/pr-title-repair.yaml"
+TERMS_NAME = "PRIVATE_NAME_TERMS"
+# GitHub's generated token, which no stored secret is.
+GENERATED = "GITHUB_TOKEN"
+SAME_REPOSITORY = "github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id"
+TEXT_EDIT = "(github.event.changes.title || github.event.changes.body)"
+CHECKOUT = re.compile(r"actions/checkout@[0-9a-f]{40}")
+PINNED_CHECKOUT = "actions/checkout pinned to a commit (actions/checkout@<40 hex digits>)"
+SETUP_GO = "actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e"
+TERMS = "${{ secrets.PRIVATE_NAME_TERMS }}"
+TREE_RUN = '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"'
+TEXT_RUN = '"$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"'
+REPAIR_RUN = ('go run ./ci/cmd/pr-title-repair edit repair --repo "$GITHUB_REPOSITORY" --pull-request "$PR_NUMBER" '
+              '--head "$PR_HEAD" --edited-at "$PR_UPDATED_AT" --apply')
+NOT_CANCELLED = "${{ !cancelled() }}"
+HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm"}
+SCANNER_WORKFLOW_KEYS = {"name", "run-name", "on", True, "concurrency", "permissions", "jobs"}
+SCANNER_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "environment", "env", "permissions", "steps"}
+READ_SCOPES = {"contents": "read", "issues": "read", "pull-requests": "read"}
+MAIN_CHECKOUT_WITH = {"path": "trusted", "persist-credentials": False}
+HEAD_WITH = {"ref": "${{ github.event.pull_request.head.sha }}", "path": "candidate", "persist-credentials": False}
+TREE_ENV = {TERMS_NAME: TERMS, "PRIVATE_NAME_SCAN_ROOT": "${{ github.workspace }}/candidate"}
+TEXT_ENV = {"GH_TOKEN": "${{ github.token }}", TERMS_NAME: TERMS}
+SETUP_GO_WITH = {"go-version-file": "trusted/tools/go.mod", "go-download-base-url": "https://go.dev/dl", "token": "",
+                 "cache": False}
+# Steps 6 and 7 of the edit job each stop at 3 minutes and leave its conclusion to the text check.
+# The checkouts and scan stop at 2 minutes each, the text step at 7; the job's 21 minutes leave
+# those two their full 6 minutes, plus 2 minutes for setup and post steps.
+REPAIR_BOUNDS = {"continue-on-error": True, "timeout-minutes": 3}
+EDIT_JOB_TIMEOUT = 21
+
+
+def checkout_step(what: str, fixed: dict, wanted: dict) -> tuple:
+    return what, fixed, "uses", CHECKOUT, PINNED_CHECKOUT, "with", wanted
+
+
+def command_step(what: str, fixed: dict, run: str, wanted: dict) -> tuple:
+    return what, fixed, "run", re.compile(re.escape(run)), run, "env", wanted
+
+
+def setup_go_step(what: str, fixed: dict) -> tuple:
+    return what, fixed, "uses", re.compile(re.escape(SETUP_GO)), SETUP_GO, "with", SETUP_GO_WITH
+
+
+# Step 1 of the scan job and the handler.
+MAIN_CHECKOUT = checkout_step("step 1, the checkout of main's commit at trusted/", {}, MAIN_CHECKOUT_WITH)
+# Each job's steps, each as: what it is; the other keys it must carry exactly (`if`, `id`,
+# `working-directory`, `continue-on-error`, `timeout-minutes`), none where it names none; the key
+# that names its action or its command, the pattern that value must match and how a reason names
+# it; and the `with:` or `env:` it must carry exactly. A step may carry a `name:` beside them, and
+# nothing else.
+SCAN_STEPS = (
+    MAIN_CHECKOUT,
+    checkout_step("step 2, the checkout of the head at candidate/", {}, HEAD_WITH),
+    command_step("step 3, the scan of candidate/", {}, TREE_RUN, TREE_ENV),
+    command_step("step 4, the check of the pull request's text", {"if": NOT_CANCELLED}, TEXT_RUN, TEXT_ENV),
+)
+EDIT_STEPS = (
+    checkout_step("step 1, the checkout of main's commit at trusted/", {"timeout-minutes": 2}, MAIN_CHECKOUT_WITH),
+    checkout_step("step 2, the checkout of the head at candidate/",
+                  {"if": SAME_REPOSITORY, "timeout-minutes": 2}, HEAD_WITH),
+    command_step("step 3, the scan of candidate/", {"if": SAME_REPOSITORY, "timeout-minutes": 2}, TREE_RUN, TREE_ENV),
+    command_step("step 4, the check of the pull request's text with the list",
+                 {"if": f"${{{{ !cancelled() && {SAME_REPOSITORY} }}}}", "timeout-minutes": 7},
+                 TEXT_RUN, {"STEP_TIMEOUT_MINUTES": 7, **TEXT_ENV}),
+    command_step("step 5, the public-only check of a fork's text",
+                 {"if": f"${{{{ !cancelled() && !({SAME_REPOSITORY}) }}}}", "timeout-minutes": 7},
+                 TEXT_RUN, {"STEP_TIMEOUT_MINUTES": 7, "GH_TOKEN": "${{ github.token }}",
+                            "PRIVATE_NAME_PUBLIC_ONLY": "yes"}),
+    setup_go_step("step 6, the setup of Go for the repair", {"id": "setup-go", "if": NOT_CANCELLED, **REPAIR_BOUNDS}),
+    command_step("step 7, the repair of the head's newest pr-title.yaml row",
+                 {"if": "${{ !cancelled() && steps.setup-go.outcome == 'success' }}", **REPAIR_BOUNDS,
+                  "working-directory": "trusted/tools"},
+                 REPAIR_RUN, {"GITHUB_TOKEN": "${{ github.token }}",
+                              "PR_NUMBER": "${{ github.event.pull_request.number }}",
+                              "PR_HEAD": "${{ github.event.pull_request.head.sha }}",
+                              "PR_UPDATED_AT": "${{ github.event.pull_request.updated_at }}"}),
+)
+# Each job, as: its `if:` and what that `if:` keeps out, its permissions and how a reason names
+# them, and its steps. Only the edit job holds `actions: write`, which its repair step uses.
+SCANNER_JOBS = {
+    SCAN_JOB: (f"{SAME_REPOSITORY} && !{TEXT_EDIT} && (github.event.action != 'edited' || github.event.changes.base)",
+               "which keeps a fork's pull request and an edit of the title or the body out",
+               READ_SCOPES, "contents, issues and pull-requests read alone", SCAN_STEPS),
+    EDIT_JOB: (TEXT_EDIT, "which runs it for an edit of the title or the body alone",
+               {"actions": "write", **READ_SCOPES}, "actions write and contents, issues and pull-requests read alone",
+               EDIT_STEPS),
+}
+
+# The completion handler of old pr-title.yaml rows: on a `PR Title` run's completion it runs main's
+# repair helper with the run's id alone, in one job that takes a runner only for a failed or
+# cancelled run and holds `actions: write` beside the two reads its helper needs.
+HANDLER_JOB = "repair"
+HANDLER_TRIGGER = {"workflow_run": {"workflows": ["PR Title"], "types": ["completed"]}}
+HANDLER_IF = "github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'"
+HANDLER_SCOPES = {"actions": "write", "contents": "read", "pull-requests": "read"}
+HANDLER_WORKFLOW_KEYS = {"name", "on", True, "permissions", "jobs"}
+HANDLER_JOB_KEYS = {"if", "runs-on", "timeout-minutes", "permissions", "steps"}
+HANDLER_TIMEOUT = 10
+HANDLER_RUN = 'go run ./ci/cmd/pr-title-repair completion repair --repo "$GITHUB_REPOSITORY" --run "$LEGACY_RUN_ID" --apply'
+HANDLER_STEPS = (
+    MAIN_CHECKOUT,
+    setup_go_step("step 2, the setup of Go for the repair", {}),
+    command_step("step 3, the completion repair", {"working-directory": "trusted/tools"}, HANDLER_RUN,
+                 {"GITHUB_TOKEN": "${{ github.token }}", "LEGACY_RUN_ID": "${{ github.event.workflow_run.id }}"}),
+)
+
+# How the rule reads a stored secret's name in an expression: the expression ends at the first
+# `}}` outside a single-quoted string, a quoted string reads no context, and the context is read
+# in any case, by a member (`.X`, `['X']`, `["X"]`) or whole (WHOLE_CONTEXT).
+EXPRESSION_OPEN = "${{"
+QUOTED_STRING = re.compile(r"'(?:[^']|'')*'")
+STORED_CONTEXT = re.compile(r"(?<![\w.])secrets\b", re.IGNORECASE)
+CONTEXT_MEMBER = re.compile(r"\s*(?:\.\s*(\w+)|\[\s*'(\w+)'\s*\]|\[\s*\"(\w+)\"\s*\])")
+WHOLE_CONTEXT = "<the whole secrets context or a computed name>"
+
+
+def all_texts(value):
+    """Every string of a parsed YAML value, its keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            yield from all_texts(key)
+            yield from all_texts(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from all_texts(child)
+
+
+def quote_aware_expressions(text: str):
+    """Each `${{ … }}` expression of a string, as GitHub reads it: it ends at the first `}}` outside
+    a single-quoted string (actions/runner's TemplateReader), so a `}}` inside quotes ends nothing.
+    An expression with no end runs to the end of the string."""
+    start = text.find(EXPRESSION_OPEN)
+    while start != -1:
+        position, inside = start + len(EXPRESSION_OPEN), False
+        while position < len(text) and (inside or not text.startswith("}}", position)):
+            if text[position] == "'":
+                inside = not inside
+            position += 1
+        yield text[start + len(EXPRESSION_OPEN):position]
+        start = text.find(EXPRESSION_OPEN, position + 2)
+
+
+def stored_names(value):
+    """Each stored secret's name a value's expressions read, upper-cased as GitHub matches them,
+    or WHOLE_CONTEXT."""
+    for text in all_texts(value):
+        for expression in quote_aware_expressions(text):
+            # A quoted string reads no context; it is blanked in place, so offsets stay, and an
+            # index's quoted operand is read back from the expression itself.
+            blanked = QUOTED_STRING.sub(lambda match: " " * len(match.group()), expression)
+            for reference in STORED_CONTEXT.finditer(blanked):
+                member = CONTEXT_MEMBER.match(expression, reference.end())
+                name = member and next(group for group in member.groups() if group)
+                yield name.upper() if name else WHOLE_CONTEXT
+
+
+def trigger_names(document: dict) -> set:
+    """The workflow's own trigger events, as events reads `on:`."""
+    return {str(event) for event in events(document)}
+
+
+def names_shown(keys) -> str:
+    return ", ".join(sorted(str(key) for key in keys))
+
+
+def yaml_line(key, value) -> str:
+    """One `key: value` line, as YAML writes it. A reason is printed on one annotation line, so the
+    value stays on its line: `safe_dump` is given no width to fold a long scalar at, and a value it
+    would write over several lines (a mapping, a list, a string holding a line break) is written as
+    JSON, which YAML reads too."""
+    if isinstance(value, str) and "\n" not in value:
+        return yaml.safe_dump({key: value}, default_flow_style=False, sort_keys=False, width=float("inf")).strip()
+    return f"{key}: {json.dumps(value, default=str)}"
+
+
+def mapping_differences(have, wanted: dict) -> str:
+    """Each key in which a step's `with:` or `env:` differs from its fixed one, with what it holds."""
+    have = have if isinstance(have, dict) else {}
+    found = []
+    for key in sorted(set(have) | set(wanted), key=str):
+        if key not in wanted:
+            found.append(f"{key} is not in it")
+        elif key not in have:
+            found.append(f"{key} is missing")
+        elif have[key] != wanted[key]:
+            held, fixed = (yaml_line(key, value).partition(": ")[2] for value in (have[key], wanted[key]))
+            found.append(f"{key} is {held}, not {fixed}")
+    return "; ".join(found)
+
+
+def environment_name(job: dict):
+    """The job's Environment as a literal name, or None (none, or one an expression names)."""
+    environment = job.get("environment")
+    if isinstance(environment, dict):
+        environment = environment.get("name")
+    if isinstance(environment, str) and EXPRESSION_OPEN not in environment:
+        return environment
+    return None
+
+
+def step_key_said(key: str, value) -> str:
+    """How a reason names a step's key: `key: value` as YAML writes it, or no key: where it has none."""
+    return f"no {key}:" if value is None else f"`{yaml_line(key, value)}`"
+
+
+def scanner_gap(document: dict, name: str, job: dict, shared: dict):
+    """The first requirement a job of private-names.yaml does not meet, or None where it meets them all.
+
+    `shared` is the workflow's own keys but `jobs:` and `on:`, which reach every job.
+
+    Its workflow holds the two jobs of SCANNER_JOBS and no other, runs on pull_request_target alone,
+    so GitHub takes the workflow from main, and names no stored secret outside its jobs. Each job
+    reads the list from the private-names Environment, names it only in the fixed `env:` of the
+    steps that read it, and runs its fixed steps, each by its fixed path and under its fixed `if:`,
+    whether or not that `if:` skips the step for an event. The scan job runs for a pull request of
+    this repository at any event but an edit of the title or the body, so it skips a fork's, whose
+    head it would refuse to check out and whose author could probe the list through its verdict; it
+    holds read scopes only and runs four steps: main's commit checked out at trusted/, the head at
+    candidate/ with no credential left behind, trusted/'s private-name check over candidate/ and
+    trusted/'s pull-request text check. The edit job runs at an edit of the title or the body, a
+    fork's among them, and runs seven: main's commit at trusted/ for every head; the head's
+    checkout, the scan and the text check with the list, each only where the head is of this
+    repository (SAME_REPOSITORY); the text check public-only, with no secret, only where it is not;
+    and setup-go pinned to a commit and trusted/tools' repair helper, which alone uses the
+    `actions: write` the edit job holds beside the read scopes. Those two alone carry
+    `continue-on-error: true` and `timeout-minutes: 3`. The checkouts and scan stop at 2 minutes
+    each, and either text check stops at 7, with STEP_TIMEOUT_MINUTES bounding gh-read.sh's wait
+    within that step. The job's 21 minutes leave steps 6 and 7 their full 6 minutes after the
+    preceding steps' combined 13, plus 2 minutes for setup and post steps. Thus their failure,
+    a hang stopped at 3 minutes among them, leaves the job's conclusion, and so `pr-title`, to the
+    text check; no other step carries `continue-on-error`, so each other step's failure fails its
+    job. No other job, workflow or job default, container, service, shell, working directory,
+    environment variable or extra step may change what those run, so the head's files are only
+    ever read.
+
+    The checkout's action is any commit of actions/checkout (CHECKOUT), the Environment is read by
+    its name alone, the triggers by their event names, and the run's name, the concurrency, the
+    steps' names and the scan job's timeout are not held."""
+    jobs = set(document.get("jobs") or {})
+    if jobs - set(SCANNER_JOBS):
+        return (f"its workflow holds jobs beside {names_shown(SCANNER_JOBS)} ({names_shown(jobs - set(SCANNER_JOBS))}), "
+                f"which run outside these requirements")
+    if set(SCANNER_JOBS) - jobs:
+        return (f"its workflow holds no job {names_shown(set(SCANNER_JOBS) - jobs)}, so its jobs are not the two this "
+                f"rule holds")
+    if trigger_names(document) != {"pull_request_target"}:
+        return f"its workflow runs on {names_shown(trigger_names(document))}, not on pull_request_target alone"
+    if set(document) - SCANNER_WORKFLOW_KEYS:
+        return f"its workflow carries {names_shown(set(document) - SCANNER_WORKFLOW_KEYS)}, which can change what its steps run"
+    if document.get("permissions") != {}:
+        return "its workflow's permissions are not {}"
+    named = set(stored_names(shared))
+    if named:
+        return f"its workflow's own keys name stored secret {names_shown(named)}, which reaches every job"
+    wanted_if, keeps, scopes, scopes_said, wanted_steps = SCANNER_JOBS[name]
+    if set(job) - SCANNER_JOB_KEYS:
+        return f"the job carries {names_shown(set(job) - SCANNER_JOB_KEYS)}, which can change what its steps run"
+    if job.get("if") != wanted_if:
+        return f"its if: is not `{wanted_if}`, {keeps}"
+    if job.get("runs-on") not in HOSTED:
+        return f"it runs on {job.get('runs-on')}, not a GitHub-hosted runner ({names_shown(HOSTED)})"
+    if environment_name(job) != SCAN_JOB:
+        return f"its environment is not {SCAN_JOB}"
+    if set(job.get("env") or {}) - {"JOB_TIMEOUT_MINUTES"}:
+        return (f"the job's env sets {names_shown(set(job.get('env') or {}) - {'JOB_TIMEOUT_MINUTES'})}, which reaches "
+                f"every step")
+    if job.get("permissions") != scopes:
+        return f"its permissions are not {scopes_said}"
+    outside = set(stored_names({key: value for key, value in job.items() if key != "steps"}))
+    if outside:
+        return f"the job's own keys name stored secret {names_shown(outside)}, which only the fixed env: of a step may"
+    timeout = job.get("timeout-minutes")
+    if name == EDIT_JOB and not same(timeout, EDIT_JOB_TIMEOUT):
+        return (f"its timeout-minutes is not the integer {EDIT_JOB_TIMEOUT}, which leaves steps 6 and 7 their "
+                "6 minutes after the preceding steps' 13, plus 2 minutes for setup and post steps")
+    return steps_gap(job.get("steps"), wanted_steps)
+
+
+def steps_gap(steps, wanted_steps: tuple):
+    """The first of a job's steps that is not its fixed one, or None where each is: as many steps as
+    wanted, each carrying its name and its fixed keys alone, by its fixed action or command, with
+    its fixed `with:` or `env:`, and naming no stored secret in its name. A fixed key holds its
+    value's type as well (same), so `continue-on-error: 1` is no `true` and `timeout-minutes: "3"`
+    no 3. A step whose fixed keys hold no `continue-on-error` carries none, so its failure fails the
+    job."""
+    if not isinstance(steps, list) or len(steps) != len(wanted_steps) or not all(isinstance(s, dict) for s in steps):
+        return f"it does not run exactly its {len(wanted_steps)} steps"
+    for step, (what, fixed_keys, does, pattern, fixed, given, wanted) in zip(steps, wanted_steps):
+        extra = set(step) - ({"name", does, given} | set(fixed_keys))
+        if "continue-on-error" in extra:
+            return f"{what} carries continue-on-error, which would let the job succeed where this step fails"
+        if extra:
+            return f"{what} carries {names_shown(extra)}, which can change what it runs"
+        value = str(step.get(does, "")).strip()
+        if not pattern.fullmatch(value):
+            return f"{what} {'uses' if does == 'uses' else 'runs'} `{value}`, not {fixed}"
+        for key, fixed_value in fixed_keys.items():
+            held = step.get(key)
+            if not same(held, fixed_value):
+                return f"{what} carries {step_key_said(key, held)}, not {step_key_said(key, fixed_value)}"
+        if step.get(given) != wanted:
+            fixed_lines = ", ".join(f"`{yaml_line(key, wanted[key])}`" for key in sorted(wanted))
+            return (f"{what} carries another {given}: than its fixed one: {mapping_differences(step.get(given), wanted)}; "
+                    f"its fixed {given}: is {fixed_lines}")
+        named = set(stored_names(step.get("name", "")))
+        if named:
+            return f"{what} names stored secret {names_shown(named)} in its name, which only its fixed env: may"
+    return None
+
+
+def handler_gap(document: dict):
+    """The first requirement pr-title-repair.yaml does not meet, or None where it meets them all.
+
+    It runs on workflow_run alone, for the completion of the `PR Title` workflow's runs; its
+    permissions are {} but for its one job, `repair`, which runs only where the completed run
+    failed or was cancelled, on a GitHub-hosted runner for at most HANDLER_TIMEOUT minutes, with
+    `actions: write`, `contents: read` and `pull-requests: read` alone, and runs three steps: main's
+    commit checked out at trusted/ with no credential left behind (no ref, so no head's file),
+    setup-go pinned to a commit, and trusted/tools' repair helper given the run's id through `env:`.
+    It names no stored secret, and no other key of the workflow or the job may change what those
+    run: so no checkout of a head, no other executable, no Environment, no job name that could post
+    `pr-title` and no job env slips into it."""
+    if set(document) - HANDLER_WORKFLOW_KEYS:
+        return f"its workflow carries {names_shown(set(document) - HANDLER_WORKFLOW_KEYS)}, which can change what its steps run"
+    triggers = [document[key] for key in (True, "on") if key in document]
+    if triggers != [HANDLER_TRIGGER]:
+        return "its trigger is not workflow_run alone, on the completion of the PR Title workflow alone"
+    if document.get("permissions") != {}:
+        return "its workflow's permissions are not {}"
+    named = set(stored_names(document)) - {GENERATED}
+    if named:
+        return f"it names stored secret {names_shown(named)}, and it reads none"
+    jobs = document.get("jobs") or {}
+    if set(jobs) != {HANDLER_JOB}:
+        return f"its jobs are {names_shown(jobs)}, not the one job {HANDLER_JOB}"
+    job = jobs[HANDLER_JOB] if isinstance(jobs[HANDLER_JOB], dict) else {}
+    if set(job) - HANDLER_JOB_KEYS:
+        return f"the job carries {names_shown(set(job) - HANDLER_JOB_KEYS)}, which can change what its steps run"
+    if job.get("if") != HANDLER_IF:
+        return f"its if: is not `{HANDLER_IF}`, which takes a runner only for a run that failed or was cancelled"
+    if job.get("runs-on") not in HOSTED:
+        return f"it runs on {job.get('runs-on')}, not a GitHub-hosted runner ({names_shown(HOSTED)})"
+    timeout = job.get("timeout-minutes")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= HANDLER_TIMEOUT:
+        return f"its timeout-minutes is {timeout}, not a whole number from 1 to {HANDLER_TIMEOUT}"
+    if job.get("permissions") != HANDLER_SCOPES:
+        return "its permissions are not actions write, contents read and pull-requests read alone"
+    return steps_gap(job.get("steps"), HANDLER_STEPS)
+
+
+def check_private_name_workflows(problems: list) -> list:
+    """Rule 20: private-names.yaml's two jobs, each by its id, hold SCANNER_JOBS' fixed shape
+    (scanner_gap), whether or not they name the list, and of stored secrets they read
+    PRIVATE_NAME_TERMS alone; a private-names.yaml that holds neither job is refused whole; and
+    pr-title-repair.yaml holds its fixed shape (handler_gap), though it names no stored secret.
+    Each job's refusal names its first unmet requirement. A tree with neither file passes, and
+    the report line says which the rule read. It reads the files through directory_workflows."""
+    workflows = directory_workflows()
+    read = []
+    scanner = workflows.get(SCANNER_PATH)
+    if scanner is not None:
+        read.append(f"{SCANNER_PATH}'s two jobs hold their fixed shape")
+        shared = {key: value for key, value in scanner.items() if key not in ("jobs", "on", True)}
+        on = names_shown(trigger_names(scanner)) or "no trigger"
+        jobs = scanner.get("jobs") or {}
+        held = [name for name in jobs if name in SCANNER_JOBS]
+        if not held:
+            problems.append(error(SCANNER_PATH, f"{SCANNER_PATH} holds neither {SCAN_JOB} nor {EDIT_JOB}, the two jobs "
+                                                f"that read {TERMS_NAME} in their fixed shape alone, so whatever "
+                                                f"its jobs run is held by nothing (rule 20)"))
+        for name in held:
+            job = jobs[name] or {}
+            where = f"{SCANNER_PATH} job {name}"
+            named = set(stored_names([shared, job])) - {GENERATED}
+            listed = ", ".join(sorted(named))
+            if named - {TERMS_NAME}:
+                problems.append(error(SCANNER_PATH, f"{where}: names stored secret {listed}, but {on} can start it, and "
+                                                    f"there a pull request can change the code; of stored secrets "
+                                                    f"only {TERMS_NAME}, in this job's fixed shape, may be read here "
+                                                    f"(rule 20)"))
+                continue
+            gap = scanner_gap(scanner, name, job, shared)
+            if gap is not None and named:
+                problems.append(error(SCANNER_PATH, f"{where}: names stored secret {listed}, and only this job in its "
+                                                    f"fixed shape may read it on pull_request_target, but {gap} (rule 20)"))
+            elif gap is not None:
+                problems.append(error(SCANNER_PATH, f"{where}: reads no stored secret, but is one of the two jobs of "
+                                                    f"private-names.yaml, which hold their fixed shape on "
+                                                    f"pull_request_target, and {gap} (rule 20)"))
+    handler = workflows.get(HANDLER_PATH)
+    if handler is not None:
+        read.append(f"{HANDLER_PATH} holds its fixed shape")
+        gap = handler_gap(handler)
+        if gap is not None:
+            problems.append(error(HANDLER_PATH, f"{HANDLER_PATH}: the completion handler of old pr-title.yaml rows holds "
+                                                f"its fixed trigger, condition, permissions and steps, but {gap} "
+                                                f"(rule 20)"))
+    if not read:
+        return [f"rule 20 read neither {SCANNER_PATH} nor {HANDLER_PATH}, which this tree does not hold"]
+    return [f"rule 20: {', and '.join(read)}"]
+
+
 # ------------------------------------------------- what check-workflow-files.sh runs
 def check(documents: dict | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 30) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
-    others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow that
+    others (15, 18, 19 and 20) read the workflow directory, and run on every tree. A workflow that
     cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
     and every rule here passes over a tree that holds one: what it would read of that file is
     unknown, and a second refusal of the same fault would say nothing more. When `documents` is
@@ -1964,6 +2397,7 @@ def check(documents: dict | None = None) -> tuple:
         check_one_merge_group_workflow(problems)
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
+        report += check_private_name_workflows(problems)
     except RepositoryInputError as refusal:
         if refusal.path.startswith(f"{WORKFLOW_DIR}/") or refusal.path.startswith(f"{ACTIONS_DIR}/"):
             return [], report

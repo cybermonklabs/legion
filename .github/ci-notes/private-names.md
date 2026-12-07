@@ -251,7 +251,10 @@ started. It refuses a changed head, and a run that maps to no open pull request 
 one. The job checks out no file of a head, reads no stored secret and posts no `pr-title`. The
 handler's runs are no text-check runs: the re-run it requests is the old run's own attempt, which
 clears that row, and the edit's own run is the one that counts. The handler is the same bounded
-exception to skill://developing-ci's rule against re-runs as the repair step.
+exception to skill://developing-ci's rule against re-runs as the repair step, and rule 20 of
+.github/scripts/check-workflow-files.sh holds its file to its trigger, condition, permissions and
+steps, though it names no stored secret
+(`.github/scripts/ci_workflow_rules.py#check_private_name_workflows`).
 
 ## The merge-time cutover
 
@@ -300,4 +303,8 @@ The scan job's four steps, which the edit job's first four repeat for a head of 
 
 No step of the scan job runs a file of candidate/, installs a dependency or uses an action but
 actions/checkout; the edit job adds only actions/setup-go and trusted/tools' repair helper, built
-from main's tools module, never from candidate/.
+from main's tools module, never from candidate/. Rule 20 of .github/scripts/check-workflow-files.sh
+holds both jobs to that shape, step by step, each by its id and whether or not it names the list
+(`.github/scripts/ci_workflow_rules.py#check_private_name_workflows`), so a change that would run
+the head's code, read the list in another job of this workflow, outside the steps that read it or
+on a fork's path, or add a job, a step or a scope, is refused before it can merge.

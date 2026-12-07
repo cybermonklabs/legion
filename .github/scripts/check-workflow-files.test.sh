@@ -19,6 +19,8 @@ shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-workflow-files.sh"
+# The repository's own private-names.yaml is copied into the fixtures of rule 9 that need its jobs.
+repo_root=$(cd "$script_dir/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -1535,7 +1537,10 @@ run_check "$root"
 check "exits 0: each yields its required name where its condition fails, and so is no such job" "$(is "$status" 0)"
 
 # The jobs of private-names.yaml's shape: two jobs that wait for nothing, each named for a required
-# check under a condition of its own, the scan job's and the edit job's.
+# check under a condition of its own, the scan job's and the edit job's. Rule 9's cases of them
+# write the two jobs alone, a miniature of each, so they stand in ci.yaml, whose job private-names
+# may carry that check's name (rule 9's poster rule) and which holds no router here: rule 20 holds
+# private-names.yaml itself to its two jobs' whole fixed shape, which no miniature meets.
 same='github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id'
 text_edit='(github.event.changes.title || github.event.changes.body)'
 scan_if="$same && !$text_edit && (github.event.action != 'edited' || github.event.changes.base)"
@@ -1547,12 +1552,12 @@ check_job() {
   [ -z "$3" ] || printf '    if: %s\n' "$3"
   printf '    runs-on: ubuntu-latest\n    steps:\n      - run: echo %s\n' "$1"
 }
-# two_checks <root> <job>...: private-names.yaml holding those jobs, in that order.
+# two_checks <root> <job>...: ci.yaml holding those jobs, in that order, on private-names.yaml's event.
 two_checks() {
   local root=$1
   shift
   { printf 'name: Private names\non:\n  pull_request_target:\n    types: [opened, edited]\njobs:\n'; printf '%s\n' "$@"; } \
-    > "$root/.github/workflows/private-names.yaml"
+    > "$root/.github/workflows/ci.yaml"
 }
 scan_job=$(check_job private-names "$scan_name" "$scan_if")
 edit_job=$(check_job pr-title "$edit_name" "$text_edit")
@@ -1567,6 +1572,10 @@ root=$(fixture two-checks-reversed)
 two_checks "$root" "$edit_job" "$scan_job"
 run_check "$root"
 check "G-required-independent: the same two jobs, the edit job first: exits 0" "$(is "$status" 0)"
+root=$(fixture two-checks-real)
+cp "$repo_root/.github/workflows/private-names.yaml" "$root/.github/workflows/private-names.yaml"
+run_check "$root"
+check "G-required-independent: the repository's private-names.yaml, whose two jobs these are: exits 0" "$(is "$status" 0)"
 
 echo "case: G-unheld-job: a job beside them that is named for no required check writes another condition"
 root=$(fixture two-checks-unheld)
@@ -1687,18 +1696,10 @@ root=$(fixture names-expression)
 posting_file "$root" zz-names.yaml $'  names:\n    name: ${{ always() && \'private-names\' || \'other\' }}\n    if: ${{ always() }}\n'
 run_check "$root"
 check "a literal of its name expression: exits 1" "$(is "$status:$(contains "$out" "job 'names' can carry the name private-names")" 1:true)"
+# private-names.yaml's own job, as the repository holds it: rule 20 holds that file to its two
+# jobs' fixed shape, so a miniature of it would be refused there rather than passed here.
 root=$(fixture names-allowed)
-cat > "$root/.github/workflows/private-names.yaml" <<'YAML'
-name: Private names
-on: pull_request_target
-jobs:
-  private-names:
-    name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'private-names' || 'private-names (fork)' }}
-    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo names
-YAML
+cp "$repo_root/.github/workflows/private-names.yaml" "$root/.github/workflows/private-names.yaml"
 run_check "$root"
 check "private-names.yaml's own job: exits 0" "$(is "$status" 0)"
 root=$(fixture names-called)
