@@ -174,6 +174,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 		a.PprofPort = pulumi.IntRef(6060)
 		a.ApiV1End = dispatchAPIV1End
 		a.MergeWindowImage = dispatchMergeWindowImage
+		setMergeGroupCancel(a)
 	})})
 	for _, row := range fixtures {
 		for _, step := range []bool{false, true} {
@@ -205,6 +206,12 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 				}
 				require.NotEmpty(t, seen, "the inventory found Dispatch settings in pods")
 				require.Equal(t, args.MergeWindowImage != "", seen["DISPATCH_MERGE_WINDOW_WORKER_URL"])
+				// The list renders only beside the cancel App, which it needs; the App's three
+				// variables render whenever the App is set, list or no list.
+				require.Equal(t, len(args.MergeGroupCancels) > 0, seen["DISPATCH_MERGE_GROUP_CANCELS"])
+				for _, name := range []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"} {
+					require.Equal(t, args.CancelAppClientId != "", seen[name], name)
+				}
 				if step {
 					m.One(t, dispatchMigrateJobType)
 				} else {
