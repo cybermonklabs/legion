@@ -1,0 +1,22 @@
+{
+  "x-slack-retry-num": [
+    "1",
+    "2",
+    "3"
+  ],
+  "x-slack-retry-reason": [
+    "http_timeout",
+    "too_many_redirects",
+    "connection_failed",
+    "ssl_error",
+    "http_error",
+    "unknown_error"
+  ],
+  "first_retry": {
+    "x-slack-retry-num": "1",
+    "x-slack-retry-reason": "http_timeout"
+  },
+  "response_header_to_stop_retries": {
+    "x-slack-no-retry": "1"
+  }
+}
