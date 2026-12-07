@@ -2661,6 +2661,7 @@
           "resolution": null,
           "selected": null,
           "shaped": [],
+          "state": "live",
           "text": "The ask block says one thing.",
           "text_sha256": "33efce235fcb437ad5598c9c72bc5741ee24b073a5e447c7517bc4d0ff357a47",
           "uncertainty": null,
