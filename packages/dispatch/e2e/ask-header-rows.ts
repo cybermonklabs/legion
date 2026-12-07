@@ -57,13 +57,13 @@ export function containerWidth(name: string, rem = DEFAULT_FONT): number {
  *  (`--container-ask-block-line`, 36rem). */
 const ASK_BLOCK_LINE = containerWidth("ask-block-line");
 /** From this width of the ask body the time on its first line says its long form ("59 minutes
- *  ago", `Timestamp`'s `shortUnder`), and where nothing leads the line (a decision block's card)
- *  its end stands alone at the row's right, at most three quarters of it; below it the time says
- *  its short form ("59m ago") and that end takes the row's width from its left. The body is the
- *  container (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root), and both
- *  switch at `@max-[32rem]/ask-body`: the time in `web/src/features/refs/Timestamp.tsx`'s
- *  `SHORT_FORM_UNDER`, the end in `AskHeader.tsx`'s `UNLED`. Where something leads (the kind),
- *  the line keeps one layout on both sides of it, above the question's words. */
+ *  ago", `Timestamp`'s `shortUnder`), and below it its short form ("59m ago"). The body is the
+ *  container (`@container/ask-body` on `web/src/features/ask-body/AskBody.tsx`'s root), and the
+ *  time switches at `@max-[32rem]/ask-body` (`web/src/features/refs/Timestamp.tsx`'s
+ *  `SHORT_FORM_UNDER`). Where nothing leads the line (a decision block's card), its end takes the
+ *  row's whole width on both sides of it, who asked and when at its left and the label and the
+ *  copy control at its right (`AskHeader.tsx`'s `UNLED`). Where something leads (the kind), the
+ *  line keeps one layout on both sides of it, above the question's words. */
 export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
 /** Under this width of the ask body, where something leads the end of its first line (the kind),
  *  who asked and when stand beside the kind where every part fits on the line with the asker's

@@ -10,6 +10,7 @@ import {
   keptRewrite,
   OPTIONS,
   openSurface,
+  pressMenuItem,
   QUESTION,
   REWRITE_DEFINE_MODEL,
   REWRITE_PROMPT,
@@ -23,7 +24,7 @@ import {
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
 import { isPhone } from "./reading-pane";
-import { expect, type Page, test } from "./test";
+import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -32,7 +33,10 @@ import { asUser } from "./users";
  * (`[data-ask-card-end]`), after who asked and the relative time, and moves nothing. Each row
  * reads the card before Rewrite, then in each badge state in turn: Rewriting… while the stand-in
  * holds a failing answer, Rewrite failed, Rewriting… again while it holds a rewrite, Rewritten,
- * Original after `w`, and Rewritten after a second `w`.
+ * Original after `w`, and Rewritten after a second `w`. On the phone's screen Rewrite is the
+ * card's menu item and the badge's own press stands for `w`, as a phone's reader has no keys.
+ * Each row writes a picture of the card in Rewriting… and in Rewritten under its output
+ * directory.
  *
  * In every state the badge's box lies inside the top row's height and starts after the time's
  * box ends, and the top row's height and the question's top are what they were before Rewrite -
@@ -63,19 +67,23 @@ const BODY_WORDS = "The run that found it:";
 
 /**
  * The parts of the card each reading takes, inside the frame the badge is drawn in, by a
- * selector that must match one element there. Who asked is the asker's name as `AgentName`
- * draws it (`data-agent-name`): every surface draws it. The name's own mark
- * (`data-ask-asker-name`) is drawn only outside `NoTooltips`, so the Dashboard tab and the
- * thread record have none, and the part that holds who asked and when (`data-ask-card-asked`)
- * holds the time as well and, inside `NoTooltips`, spans the room its line leaves, so its box
- * says where that room ends rather than where the name stands.
+ * selector that must match one element there. Who asked is the asker's own element, the first
+ * child of the span that holds it and the time, which is the last child of the part that holds
+ * who asked and when (`data-ask-card-asked`), after the dot where something leads
+ * (`CardAskHeader`'s `named`). Every surface draws it, whatever names the asker: `AgentName`,
+ * which marks its root `data-agent-name`, or `AskAgent` where the host names agents from the
+ * cache, as the Dashboard tab and the thread record do (`DashboardAskBody`), and draws no
+ * such mark. The name's own mark (`data-ask-asker-name`) is drawn only outside `NoTooltips`,
+ * and the part that holds who asked and when holds the time as well and, inside `NoTooltips`,
+ * spans the room its line leaves, so its box says where that room ends rather than where the
+ * name stands.
  */
 const PARTS = {
   "Answer button": "[data-ask-action]",
   "answer box": "textarea[data-ask-answer]",
   "relative time": "[data-ask-card-end] time",
   "top row": "[data-ask-card-end]",
-  "who asked": "[data-ask-card-asked] [data-agent-name]",
+  "who asked": "[data-ask-card-asked] > span:last-child > :first-child",
 } as const;
 
 /** A box as the page draws it, in px from the frame's top-left corner: a scroll of what holds
@@ -330,16 +338,27 @@ function expectEveryBoxKept(what: string, was: Reading, now: Reading, than: stri
     .toBeLessThanOrEqual(SLACK);
 }
 
-/** Presses `r` on the card in hand and waits for the route's answer, which comes while the
- *  stand-in still holds the rewrite. */
-async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void> {
-  await hand.grab();
+/** Starts Rewrite on the card and waits for the route's answer, which comes while the
+ *  stand-in still holds the rewrite: on the desktop's screen `r` on the card in hand, and on
+ *  the phone's the card's menu item, as a phone's reader has no keys to press (and on the
+ *  margin's sheet `r` does not reach the card). */
+async function pressRewrite(
+  page: Page,
+  hand: Hand,
+  askId: string,
+  screen: SurfaceScreen
+): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
   );
-  await page.keyboard.press("r");
+  if (screen === "phone") {
+    await pressMenuItem(hand.card, "rewrite");
+  } else {
+    await hand.grab();
+    await page.keyboard.press("r");
+  }
   const response = await answered;
   expect(response.status()).toBe(202);
   const answer: unknown = await response.json();
@@ -347,7 +366,7 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
 }
 
 /** Takes the badge on `surface` through every state it draws and holds it to the top row. */
-async function badgeOn(page: Page, surface: Surface, project: string): Promise<void> {
+async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
   // The clock stands still from here, after the seed, so the relative time keeps its words, and
@@ -355,9 +374,20 @@ async function badgeOn(page: Page, surface: Surface, project: string): Promise<v
   await page.clock.setFixedTime(Date.now());
   const screen: SurfaceScreen = isPhone(page) ? "phone" : "desktop";
   const hand = await openSurface(page, surface, seeded, screen);
-  const at = (state: string) => `the ${surface} in ${project}, ${state}`;
+  const at = (state: string) => `the ${surface} in ${testInfo.project.name}, ${state}`;
   const badge = badgeOf(hand.frame);
   const question = questionSelector(surface, false);
+  // Shows the other wording: on the desktop's screen `w` on the card in hand, and on the
+  // phone's a press of the badge itself, as `ask-card-rewrite.e2e.ts` presses it, since a
+  // phone's reader has no `w`.
+  const toggleWording = async () => {
+    if (screen === "phone") {
+      await badge.click();
+      return;
+    }
+    await hand.grab();
+    await page.keyboard.press("w");
+  };
   await expect(hand.question).toContainText(QUESTION);
   // In hand before the first reading, as in every one after it: taking the card moves the focus
   // into it, which may scroll what holds it and draws its focus.
@@ -373,9 +403,10 @@ async function badgeOn(page: Page, surface: Surface, project: string): Promise<v
       reply: { delayMs: HOLD_MS, status: 400, text: "the stand-in refuses this rewrite" },
     },
   ]);
-  await pressRewrite(page, hand, seeded.askId);
+  await pressRewrite(page, hand, seeded.askId, screen);
   await expect(badge).toHaveText("Rewriting…");
   const rewriting = await settledReading(hand, question, "rewriting", at("Rewriting…"));
+  await hand.frame.screenshot({ path: testInfo.outputPath(`${surface}-rewriting.png`) });
   expectBadgeInTopRow(at("Rewriting…"), before, rewriting);
   expectEveryBoxKept(at("Rewriting…"), before, rewriting, "before Rewrite");
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
@@ -383,9 +414,9 @@ async function badgeOn(page: Page, surface: Surface, project: string): Promise<v
   expectBadgeInTopRow(at("Rewrite failed"), before, failed);
   expectEveryBoxKept(at("Rewrite failed"), before, failed, "before Rewrite");
 
-  // `r` again, the retry, which the stand-in now answers with a rewrite.
+  // Rewrite again, the retry, which the stand-in now answers with a rewrite.
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: HOLD_MS })]);
-  await pressRewrite(page, hand, seeded.askId);
+  await pressRewrite(page, hand, seeded.askId, screen);
   await expect(badge).toHaveText("Rewriting…");
   const retrying = await settledReading(hand, question, "rewriting", at("Rewriting… again"));
   expectBadgeInTopRow(at("Rewriting… again"), before, retrying);
@@ -393,10 +424,10 @@ async function badgeOn(page: Page, surface: Surface, project: string): Promise<v
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
   await expect(hand.question).toContainText(REWRITTEN);
   const rewritten = await settledReading(hand, question, "rewritten", at("Rewritten"));
+  await hand.frame.screenshot({ path: testInfo.outputPath(`${surface}-rewritten.png`) });
   expectBadgeInTopRow(at("Rewritten"), before, rewritten);
 
-  await hand.grab();
-  await page.keyboard.press("w");
+  await toggleWording();
   await expect(badge).toHaveText("Original");
   const block = surface === "decision block";
   await expect(block ? hand.card.locator("[data-ask-question]") : hand.question).toContainText(
@@ -410,7 +441,7 @@ async function badgeOn(page: Page, surface: Surface, project: string): Promise<v
   );
   if (block) {
     // The same state read again with the badge out of the layout, then drawn again before the
-    // second `w`.
+    // wording is toggled back.
     const display = await badge.evaluate((element) => {
       const was = element.style.display;
       element.style.display = "none";
@@ -433,13 +464,12 @@ async function badgeOn(page: Page, surface: Surface, project: string): Promise<v
     expectBadgeInTopRow(at("Original"), before, original);
   }
 
-  await hand.grab();
-  await page.keyboard.press("w");
+  await toggleWording();
   await expect(badge).toHaveText("Rewritten");
   await expect(hand.question).toContainText(REWRITTEN);
-  const again = await settledReading(hand, question, "rewritten", at("Rewritten after w twice"));
-  expectBadgeInTopRow(at("Rewritten after w twice"), before, again);
-  expectEveryBoxKept(at("Rewritten after w twice"), rewritten, again, "before the first w");
+  const again = await settledReading(hand, question, "rewritten", at("Rewritten again"));
+  expectBadgeInTopRow(at("Rewritten again"), before, again);
+  expectEveryBoxKept(at("Rewritten again"), rewritten, again, "before Original");
 }
 
 for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES]) {
@@ -450,7 +480,7 @@ for (const surface of [...SURFACES, ...ISSUE_PAGE_SURFACES]) {
   }, testInfo) => {
     const alice = await asUser(browser, "alice");
     try {
-      await badgeOn(await alice.newPage(), surface, testInfo.project.name);
+      await badgeOn(await alice.newPage(), surface, testInfo);
     } finally {
       await alice.close();
     }
