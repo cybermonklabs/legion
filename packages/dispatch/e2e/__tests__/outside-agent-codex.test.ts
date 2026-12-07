@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { findTool, nextTurn, type Plan, whoamiOf } from "../acceptance/outside-agent-codex-model";
 import {
@@ -1901,7 +1901,9 @@ describe("the Codex leg's stand-in model, on the requests Codex sends it", () =>
   });
 });
 
-describe.skipIf(skipWithout("bun"))("the stand-in Codex's keys", () => {
+// The reader runs under bun: a host without it skips these rows outside CI, and under GitHub
+// Actions fails each by name (hostGate).
+hostGate({ programs: ["bun"] }).describe("the stand-in Codex's keys", () => {
   test(
     "a key whose line is read half-written is read once it is whole, not lost: a Down written in two parts, then an Enter, reads as Down and Enter",
     async () => {

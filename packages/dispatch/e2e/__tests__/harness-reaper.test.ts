@@ -4,7 +4,7 @@
  *  `startLogged` (e2e/harness-postgres.ts) outlives its starter's death, and the order the
  *  reaper works in.
  *
- *  The first seven rows each drive a starter of its own, a `bun -e` over this checkout's modules,
+ *  The first eight rows each drive a starter of its own, a `bun -e` over this checkout's modules,
  *  the way Playwright's runner and `e2e/harness-up.ts` start the harness: each reads the
  *  starter's first line, then kills it or lets it end. A starter that is to be killed stays up
  *  until its stdin, which this process holds, ends, so one that a failed row never killed ends
@@ -13,8 +13,8 @@
  *  the row's `finally`, whatever the row found.
  *
  *  A group goes to the reaper with its leader's start time, read from `/proc`, and where there is
- *  no `/proc` no group is handed over at all; the rows about groups skip there, as
- *  `bounded-subprocess.test.ts` skips its own rows that read `/proc`.
+ *  no `/proc` no group is handed over at all; the rows about groups skip there outside CI, and
+ *  under GitHub Actions, whose runners list their processes there, fail by name (`hostGate`).
  *
  *  The last five rows drive `reap` over a scripted machine, since what they read - no command
  *  while a start is still under way, a number the kernel handed to another process since, and a
@@ -24,6 +24,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Subprocess } from "bun";
 
@@ -37,8 +38,11 @@ const supervisorModule = fileURLToPath(new URL("../local-instance-support.ts", i
 const reaperModule = fileURLToPath(new URL("../harness-reaper.ts", import.meta.url));
 const postgresModule = fileURLToPath(new URL("../harness-postgres.ts", import.meta.url));
 
-/** Whether this machine lists its processes under `/proc`, which a group's hand-over reads. */
-const procfs = existsSync("/proc/self/stat");
+/** The gate of the rows about groups: a group's hand-over reads its leader's start time from
+ *  `/proc`, so a machine that lists no processes there hands none over. */
+const procfs = hostGate({
+  reason: existsSync("/proc/self/stat") ? "" : "This host lists no processes under /proc.",
+});
 
 /** How long each `sleep` a row starts runs, in seconds: longer than the row, so a sleep the row
  *  finds gone was ended by what the row tests, never by its own end. */
@@ -152,63 +156,65 @@ function reaperDirectories(directory: string): string[] {
   return readdirSync(directory).filter((entry) => entry.startsWith("dispatch-e2e-reaper-"));
 }
 
-test.skipIf(!procfs)(
-  "a starter killed with SIGKILL leaves no group it started running, a grandchild included, " +
-    "while a process it never handed over lives on",
-  async () => {
-    const directory = makeDirectory();
-    const grandchildFile = join(directory, "grandchild.pid");
-    const { said, starter } = await startStarter(
-      `
-      const reaperPid = await reaper.reaperStarted();
-      const made = new Supervisor();
-      const leader = made.startPiped("leader", ["bash", "-c", "sleep ${outlastsRow} & echo $! > ${grandchildFile}; wait"], "/", process.env);
-      // The control: the same kind of group, started beside the Supervisor's and handed to no one.
-      const stray = spawn("sleep", ["${outlastsRow}"], { detached: true, stdio: "ignore" });
-      console.log(JSON.stringify({ leader: leader.child.pid, reaper: reaperPid, stray: stray.pid }));
-      ${untilKilled}
-    `,
-      // A variable of the starter's environment that the reaper must not hold: where a caller's
-      // DATABASE_URL carries its password. Its value here is none.
-      { ...process.env, DATABASE_URL: "planted-for-the-reaper-row" }
-    );
-    const leader = Number(said.leader);
-    const stray = Number(said.stray);
-    let grandchild: number | undefined;
-    try {
-      // The reaper runs in an environment of its own, without the starter's DATABASE_URL.
-      const environ = readFileSync(`/proc/${said.reaper}/environ`, "utf8").split("\0");
-      expect(environ.some((entry) => entry.startsWith("PATH="))).toBe(true);
-      expect(environ.filter((entry) => entry.startsWith("DATABASE_URL="))).toEqual([]);
-      grandchild = await pidFrom(grandchildFile);
-      const alone = grandchild;
-      expect(groupAlive(leader)).toBe(true);
-      expect(processAlive(stray)).toBe(true);
+procfs.describe("on a machine that lists its processes under /proc", () => {
+  test(
+    "a starter killed with SIGKILL leaves no group it started running, a grandchild included, " +
+      "while a process it never handed over lives on",
+    async () => {
+      const directory = makeDirectory();
+      const grandchildFile = join(directory, "grandchild.pid");
+      const { said, starter } = await startStarter(
+        `
+        const reaperPid = await reaper.reaperStarted();
+        const made = new Supervisor();
+        const leader = made.startPiped("leader", ["bash", "-c", "sleep ${outlastsRow} & echo $! > ${grandchildFile}; wait"], "/", process.env);
+        // The control: the same kind of group, started beside the Supervisor's and handed to no one.
+        const stray = spawn("sleep", ["${outlastsRow}"], { detached: true, stdio: "ignore" });
+        console.log(JSON.stringify({ leader: leader.child.pid, reaper: reaperPid, stray: stray.pid }));
+        ${untilKilled}
+      `,
+        // A variable of the starter's environment that the reaper must not hold: where a caller's
+        // DATABASE_URL carries its password. Its value here is none.
+        { ...process.env, DATABASE_URL: "planted-for-the-reaper-row" }
+      );
+      const leader = Number(said.leader);
+      const stray = Number(said.stray);
+      let grandchild: number | undefined;
+      try {
+        // The reaper runs in an environment of its own, without the starter's DATABASE_URL.
+        const environ = readFileSync(`/proc/${said.reaper}/environ`, "utf8").split("\0");
+        expect(environ.some((entry) => entry.startsWith("PATH="))).toBe(true);
+        expect(environ.filter((entry) => entry.startsWith("DATABASE_URL="))).toEqual([]);
+        grandchild = await pidFrom(grandchildFile);
+        const alone = grandchild;
+        expect(groupAlive(leader)).toBe(true);
+        expect(processAlive(stray)).toBe(true);
 
-      process.kill(starter.pid, "SIGKILL");
-      await eventually(
-        `the group of the leader ${leader}, its grandchild ${alone} included, to end after its ` +
-          `starter ${starter.pid} was killed`,
-        () => !groupAlive(leader) && !processAlive(alone)
-      );
-      const reported = await stderrToEnd(starter);
-      expect(reported).toContain(
-        `e2e/reaper.ts: process ${starter.pid} ended without stopping what it started`
-      );
-      expect(reported).toContain(`process group ${leader}`);
-      // The same kill and the same read find the group nobody handed over still running: the
-      // group above ended by the reaper's hand, not by the kill of its starter.
-      expect(processAlive(stray), `the stray process ${stray} ended with its starter`).toBe(true);
-    } finally {
-      killLeft(-leader);
-      killLeft(grandchild);
-      killLeft(stray);
-    }
-  },
-  // Four waits the short bound ends: the starter's line, the grandchild's pid, the group's end,
-  // the end of the starter's stderr.
-  rowLimit("short", "short", "short", "short")
-);
+        process.kill(starter.pid, "SIGKILL");
+        await eventually(
+          `the group of the leader ${leader}, its grandchild ${alone} included, to end after its ` +
+            `starter ${starter.pid} was killed`,
+          () => !groupAlive(leader) && !processAlive(alone)
+        );
+        const reported = await stderrToEnd(starter);
+        expect(reported).toContain(
+          `e2e/reaper.ts: process ${starter.pid} ended without stopping what it started`
+        );
+        expect(reported).toContain(`process group ${leader}`);
+        // The same kill and the same read find the group nobody handed over still running: the
+        // group above ended by the reaper's hand, not by the kill of its starter.
+        expect(processAlive(stray), `the stray process ${stray} ended with its starter`).toBe(true);
+      } finally {
+        killLeft(-leader);
+        killLeft(grandchild);
+        killLeft(stray);
+      }
+    },
+    // Four waits the short bound ends: the starter's line, the grandchild's pid, the group's end,
+    // the end of the starter's stderr.
+    rowLimit("short", "short", "short", "short")
+  );
+});
 
 test(
   "a starter that stopped what it started ends by itself, and its reaper ends then, stopping nothing",
@@ -245,82 +251,85 @@ test(
   rowLimit("short", "short", "short", "short")
 );
 
-test.skipIf(!procfs)(
-  "a server group whose leader ended mid-run is off the reaper's list before its starter is killed",
-  async () => {
-    const { said, starter } = await startStarter(`
-      await reaper.reaperStarted();
-      const made = new Supervisor();
-      // The leader that ends by itself mid-run, as a server that dies does, and one that runs on.
-      const ended = made.startPiped("ended", ["true"], "/", process.env);
-      await ended.exited;
-      const runsOn = made.startPiped("runs on", ["sleep", "${outlastsRow}"], "/", process.env);
-      console.log(JSON.stringify({ ended: ended.child.pid, runsOn: runsOn.child.pid }));
-      ${untilKilled}
-    `);
-    const ended = Number(said.ended);
-    const runsOn = Number(said.runsOn);
-    try {
-      process.kill(starter.pid, "SIGKILL");
-      await eventually(`the group of ${runsOn} to end`, () => !groupAlive(runsOn));
-      const reported = await stderrToEnd(starter);
-      // The reaper acted, on the group that was still the run's, and the ended one was not on its
-      // list for it to act on.
-      expect(reported).toContain(`process group ${runsOn}`);
-      expect(reported).not.toContain(`process group ${ended}`);
-    } finally {
-      killLeft(-runsOn);
-    }
-  },
-  // Three waits the short bound ends: the starter's line, the group's end, the end of its stderr.
-  rowLimit("short", "short", "short")
-);
-
-test.skipIf(!procfs)(
-  "a listed group number that another process's group holds now is left alone, and the run's own is not",
-  async () => {
-    // A process that ran and ended before the foreign one started: its start time is what a stale
-    // entry would carry for a number the kernel then gave to the foreign group.
-    const earlier = Bun.spawn(["sleep", "0.2"]);
-    const earlierStart = procStat(earlier.pid)?.start;
-    await earlier.exited;
-    // The foreign group: another starter's detached server, alive and none of the run's.
-    const foreign = Bun.spawn(["sleep", `${outlastsRow}`], {
-      detached: true,
-      stdio: ["ignore", "ignore", "ignore"],
-    });
-    let own: number | undefined;
-    try {
-      expect(earlierStart).toBeDefined();
-      expect(procStat(foreign.pid)?.start).not.toBe(earlierStart);
+procfs.describe("on a machine that lists its processes under /proc", () => {
+  test(
+    "a server group whose leader ended mid-run is off the reaper's list before its starter is killed",
+    async () => {
       const { said, starter } = await startStarter(`
         await reaper.reaperStarted();
         const made = new Supervisor();
-        const own = made.startPiped("own", ["sleep", "${outlastsRow}"], "/", process.env);
-        // The list as a stale entry leaves it: the foreign group's number, with the start time of
-        // the process that held the number before.
-        reaper.reapIfAbandoned("process group ${foreign.pid}", { group: ${foreign.pid}, start: ${JSON.stringify(earlierStart)} });
-        console.log(JSON.stringify({ own: own.child.pid }));
+        // The leader that ends by itself mid-run, as a server that dies does, and one that runs on.
+        const ended = made.startPiped("ended", ["true"], "/", process.env);
+        await ended.exited;
+        const runsOn = made.startPiped("runs on", ["sleep", "${outlastsRow}"], "/", process.env);
+        console.log(JSON.stringify({ ended: ended.child.pid, runsOn: runsOn.child.pid }));
         ${untilKilled}
       `);
-      own = Number(said.own);
-      const ownGroup = own;
-      process.kill(starter.pid, "SIGKILL");
-      await eventually(`the run's own group ${ownGroup} to end`, () => !groupAlive(ownGroup));
-      const reported = await stderrToEnd(starter);
-      expect(reported).toContain(
-        `process group ${foreign.pid}: left alone, its number now names a process that started at`
-      );
-      expect(processAlive(foreign.pid), `the foreign group ${foreign.pid} was killed`).toBe(true);
-    } finally {
-      killLeft(-foreign.pid);
-      if (own !== undefined) killLeft(-own);
-    }
-  },
-  // Three waits the short bound ends: the starter's line, the own group's end, the end of its
-  // stderr.
-  rowLimit("short", "short", "short")
-);
+      const ended = Number(said.ended);
+      const runsOn = Number(said.runsOn);
+      try {
+        process.kill(starter.pid, "SIGKILL");
+        await eventually(`the group of ${runsOn} to end`, () => !groupAlive(runsOn));
+        const reported = await stderrToEnd(starter);
+        // The reaper acted, on the group that was still the run's, and the ended one was not on
+        // its list for it to act on.
+        expect(reported).toContain(`process group ${runsOn}`);
+        expect(reported).not.toContain(`process group ${ended}`);
+      } finally {
+        killLeft(-runsOn);
+      }
+    },
+    // Three waits the short bound ends: the starter's line, the group's end, the end of its
+    // stderr.
+    rowLimit("short", "short", "short")
+  );
+
+  test(
+    "a listed group number that another process's group holds now is left alone, and the run's own is not",
+    async () => {
+      // A process that ran and ended before the foreign one started: its start time is what a
+      // stale entry would carry for a number the kernel then gave to the foreign group.
+      const earlier = Bun.spawn(["sleep", "0.2"]);
+      const earlierStart = procStat(earlier.pid)?.start;
+      await earlier.exited;
+      // The foreign group: another starter's detached server, alive and none of the run's.
+      const foreign = Bun.spawn(["sleep", `${outlastsRow}`], {
+        detached: true,
+        stdio: ["ignore", "ignore", "ignore"],
+      });
+      let own: number | undefined;
+      try {
+        expect(earlierStart).toBeDefined();
+        expect(procStat(foreign.pid)?.start).not.toBe(earlierStart);
+        const { said, starter } = await startStarter(`
+          await reaper.reaperStarted();
+          const made = new Supervisor();
+          const own = made.startPiped("own", ["sleep", "${outlastsRow}"], "/", process.env);
+          // The list as a stale entry leaves it: the foreign group's number, with the start time of
+          // the process that held the number before.
+          reaper.reapIfAbandoned("process group ${foreign.pid}", { group: ${foreign.pid}, start: ${JSON.stringify(earlierStart)} });
+          console.log(JSON.stringify({ own: own.child.pid }));
+          ${untilKilled}
+        `);
+        own = Number(said.own);
+        const ownGroup = own;
+        process.kill(starter.pid, "SIGKILL");
+        await eventually(`the run's own group ${ownGroup} to end`, () => !groupAlive(ownGroup));
+        const reported = await stderrToEnd(starter);
+        expect(reported).toContain(
+          `process group ${foreign.pid}: left alone, its number now names a process that started at`
+        );
+        expect(processAlive(foreign.pid), `the foreign group ${foreign.pid} was killed`).toBe(true);
+      } finally {
+        killLeft(-foreign.pid);
+        if (own !== undefined) killLeft(-own);
+      }
+    },
+    // Three waits the short bound ends: the starter's line, the own group's end, the end of its
+    // stderr.
+    rowLimit("short", "short", "short")
+  );
+});
 
 test(
   "a reaper that cannot start refuses the start by name, takes nothing more, and leaves no list behind",

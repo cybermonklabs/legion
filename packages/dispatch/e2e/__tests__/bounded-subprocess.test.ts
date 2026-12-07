@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import type { Subprocess } from "bun";
 import {
   type BoundName,
@@ -1145,51 +1146,59 @@ test("a read of one process reads its stat, its environ, its stat again only whe
   });
 });
 
-// Under `/proc` alone: `ps` lists no environment.
-test.skipIf(!present("/proc/self/stat"))(
-  "an asleep program started with an empty environment reads as not unknown where this `/proc` records where environments lie",
-  async () => {
-    // What keeps a kill from reading again for an `env -i` program of this process's cgroup
-    // (`killSteps`): its stat records its environment at one address, on a `/proc` that records
-    // environments' places at all, as this process's own stat tells, and it sleeps, a state no
-    // exec reads. gVisor's `/proc` records none, and there it reads unknown, and a kill waits on
-    // it until `maxReads`, as the kills before this one did on every kernel. The reader is handed
-    // the program's own cgroup as its own, so `listedOf` alone decides (`ownUnknown`).
-    const seconds = `${rowLimit("short") / 1000}.${randomInt(10_000_000, 100_000_000)}`;
-    const sleeper = Bun.spawn(["env", "-i", "sleep", seconds], {
-      stderr: "ignore",
-      stdin: "ignore",
-      stdout: "ignore",
-    });
-    const read = (file: string) => {
+// Under `/proc` alone: `ps` lists no environment. A machine without it skips the row outside CI,
+// and under GitHub Actions, whose runners list their processes there, fails it by name (hostGate).
+const environmentPlaces = hostGate({
+  reason: present("/proc/self/stat") ? "" : "This host lists no processes under /proc.",
+});
+
+environmentPlaces.describe("on a machine that lists its processes under /proc", () => {
+  test(
+    "an asleep program started with an empty environment reads as not unknown where this `/proc` records where environments lie",
+    async () => {
+      // What keeps a kill from reading again for an `env -i` program of this process's cgroup
+      // (`killSteps`): its stat records its environment at one address, on a `/proc` that
+      // records environments' places at all, as this process's own stat tells, and it sleeps, a
+      // state no exec reads. gVisor's `/proc` records none, and there it reads unknown, and a kill
+      // waits on it until `maxReads`, as the kills before this one did on every kernel. The
+      // reader is handed the program's own cgroup as its own, so `listedOf` alone decides
+      // (`ownUnknown`).
+      const seconds = `${rowLimit("short") / 1000}.${randomInt(10_000_000, 100_000_000)}`;
+      const sleeper = Bun.spawn(["env", "-i", "sleep", seconds], {
+        stderr: "ignore",
+        stdin: "ignore",
+        stdout: "ignore",
+      });
+      const read = (file: string) => {
+        try {
+          return readFileSync(`/proc/${sleeper.pid}/${file}`, "utf8");
+        } catch {
+          return undefined;
+        }
+      };
       try {
-        return readFileSync(`/proc/${sleeper.pid}/${file}`, "utf8");
-      } catch {
-        return undefined;
+        // Its exec has ended once it sleeps in `sleep`'s own wait, state S.
+        expect(
+          await whether(() => read("stat")?.includes("(sleep) S ") ?? false),
+          `the env -i sleep did not sleep inside the short bound of ${bounds.short} ms`
+        ).toBe(true);
+        const self = readFileSync("/proc/self/stat", "utf8");
+        const recordsPlaces = Number(self.slice(self.lastIndexOf(")") + 2).split(" ")[47]) > 0;
+        const cgroup = read("cgroup");
+        const first = readListed(String(sleeper.pid), cgroup, read);
+        const second = readListed(String(sleeper.pid), cgroup, read);
+        expect({
+          tokens: [first?.tokens, second?.tokens],
+          unknown: [first?.unknown, second?.unknown],
+        }).toEqual({ tokens: [[], []], unknown: [!recordsPlaces, !recordsPlaces] });
+      } finally {
+        sleeper.kill("SIGKILL");
       }
-    };
-    try {
-      // Its exec has ended once it sleeps in `sleep`'s own wait, state S.
-      expect(
-        await whether(() => read("stat")?.includes("(sleep) S ") ?? false),
-        `the env -i sleep did not sleep inside the short bound of ${bounds.short} ms`
-      ).toBe(true);
-      const self = readFileSync("/proc/self/stat", "utf8");
-      const recordsPlaces = Number(self.slice(self.lastIndexOf(")") + 2).split(" ")[47]) > 0;
-      const cgroup = read("cgroup");
-      const first = readListed(String(sleeper.pid), cgroup, read);
-      const second = readListed(String(sleeper.pid), cgroup, read);
-      expect({
-        tokens: [first?.tokens, second?.tokens],
-        unknown: [first?.unknown, second?.unknown],
-      }).toEqual({ tokens: [[], []], unknown: [!recordsPlaces, !recordsPlaces] });
-    } finally {
-      sleeper.kill("SIGKILL");
-    }
-  },
-  // The wait for the sleep to sleep, which the short bound ends.
-  rowLimit("short")
-);
+    },
+    // The wait for the sleep to sleep, which the short bound ends.
+    rowLimit("short")
+  );
+});
 
 test("an unknown process stays unknown in this process's cgroup alone, and not where it is gone", () => {
   const unknown = listedOf(readProcess.pid, statText(), "");

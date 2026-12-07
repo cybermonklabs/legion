@@ -19,14 +19,26 @@
  *  binaries directory whose `pg_ctl` refuses to stop the template's server and runs the real one
  *  for everything else; the child then stops that server with the real `pg_ctl` before it exits,
  *  and the row requires the server's own log to say it shut down. They need
- *  `DISPATCH_E2E_PG_BIN`, the binaries that make the databases, and a psql on PATH, and are
- *  skipped without them, saying so. A start that never ends is ended by the child's `oneDatabase`
- *  bound, which names it.
+ *  `DISPATCH_E2E_PG_BIN`, the binaries that make the databases, with pgvector, which the
+ *  template's `create extension vector` needs once its server answers; a psql on PATH; and the
+ *  connection limit each server allows, which the provider reads from
+ *  `DISPATCH_E2E_PG_CONNECTIONS`, handed on to each child, or else runs go for
+ *  (e2e/harness-postgres.ts). Where one is missing they skip outside CI, saying which, and each
+ *  fails by name under GitHub Actions (`hostGate`). A start that never ends is ended by the
+ *  child's `oneDatabase` bound, which names it.
+ *
+ *  `test:harness` leaves this file out (package.json), since no job that runs that lane carries
+ *  such binaries. CI runs it in each leg of `.github/workflows/dispatch-browser.yaml`'s shard job,
+ *  in a step of its own before the browser step, in the image that carries PostgreSQL 18 with
+ *  pgvector. By hand, from packages/dispatch: `bun test --timeout 60000` of this file, with
+ *  `DISPATCH_E2E_PG_BIN` naming such binaries, as `/usr/lib/postgresql/18/bin` does there; a
+ *  `bun run test:harness` that names this file runs no test.
  *
  *  Each provider row removes the clusters it made in its own `finally`, within its own limit. The
- *  file's `temporaryDirectory` removes the rest in an `afterAll`, which runs under Bun's 5 s hook
- *  default: a hook that removed several clusters there failed at 6.5 s under 36 busy loops on 6
- *  CPUs (Tester4958-2's run of 2026-11-23). */
+ *  file's `temporaryDirectory` removes the rest in an `afterAll` that Bun gives no limit
+ *  (`NO_HOOK_LIMIT` of @legion/test-fixtures's temporary-directories.ts). This file states no
+ *  `fileLimit`, so that removal runs on no clock of its own: in CI, the step's own timeout ends a
+ *  removal that never ends. */
 
 import { beforeAll, expect, test } from "bun:test";
 import {
@@ -41,6 +53,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import { postmasterGone } from "../harness-postgres";
@@ -49,15 +62,21 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 const harnessPostgres = fileURLToPath(new URL("../harness-postgres.ts", import.meta.url));
 const stubs = temporaryDirectory("harness-postgres-ends-");
 const bin = (process.env.DISPATCH_E2E_PG_BIN ?? "").trim();
-const realPsql = Bun.which("psql") ?? "";
-const withoutBinaries = bin === "" || realPsql === "";
-if (withoutBinaries) {
-  console.error(
-    "e2e/__tests__/harness-postgres-ends.test.ts: the provider rows are skipped, since " +
-      (bin === "" ? "DISPATCH_E2E_PG_BIN names no Postgres binaries" : "no psql is on PATH") +
-      " to start the template's and a stack's server with."
-  );
-}
+const realPsql = hostTool("psql") ?? "";
+/** The stacks' connection limit as the caller gives it, which each provider row's child is
+ *  handed; where it is unset, the child's provider runs go for it. */
+const connections = process.env.DISPATCH_E2E_PG_CONNECTIONS;
+const noBinaries =
+  bin === "" ? "DISPATCH_E2E_PG_BIN names no Postgres binaries to start the servers with." : "";
+const noConnections =
+  connections === undefined && hostTool("go") === null
+    ? "No DISPATCH_E2E_PG_CONNECTIONS gives the servers' connection limit, and no go reads it."
+    : "";
+/** The provider rows' gate: the binaries, psql, and the connection limit or a go to read it. */
+const provider = hostGate({
+  programs: ["psql"],
+  reason: `${noBinaries} ${noConnections}`.trim(),
+});
 const child = join(stubs, "end-during-start.ts");
 
 beforeAll(() => {
@@ -146,23 +165,24 @@ test(
   rowLimit("short")
 );
 
-for (const row of [
-  { target: "template", what: "the stacks' Postgres template" },
-  { target: "stack", what: "stack 0's Postgres" },
-] as const) {
-  test.skipIf(withoutBinaries)(
-    `${row.what}, its postmaster killed while the start waits, is refused at once by name`,
-    async () => {
-      const dir = join(stubs, row.target);
-      const shims = join(stubs, `${row.target}-shims`);
-      const hold = join(stubs, `${row.target}-hold`);
-      const calls = join(stubs, `${row.target}-held-calls`);
-      mkdirSync(dir);
-      try {
-        mkdirSync(shims);
-        writeFileSync(
-          join(shims, "psql"),
-          `#!/bin/sh
+provider.describe("the binaries provider, on real Postgres binaries", () => {
+  for (const row of [
+    { target: "template", what: "the stacks' Postgres template" },
+    { target: "stack", what: "stack 0's Postgres" },
+  ] as const) {
+    test(
+      `${row.what}, its postmaster killed while the start waits, is refused at once by name`,
+      async () => {
+        const dir = join(stubs, row.target);
+        const shims = join(stubs, `${row.target}-shims`);
+        const hold = join(stubs, `${row.target}-hold`);
+        const calls = join(stubs, `${row.target}-held-calls`);
+        mkdirSync(dir);
+        try {
+          mkdirSync(shims);
+          writeFileSync(
+            join(shims, "psql"),
+            `#!/bin/sh
 if [ -e "${hold}" ] && { [ "${row.target}" = template ] || case "$*" in *worker-0*) true ;; *) false ;; esac; }; then
   echo held >> "${calls}"
   echo 'psql: error: connection to server at "127.0.0.1" failed: FATAL:  the database system is starting up' >&2
@@ -170,62 +190,64 @@ if [ -e "${hold}" ] && { [ "${row.target}" = template ] || case "$*" in *worker-
 fi
 exec "${realPsql}" "$@"
 `
-        );
-        chmodSync(join(shims, "psql"), 0o755);
-        writeFileSync(hold, "");
-        const { code, named, stderr, stdout } = await runBounded({
-          argv: [process.execPath, child, harnessPostgres, row.target, dir, hold, calls],
-          bound: "oneDatabase",
-          env: {
-            DISPATCH_E2E_PG_BIN: bin,
-            HOME: process.env.HOME ?? "",
-            PATH: `${shims}:${process.env.PATH ?? ""}`,
-            TMPDIR: stubs,
-          },
-          from: import.meta.url,
-        });
-        expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
-        const read = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
-          killed?: number | null;
-          message?: string;
-          started?: true;
-        };
-        expect(read.killed, `${named} printed ${stdout}:\n${stderr}`).toBeGreaterThan(0);
-        expect(read.message, `${named} printed ${stdout}:\n${stderr}`).toStartWith(
-          `The Dispatch e2e harness cannot start: ${row.what} stopped before it answered select 1: `
-        );
-      } finally {
-        // The bounded child's end has taken every server it started; its clusters go with the row.
-        rmSync(dir, { force: true, recursive: true });
-      }
-    },
-    rowLimit("oneDatabase")
-  );
-}
+          );
+          chmodSync(join(shims, "psql"), 0o755);
+          writeFileSync(hold, "");
+          const { code, named, stderr, stdout } = await runBounded({
+            argv: [process.execPath, child, harnessPostgres, row.target, dir, hold, calls],
+            bound: "oneDatabase",
+            env: {
+              DISPATCH_E2E_PG_BIN: bin,
+              DISPATCH_E2E_PG_CONNECTIONS: connections,
+              HOME: process.env.HOME ?? "",
+              PATH: `${shims}:${process.env.PATH ?? ""}`,
+              TMPDIR: stubs,
+            },
+            from: import.meta.url,
+          });
+          expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
+          const read = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
+            killed?: number | null;
+            message?: string;
+            started?: true;
+          };
+          expect(read.killed, `${named} printed ${stdout}:\n${stderr}`).toBeGreaterThan(0);
+          expect(read.message, `${named} printed ${stdout}:\n${stderr}`).toStartWith(
+            `The Dispatch e2e harness cannot start: ${row.what} stopped before it answered select 1: `
+          );
+        } finally {
+          // The bounded child's end has taken every server it started; its clusters go with the
+          // row.
+          rmSync(dir, { force: true, recursive: true });
+        }
+      },
+      rowLimit("oneDatabase")
+    );
+  }
 
-// The template is copied only once its server has stopped. A `pg_ctl` that refuses that stop -
-// exit 1, the server left running - must refuse the start by name rather than let a stack start
-// from a copy of a running server. That refusal leaves the template's real server running, and on
-// Linux the bounded child's own kill would take it with SIGKILL, which tells nothing of a clean
-// stop. So the child stops it with the real `pg_ctl` before it exits, and the row requires the
-// server's own log to end its last run with "database system is shut down", which PostgreSQL
-// writes on a stop and not on a SIGKILL, and `pg_ctl status` to find no server. The row's own
-// `finally` stops a server still running, for a child that never reached its stop.
-test.skipIf(withoutBinaries)(
-  "the stacks' Postgres template whose server will not stop refuses the start by name",
-  async () => {
-    const dir = join(stubs, "stopfails");
-    const binaries = join(stubs, "stopfails-bin");
-    const refused = join(stubs, "stopfails-refused");
-    mkdirSync(dir);
-    try {
-      mkdirSync(binaries);
-      for (const tool of readdirSync(bin)) {
-        if (tool !== "pg_ctl") symlinkSync(join(bin, tool), join(binaries, tool));
-      }
-      writeFileSync(
-        join(binaries, "pg_ctl"),
-        `#!/bin/sh
+  // The template is copied only once its server has stopped. A `pg_ctl` that refuses that stop -
+  // exit 1, the server left running - must refuse the start by name rather than let a stack start
+  // from a copy of a running server. That refusal leaves the template's real server running, and
+  // on Linux the bounded child's own kill would take it with SIGKILL, which tells nothing of a
+  // clean stop. So the child stops it with the real `pg_ctl` before it exits, and the row requires
+  // the server's own log to end its last run with "database system is shut down", which
+  // PostgreSQL writes on a stop and not on a SIGKILL, and `pg_ctl status` to find no server. The
+  // row's own `finally` stops a server still running, for a child that never reached its stop.
+  test(
+    "the stacks' Postgres template whose server will not stop refuses the start by name",
+    async () => {
+      const dir = join(stubs, "stopfails");
+      const binaries = join(stubs, "stopfails-bin");
+      const refused = join(stubs, "stopfails-refused");
+      mkdirSync(dir);
+      try {
+        mkdirSync(binaries);
+        for (const tool of readdirSync(bin)) {
+          if (tool !== "pg_ctl") symlinkSync(join(bin, tool), join(binaries, tool));
+        }
+        writeFileSync(
+          join(binaries, "pg_ctl"),
+          `#!/bin/sh
 case " $* " in
   *" stop "*)
     case " $* " in
@@ -239,74 +261,76 @@ case " $* " in
 esac
 exec "${join(bin, "pg_ctl")}" "$@"
 `
-      );
-      chmodSync(join(binaries, "pg_ctl"), 0o755);
-      const templateData = join(dir, "template", "pgdata");
-      try {
-        const { code, named, stderr, stdout } = await runBounded({
-          argv: [
-            process.execPath,
-            child,
-            harnessPostgres,
-            "stopfails",
-            dir,
-            "",
-            "",
-            join(bin, "pg_ctl"),
-          ],
-          bound: "oneDatabase",
-          env: {
-            DISPATCH_E2E_PG_BIN: binaries,
-            HOME: process.env.HOME ?? "",
-            PATH: process.env.PATH ?? "",
-            TMPDIR: stubs,
-          },
-          from: import.meta.url,
-        });
-        expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
-        expect(
-          existsSync(refused),
-          `the stand-in pg_ctl was never asked to stop the template:\n${stdout}`
-        ).toBe(true);
-        const read = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
-          message?: string;
-          started?: true;
-        };
-        expect(read.message, `${named} printed ${stdout}:\n${stderr}`).toStartWith(
-          "The Dispatch e2e harness cannot start: the stacks' Postgres template's server would " +
-            "not stop, and no stack starts from a copy of a running server: "
         );
-        // The server's last run, from its last start, ended in a stop.
-        const log = readFileSync(join(dir, "template", "postgres.log"), "utf8");
-        const lastRun = log.slice(
-          log.lastIndexOf("database system is ready to accept connections")
-        );
-        expect(
-          lastRun,
-          `the template's server was not stopped cleanly; its log after its last start:\n${lastRun}`
-        ).toContain("database system is shut down");
-      } finally {
-        // No postmaster.pid: no server is running. A file that is left names a server the child
-        // never stopped, or one the bounded child's kill has already taken, whose stop then fails;
-        // the checks above and below, not this stop's exit, are the row's verdict.
-        if (existsSync(join(templateData, "postmaster.pid"))) {
-          await runBounded({
-            argv: [join(bin, "pg_ctl"), "-D", templateData, "-m", "immediate", "-w", "stop"],
-            bound: "short",
+        chmodSync(join(binaries, "pg_ctl"), 0o755);
+        const templateData = join(dir, "template", "pgdata");
+        try {
+          const { code, named, stderr, stdout } = await runBounded({
+            argv: [
+              process.execPath,
+              child,
+              harnessPostgres,
+              "stopfails",
+              dir,
+              "",
+              "",
+              join(bin, "pg_ctl"),
+            ],
+            bound: "oneDatabase",
+            env: {
+              DISPATCH_E2E_PG_BIN: binaries,
+              DISPATCH_E2E_PG_CONNECTIONS: connections,
+              HOME: process.env.HOME ?? "",
+              PATH: process.env.PATH ?? "",
+              TMPDIR: stubs,
+            },
             from: import.meta.url,
           });
+          expect(code, `${named} exited ${code}:\n${stderr}`).toBe(0);
+          expect(
+            existsSync(refused),
+            `the stand-in pg_ctl was never asked to stop the template:\n${stdout}`
+          ).toBe(true);
+          const read = JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}") as {
+            message?: string;
+            started?: true;
+          };
+          expect(read.message, `${named} printed ${stdout}:\n${stderr}`).toStartWith(
+            "The Dispatch e2e harness cannot start: the stacks' Postgres template's server would " +
+              "not stop, and no stack starts from a copy of a running server: "
+          );
+          // The server's last run, from its last start, ended in a stop.
+          const log = readFileSync(join(dir, "template", "postgres.log"), "utf8");
+          const lastRun = log.slice(
+            log.lastIndexOf("database system is ready to accept connections")
+          );
+          expect(
+            lastRun,
+            `the template's server was not stopped cleanly; its log after its last start:\n${lastRun}`
+          ).toContain("database system is shut down");
+        } finally {
+          // No postmaster.pid: no server is running. A file that is left names a server the child
+          // never stopped, or one the bounded child's kill has already taken, whose stop then
+          // fails; the checks above and below, not this stop's exit, are the row's verdict.
+          if (existsSync(join(templateData, "postmaster.pid"))) {
+            await runBounded({
+              argv: [join(bin, "pg_ctl"), "-D", templateData, "-m", "immediate", "-w", "stop"],
+              bound: "short",
+              from: import.meta.url,
+            });
+          }
         }
+        // `pg_ctl status` exits 3 where no server runs on that data directory.
+        const status = await runBounded({
+          argv: [join(bin, "pg_ctl"), "-D", templateData, "status"],
+          bound: "short",
+          from: import.meta.url,
+        });
+        expect(status.code, `the template's server outlived the row:\n${status.stdout}`).toBe(3);
+      } finally {
+        rmSync(dir, { force: true, recursive: true });
       }
-      // `pg_ctl status` exits 3 where no server runs on that data directory.
-      const status = await runBounded({
-        argv: [join(bin, "pg_ctl"), "-D", templateData, "status"],
-        bound: "short",
-        from: import.meta.url,
-      });
-      expect(status.code, `the template's server outlived the row:\n${status.stdout}`).toBe(3);
-    } finally {
-      rmSync(dir, { force: true, recursive: true });
-    }
-  },
-  rowLimit("oneDatabase", "short", "short")
-);
+    },
+    rowLimit("oneDatabase", "short", "short")
+  );
+});

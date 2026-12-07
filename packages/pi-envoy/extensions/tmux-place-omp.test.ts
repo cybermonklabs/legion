@@ -12,6 +12,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until as waitUntil } from "@legion/test-fixtures/wait";
 
@@ -498,8 +499,14 @@ test.each([
 });
 
 // Run this row alone with an explicit tmux (a throwaway executable suffices) to check selection
-// and the pane's PATH link without starting Oh My Pi, NATS, or a tmux server.
-test.skipIf(tmuxBinary === null)(
+// and the pane's PATH link without starting Oh My Pi, NATS, or a tmux server. It runs only the
+// tmux LEGION_TEST_TMUX names, never one it finds itself: without it the row skips outside CI,
+// and under GitHub Actions, where the pi-envoy job names one, it fails by name (hostGate).
+const explicitTmux = hostGate({
+  reason: tmuxBinary === null ? "LEGION_TEST_TMUX names no tmux." : "",
+});
+
+explicitTmux.test(
   "the explicitly selected tmux stays executable through the pane's PATH link",
   async () => {
     if (tmuxBinary === null) throw new Error("LEGION_TEST_TMUX names no executable");

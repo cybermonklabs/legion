@@ -130,8 +130,8 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 3,306 s, 55 min 6 s, rounded up to the 56 minutes below.
-    timeout-minutes: 56
+    # 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 + 120 = 3,426 s, 57 min 6 s, rounded up to the 58 minutes below.
+    timeout-minutes: 58
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -199,6 +199,20 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4
+      # why: .github/ci-notes/dispatch-browser.md#why-each-shard-leg-runs-the-binaries-providers-own-test-file-first
+      - name: Test the binaries provider's ends on this image's PostgreSQL
+        # 8.213 s x 1.15 = 9.4 s -> the two-minute floor.
+        timeout-minutes: 2
+        run: >-
+          DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+          DISPATCH_E2E_PG_CONNECTIONS=${{ needs.binaries.outputs.connections }}
+          ../../.github/scripts/bun_test_run.py postgres-ends bun test --timeout 60000 e2e/__tests__/harness-postgres-ends.test.ts
+        working-directory: packages/dispatch
+      - name: Keep the bun test reports
+        if: always()
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       # why: .github/ci-notes/dispatch-browser.md#the-file-store-the-shard-job-starts-and-the-flags-it-needs
       - name: Start an S3-compatible server for uploaded files
         run: |

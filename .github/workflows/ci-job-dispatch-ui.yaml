@@ -34,7 +34,12 @@ on:
 # package's is the same text, so no step runs a command the script does not, and a command the
 # script gains fails there rather than running in neither job. Each value is split on spaces into
 # the `bun run`'s arguments. The third runs web/src/app-sign-out.test.tsx alone under a guard of
-# its own, and the second runs the rest of web/src (the package's `"//"` note says why).
+# its own, and the second runs the rest of web/src (the package's `"//"` note says why). The
+# fourth's script, test:harness, leaves e2e/__tests__/harness-postgres-ends.test.ts out with a
+# --path-ignore-patterns of its own, so the weekly repeat's harness lane, which runs that script,
+# leaves it out too, and DISPATCH_TEST_HARNESS names no pattern; that file needs PostgreSQL 18
+# binaries with pgvector, and each leg of .github/workflows/dispatch-browser.yaml's shard job
+# runs it (the package's `"//"` note on test:harness says why).
 env:
   DISPATCH_TEST_BUILD: build:contracts
   DISPATCH_TEST_WEB: test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx
@@ -222,7 +227,10 @@ jobs:
       # packages/dispatch, with this command:
       # `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts e2e/__tests__/replace-blocks-guard.test.ts`
       # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
-      # multi-worker run of the browser suite itself.
+      # multi-worker run of the browser suite itself. The provider rows of
+      # harness-postgres-ends.test.ts are no case of this step at all: test:harness leaves that
+      # file out, and the shard job of .github/workflows/dispatch-browser.yaml runs it, in the image
+      # that carries the Postgres binaries those rows start.
       #
       # This step runs the fourth command of packages/dispatch's `test` script (DISPATCH_TEST_HARNESS),
       # which dispatch-ui's "Test dispatch dashboard" holds the script to; the step "Build contracts

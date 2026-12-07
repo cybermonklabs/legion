@@ -238,6 +238,16 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
   bun run e2e -- --workers 4
 ```
 
+`e2e/__tests__/harness-postgres-ends.test.ts` starts the binaries provider
+itself, on the same binaries, so it runs in no unit lane: `test:harness` leaves
+it out (`package.json` says why), and `bun run test:harness` with that file
+named runs no test. CI runs it in each shard leg, in a step of its own before
+the browser step. By hand, run
+`bun test --timeout 60000 e2e/__tests__/harness-postgres-ends.test.ts` from
+`packages/dispatch` with `DISPATCH_E2E_PG_BIN` set; its provider rows also need
+psql, and the stacks' connection limit in `DISPATCH_E2E_PG_CONNECTIONS` or a
+`go` to read it.
+
 `DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
 exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
 and start the server with that library preloaded: while `stalled` exists in the

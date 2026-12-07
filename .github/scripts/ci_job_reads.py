@@ -2835,6 +2835,9 @@ BROWSER_READ_FOUR_STEP = "Reading four, the row durations"
 BROWSER_VERDICT_STEP = "Fail when a leg failed or the merged report holds a failed row"
 BROWSER_BLOBS_REFUSED_STEP = "Report a refused blob download as a refused read"
 BROWSER_PG_STEP = "Read the lanes' PostgreSQL and time its provider"
+# The shard job's run of the binaries provider's own test file, before its browser step: the file
+# test:harness leaves out (packages/dispatch/package.json says why).
+BROWSER_PG_ENDS_STEP = "Test the binaries provider's ends on this image's PostgreSQL"
 BROWSER_WAIT_STORE_STEP = "Wait for the S3-compatible server"
 BROWSER_STORE_CHECK_STEP = "Check that no write grew the file store"
 # One name, two steps: the shard job's and the alone job's second read of the binaries artifact.
@@ -3127,8 +3130,11 @@ def browser_gate(filter, job):
         ], workflow=BROWSER_SITE),
     ], reads=reads(
         ("packages/dispatch/**", f"{BROWSER_SUITE_STEPS} run the suite, "
-         f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, and "
-         f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} merges their reports, in packages/dispatch"),
+         f"{at_browser(BROWSER_DASHBOARD_STEP, BROWSER_DASHBOARD)} builds the SPA the rows read, "
+         f"{at_browser(BROWSER_MERGE_STEP, BROWSER_MERGE)} merges their reports, and "
+         f"{at_browser(BROWSER_PG_ENDS_STEP)} runs e2e/__tests__/harness-postgres-ends.test.ts, in packages/dispatch"),
+        (TEST_FIXTURES_SRC, "packages/dispatch/e2e/__tests__/harness-postgres-ends.test.ts imports @legion/test-fixtures "
+                            f"(host-tools and temporary-directories), and {at_browser(BROWSER_PG_ENDS_STEP)} runs it"),
         ("packages/proof-editor/**", "build:web bundles the sources `packages/proof-editor/package.json#exports` names, and the upstream modules the tarball beside it installs"),
         # packages/contracts/src is no read of this table's either: the filter's listed block holds
         # the modules dispatch_ui's tsc programs compile and the dispatch command's bundle loads,
@@ -3244,6 +3250,7 @@ def browser_gate(filter, job):
                          "`packages/dispatch/e2e/inbox-cli.e2e.ts#runDispatch` runs")
       + setup_go(BROWSER_BINARIES, f"{ENVOY}/go.mod", BROWSER_SITE)
       + setup_go(BROWSER_MP, f"{ENVOY}/go.mod", BROWSER_SITE) + bun_job(BROWSER_SHARD, BROWSER_SITE)
+      + bun_test_run(BROWSER_SHARD, BROWSER_PG_ENDS_STEP, BROWSER_SITE)
       + CI_SELF + BROWSER_SITE_SELF, workflow=CI)
     # Three package trees the suite's filter named by hand before the filters were computed,
     # beyond what the gate's reads above select: both callers' filters keep them, each tree's

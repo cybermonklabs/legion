@@ -348,6 +348,8 @@ statement for them, and any later `set`.
 The stacks' PostgreSQL binaries and this run's worker count are set on the browser step's
 own command line, where they have always been, rather than in an `env:`.
 That command line is in .github/scripts/dispatch-browser-shard-suite.sh, which the browser step runs.
+The step before it that runs the binaries provider's own test file sets the same binaries and the
+stacks' connection limit on its own command line, for the same reason.
 DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET are in
 ci_filter_coverage.py's ENV_ALLOWED and stay in the browser step's `env:`; the
 multiprocess job's pinned build step, "Build the Dispatch server", is read under dispatch-browser.yaml's own `env:` and
@@ -482,6 +484,15 @@ changes by the browser step alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 1
 or 55 min 6 s, and the job allows 56 minutes. Those 72 legs' shard jobs ran 705 to 1,161 s, and
 one first download of the binaries reached its two-minute limit (run 47495844252, job
 145600978524) and its second attempt took 24 s.
+
+THE BINARIES PROVIDER'S STEP, AFTER THAT READING. The step that
+[runs the binaries provider's own test file](#why-each-shard-leg-runs-the-binaries-providers-own-test-file-first)
+carries a budget of its own, 2 minutes, so the job counts it at 120 s and changes by that step
+alone: 2,040 + 120 + 120 + 120 + 120 + 486 + 180 + 120 + 120 = 3,426 s, or 57 min 6 s, and the
+job allows 58 minutes. The upload after it, "Keep the bun test reports", carries no budget and
+has no reading yet: the 486 s the job counts for the steps without one stands 62 s above the
+424 s the 2026-12-05 census read for them, and that upload of one run's small record is held in
+that margin.
 
 The rows behind those seconds were the suite of the head those runs measured. Listed
 again at this change's head, the suite holds 1,427 rows in 194 files, which is two
@@ -644,6 +655,42 @@ read them together (dispatch://INFRA-1443).
 Its head says what each line it prints is for. The argument is this job's stack count,
 the `--workers 4` the browser step passes Playwright (.github/scripts/dispatch-browser-shard-suite.sh), so the copy time it prints
 is this job's own.
+
+## Why each shard leg runs the binaries provider's own test file first
+
+The step "Test the binaries provider's ends on this image's PostgreSQL" runs
+packages/dispatch/e2e/__tests__/harness-postgres-ends.test.ts by its path, with
+`bun test --timeout 60000`, under .github/scripts/bun_test_run.py, and the step "Keep the bun
+test reports" after it uploads that run's record, as every job of ci.yaml's run that runs bun
+test does (docs/testing/which-bun-tests-a-ci-job-ran.md). The file's provider rows start the binaries
+provider of packages/dispatch/e2e/harness-postgres.ts on real PostgreSQL 18 binaries with
+pgvector, which this job's image carries and no job that runs the harness lane does, so the
+package's test:harness script leaves the file out (its `"//"` note says so) and this step runs
+it instead, with `bun test` itself: `bun run test:harness` with the file named runs no test.
+Under GitHub Actions those rows fail by name where the binaries, psql, or the
+connection limit or a go to read it is missing (the file's `hostGate`), so the step sets
+DISPATCH_E2E_PG_BIN to the image's /usr/lib/postgresql/18/bin, as the shard suite's script
+does, and DISPATCH_E2E_PG_CONNECTIONS to the limit the binaries job read, since this
+container has no Go. The file's first row, which reads `postmasterGone` alone, needs neither.
+Every row of the file states its own limit (`rowLimit`), so `--timeout 60000` sets no row's
+bound: it is test:harness's own guard, and the command the budget below was measured with.
+
+No `if:` reads the lane, so every caller's legs run it: ci.yaml's pull-request, full and
+references lanes and the nightly's full lane alike, once in each leg. The shard job is the one
+job of this file that every lane runs in this image (the alone job runs in the full lane
+alone), and its legs share one step list, so each leg runs the file rather than one of them.
+It runs before the file store starts and before the browser step, so a leg whose provider rows
+fail ends there: its browser step does not start, the merge job's readings name the leg, and
+the upload, under `if: always()`, still keeps the record.
+
+Its budget is the rule's. The file took 8.213 s wall time in a build Job of four CPUs and
+16 GiB, in this job's image at the digest the `container:` key pins, at 3187bf5dfd0d, its four
+rows passing: 8.213 x 1.15 = 9.4 s, under the two-minute floor, so 2 minutes. No CI leg had run
+the step when that budget was set. A provider row's child is bounded at 8 minutes
+(`packages/dispatch/e2e/__tests__/bounded-subprocess.ts#oneDatabase`), so here a child that never
+ends is cut by this step's 2 minutes first, which name the step and not the child. The runner
+then signals the step's shell alone, so the upload finds the run with no exit status, which
+the record's reader reads as unknown (docs/testing/which-bun-tests-a-ci-job-ran.md says why).
 
 ## The file store the shard job starts, and the flags it needs
 

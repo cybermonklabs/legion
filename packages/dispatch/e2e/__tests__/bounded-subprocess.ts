@@ -140,8 +140,11 @@
  *   This is also the start bound for the T5 diagnostic row.
  * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
- *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
- *   more than three times that reading and keeps the suite's deliberate stuck child short.
+ *   2026-11-24. It is the bound of every child `bounded-subprocess.test.ts` keeps stuck on
+ *   purpose: the diagnostic control's, which lets it pass after five seconds and then reads what
+ *   the child wrote and ran, and the after-bound rows', where only a bound ends the child: the
+ *   after line's bound in one row, counted from that line, and the start bound in two. Five
+ *   seconds is more than three times that reading and keeps each such child short.
  * - `publicT5Diagnostic` starts when the public leg prints that its T5 window is open. The leg
  *   has already told its peer. The shell stays listed as it trades during the 1200 s window.
  *   The row checks for a live process, not for the first relay socket to open. There is no
@@ -160,7 +163,8 @@
  * on a laptop as in CI: a `short` child after 60 s, a pull of the visual image after 2 minutes, a
  * stop row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
  * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a
- * provider row's child of `harness-postgres-ends.test.ts` after 8 minutes, a run of the edge check
+ * provider row's child of `harness-postgres-ends.test.ts` after 8 minutes (in CI the 2-minute
+ * step that runs that file ends first, as the end of this comment says), a run of the edge check
  * after 9 minutes, and the two-stack build after 30 minutes. The public T5 diagnostic child also
  * gets 5 s from the T5 window line on stderr (`publicT5Diagnostic`); `publicRun` still stops it if
  * that bound comes first. The two children of the interrupted-runner row of
@@ -182,8 +186,13 @@
  * `round-robin-proxy.test.ts`, each read from its lists through a spread the guard does not
  * total): a hung child of either fails at its own 60 s bound. The two-stack row's 1 830 000 ms is
  * longer than the job and never fires there: that row skips unless `DISPATCH_E2E_PG_BIN` or
- * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job of `ci.yaml` names either. The provider
- * rows of `harness-postgres-ends.test.ts` skip unless `DISPATCH_E2E_PG_BIN` names one, too.
+ * `DISPATCH_E2E_PG_IMAGE` names a Postgres, and no job that runs the lane names either. The
+ * provider rows of `harness-postgres-ends.test.ts` run on no lane: `test:harness` leaves that
+ * file out, and CI runs it alone in a step of each leg of
+ * `.github/workflows/dispatch-browser.yaml`'s shard job, whose image carries the binaries the
+ * step names in `DISPATCH_E2E_PG_BIN`. Outside CI a host without what they need skips them, and
+ * under GitHub Actions they fail by name (`hostGate`). That step allows 2 minutes, so there a
+ * provider row's child that never ends is cut by the step's limit before its own 8 minutes.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -213,7 +222,8 @@ export const bounds = Object.freeze({
   /** One driver of a stop row of `unit-repeat.test.ts`: a copy of the repeat tool, its Bun, the
    *  stop or kill the row sends, and its names runs. */
   stoppedLeg: 90_000,
-  /** The deliberate stuck child that proves a timeout reports its output and live processes. */
+  /** The children kept stuck on purpose: the diagnostic control's, which proves a timeout reports
+   *  its output and live processes, and the after-bound rows', which only a bound ends. */
   stuckOnPurpose: 5_000,
   /** The public leg's open T5 window, counted from its line on stderr. */
   publicT5Diagnostic: 5_000,
