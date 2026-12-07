@@ -30,6 +30,19 @@ DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
 # The forced-order steps of plain leg 2.
 DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
     DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE)
+# The background loop is outside the reducer's one-command form, so pin its whole script.
+# Each Run below names one untagged, non-race command build, as testbuild.buildEnvoy makes it.
+ENVOY_WARM_STEP = "Warm the Dispatch and listener build cache in the background"
+ENVOY_WARM_SCRIPT = r"""# shellcheck disable=SC2016 # the inner bash expands its arguments and build variables
+nohup bash -c '
+  work=$(mktemp -d "$1/envoy-build-warm.XXXXXX") || exit 0
+  for command in dispatch listener; do
+    start=$SECONDS; status=0
+    go build -C packages/envoy -o "$work/$command" "./cmd/$command" || status=$?
+    printf "%s exit=%s seconds=%s finished-at=%s\n" "$command" "$status" "$((SECONDS - start))" "$(date -u +%FT%TZ)" > "$1/envoy-build-warm-$command.status.tmp"
+    mv "$1/envoy-build-warm-$command.status.tmp" "$1/envoy-build-warm-$command.status"
+  done
+' _ "$RUNNER_TEMP" > "$RUNNER_TEMP/envoy-build-warm.log" 2>&1 < /dev/null &"""
 GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
@@ -38,6 +51,11 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # scratch-Dispatch tests start.
     ceiling_run(DAEMON_RACE_LEGS_JOB, DAEMON_FILE),
 ], exact=[
+    pinned_step(DAEMON_RACE_LEGS_JOB, ENVOY_WARM_STEP, "", ENVOY_WARM_SCRIPT, [
+        (ENVOY, [f"./cmd/{command}"], f"go build of ./cmd/{command} to warm testbuild.buildEnvoy's cache",
+         {"mode": "build"})
+        for command in ("dispatch", "listener")
+    ], workflow=DAEMON_FILE),
     # check-ci-filters.sh reduces only a one-line go test, so each legs step's whole script is
     # pinned, as the envoy-go unit step's is: its packages come from .github/scripts/go_legs.py
     # through xargs, and the plain step carries a -skip besides, neither of which is a form that

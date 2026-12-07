@@ -116,7 +116,6 @@ func settled(t *testing.T, answer <-chan committed) committed {
 }
 
 func TestAnUnarmedProxyPassesACommit(t *testing.T) {
-	t.Parallel()
 	r := newFaultRig(t)
 	if err := r.begun(t, "insert into fault_probe values (1)").Commit(context.Background()); err != nil {
 		t.Fatalf("Commit through an unarmed proxy: %v", err)
@@ -127,7 +126,6 @@ func TestAnUnarmedProxyPassesACommit(t *testing.T) {
 }
 
 func TestHoldReplyHoldsTheAnswerOfAVisibleCommit(t *testing.T) {
-	// Not parallel: the observer must read the committed row before the proxy's 300 ms real-clock hold expires.
 	r := newFaultRig(t)
 	const hold = 300 * time.Millisecond
 	fired := r.fault.HoldReply("insert into fault_probe", hold)
@@ -151,7 +149,6 @@ func TestHoldReplyHoldsTheAnswerOfAVisibleCommit(t *testing.T) {
 }
 
 func TestCutAfterCommitBreaksTheClientOfACommittedTransaction(t *testing.T) {
-	t.Parallel()
 	r := newFaultRig(t)
 	fired := r.fault.Cut("insert into fault_probe", CutAfterCommit)
 	answer := commit(t, r.begun(t, "insert into fault_probe values (1)"))
@@ -169,7 +166,6 @@ func TestCutAfterCommitBreaksTheClientOfACommittedTransaction(t *testing.T) {
 }
 
 func TestCutBeforeCommitRollsTheTransactionBack(t *testing.T) {
-	t.Parallel()
 	r := newFaultRig(t)
 	backend := r.proxied.PgConn().PID()
 	fired := r.fault.Cut("insert into fault_probe", CutBeforeCommit)
@@ -194,7 +190,6 @@ func TestCutBeforeCommitRollsTheTransactionBack(t *testing.T) {
 }
 
 func TestCutAfterCommitRefusingRefusesTheNextConnection(t *testing.T) {
-	t.Parallel()
 	r := newFaultRig(t)
 	fired := r.fault.Cut("insert into fault_probe", CutAfterCommitRefusing)
 	answer := commit(t, r.begun(t, "insert into fault_probe values (1)"))
@@ -215,7 +210,6 @@ func TestCutAfterCommitRefusingRefusesTheNextConnection(t *testing.T) {
 }
 
 func TestAFaultMeetsOnlyAMatchingTransaction(t *testing.T) {
-	t.Parallel()
 	r := newFaultRig(t)
 	fired := r.fault.HoldReply("insert into fault_probe", time.Hour)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, faultMetBound, time.Second))
@@ -234,7 +228,6 @@ func TestAFaultMeetsOnlyAMatchingTransaction(t *testing.T) {
 // with a Bind message alone: the second transaction below sends no SQL text but its BEGIN and its
 // COMMIT, so the fault meets it only through the statement that Bind names.
 func TestAFaultMatchesACachedStatementByItsBind(t *testing.T) {
-	t.Parallel()
 	r := newFaultRig(t)
 	const insert = "insert into fault_probe values ($1)"
 	if err := r.begun(t, insert, 1).Commit(context.Background()); err != nil {
@@ -255,7 +248,6 @@ func TestAFaultMatchesACachedStatementByItsBind(t *testing.T) {
 // its Close runs before the proxy's own cleanup and waits for the connection the held Commit has:
 // the proxy closes as the test's context ends, before any cleanup runs, which ends that Commit.
 func TestTheProxyDropsAHeldReplyAsItsTestEnds(t *testing.T) {
-	// Not parallel: it measures cleanup's elapsed time against the held reply's 30 s wall-clock hold.
 	const hold = 30 * time.Second
 	start := time.Now()
 	t.Run("held", func(t *testing.T) {
@@ -335,7 +327,6 @@ func startup(config *pgconn.Config) *pgproto3.StartupMessage {
 // SSLRequest as untyped too, and the server reads that startup message and answers it with an
 // authentication message.
 func TestTheProxyPassesAStartupMessageAfterARefusedSSLRequest(t *testing.T) {
-	t.Parallel()
 	through, _ := CommitFaults(t, Database(t, "legion_testdb_faults"))
 	conn, config := rawClient(t, through)
 	if answer := exchange(t, conn, &pgproto3.SSLRequest{}); answer != 'N' {
@@ -352,7 +343,6 @@ func TestTheProxyPassesAStartupMessageAfterARefusedSSLRequest(t *testing.T) {
 // reading a message shorter than the bytes it then slices, which would panic the test binary; and
 // the next client gets through.
 func TestTheProxyEndsAConnectionWhoseMessageIsShorterThanItsHeader(t *testing.T) {
-	t.Parallel()
 	through, _ := CommitFaults(t, PlainDatabase(t, "legion_testdb_faults"))
 	for _, tc := range []struct {
 		name    string
@@ -391,7 +381,6 @@ func TestTheProxyEndsAConnectionWhoseMessageIsShorterThanItsHeader(t *testing.T)
 // The proxy cannot read TLS, so it ends that connection at once, as a server without TLS does,
 // rather than wait for the length that header names.
 func TestTheProxyEndsADirectTLSConnectionAtOnce(t *testing.T) {
-	// Not parallel: it asserts that rejecting direct TLS finishes before the connection's wall-clock deadline.
 	through, _ := CommitFaults(t, PlainDatabase(t, "legion_testdb_faults"))
 	direct, err := url.Parse(through)
 	if err != nil {
@@ -416,7 +405,6 @@ func TestTheProxyEndsADirectTLSConnectionAtOnce(t *testing.T) {
 }
 
 func TestAFaultThatCannotBeArmedFailsTheTest(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		arm  func(fault *CommitFault)

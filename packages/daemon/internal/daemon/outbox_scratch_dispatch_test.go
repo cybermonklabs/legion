@@ -1,6 +1,6 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener testbuild.Main starts the shared command builds before tests run (its startPlans entry for this package); startScratchDispatchOn and startIdleRigListener use their binaries (`packages/daemon/internal/testbuild/testbuild.go#goBuild`)
+//ci:builds packages/envoy ./cmd/dispatch ./cmd/listener startScratchDispatchOn and startIdleRigListener start the dispatch and listener commands testbuild.EnvoyBinary builds on first use, and testbuild.DispatchDatabase migrates its template with that dispatch, each a go build of the command in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
 
 import (
 	"bytes"
@@ -605,10 +605,10 @@ type scratchDispatch struct {
 
 // startScratchDispatchOn gives the server a database of its own on the test DSN's Postgres, as the
 // plain URL a child process reads, and starts its Dispatch binary. The cmd/dispatch this process
-// built runs on a clone of the Dispatch template testbuild keeps (testbuild.DispatchDatabase); an
-// archived checkout's binary (scratchDispatchOptions.binary) runs on a scratch database
-// (testdb.PlainDatabase) that it migrates at its first start, since the template holds this
-// checkout's migrations, not that checkout's.
+// built runs on a clone of the Dispatch template testbuild keeps on that server
+// (testbuild.DispatchDatabase); an archived checkout's binary (scratchDispatchOptions.binary) runs
+// on a scratch database (testdb.PlainDatabase) that it migrates at its first start, since the
+// template holds this checkout's migrations, not that checkout's.
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
 	binary := options.binary
@@ -644,7 +644,8 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	// Registered after the database, so it runs before the database's drop: the server lets go of
-	// it before testdb drops it, and the test's own stop and start in between keep both.
+	// it before that database's cleanup (DispatchDatabase's or testdb's) drops it, and the test's
+	// own stop and start in between keep both.
 	t.Cleanup(d.stop)
 	d.start()
 	return d
