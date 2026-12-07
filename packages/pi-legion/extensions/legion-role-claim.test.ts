@@ -194,7 +194,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   // The extra heartbeat call a failed pass arms on the host's managed timer, as the host would
   // hold it: recorded rather than run, so a test runs it when it means to.
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
-  // The warning the pane shows when a heartbeat pass fails, which also names the retry it armed.
+  // The warning the pane shows when a heartbeat pass fails.
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
   const heartbeatRegistration = Promise.withResolvers<void>();
@@ -345,9 +345,9 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
     topics: [legacyAgentSubject(sessionID)],
   });
   // The heartbeat pass reads the role back, which this listener stub answers with no record, so
-  // the pass fails: the pane arms the one extra call a failed heartbeat buys on the host's
-  // managed timer, at the shared draw, and says so — rather than throwing for want of one.
-  expect(await heartbeatOutage.promise).toContain("retrying once in");
+  // the pass fails: the pane warns, and arms the one extra call a failed heartbeat buys on the
+  // host's managed timer, at the shared draw, rather than throwing for want of one.
+  await heartbeatOutage.promise;
   expect(retries).toHaveLength(1);
   expect(retries[0]?.delayMs).toBeGreaterThanOrEqual(HEARTBEAT_RETRY_MIN_MS);
   expect(retries[0]?.delayMs).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);

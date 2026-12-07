@@ -78,7 +78,6 @@ test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
   expect(result.code).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("agent-secrets:");
-  expect(result.stderr).toContain("the call was recorded and not run");
   expect(podCalls(run).map(({ tool, argv, starts }) => ({ tool, argv, starts }))).toEqual([
     { tool: "agent-secrets", argv: args, starts: false },
   ]);

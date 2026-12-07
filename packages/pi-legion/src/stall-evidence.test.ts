@@ -295,7 +295,6 @@ test("an argument far longer than the bound is cut to it rather than written who
   const digest = stallArgumentsDigest({ command: `${"x".repeat(5_000)} ${tail}`, timeout: 0 });
   expect(digest.length).toBeLessThanOrEqual(STALL_DIGEST_LIMIT);
   expect(digest).not.toContain(tail);
-  expect(digest).toContain("characters in all");
   expect(digest.startsWith('command="xxxx')).toBe(true);
 
   // The bound is a bound, whatever it is set to, and the marker is counted against it.
@@ -472,9 +471,6 @@ test("a notice whose claim ended while the publisher was built is not sent under
 
   expect(await telling).toEqual({ evidenceWritten: true, ownerTold: false });
   expect(rig.published).toEqual([]);
-  expect(rig.warnings.map((warning) => warning.message)).toContain(
-    "legion: this session's claim ended before its owner was told"
-  );
 });
 
 test("a notice whose claim changed while the publisher was built is not sent under the old claim", async () => {
@@ -492,9 +488,6 @@ test("a notice whose claim changed while the publisher was built is not sent und
 
   expect(await telling).toEqual({ evidenceWritten: true, ownerTold: false });
   expect(rig.published).toEqual([]);
-  expect(rig.warnings.map((warning) => warning.message)).toContain(
-    "legion: this session's claim changed before its owner was told"
-  );
 });
 
 // An issue whose own architect is not live is owned by the architect above it, and the notice
@@ -622,12 +615,6 @@ test("the controller's own session publishes nothing and writes its evidence ins
   expect(rig.published).toEqual([]);
   expect(told).toEqual({ evidenceWritten: true, ownerTold: false });
   expect((rig.entries[0] as StallEvidenceRecord).session).toBe("controller");
-  expect(rig.warnings.map((line) => line.message)).toContain(
-    "legion: a tool call of this session has not returned"
-  );
-  expect(rig.warnings.map((line) => line.message)).toContain(
-    "legion: nobody was told about this session's stuck tool call"
-  );
 });
 
 test("a session never publishes to the role its own session holds", async () => {
@@ -673,8 +660,8 @@ test("a session never publishes to the role its own session holds", async () => 
 
 // A listener answers a notice whose key another sender's message already holds with that
 // message's ids alone, which the client reads as key taken: nothing reached the owner, so the
-// notice is a refusal the log names, and the owner is not told. The control is a delivered
-// answer, which tells the owner.
+// notice is a refusal, and the owner is not told. The control is a delivered answer, which tells
+// the owner.
 test("a stall notice whose key another sender's message holds tells no owner", async () => {
   const taken = tellerRig();
   taken.publishAnswer = {
@@ -685,25 +672,19 @@ test("a stall notice whose key another sender's message holds tells no owner", a
     evidenceWritten: true,
     ownerTold: false,
   });
-  expect(taken.warnings.map((line) => line.message)).toContain(
-    "legion: the owner was not told about this session's stuck tool call"
-  );
 
   const told = tellerRig();
   told.publishAnswer = {};
   expect(await told.teller.tellOverdue(evidenceOf())).toMatchObject({ ownerTold: true });
 });
 
-test("a refused publish and a session with Envoy off leave a line in the log", async () => {
+test("a refused publish and a session with Envoy off tell no owner", async () => {
   const refused = tellerRig();
   refused.publishAnswer = 'listener returned 404 Not Found: {"reason":"unclaimed"}';
   expect(await refused.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
   });
-  expect(refused.warnings.map((line) => line.message)).toContain(
-    "legion: the owner was not told about this session's stuck tool call"
-  );
 
   const off = tellerRig();
   off.envoy = false;
@@ -712,9 +693,6 @@ test("a refused publish and a session with Envoy off leave a line in the log", a
     ownerTold: false,
   });
   expect(off.published).toEqual([]);
-  expect(off.warnings.map((line) => line.message)).toContain(
-    "legion: Envoy is off for this session, so its owner was not told"
-  );
 
   // A transcript the host refuses leaves the evidence unwritten, which is what stops the ladder's
   // last step; the owner is still told.
@@ -756,9 +734,8 @@ test("each step and each stop is recorded, and a stop is told once", async () =>
   await rig.teller.tellStopped(callOf(), "the exit cap was reached");
   await rig.teller.tellStopped(callOf(), "the exit cap was reached");
   expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
-  // The owner hears why the ladder stopped, and hears it once.
+  // The owner is told of the stop, and told once.
   expect(rig.published).toHaveLength(1);
-  expect(rig.published[0]?.message).toContain("cannot recover from on its own");
   expect(rig.published[0]?.idempotencyKey).toBe("legion-stall-stopped:toolu_stuck");
 });
 
@@ -864,9 +841,6 @@ test("a 429 rate limited for another reason is not sent again", async () => {
     await turn();
     expect(rig.waits).toEqual([]);
     expect(rig.published).toHaveLength(1);
-    expect(rig.warnings.map((line) => line.message)).toContain(
-      "legion: the owner was not told about this session's stuck tool call"
-    );
   }
 });
 

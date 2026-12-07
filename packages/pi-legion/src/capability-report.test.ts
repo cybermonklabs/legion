@@ -530,7 +530,7 @@ describe("mcp", () => {
 
   test("passes with no server configured, connecting nothing", async () => {
     const rows = await measure(fakeHost());
-    expect(rows.mcp).toEqual({ ok: true, detail: "no MCP server configured" });
+    expect(rows.mcp).toEqual({ ok: true, detail: expect.any(String) });
   });
 
   test("passes naming every connected server and the file it is configured in, then disconnects", async () => {

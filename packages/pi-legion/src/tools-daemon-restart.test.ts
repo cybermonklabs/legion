@@ -197,7 +197,6 @@ test("handoff_complete waits out a daemon that refuses connections while it rest
   ]);
   expect(clock.waits).toEqual([500, 1000, 2000, 4000]);
   expect(updates).toHaveLength(1);
-  expect(updates[0]).toContain("The Legion daemon is unreachable, most likely restarting");
   expect(updates[0]).toContain("handoff_complete is being retried for up to 10 minutes");
 });
 

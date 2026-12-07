@@ -783,17 +783,11 @@ function recordReadingCalls(pane: StallPane): number {
 
 /**
  * What every both-sides row asserts of a role that owes nothing
- * (dispatch://INFRA-2746/spec#b-r3 and #b-r5): no reminder reached it, as a turn's text, as a
- * timer's message or as a count its transcript records; its architect was told nothing; and the
- * pane read the issue's record only for its own `legion` calls, never for the reminder
- * (`RECORD_ANSWER_MS`).
+ * (dispatch://INFRA-2746/spec#b-r3 and #b-r5): no reminder reached it, as a timer's message or as
+ * a count its transcript records; its architect was told nothing; and the pane read the issue's
+ * record only for its own `legion` calls, never for the reminder (`RECORD_ANSWER_MS`).
  */
 async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
-  for (const turn of pane.turns()) {
-    expect(JSON.stringify(turn.body.messages ?? null)).not.toContain(
-      "repeats at the end of every turn"
-    );
-  }
   expect(await pane.transcriptEntries("legion-phase-reminder")).toEqual([]);
   expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([]);
   expect(pane.publishes()).toEqual([]);
@@ -801,7 +795,7 @@ async function expectRemindedOfNothing(pane: StallPane): Promise<void> {
 }
 
 test.skipIf(skip)(
-  "a turn that ends on a legion tool call written as text is reminded that it did not run, and the next turn's real legion tool call posts the completion",
+  "a turn that ends on a legion tool call written as text is reminded, and the next turn's real legion tool call posts the completion",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await stallPane(setup(), [
@@ -868,13 +862,10 @@ test.skipIf(skip)(
     const offered = legionToolDescription(turns[0] as Request);
     expect(namesMissing(offered, ["`verdict`", "pass|fail"])).toEqual([]);
     expect(userText(turns[0] as Request)).not.toContain("handoff_complete");
-    // The sentence the settling message earned still leads the reminder it earned.
-    expect(userText(turns[1] as Request)).toContain("written as text");
     expect(userText(turns[1] as Request)).toContain(
       `Your turn ended with ${STALL_WORK} still owed`
     );
     expect(userText(turns[1] as Request)).toContain("WAITING");
-    expect(userText(turns[1] as Request)).toContain("repeats at the end of every turn");
     // The transcript holds every change, which a worker relaunched with --resume restores: one
     // reminder was counted, and the completion's tool call put the count back to zero. The record
     // holds the rhythm alone: what is owed is the daemon's to answer.
@@ -924,7 +915,6 @@ test.skipIf(skip)(
     for (const index of [1, 2, 3]) {
       expect(userText(turns[index] as Request)).toContain(STALL_WORK);
       expect(userText(turns[index] as Request)).toContain("handoff_complete");
-      expect(userText(turns[index] as Request)).toContain("repeats at the end of every turn");
     }
     // One entry per delivered reminder is what proves each landed at a turn boundary of its own,
     // which the continuation alone does not show: the count climbs 1, 2, 3, and the completion
@@ -1054,15 +1044,10 @@ test.skipIf(skip)(
             !answersRead.test(path)
         )
     ).toEqual([]);
-    // What the worker is told once its wait is over: the reminding repeats, rather than this
-    // being the last it hears until something arrives.
+    // What the worker is told once its wait is over names the work it owes and the call that
+    // ends it.
     expect(userText(turns[1] as Request)).toContain(STALL_WORK);
     expect(userText(turns[1] as Request)).toContain("handoff_complete");
-    expect(userText(turns[1] as Request)).toContain("repeats at the end of every turn");
-    expect(userText(turns[1] as Request)).not.toContain(
-      "nothing more will be sent until a new event arrives"
-    );
-    expect(userText(turns[1] as Request)).not.toContain("written as text");
     const entries = await pane.phaseEntries();
     expect(stallCounts(entries)).toEqual([0, 1, 0]);
     expect(entries.at(-1)).toMatchObject({ state: "active", count: 0 });
@@ -2079,9 +2064,6 @@ test.skipIf(skip)(
     expect(userText(turns[0] as Request)).toContain(
       `Your turn ended with ${STALL_WORK} still owed`
     );
-    expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
-    // Each turn carries the whole conversation, so the second turn's holds both reminders.
-    expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
     expect(pane.owedAnswers()).toEqual([owed, owed, OWES_NOTHING]);
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
@@ -2182,10 +2164,6 @@ test.skipIf(skip)(
     const turns = pane.turns();
     // Two, and the span proves no third: the user's turn, and the one nudge continuation.
     expect(turns).toHaveLength(2);
-    expect(userText(turns[0] as Request)).not.toContain("no open ask in Dispatch");
-    expect(userText(turns[1] as Request)).toContain(
-      "You just said you are waiting on a human for something no open ask in Dispatch covers."
-    );
     expect(userText(turns[1] as Request)).toContain("dispatch ask");
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);

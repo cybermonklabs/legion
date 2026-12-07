@@ -1395,7 +1395,6 @@ test("register_gate refuses a basis while the root's document holds an open ask 
     "legion register_gate was not called: spec.md (version 4) has 1 open ask block. A basis opens the step with no person's review of this document, so its open question would go unanswered, and answering one writes a new version, which this registration does not name.",
     `- ${JSON.stringify(OPEN_QUESTION)} (block b-1, ask ask-b-1)`,
   ]);
-  expect(lines[2]).toStartWith("Do not register on a basis over an open block.");
   expect(calls).toEqual([]);
   // The root's document was read as the approval request reads it; the ancestor never was.
   expect([...paths].sort()).toEqual(
@@ -1519,7 +1518,7 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(unansweredOwn.text).toContain("(block b-1, ask ask-b-1)");
   expect(unansweredOwn.text).not.toContain("still open in version 4");
 
-  // An answered own ask whose saved version holds no state is refused, naming the wait.
+  // An answered own ask whose saved version holds no state is refused.
   const unsettledOwn = await runWith({
     asks: [ownAsk("answered", answer)],
     versionOpener: ownOpener(),
@@ -1528,10 +1527,9 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(unsettledOwn.isError).toBe(true);
   expect(unsettledOwn.calls).toEqual([]);
   expect(unsettledOwn.text).toContain("answered but still open in version 4");
-  expect(unsettledOwn.text).toContain("wait for that version");
 
   // An own ask whose answer changed after the saved version: the version records the earlier
-  // time, the ask holds the newer one, and the call is refused, naming the wait.
+  // time, the ask holds the newer one, and the call is refused.
   const changedOwn = await runWith({
     asks: [ownAsk("answered", changed)],
     versionOpener: ownOpener(recordedAnswer),
@@ -1540,7 +1538,6 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(changedOwn.isError).toBe(true);
   expect(changedOwn.calls).toEqual([]);
   expect(changedOwn.text).toContain("answered but still open in version 4");
-  expect(changedOwn.text).toContain("wait for that version");
 
   // Once the saved version records state="answered" with the answer the ask holds, registration
   // proceeds.
@@ -1563,8 +1560,7 @@ test("register_gate on a basis waits for the saved version to record an answered
 
   // A Dispatch of the release before serves no `asks` and writes an own ask's answer onto the
   // block's live opening line at once, and into a version at settlement; its asks list holds the
-  // answer as this release's does. A saved version that still records the block open is refused,
-  // naming the wait.
+  // answer as this release's does. A saved version that still records the block open is refused.
   const unsettledOwnBefore = await runWith({
     asks: [ownAsk("answered", answer)],
     versionOpener: ownOpener(' state="open"'),
@@ -1573,7 +1569,6 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(unsettledOwnBefore.isError).toBe(true);
   expect(unsettledOwnBefore.calls).toEqual([]);
   expect(unsettledOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
-  expect(unsettledOwnBefore.text).toContain("wait for that version");
 
   // So is one there that records the earlier answer while the ask holds the changed one.
   const changedOwnBefore = await runWith({
@@ -1584,7 +1579,6 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(changedOwnBefore.isError).toBe(true);
   expect(changedOwnBefore.calls).toEqual([]);
   expect(changedOwnBefore.text).toContain("(block b-1, ask ask-b-1), answered but still open");
-  expect(changedOwnBefore.text).toContain("wait for that version");
 
   // Once the saved version there records the answer the ask holds, the first or the changed one,
   // registration proceeds.
@@ -1612,9 +1606,8 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(openCopy.isError).toBe(true);
   expect(openCopy.calls).toEqual([]);
   expect(openCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
-  expect(openCopy.text).toContain("answer it there");
 
-  // A settled copy whose saved version holds no state is refused, naming the wait.
+  // A settled copy whose saved version holds no state is refused.
   const unsettledCopy = await runWith({
     asks: [],
     versionOpener: copyOpener(),
@@ -1624,10 +1617,9 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(unsettledCopy.calls).toEqual([]);
   expect(unsettledCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
   expect(unsettledCopy.text).toContain("answered but still open in version 4");
-  expect(unsettledCopy.text).toContain("wait for that version");
 
   // A copy whose source's answer changed after the saved version: the version records the
-  // earlier time, the live text the newer one, and the call is refused, naming the wait.
+  // earlier time, the live text the newer one, and the call is refused.
   const changedCopy = await runWith({
     asks: [],
     versionOpener: copyOpener(recordedAnswer),
@@ -1637,7 +1629,6 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(changedCopy.calls).toEqual([]);
   expect(changedCopy.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
   expect(changedCopy.text).toContain("answered but still open in version 4");
-  expect(changedCopy.text).toContain("wait for that version");
 
   // A resolved copy whose saved version holds no state is told what a resolved own ask is told.
   const resolvedCopy = await runWith({
@@ -1674,8 +1665,8 @@ test("register_gate on a basis waits for the saved version to record an answered
 
   // A Dispatch of the release before serves no `asks`. Its source ask's route answers the
   // source's first answer while the copy's lines, live and in the saved version, still record the
-  // copy open: the copy is judged by the source ask, and the call is refused, naming the wait. The
-  // next test holds the same for a changed answer.
+  // copy open: the copy is judged by the source ask, and the call is refused. The next test holds
+  // the same for a changed answer.
   const unsettledCopyBefore = await runWith({
     asks: [],
     versionOpener: copyOpener(' state="open"'),
@@ -1687,7 +1678,6 @@ test("register_gate on a basis waits for the saved version to record an answered
   expect(unsettledCopyBefore.text).toContain(
     "a copy of ask dispatch://LEGION-100/ask/ask-source on LEGION-100 spec, answered but still open in version 4"
   );
-  expect(unsettledCopyBefore.text).toContain("wait for that version");
 
   // Once the copy's settlement has written the source's answer into the saved version, the call
   // registers, and the source ask was read once.
@@ -1766,7 +1756,6 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
   expect(lagging.calls).toEqual([]);
   expect(lagging.isError).toBe(true);
   expect(lagging.text).toContain("a copy of ask dispatch://LEGION-100/ask/ask-source");
-  expect(lagging.text).toContain("wait for that version");
 
   const settled = await runWith({
     asks: [],

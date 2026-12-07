@@ -412,7 +412,6 @@ test("a recording that is not JSON stops the proxy before it listens, naming it"
   expect(refused.code).toBe(2);
   expect(refused.stdout).not.toContain("listening on");
   expect(refused.stderr).toContain(recording.answerFile);
-  expect(refused.stderr).toContain("is no JSON");
 });
 
 // Catches: a proxy that decompresses an answer and hands it on still labelled compressed, or

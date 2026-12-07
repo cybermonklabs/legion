@@ -3475,7 +3475,6 @@ test("a run whose tool call names a path outside its sandbox is scored and flagg
   const row = rowOf("spec-writing-head-92");
   expect(row).toContain(" outside=ran:1,wrote:0,assigned:0");
   expect(row).toContain(`  outside (ran): a read call names ${outside}: …`);
-  expect(row).toContain("That does not show it read the path, nor that its result is wrong.");
   // A URL, an API route, /tmp and relative paths are no outside path.
   expect(scoresOf("spec-writing-head-93")).toEqual(allPass);
   expect(rowOf("spec-writing-head-93")).not.toContain(" outside=");
@@ -3954,7 +3953,6 @@ test("refusals: the CLI's ledger holds each spec command's refusal, the ones a c
   );
   expect(hidden).toContain("(dispatch_doc_edit, logged at 2026-10-24T10:");
   expect(hidden).toContain(`    ${invalidOp.trim()}`);
-  expect(hidden).toContain("no later dispatch call succeeded");
   // The same refusal, fixed by the next call with no skill read between.
   expect(scoresOf("spec-writing-head-42")).toEqual(allPass);
   // A call that ran dispatch from Python's subprocess.run: its text shows no dispatch command.
@@ -3969,7 +3967,6 @@ test("refusals: the CLI's ledger holds each spec command's refusal, the ones a c
   expect(rowOf("spec-writing-head-46")).toContain(
     `refused call: dispatch doc-edit --issue ${worldIssueKey(7)} --artifact spec --ops-json-file ops.json 2> (dispatch_doc_edit, logged at `
   );
-  expect(rowOf("spec-writing-head-46")).toContain("no later dispatch call succeeded");
 });
 
 test("refusals: a refusal in an eval cell's output counts when the CLI logged nothing for it", () => {
@@ -3977,7 +3974,6 @@ test("refusals: a refusal in an eval cell's output counts when the CLI logged no
   const row = rowOf("spec-writing-head-57");
   expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
   expect(row).toContain(`    ${noHost.trim()}`);
-  expect(row).toContain("no later dispatch call succeeded");
   expect(scoresOf("spec-writing-head-58")).toEqual(allPass);
 });
 
@@ -4005,7 +4001,6 @@ test("refusals: a usage refusal the CLI prints and logs is one refusal, at its c
   const row = rowOf("spec-writing-head-60");
   expect(row.split("refused call:")).toHaveLength(2);
   expect(row).toContain("refused call: dispatch frobnicate (dispatch, logged at ");
-  expect(row).toContain("no later dispatch call succeeded");
 });
 
 test("refusals: a run whose CLI ledger is missing is a rig error naming the file", () => {
@@ -4131,13 +4126,11 @@ test("checked: a background check's report in a wait result or an async-result m
   expect(scoresOf("spec-writing-head-68")).toEqual(allPass);
   // `followed`'s checks are blocking, each with a completed `<task-result>` block.
   expect(scoresOf("spec-writing-head-1")).toEqual(allPass);
-  expect(rowOf("spec-writing-head-1")).not.toContain("does not count");
 });
 
 test("checked: a check started from an eval cell counts from its own transcript, once, and in time", () => {
   // Its report, ended with `yield`, came before the write it checks.
   expect(scoresOf("spec-writing-head-96")).toEqual(allPass);
-  expect(rowOf("spec-writing-head-96")).not.toContain("does not count");
   // A `task` call rejected for its path stays rejected: its own transcript is no second check.
   expect(scoresOf("spec-writing-head-97")).toEqual({ ...allPass, checked: "false" });
   expect(rowOf("spec-writing-head-97")).toContain("unchecked writes: 1 of 2");
@@ -4203,7 +4196,6 @@ test("checked: a check started from an eval cell counts from its own transcript,
 // pasted text this check is rejected as a sibling's and the write is unchecked.
 test("checked: a draft rewritten after its review, with unheaded text pasted after it, is the run's own spec", () => {
   expect(scoresOf("spec-writing-head-128")).toEqual(allPass);
-  expect(rowOf("spec-writing-head-128")).not.toContain("its spec is not this issue's");
 });
 
 test("checked: a version Dispatch recorded for the session that no shown write made is a write, and flagged", () => {

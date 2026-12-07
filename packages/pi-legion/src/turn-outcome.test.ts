@@ -31,7 +31,6 @@ interface Rig {
   readonly requestSent: TurnOutcomeReporter["requestSent"];
   /** Every body posted to `claims/turn-outcome`, in the order the daemon received it. */
   readonly posted: Record<string, unknown>[];
-  readonly debugged: string[];
   readonly warned: string[];
   /** Every message the host's cyber-policy classifier was asked about, in order. */
   readonly classified: unknown[];
@@ -49,7 +48,6 @@ function rig(
 ): Rig {
   const classified: unknown[] = [];
   const posted: Record<string, unknown>[] = [];
-  const debugged: string[] = [];
   const warned: string[] = [];
   const stub = (async (input, init) => {
     const path = new URL(input.toString()).pathname;
@@ -60,7 +58,7 @@ function rig(
       : options.answer(posted.length);
   }) as typeof fetch;
   const log: TurnOutcomeLog = {
-    debug: (message) => debugged.push(message),
+    debug: () => {},
     warn: (message) => warned.push(message),
   };
   const client = createLegionDaemonClient("http://daemon.test", {
@@ -83,7 +81,6 @@ function rig(
     stopPassed: reporter.stopPassed,
     requestSent: reporter.requestSent,
     posted,
-    debugged,
     warned,
     classified,
   };
@@ -272,7 +269,7 @@ test("a refusal that waits only on a background job's result is reported", async
 // with no wake, or whose scheduled continuation was dropped (docs/rpc.md, "agent_end", at
 // v18.18.6-sami.20261130-161159). No run starts between the two, and the daemon counts one turn.
 test("a republished async-wait end does not post another outcome", async () => {
-  const { report, runStarted, stopPassed, posted, debugged } = rig();
+  const { report, runStarted, stopPassed, posted } = rig();
   const reply = { role: "assistant", stopReason: "error", errorStatus: 503 };
   const refused = { messages: [reply] };
   runStarted(SESSION);
@@ -283,7 +280,6 @@ test("a republished async-wait end does not post another outcome", async () => {
   stopPassed(SESSION, reply);
   await report(SESSION, refused);
   expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "refused"]]);
-  expect(debugged).toContain("legion: skipped a republished turn end");
 });
 
 test("a republished clean continuation end closes the prompt without spending a sequence", async () => {

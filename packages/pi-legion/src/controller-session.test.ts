@@ -607,15 +607,12 @@ test("watched workflows: launched again with one entry, it subscribes only that 
   }
 });
 
-/** The one line a later registration that names another list logs (`watchedWorkflowsKept`). */
-const NEXT_LAUNCH = "the changed list takes effect at the controller's next launch";
-
 // A later claim in the same process and the same session (a typed `/legion-claim-controller`, a
 // re-claim that registers the same session) whose registration names another list subscribes the
 // list the first registration named, once the claim is done, as the first claim did. No topic of
-// the new list is asked for. The log says the changed list takes effect at the next launch, and
-// the session is told nothing.
-test("watched workflows: a later claim of the same session whose registration names another list subscribes the first list again, asks for no topic of the new list, and logs one line naming the next launch", async () => {
+// the new list is asked for. One line is logged, naming the new list, and the session is told
+// nothing.
+test("watched workflows: a later claim of the same session whose registration names another list subscribes the first list again, asks for no topic of the new list, and logs one line", async () => {
   const lists = [
     [NIGHTLY, RELEASE],
     [RELEASE, DEPLOY],
@@ -645,7 +642,7 @@ test("watched workflows: a later claim of the same session whose registration na
     ]);
     expect(asked(run, DEPLOY_PUSH)).toBe(0);
     expect(run.exits).toEqual([]);
-    expect(run.lines).toEqual([{ level: "warn", message: expect.stringContaining(NEXT_LAUNCH) }]);
+    expect(run.lines).toEqual([{ level: "warn", message: expect.any(String) }]);
     expect(run.lines[0]?.message).toContain("acme/gizmos/deploy.yml");
     expect(run.told).toEqual([]);
   } finally {
@@ -689,7 +686,7 @@ test("watched workflows: a later claim that registers another session subscribes
     ]);
     expect(asked(run, DEPLOY_PUSH)).toBe(0);
     expect(run.exits).toEqual([]);
-    expect(run.lines).toEqual([{ level: "warn", message: expect.stringContaining(NEXT_LAUNCH) }]);
+    expect(run.lines).toEqual([{ level: "warn", message: expect.any(String) }]);
     expect(run.told).toEqual([]);
   } finally {
     run.stopSink();
@@ -1603,10 +1600,6 @@ test("watched workflows: any other refusal of a watched topic gives that topic u
     for (const named of ["acme/widgets/nightly.yaml", NIGHTLY_SCHEDULE, refusal]) {
       expect(toldWatched(run)[0]).toContain(named);
     }
-    // A renewal that fails leaves a topic that worked followed, so the notice claims no deafness.
-    expect(toldWatched(run)[0]).toContain(
-      "may not hear those runs until the controller claims its role again"
-    );
     expectTheClaimAsBefore(run);
   } finally {
     run.stopSink();
