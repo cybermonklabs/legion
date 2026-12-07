@@ -1,0 +1,28 @@
+-- pgmigrate:non-transactional
+-- 20261207124301_priority_members_closed.up.sql
+--
+-- The index of the closed rows of `priority_members` by their close, behind the recent closes of
+-- GET /api/v1/priorities once its fills are done (priorityReadQuery's `counts_by_state` in
+-- internal/dispatch/api/priority_queries.go): each live priority's rows that closed inside
+-- priorityClosedWindow, one priority at a time, counted by their status. The read takes the range
+-- of the window under each priority from the index alone, with no visit to the table where its
+-- pages are all visible: the status and the project the count reads are carried beside the keys.
+-- So it reads the recent closes and no older one, where a read with no such index reads every row
+-- of each live priority, closed long ago or not.
+--
+-- Postgres uses a partial index only where the query's conditions imply its predicate. The read
+-- writes `closed_at >= now() - interval '7 days'`, whose operator is strict, so a row it keeps has
+-- a close, and the predicate is `closed_at is not null`, which that condition implies. now() moves,
+-- so no predicate can name the window itself.
+--
+-- A row enters the index when its issue closes and leaves it when the issue reopens, and changes
+-- it as its status or its project changes, which the triggers on issues write onto it in the
+-- transaction of the write.
+--
+-- It is built `concurrently`, outside the runner's transaction, for 20261207124300's reason: a plain
+-- build holds SHARE on priority_members, which the triggers on issues and priority_tuples write in
+-- the transaction of every write of either, and blocks each of those writes until it ends. A failed
+-- build leaves an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY
+-- and builds again on its next attempt or boot.
+create index concurrently if not exists priority_members_closed on priority_members (priority_id, closed_at)
+    include (status, project_key) where closed_at is not null;

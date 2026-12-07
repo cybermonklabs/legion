@@ -1,0 +1,38 @@
+-- pgmigrate:non-transactional
+-- 20261207124300_priority_members_open.up.sql
+--
+-- The index of the open rows of `priority_members`, behind two parts of GET /api/v1/priorities
+-- once its fills are done (priorityReadQuery, prioritySummaryQuery in
+-- internal/dispatch/api/priority_queries.go). The counts of the full read (`counts_by_state`) read
+-- each live priority's open rows, one priority at a time, for their status, their claim and their
+-- issue, whose open asks they join; the first fault of both forms (`unplaced`) reads each live
+-- priority's open rows in a status of model.IssueStatusesInFlight, the member issues that are open
+-- and in flight, and leaves out of the open issues in flight every one of them. Both read the
+-- index alone, with no visit to the table where its pages are all visible: the priority, the
+-- status and the project are its keys, and the claim and the issue are carried beside them. So
+-- each reads the open rows of the live priorities and no closed one, where a read with no such
+-- index reads every row of each live priority.
+--
+-- The status leads after the priority, so the first fault's `status in` is a range of the index
+-- under one priority, and the counts narrow the project, which a request may name or not, as they
+-- read. With the project second, the first fault reads every open row of the priority, of every
+-- status: on an index of this shape over a table of its own and the seeded corpus of
+-- TestPrioritiesReadKeepsItsPlans, the summary read 411 shared buffers that way and 78 with the
+-- status second.
+--
+-- Postgres uses a partial index only where the query's conditions imply its predicate, so the
+-- predicate is the condition both reads write, `closed_at is null`, as they write it.
+--
+-- A row enters the index and leaves it as its issue's close changes, and changes it as its status,
+-- its project or its claim changes, which the triggers on issues write onto it in the transaction
+-- of the write.
+--
+-- It is built `concurrently`, outside the runner's transaction, because priority_members is the
+-- table the triggers on issues and priority_tuples write in the transaction of every write of
+-- either: a plain build holds SHARE on it for one read of the table, which blocks each of those
+-- writes until it ends, where a concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary
+-- read or write waits on (20261206010103 gives the same reason for issues). A failed build leaves
+-- an INVALID index of this name on priority_members, which the runner drops with DROP INDEX
+-- CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists priority_members_open on priority_members (priority_id, status, project_key)
+    include (claimed, issue_key) where closed_at is null;

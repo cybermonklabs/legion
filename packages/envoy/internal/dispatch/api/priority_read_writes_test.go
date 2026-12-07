@@ -34,6 +34,14 @@ import (
 // Negative control: the migrations without the project trigger issues_priority_members_project
 // leave the moved issue's rows holding the chain of its old project, and the row
 // move-to-another-project fails, naming the rows CheckMembers finds differing.
+//
+// The row event-pair-behind appends an event in SQL as a process of the release before
+// 20261125143901 appends one during a roll or after a rollback (appendLeavingThePairBehind): it
+// advances last_seq and leaves the issue's newest-event pair, and its rows', naming the event
+// before. The stored read then dates each priority the issue advances by its probe of the event of
+// last_seq, as the walk does from the issues row. Negative control: a stored read that takes each
+// row's last_event_at wherever last_seq > 0 answers the time of the event before, and that row
+// fails first, naming the newest_event_at where its answer differs from the walk's.
 func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("small", func(t *testing.T) {
@@ -182,6 +190,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 		{"event", func(t *testing.T) {
 			mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+target.Member+"/comments", map[string]any{"body": "The revision is ready."}, http.StatusCreated)
 		}},
+		{"event-pair-behind", func(t *testing.T) { appendLeavingThePairBehind(t, database, target.Member) }},
 		{"priority-gone", func(t *testing.T) {
 			mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+target.Priority, nil, http.StatusNoContent)
 		}},
@@ -253,4 +262,39 @@ func priorityWriteRead(t *testing.T, reader fieldsFillReader, target, text, over
 		t.Fatalf("GET %s over %s sent none of the statement it reads by while the fills' records read as they do", target, over)
 	}
 	return response.Body.Bytes()
+}
+
+// appendLeavingThePairBehind appends an event to issue in SQL as a process of the release before
+// 20261125143901 appends one: it takes the next seq and advances issues.last_seq alone, so the
+// issue's newest-event pair, and the pair the triggers copy onto its rows of priority_members
+// (issues_priority_members_pair, 20261206010101), still name the event before. The event takes the
+// clock's time at the append, later than every event the rows before wrote, so it is the newest
+// under each priority the issue advances. The test stops where no row of issue is left with its
+// pair behind its last_seq, since the case would then read no probe.
+func appendLeavingThePairBehind(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	ctx := t.Context()
+	result, err := database.Pool.Exec(ctx, `
+		with appended as (
+			insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+			select i.key, i.last_seq + 1, 'comment.created', $2::jsonb, '{}'::jsonb, false, clock_timestamp(), clock_timestamp()
+			from issues i
+			where i.key = $1
+			returning issue_key, seq
+		)
+		update issues i set last_seq = appended.seq
+		from appended
+		where i.key = appended.issue_key`, issue, seededWriter)
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("append an event to %s that leaves its newest-event pair behind: %s, %v", issue, result, err)
+	}
+	var behind int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_members
+		where issue_key = $1 and last_seq > 0 and last_event_at_seq is distinct from last_seq`, issue).Scan(&behind); err != nil {
+		t.Fatalf("count the rows of %s whose newest-event pair is behind their last_seq: %v", issue, err)
+	}
+	if behind == 0 {
+		t.Fatalf("no row of priority_members of %s holds its newest-event pair behind its last_seq after the append, so the read probes no event", issue)
+	}
+	t.Logf("%d rows of priority_members of %s hold their newest-event pair behind their last_seq", behind, issue)
 }

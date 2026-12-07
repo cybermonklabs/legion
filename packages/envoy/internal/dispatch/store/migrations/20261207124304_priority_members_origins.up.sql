@@ -1,0 +1,29 @@
+-- pgmigrate:non-transactional
+-- 20261207124304_priority_members_origins.up.sql
+--
+-- The index of the rows of `priority_members` that are the second fault of GET /api/v1/priorities
+-- and its summary once its fills are done (priorityReadQuery, prioritySummaryQuery's
+-- `backlog_origins` in internal/dispatch/api/priority_queries.go): an open issue in backlog or
+-- icebox that states a priority itself (`own`) and that no issue above it states too (not
+-- `inherited`), which is the rule of the stored flags the read writes. Both forms read each live
+-- priority's such rows, one priority at a time, from the index alone where its pages are all
+-- visible: the project, which a request may name or not, is a key after the priority, and the
+-- issue is carried beside it. So each reads the parked work that originates a priority and no
+-- other row, where a read with no such index reads every row of each live priority.
+--
+-- Postgres uses a partial index only where the query's conditions imply its predicate, so the
+-- predicate is the read's four conditions as it writes them, the statuses in
+-- model.IssueStatusesParked's order (priorityBacklogStatuses): a change to that list needs a new
+-- index whose predicate holds the new list.
+--
+-- A row enters the index and leaves it as its issue's status or close changes, which the triggers
+-- on issues write onto it, or as a relation stated on the issue or above it changes `own` or
+-- `inherited`, which the recompute writes, each in the transaction of the write.
+--
+-- It is built `concurrently`, outside the runner's transaction, for 20261207124300's reason: a plain
+-- build holds SHARE on priority_members, which the triggers on issues and priority_tuples write in
+-- the transaction of every write of either, and blocks each of those writes until it ends. A failed
+-- build leaves an INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY
+-- and builds again on its next attempt or boot.
+create index concurrently if not exists priority_members_origins on priority_members (priority_id, project_key)
+    include (issue_key) where own and not inherited and closed_at is null and status in ('icebox', 'backlog');

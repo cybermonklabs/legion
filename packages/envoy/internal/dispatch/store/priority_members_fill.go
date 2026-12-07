@@ -87,8 +87,9 @@ var PriorityMembersFill = CursorFill{
 // whose issue is gone: the rows of an issue deleted before 20261206010101 created the trigger that
 // deletes a deleted issue's rows, which hold null values the update never writes, since it writes
 // rows from their issue. The read over the stored values counts priority_members with no join to
-// issues (api/priority_queries.go, priorityStoredFieldTerms), so once the pass is done it would
-// count such a row under no status, where the walk counts nothing of an issue that is gone.
+// issues (api/priority_queries.go, priorityReadQuery and prioritySummaryQuery), so once the pass is
+// done it would count such a row under no status, where the walk counts nothing of an issue that is
+// gone.
 var PriorityMembersFieldsFill = CursorFill{
 	name: "priority_members fields", table: "priority_members_fields_fill", article: "a",
 	gone: ErrPriorityMembersFieldsProgressGone,
