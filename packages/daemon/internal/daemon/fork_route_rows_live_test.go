@@ -526,9 +526,15 @@ func (f *forkRoute) controllerRows() {
 		if graphql < pages {
 			f.fails("every-page", "the list unit %s made %d GraphQL requests for an open list of %d pages", listed.id, graphql, pages)
 		}
-		finding := f.notesNaming(f.keys.destination, at, "cap")
-		if len(finding) == 0 {
-			f.fails("finding", "the controller sent no finding naming the cap to %s since %s (the open list holds %d in %d pages)", f.keys.destination, clockAt(at), total, pages)
+		// The finding is posted later in the turn that read the list, which may be the first tick
+		// reconcile after the start: wait two ticks and a turn from the start. The comment list
+		// notesNaming reads is every comment of the issue, each reply of a thread among them.
+		var finding []forkNote
+		if !testwait.Holds(time.Until(at.Add(f.tickBound())), 10*time.Second, func() bool {
+			finding = f.notesNaming(f.keys.destination, at, "cap")
+			return len(finding) > 0
+		}) {
+			f.fails("finding", "the controller sent no finding naming the cap to %s within %s of %s (the open list holds %d in %d pages)", f.keys.destination, f.tickBound(), clockAt(at), total, pages)
 		}
 		f.note("the finding on %s:\n%s", f.keys.destination, indentOutput(finding[0].text))
 		if report := f.notesNaming(f.keys.report, at, "cap"); len(report) > 0 {

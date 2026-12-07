@@ -145,39 +145,70 @@ func (f *forkRoute) localUnits() []forkUnit {
 
 // publishedUnits is every unit of the journal the controller published on the report issue, the
 // files of today and yesterday (UTC), which its spacing reads (fork-contributions-lists.md,
-// "Spacing").
+// "Spacing"). The controller publishes each day's journal as a file (`dispatch artifact --path`),
+// whose bytes the text route never answers: the read lists the issue's documents and files
+// (GET /api/v1/issues/{key}/artifacts, []artifactRead: model.Artifact's `name`, `slug` and
+// `versions[].number`), takes the entry named for the day, and reads its newest version with
+// ?download=true, which answers a file's bytes. What each read answered goes to
+// controller-journal/published-read.txt, so a run that finds no unit says why.
 func (f *forkRoute) publishedUnits() []forkUnit {
 	var all []byte
+	var report strings.Builder
+	fmt.Fprintf(&report, "read at %s\n", clockAt(time.Now()))
+	head := func(body []byte) string { return string(body[:min(len(body), 300)]) }
+	list := "/api/v1/issues/" + f.keys.report + "/artifacts"
+	status, body := f.dispatch(http.MethodGet, list, nil)
+	var entries []forkArtifact
+	if status != http.StatusOK || json.Unmarshal(body, &entries) != nil {
+		fmt.Fprintf(&report, "GET %s = %d, not a list of documents: %s\n", list, status, head(body))
+	}
 	now := time.Now().UTC()
 	for _, day := range []time.Time{now.AddDate(0, 0, -1), now} {
 		name := "fork-route-journal-" + day.Format("2006-01-02") + ".jsonl"
-		// The controller publishes the journal as a file (`dispatch artifact --path`), whose bytes
-		// the text route never answers: read its newest version's number, then that version, which
-		// ?download=true answers as its bytes whether it is a file or a document.
-		document := "/api/v1/issues/" + f.keys.report + "/artifacts/" + url.PathEscape(name)
-		status, body := f.dispatch(http.MethodGet, document, nil)
-		var read struct {
-			Versions []struct {
-				Number int `json:"number"`
-			} `json:"versions"`
-		}
-		if status != http.StatusOK || json.Unmarshal(body, &read) != nil {
+		at := slices.IndexFunc(entries, func(entry forkArtifact) bool { return entry.Name == name })
+		if at < 0 {
+			var names []string
+			for _, entry := range entries {
+				names = append(names, entry.Name+" ("+entry.Slug+")")
+			}
+			fmt.Fprintf(&report, "%s: no entry of that name among the %d of %s: %s\n", name, len(entries), f.keys.report, strings.Join(names, ", "))
 			continue
 		}
+		entry := entries[at]
 		newest := 0
-		for _, version := range read.Versions {
+		for _, version := range entry.Versions {
 			newest = max(newest, version.Number)
 		}
 		if newest == 0 {
+			fmt.Fprintf(&report, "%s (slug %s): no version listed\n", name, entry.Slug)
 			continue
 		}
-		status, body = f.dispatch(http.MethodGet, document+"/versions/"+strconv.Itoa(newest)+"?download=true", nil)
-		if status == http.StatusOK {
-			all = append(all, body...)
-			all = append(all, '\n')
+		version := list + "/" + url.PathEscape(entry.Slug) + "/versions/" + strconv.Itoa(newest) + "?download=true"
+		status, body := f.dispatch(http.MethodGet, version, nil)
+		if status != http.StatusOK {
+			fmt.Fprintf(&report, "GET %s = %d: %s\n", version, status, head(body))
+			continue
 		}
+		units := forkUnits(body)
+		fmt.Fprintf(&report, "GET %s = 200, %d bytes, %d units\n", version, len(body), len(units))
+		all = append(all, body...)
+		all = append(all, '\n')
+	}
+	dir := filepath.Join(f.evidence, "controller-journal")
+	if err := os.MkdirAll(dir, 0o700); err == nil {
+		_ = os.WriteFile(filepath.Join(dir, "published-read.txt"), []byte(report.String()), 0o600)
 	}
 	return forkUnits(all)
+}
+
+// forkArtifact is one entry of an issue's documents and files as GET /api/v1/issues/{key}/artifacts
+// lists it (model.Artifact): its name, its slug and the number of each of its versions.
+type forkArtifact struct {
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Versions []struct {
+		Number int `json:"number"`
+	} `json:"versions"`
 }
 
 // unitsSince is the units of units registered at or after since that hold keep.
