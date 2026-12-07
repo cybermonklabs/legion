@@ -4,8 +4,8 @@
  * On each remote change, while the editor has focus, the sync plugin asks it whether the reader's
  * selection is in the viewport (`_isLocalCursorInView`), and scrolls the selection into view if
  * so. Upstream measured the range from the selection's anchor to its focus, so a selection over a
- * whole document laid out and measured all of it for each character another reader typed
- * (dispatch://LINUX-2763/spec#b-r-selection-cost). The patched test measures the focus alone.
+ * whole document laid out and measured all of it for each character another reader typed. The
+ * patched test measures the focus alone.
  * Upstream's range spans the selection only when the anchor comes first, as Mod+A leaves it:
  * when the focus comes first, `setEnd` collapses the range to the focus, so the rows whose focus
  * comes first hold an answer upstream gave as well.

@@ -2,8 +2,7 @@
  *  editor focused, holds a selection, and each row reads what a remote character costs that
  *  reader */
 // What another reader's typing costs a reader who holds a selection over a whole document, with
-// the editor focused (LINUX-2763 R11, dispatch://LINUX-2763/spec#b-r-selection-cost): step 2 of
-// the check c-selection-cost. On each remote change y-prosemirror's sync plugin asks its in-view
+// the editor focused. On each remote change y-prosemirror's sync plugin asks its in-view
 // test, `_isDomSelectionInView`, whether the reader's selection is in the viewport. Unpatched,
 // that test measured the range from the anchor to the focus, so with Mod+A it laid out and
 // measured the whole document for each character; patched
