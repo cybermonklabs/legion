@@ -2273,6 +2273,26 @@
       "round_trips": 15
     }
   },
+  "GET /api/v2/asks [waiting on a login nobody signed in as]": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
+  "GET /api/v2/asks [waiting on a login nobody signed in as] trees": {
+    "cold": {
+      "statements": 2,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 2,
+      "round_trips": 2
+    }
+  },
   "GET /api/v2/asks [waiting on me]": {
     "cold": {
       "statements": 16,
