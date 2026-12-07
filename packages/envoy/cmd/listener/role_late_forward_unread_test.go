@@ -74,15 +74,15 @@ func TestARetryWhoseWithdrawalCannotBeReadIsAnsweredAnError(t *testing.T) {
 		if after := len(linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeLateFrameUnsettled), "status": float64(http.StatusServiceUnavailable)})); after != before+1 {
 			t.Fatalf("%s: the listener wrote %d request lines recorded %s, want one more than the %d before the retry", fault.name, after, outcomeLateFrameUnsettled, before)
 		}
-		if got := framesOf(crashDrain(back, 2*time.Second), message); len(got) != 0 {
+		if got := framesOf(rig.throughHandover(back, a, role), message); len(got) != 0 {
 			t.Fatalf("%s: %s received the message %d times after a retry answered 503, want none", fault.name, a, len(got))
 		}
 	}
 
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
 	answer := requireAnswered(t, "control: the retry once the copy and the read answer", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
-	heardOnce(t, back, a, message, answer.EventID)
-	if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
+	heardOnce(t, rig, back, a, role, a, message, answer.EventID)
+	if extra := framesOf(rig.throughHandover(toB, b, role), message); len(extra) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times", b, len(extra))
 	}
 }
@@ -124,8 +124,8 @@ func TestARetryWhoseHolderMovesBeforeItsForwardPastAWithdrawnFrameReachesTheNewH
 	if answer.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 	}
-	heardOnce(t, toB, b, message, withdrawn.eventID)
-	if got := framesOf(crashDrain(back, time.Second), message); len(got) != 0 {
+	heardOnce(t, rig, toB, b, role, b, message, withdrawn.eventID)
+	if got := framesOf(rig.throughHandover(back, a, role), message); len(got) != 0 {
 		t.Fatalf("%s, which no longer holds the role, received the message %d times", a, len(got))
 	}
 	if n := copiesOf(rig.stored(contracts.LegacyAgentSubject(a)), withdrawn.eventID); n != 1 {
@@ -186,9 +186,8 @@ func TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands(t *testing.
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
 	back := comeBack(t, rig, a, role, message, frame.seq, false)
-	rig.idle(rig.cfg(), role)
-	gotB := framesOf(crashDrain(toB, 3*time.Second), message)
-	gotA := framesOf(crashDrain(back, time.Second), message)
+	gotB := framesOf(rig.throughHandover(toB, b, role), message)
+	gotA := framesOf(rig.throughHandover(back, a, role), message)
 	if (retry.Code == http.StatusOK || first.Code == http.StatusOK) && len(gotA)+len(gotB) == 0 {
 		t.Fatalf("the retry answered %d and the first publish %d, and no session received the message", retry.Code, first.Code)
 	}
