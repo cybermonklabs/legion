@@ -18,7 +18,9 @@
 # LEGION_TEST_PG_DSN is required and must name a loopback host (lib/loopback-dsn.sh): the tests
 # make a database of their own for each server on that server, from a template they migrate, and
 # drop them when they end. It needs the vector extension in the databases it makes, as every
-# Postgres-backed Dispatch test does.
+# Postgres-backed Dispatch test does. The tests read the DSN as DISPATCH_TEST_DATABASE_URL with
+# Go's net/url, so it must also be a postgres:// URL from which net/url reads the host and port
+# libpq reads (require_loopback_url in lib/loopback-dsn.sh).
 # DISPATCH_BIN names the envoy-dispatch every server but c-l-served (6)'s base one runs; unset, the
 # script builds ./cmd/dispatch from this checkout. The negative control names here the build of the
 # commit before INFRA-5491 that scripts/e2e/README.md names.
@@ -130,9 +132,9 @@ tools=(go bun python3)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-# require_loopback_dsn assigns db_host the host libpq reads, or its refusal (printf -v).
+# require_loopback_url assigns db_host the host libpq reads, or its refusal (printf -v).
 db_host=''
-require_loopback_dsn db_host LEGION_TEST_PG_DSN "$dsn" "the tests make and drop databases there" || fail "$db_host"
+require_loopback_url db_host LEGION_TEST_PG_DSN "$dsn" "the tests make and drop databases there" || fail "$db_host"
 for input in DISPATCH_BIN:"$dispatch_bin" BASE_BIN:"$base_bin" ISSUER_BIN:"$issuer_bin"; do
   value=${input#*:}
   if [ -n "$value" ]; then
