@@ -981,10 +981,11 @@ func (l *liveTasksRun) roleLaunches(role claim.Role) []string {
 
 // attachOn is the rig's attach (tasksRig.attach) over the launches of the walk's issue alone: an
 // agent of each claim of that issue the daemon launched that the rig plays none of yet, a new pane
-// of a claim whose pane the test ended at that claim's next launch, the pane of a reviewer the
-// daemon started again at a new head (restartsReviewer), in which its agent goes on in its session
-// (paneAgain), and a failure for every other launch again of a claim whose pane the rig plays and
-// the test did not end.
+// of a claim whose pane the test ended, or whose relaunch it awaits, at that claim's next launch,
+// once the pane the rig played, which that launch stopped, is closed (closeConn), the pane of a
+// reviewer the daemon started again at a new head (restartsReviewer), in which its agent goes on
+// in its session (paneAgain), and a failure for every other launch again of a claim whose pane the
+// rig plays and the test did not end.
 func (l *liveTasksRun) attachOn() {
 	l.t.Helper()
 	calls := l.rt.Calls()
@@ -1008,6 +1009,7 @@ func (l *liveTasksRun) attachOn() {
 		case c.bootToken == spec.BootToken:
 		case l.ended[token]:
 			delete(l.ended, token)
+			c.closeConn()
 			l.agentOf(spec)
 		case restartsReviewer(calls, c, spec):
 			l.paneAgain(c)

@@ -153,8 +153,9 @@ type tasksRig struct {
 	// afterStep, where a test sets it, runs once the walk worked each step of a task, with the
 	// agent that worked it and the step (workStep).
 	afterStep func(c *stepClaimant, step taskStep)
-	// ended is each claim whose pane the test ended, whose next launch the walk meets as a new pane
-	// (attach).
+	// ended is each claim whose pane the test ended, or whose relaunch the test awaits: the walk
+	// meets that claim's next launch as a new pane (attach), and closes the connection of the pane
+	// it played first, which that launch stopped, where the test has not closed it already.
 	ended map[claim.Token]bool
 	// done is whether the issue reached done.
 	done bool
@@ -866,11 +867,15 @@ func (r *tasksRig) copyFor(branch string, role claim.Role) toldCopy {
 }
 
 // attach makes an agent of each claim the daemon launched that the rig plays none of yet
-// (agentOf), and a new pane of a claim whose pane the test ended (ended) at that claim's next
-// launch. It reads each claim's last launch. The daemon's restart of a reviewer the rig plays at a
-// new head (restartsReviewer) ends that reviewer's pane, and its agent goes on in its session in
-// the new launch's pane (paneAgain); every other launch again of a claim whose pane the rig plays
-// and the test did not end fails the walk.
+// (agentOf), and a new pane of a claim whose pane the test ended, or whose relaunch it awaits
+// (ended), at that claim's next launch, once the pane the rig played is closed (closeConn): the
+// launch stopped that pane, as the daemon stops a process through the runtime before it launches
+// the claim again, and the fake runtime's stop closes no pane, so the claim's stream takes the new
+// pane's hello only once the old pane's connection is gone. It reads each claim's last launch. The
+// daemon's restart of a reviewer the rig plays at a new head (restartsReviewer) ends that
+// reviewer's pane, and its agent goes on in its session in the new launch's pane (paneAgain);
+// every other launch again of a claim whose pane the rig plays and the test did not end fails the
+// walk.
 func (r *tasksRig) attach() {
 	r.t.Helper()
 	calls := r.rt.Calls()
@@ -894,6 +899,7 @@ func (r *tasksRig) attach() {
 		case c.bootToken == spec.BootToken:
 		case r.ended[token]:
 			delete(r.ended, token)
+			c.closeConn()
 			r.agentOf(spec)
 		case restartsReviewer(calls, c, spec):
 			r.paneAgain(c)
