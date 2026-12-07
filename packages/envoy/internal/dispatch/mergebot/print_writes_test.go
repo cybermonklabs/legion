@@ -1,0 +1,336 @@
+package mergebot_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+// recordingGitHub is a GitHub that answers every read the bot's print path makes of botRepo, the
+// App's installation and its token mint, and takes every write it is sent, recording each request.
+// A write is any request but a GET or a HEAD, the App's token mint, and a GraphQL request that is
+// no mutation: an enqueue or a dequeue is a GraphQL mutation, and a check run a POST. The App's
+// installation grants writes, so a write the path made would reach the fake, not be refused.
+type recordingGitHub struct {
+	t      *testing.T
+	base   string
+	mu     sync.Mutex
+	reads  []string
+	writes []string
+	// The fixture GitHub answers: each pull request, the runs of each merge group, the jobs and
+	// the failed-target files of each run, and each pull request's files.
+	pulls   map[int]map[string]any
+	runs    map[string][]map[string]any
+	jobs    map[int64][]map[string]any
+	targets map[int64][]byte
+	files   map[int][]map[string]any
+}
+
+// granted is every permission the fake's installation holds, writes among them.
+var granted = map[string]string{"actions": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "read", "issues": "write"}
+
+func newRecordingGitHub(t *testing.T) (*recordingGitHub, *githubapp.Client) {
+	t.Helper()
+	g := &recordingGitHub{t: t, pulls: map[int]map[string]any{}, runs: map[string][]map[string]any{},
+		jobs: map[int64][]map[string]any{}, targets: map[int64][]byte{}, files: map[int][]map[string]any{}}
+	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
+	_, pemText := githubapptest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebot", PEM: pemText}, g.base)
+	if err != nil || client == nil {
+		t.Fatalf("the App client: %v", err)
+	}
+	return g, client
+}
+
+// pull makes #number at its test head a pull request of the fake, merged where mergedAt is not
+// zero, with its change's files.
+func (g *recordingGitHub) pull(number int, mergedAt time.Time, files ...string) {
+	pr := map[string]any{"number": number, "state": "open", "merged": false, "merged_at": nil, "changed_files": len(files),
+		"user": map[string]any{"login": "alice"}, "created_at": botPassAt.Add(-24 * time.Hour).Format(time.RFC3339),
+		"head": map[string]any{"sha": botHead(number), "ref": fmt.Sprintf("branch-%d", number), "repo": map[string]any{"full_name": botRepo}},
+		"base": map[string]any{"ref": botBranch, "repo": map[string]any{"archived": false}}}
+	if !mergedAt.IsZero() {
+		pr["state"], pr["merged"], pr["merged_at"] = "closed", true, mergedAt.Format(time.RFC3339)
+	}
+	g.pulls[number] = pr
+	for _, f := range files {
+		g.files[number] = append(g.files[number], map[string]any{"filename": f, "status": "modified"})
+	}
+}
+
+// run makes run id, of the merge group at sha, completed with conclusion, its failed jobs failed.
+func (g *recordingGitHub) run(sha string, id int64, conclusion string, failedJobs ...string) {
+	g.runs[sha] = append(g.runs[sha], map[string]any{"id": id, "run_attempt": 1, "head_sha": sha, "status": "completed", "conclusion": conclusion,
+		"event": "merge_group", "path": ".github/workflows/ci.yaml", "created_at": botPassAt.Add(-time.Hour).Format(time.RFC3339),
+		"updated_at": botPassAt.Add(-22 * time.Minute).Format(time.RFC3339), "repository": map[string]any{"full_name": botRepo}})
+	for k, name := range failedJobs {
+		g.jobs[id] = append(g.jobs[id], map[string]any{"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", botRepo, id*100+int64(k)),
+			"name": name, "head_sha": sha, "conclusion": "failure", "steps": []any{}})
+	}
+}
+
+// requests is what the fake was sent: every read and every write, each as `METHOD path`.
+func (g *recordingGitHub) requests() (reads, writes []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.reads), slices.Clone(g.writes)
+}
+
+func (g *recordingGitHub) encode(w http.ResponseWriter, status int, v any) {
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		g.t.Errorf("encode the fake GitHub's answer: %v", err)
+	}
+}
+
+func (g *recordingGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	path, repo := r.URL.Path, "/repos/"+botRepo
+	request := r.Method + " " + path
+	write := true
+	switch {
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
+		write = false
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
+		write = false
+	case r.Method == http.MethodPost && path == "/graphql":
+		var q struct {
+			Query string `json:"query"`
+		}
+		_ = json.Unmarshal(body, &q)
+		write = strings.HasPrefix(strings.TrimSpace(q.Query), "mutation")
+		request += " " + strings.TrimSpace(q.Query)
+	}
+	g.mu.Lock()
+	if write {
+		g.writes = append(g.writes, request)
+	} else {
+		g.reads = append(g.reads, request)
+	}
+	g.mu.Unlock()
+	if write {
+		// The fake takes the write, as a GitHub that granted it would.
+		g.encode(w, http.StatusCreated, map[string]any{"id": 1, "data": map[string]any{}})
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	switch tail, ours := strings.CutPrefix(path, repo); {
+	case path == repo:
+		// A scoped token's mint reads the repository's id first.
+		g.encode(w, http.StatusOK, map[string]any{"id": 1, "full_name": botRepo})
+	case path == repo+"/installation":
+		g.encode(w, http.StatusOK, map[string]any{"id": 1, "app_slug": "merge-bot-test", "permissions": granted})
+	case path == "/app/installations/1" && r.Method == http.MethodGet:
+		g.encode(w, http.StatusOK, map[string]any{"id": 1, "permissions": granted})
+	case strings.HasSuffix(path, "/access_tokens"):
+		var asked struct {
+			RepositoryIDs []int64           `json:"repository_ids"`
+			Permissions   map[string]string `json:"permissions"`
+		}
+		_ = json.Unmarshal(body, &asked)
+		minted := map[string]any{"token": "ghs_merge_bot_read", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": asked.Permissions}
+		if len(asked.RepositoryIDs) > 0 {
+			// A token scoped to the repository, as a write's mint asks for one.
+			minted["token"], minted["repository_selection"] = "ghs_merge_bot_scoped", "selected"
+			minted["repositories"] = []map[string]any{{"id": 1, "full_name": botRepo}}
+		}
+		g.encode(w, http.StatusCreated, minted)
+	case ours && strings.HasPrefix(tail, "/pulls/") && strings.HasSuffix(tail, "/files"):
+		number, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(tail, "/pulls/"), "/files"))
+		files := []map[string]any{}
+		if r.URL.Query().Get("page") == "1" {
+			files = append(files, g.files[number]...)
+		}
+		g.encode(w, http.StatusOK, files)
+	case ours && strings.HasPrefix(tail, "/pulls/"):
+		number, _ := strconv.Atoi(strings.TrimPrefix(tail, "/pulls/"))
+		if pr, held := g.pulls[number]; held {
+			g.encode(w, http.StatusOK, pr)
+			return
+		}
+		githubtest.Unexpected(g.t, w, r)
+	case ours && tail == "/actions/runs":
+		runs := g.runs[r.URL.Query().Get("head_sha")]
+		page := runs
+		if r.URL.Query().Get("page") != "1" || r.URL.Query().Get("event") != "merge_group" {
+			page = nil
+		}
+		g.encode(w, http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": append([]map[string]any{}, page...)})
+	case ours && strings.HasPrefix(tail, "/actions/runs/") && strings.Contains(tail, "/attempts/") && strings.HasSuffix(tail, "/jobs"):
+		id, _ := strconv.ParseInt(strings.Split(tail, "/")[3], 10, 64)
+		jobs := g.jobs[id]
+		page := jobs
+		if r.URL.Query().Get("page") != "1" {
+			page = nil
+		}
+		g.encode(w, http.StatusOK, map[string]any{"total_count": len(jobs), "jobs": append([]map[string]any{}, page...)})
+	case ours && strings.HasPrefix(tail, "/actions/runs/") && strings.HasSuffix(tail, "/artifacts"):
+		id, _ := strconv.ParseInt(strings.Split(tail, "/")[3], 10, 64)
+		artifacts := []map[string]any{}
+		if zipped, held := g.targets[id]; held && r.URL.Query().Get("page") == "1" {
+			sum := sha256.Sum256(zipped)
+			artifacts = append(artifacts, map[string]any{"id": id, "name": mergebot.FailedTargetsArtifactPrefix + "go-legs-1",
+				"size_in_bytes": len(zipped), "digest": "sha256:" + hex.EncodeToString(sum[:]), "expired": false, "workflow_run": map[string]any{"id": id}})
+		}
+		total := 0
+		if _, held := g.targets[id]; held {
+			total = 1
+		}
+		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "artifacts": artifacts})
+	case ours && strings.HasPrefix(tail, "/actions/artifacts/") && strings.HasSuffix(tail, "/zip"):
+		id := strings.TrimSuffix(strings.TrimPrefix(tail, "/actions/artifacts/"), "/zip")
+		w.Header().Set("Location", g.base+"/storage/"+id)
+		w.WriteHeader(http.StatusFound)
+	case strings.HasPrefix(path, "/storage/"):
+		id, _ := strconv.ParseInt(strings.TrimPrefix(path, "/storage/"), 10, 64)
+		w.Header().Set("Content-Type", "application/zip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(g.targets[id])
+	default:
+		githubtest.Unexpected(g.t, w, r)
+	}
+}
+
+// zipOf is a zip holding one file, name, with data: an artifact as upload-artifact makes it.
+func zipOf(t *testing.T, name string, data []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	archive := zip.NewWriter(&out)
+	file, err := archive.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// Check c-no-early-writes: in print mode the bot
+// makes no GitHub write. The print path, the bot as cmd/dispatch builds it over GitHub's reads
+// through the App (mergebotgithub), is given a GitHub that records every request and takes every
+// write, and fails on any write it records, whether or not the bot journals it. Each case drives
+// the path through a point where an acting bot would write: the group a pass records, which it
+// would enter in the queue (an enqueue, journalled or not, makes this case fail); a head that left
+// the queue on its own failure, which it would remove (a dequeue); and the merge groups a queue
+// read holds, which it would post merge-bot on (a check run on a merge group). Each case also
+// requires the reads it made and the record it reached, so a path that read nothing, or stopped
+// short of the point, does not pass as one that wrote nothing.
+func TestMergeBotPrintWritesNothing(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name string
+		// set up GitHub and the queue reads, and answers the evaluation the pass hands the bot.
+		setup func(t *testing.T, g *recordingGitHub, pool func(at time.Duration, groups ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation)
+		// reads are reads the case must have made, each `METHOD path`.
+		reads []string
+		// reached is the record the case must find.
+		reached func(t *testing.T, s *mergebotstore.Store)
+	}{{
+		name: "the group a pass records",
+		setup: func(t *testing.T, g *recordingGitHub, _ func(time.Duration, ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation) {
+			in := botInput([]mergewindow.PullRequest{readyPull(4, 1)}, nil)
+			return in.Snapshot, in.Evaluation
+		},
+		reached: func(t *testing.T, s *mergebotstore.Store) {
+			last, held, err := s.LastGroup(t.Context(), botRepo)
+			if err != nil || !held || !slices.Equal(botMembers(last), []int{4}) {
+				t.Fatalf("the last group recorded is %+v (%t, %v); want #4's", last, held, err)
+			}
+		},
+	}, {
+		name: "a head that leaves the queue on its own failure",
+		setup: func(t *testing.T, g *recordingGitHub, queue func(time.Duration, ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation) {
+			queue(-30*time.Minute, group("g2", 1, 2, 3))
+			queue(-20 * time.Minute)
+			g.pull(2, time.Time{}, "b/b.go")
+			g.pull(3, time.Time{}, "a/a.go")
+			g.run("g2", 21, "failure", "go (leg 1)", mergebot.CIOKCheck)
+			g.targets[21] = zipOf(t, mergebot.FailedTargetsName, failedTargets(t, true, aTest))
+			return mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA}, mergewindow.Evaluation{}
+		},
+		reads: []string{"GET /repos/" + botRepo + "/actions/runs/21/artifacts", "GET /repos/" + botRepo + "/pulls/3/files"},
+		reached: func(t *testing.T, s *mergebotstore.Store) {
+			want := []string{
+				outcomeText(mergebot.Outcome{Number: 2, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21}),
+				outcomeText(mergebot.Outcome{Number: 3, Kind: mergebot.OutcomeLeftOwnFailure, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21, Test: "//a:a_test"}),
+			}
+			if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+				t.Fatalf("the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			}
+		},
+	}, {
+		name: "the merge groups a queue read holds",
+		setup: func(t *testing.T, g *recordingGitHub, queue func(time.Duration, ...mergebot.QueueGroup)) (mergewindow.Snapshot, mergewindow.Evaluation) {
+			queue(-30*time.Minute, group("g1", 1, 1), group("g5", 2, 5))
+			queue(-20*time.Minute, group("g5", 1, 5))
+			g.pull(1, botPassAt.Add(-25*time.Minute), "c.go")
+			g.run("g1", 11, "success")
+			return mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA}, mergewindow.Evaluation{}
+		},
+		reads: []string{"GET /repos/" + botRepo + "/pulls/1", "GET /repos/" + botRepo + "/actions/runs"},
+		reached: func(t *testing.T, s *mergebotstore.Store) {
+			want := []string{outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11})}
+			if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+				t.Fatalf("the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+			}
+		},
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			s := mergebotstore.New(pool)
+			g, client := newRecordingGitHub(t)
+			queue := func(at time.Duration, groups ...mergebot.QueueGroup) {
+				queueRead(t, pool, botRepo, botPassAt.Add(at), groups...)
+			}
+			snapshot, evaluation := row.setup(t, g, queue)
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: mergebotgithub.New(client),
+				Now: func() time.Time { return botPassAt },
+				Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true}, nil
+				}}
+
+			bot.OnEvaluation(t.Context(), botRepo, snapshot, evaluation)
+			bot.Step(t.Context())
+
+			reads, writes := g.requests()
+			if len(writes) != 0 {
+				t.Fatalf("the print path wrote to GitHub:\n  %s", strings.Join(writes, "\n  "))
+			}
+			for _, want := range row.reads {
+				if !slices.ContainsFunc(reads, func(read string) bool { return read == want }) {
+					t.Fatalf("the print path made no read %q, so its silence proves nothing; it read\n  %s", want, strings.Join(reads, "\n  "))
+				}
+			}
+			row.reached(t, s)
+		})
+	}
+}

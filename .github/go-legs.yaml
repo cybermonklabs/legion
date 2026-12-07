@@ -401,6 +401,7 @@ packages/envoy:
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/conflicts/conflictstest
       - internal/dispatch/mergebot
+      - internal/dispatch/mergebot/mergebotgithub
       - internal/dispatch/mergebot/mergebotstore
       - internal/nettimeout
       - legiontasks

@@ -56,8 +56,9 @@ type PullStack struct {
 }
 
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
-// its head branch is a fork's, Stack its GitHub stack (nil for none), and Approvals its reviewers'
-// latest opinions, one per reviewer.
+// its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
+// latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one).
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -65,6 +66,7 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
+	Mergeable                     string
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -1095,10 +1097,14 @@ func (p Pull) node(writersOnly bool) map[string]any {
 	if p.Stack != nil {
 		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
 	}
-	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
+	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": reviews}}
+	if p.Mergeable != "" {
+		node["mergeable"] = p.Mergeable
+	}
+	return node
 }
 
 // approved is whether GitHub's search finds p approved: an approval stands of an account that can

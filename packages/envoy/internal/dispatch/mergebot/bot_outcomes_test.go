@@ -1,0 +1,303 @@
+package mergebot_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// fakeReads is mergebot.GitHubReads over a GitHub the test sets: each pull request as GitHub holds
+// it, each merge group's runs, each run's failed-target files and each pull request's change at its
+// head. It records each read it answers (asked), and a read of a pull request, a run or a change
+// it does not hold fails the test. Where hold is set, each read sends what it reads on arrived and
+// waits until hold is closed or its context ends.
+type fakeReads struct {
+	t       *testing.T
+	mu      sync.Mutex
+	pulls   map[int]mergebot.PullRequestState
+	runs    map[string][]mergebot.GroupRun
+	files   map[int64][][]byte
+	changes map[int]mergebot.MemberChange
+	asked   []string
+	hold    chan struct{}
+	arrived chan string
+}
+
+func newFakeReads(t *testing.T) *fakeReads {
+	return &fakeReads{t: t, pulls: map[int]mergebot.PullRequestState{}, runs: map[string][]mergebot.GroupRun{},
+		files: map[int64][][]byte{}, changes: map[int]mergebot.MemberChange{}}
+}
+
+// read records what, and waits where the fake holds its reads.
+func (f *fakeReads) read(ctx context.Context, what string) error {
+	f.mu.Lock()
+	f.asked = append(f.asked, what)
+	hold, arrived := f.hold, f.arrived
+	f.mu.Unlock()
+	if hold == nil {
+		return nil
+	}
+	select {
+	case arrived <- what:
+	default:
+	}
+	select {
+	case <-hold:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// reads is every read the fake answered, in order.
+func (f *fakeReads) reads() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.asked)
+}
+
+func (f *fakeReads) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
+	if err := f.read(ctx, fmt.Sprintf("pull %d", number)); err != nil {
+		return mergebot.PullRequestState{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	pr, held := f.pulls[number]
+	if !held {
+		f.t.Errorf("the bot read #%d of %s, which the fake GitHub does not hold", number, repo)
+	}
+	return pr, nil
+}
+
+func (f *fakeReads) MergeGroupRuns(ctx context.Context, _ string, sha string) ([]mergebot.GroupRun, error) {
+	if err := f.read(ctx, "runs "+sha); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.runs[sha]), nil
+}
+
+func (f *fakeReads) FailedTargets(ctx context.Context, _ string, run mergebot.GroupRun) ([][]byte, error) {
+	if err := f.read(ctx, fmt.Sprintf("failed targets %d", run.ID)); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.files[run.ID], nil
+}
+
+func (f *fakeReads) Changes(ctx context.Context, _ string, number int, head string) (mergebot.MemberChange, error) {
+	if err := f.read(ctx, fmt.Sprintf("changes %d", number)); err != nil {
+		return mergebot.MemberChange{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change, held := f.changes[number]
+	if !held || head != botHead(number) {
+		f.t.Errorf("the bot read the change of #%d at %s, which the fake GitHub does not hold", number, head)
+	}
+	return change, nil
+}
+
+// clock is a time a test moves, the bot's Now.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) set(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = at
+}
+
+// queueRead records one read of repo's merge queue as the window's queue read writes it
+// (delivery's recordQueueRead): each group's head commit and its entries, front first.
+func queueRead(t *testing.T, pool *store.Pool, repo string, readAt time.Time, groups ...mergebot.QueueGroup) {
+	t.Helper()
+	var parts []string
+	for _, g := range groups {
+		var entries []string
+		for _, e := range g.Entries {
+			entries = append(entries, fmt.Sprintf(`{"number": %d, "head": %q, "position": %d}`, e.Number, e.Head, e.Position))
+		}
+		sha := ""
+		if g.GroupSHA != "" {
+			sha = fmt.Sprintf(`"group_sha": %q, `, g.GroupSHA)
+		}
+		parts = append(parts, fmt.Sprintf(`{%s"entries": [%s]}`, sha, strings.Join(entries, ", ")))
+	}
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3::jsonb)`,
+		repo, readAt, "["+strings.Join(parts, ", ")+"]"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// group is the merge group at sha holding the pull requests numbers, at their heads, from place
+// first on.
+func group(sha string, first int, numbers ...int) mergebot.QueueGroup {
+	g := mergebot.QueueGroup{GroupSHA: sha}
+	for k, n := range numbers {
+		g.Entries = append(g.Entries, mergebot.QueueEntry{Number: n, Head: botHead(n), Position: first + k})
+	}
+	return g
+}
+
+// outcomeText is an outcome as one line, its time as its offset from botPassAt.
+func outcomeText(o mergebot.Outcome) string {
+	return fmt.Sprintf("#%d %s at %s group %s run %d test %q", o.Number, o.Kind, o.At.Sub(botPassAt), o.GroupSHA, o.Run, o.Test)
+}
+
+// recordedOutcomes is every outcome of botRepo recorded around botPassAt, one line each, in number
+// order.
+func recordedOutcomes(t *testing.T, s *mergebotstore.Store) []string {
+	t.Helper()
+	outcomes, err := s.OutcomesBetween(t.Context(), botRepo, botPassAt.Add(-48*time.Hour), botPassAt.Add(48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(outcomes, func(a, b mergebot.Outcome) int { return a.Number - b.Number })
+	lines := make([]string, len(outcomes))
+	for k, o := range outcomes {
+		lines[k] = outcomeText(o)
+	}
+	return lines
+}
+
+// evaluate hands the bot an evaluation of botRepo that admits nothing, so its steps read the
+// repository's queue.
+func evaluate(bot *mergebot.Bot) {
+	bot.OnEvaluation(context.Background(), botRepo, mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
+		RequiredChecks: botRequired}, mergewindow.Evaluation{})
+}
+
+// One outcome for each pull-request head when it ends, from the queue reads and the cause of the
+// run that removed it. A read of the queue
+// holds #1 in merge group g1, #2 and #3 together in g2, #4 in g4, #5 in g5 and #6 in g6; the next
+// read holds #6 alone. On GitHub #1 merged; g2's run failed, and its one failed test reads a/a.go,
+// which #3's change touches and neither #1's nor #2's does; g4's run was cancelled; and g5's still
+// runs. The step records #1 landed with g1's run, #3 left_own_failure with that test and #2
+// left_other, both with g2's run and at the moment it completed, and nothing for #4, #5 or #6. A
+// second step records nothing more and reads #4 no more; once g5's run has failed with no
+// failed-target file, a step records #5 left_other with that run. A bot that names every member of
+// a failed run its own failure fails on #2, one that names none on #3, one that records a cancelled
+// run's head fails on #4, one that records a head still in the queue on #6, and one that records a
+// running run's head on #5.
+func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	pool := storetest.Open(t).Pool
+	s := mergebotstore.New(pool)
+	gh := newFakeReads(t)
+	now := &clock{now: botPassAt}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: gh, Now: now.Now,
+		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+
+	queueRead(t, pool, botRepo, botPassAt.Add(-30*time.Minute),
+		group("g1", 1, 1), group("g2", 2, 2, 3), group("g4", 4, 4), group("g5", 5, 5), group("g6", 6, 6))
+	queueRead(t, pool, botRepo, botPassAt.Add(-20*time.Minute), group("g6-again", 1, 6))
+	for _, n := range []int{2, 3, 4, 5} {
+		gh.pulls[n] = mergebot.PullRequestState{Head: botHead(n)}
+	}
+	gh.pulls[1] = mergebot.PullRequestState{Head: botHead(1), Merged: true, MergedAt: botPassAt.Add(-25 * time.Minute)}
+	gh.runs["g1"] = []mergebot.GroupRun{{ID: 11, Attempt: 1, Completed: true, Conclusion: "success", CompletedAt: botPassAt.Add(-26 * time.Minute)}}
+	gh.runs["g2"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-22 * time.Minute)}}
+	gh.runs["g4"] = []mergebot.GroupRun{{ID: 41, Attempt: 1, Completed: true, Conclusion: "cancelled", CompletedAt: botPassAt.Add(-24 * time.Minute)}}
+	gh.runs["g5"] = []mergebot.GroupRun{{ID: 51, Attempt: 1}}
+	gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
+	gh.changes[1] = change(1, "c.go")
+	gh.changes[2] = change(2, "b/b.go")
+	gh.changes[3] = change(3, "a/a.go")
+
+	evaluate(bot)
+	bot.Step(t.Context())
+
+	want := []string{
+		outcomeText(mergebot.Outcome{Number: 1, Kind: mergebot.OutcomeLanded, At: botPassAt.Add(-25 * time.Minute), GroupSHA: "g1", Run: 11}),
+		outcomeText(mergebot.Outcome{Number: 2, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21}),
+		outcomeText(mergebot.Outcome{Number: 3, Kind: mergebot.OutcomeLeftOwnFailure, At: botPassAt.Add(-22 * time.Minute), GroupSHA: "g2", Run: 21, Test: "//a:a_test"}),
+	}
+	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+		t.Fatalf("after the first step the bot recorded\n  %s\nwant\n  %s\nGitHub was read: %v", strings.Join(got, "\n  "), strings.Join(want, "\n  "), gh.reads())
+	}
+	if reads := gh.reads(); !slices.Contains(reads, "failed targets 21") || !slices.Contains(reads, "changes 3") || !slices.Contains(reads, "runs g4") {
+		t.Fatalf("the bot read %v of GitHub; want g2's failed targets, #3's change and g4's runs among them", reads)
+	}
+
+	asked := len(gh.reads())
+	bot.Step(t.Context())
+	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+		t.Fatalf("a second step recorded\n  %s\nwant what the first did\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	if again := gh.reads()[asked:]; !slices.Equal(again, []string{"pull 5", "runs g5"}) {
+		t.Fatalf("the second step read %v of GitHub; want #5 and g5's runs alone, the one head whose run still ran", again)
+	}
+
+	gh.mu.Lock()
+	gh.runs["g5"] = []mergebot.GroupRun{{ID: 51, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-5 * time.Minute)}}
+	gh.mu.Unlock()
+	bot.Step(t.Context())
+	want = append(want, outcomeText(mergebot.Outcome{Number: 5, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-5 * time.Minute), GroupSHA: "g5", Run: 51}))
+	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+		t.Fatalf("once g5's run failed with no failed-target file the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// A head that left the queue and came back at the same head before its outcome was decided has
+// not ended, and a head whose merge group's run still runs past mergebot.EndedBound is recorded
+// left_other with that run. A bot that keeps the returned head ended records it once its run
+// fails; one that waits forever records nothing for the other.
+func TestMergeBotRecordsNoOutcomeForAHeadBackInTheQueue(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	pool := storetest.Open(t).Pool
+	s := mergebotstore.New(pool)
+	gh := newFakeReads(t)
+	now := &clock{now: botPassAt}
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, Store: s, GitHub: gh, Now: now.Now,
+		Results: func(context.Context, string, string) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	queueRead(t, pool, botRepo, botPassAt.Add(-3*time.Hour), group("g7", 1, 7), group("g8", 2, 8))
+	queueRead(t, pool, botRepo, botPassAt.Add(-170*time.Minute))
+	gh.pulls[7] = mergebot.PullRequestState{Head: botHead(7)}
+	gh.pulls[8] = mergebot.PullRequestState{Head: botHead(8)}
+	gh.runs["g7"] = []mergebot.GroupRun{{ID: 71, Attempt: 1}}
+	gh.runs["g8"] = []mergebot.GroupRun{{ID: 81, Attempt: 1}}
+	evaluate(bot)
+	bot.Step(t.Context())
+	if got := recordedOutcomes(t, s); len(got) != 0 {
+		t.Fatalf("with both runs running the bot recorded %v; want nothing yet", got)
+	}
+
+	queueRead(t, pool, botRepo, botPassAt.Add(-160*time.Minute), group("g7-again", 1, 7))
+	gh.mu.Lock()
+	gh.runs["g7"] = []mergebot.GroupRun{{ID: 71, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-150 * time.Minute)}}
+	gh.mu.Unlock()
+	now.set(botPassAt.Add(4 * time.Hour))
+	evaluate(bot)
+	bot.Step(t.Context())
+	want := []string{outcomeText(mergebot.Outcome{Number: 8, Kind: mergebot.OutcomeLeftOther, At: botPassAt.Add(-170 * time.Minute), GroupSHA: "g8", Run: 81})}
+	if got := recordedOutcomes(t, s); !slices.Equal(got, want) {
+		t.Fatalf("with #7 back in the queue and g8's run past the bound the bot recorded\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
