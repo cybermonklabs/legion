@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { focusManager, QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import {
+  focusManager,
+  InfiniteQueryObserver,
+  QueryClient,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { ApiError } from "./client";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
@@ -130,6 +136,49 @@ test("events during a fetch give exactly one more fetch, once it settles", async
     expect(detail.mostInFlight()).toBe(1);
   } finally {
     detail.stop();
+  }
+});
+
+// The Conversation appends older pages as each read settles. Such an append cannot answer an
+// event about a new root above its cursor: the first page still owes that event's refresh.
+test("an older-page fetch does not lose a new comment announced during the first page's read", async () => {
+  const client = newClient();
+  const key = ["comments", "CORE-1", "threads", { view: "conversation" }];
+  let newest = ["standing"];
+  const observer = new InfiniteQueryObserver(client, {
+    getNextPageParam: (page) => page.before ?? undefined,
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => {
+      const answer =
+        pageParam === null
+          ? { before: "older" as string | null, comments: [...newest] }
+          : { before: null as string | null, comments: ["older"] };
+      const { promise, resolve } = Promise.withResolvers<typeof answer>();
+      setTimeout(() => resolve(answer), 400);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(100);
+    newest = ["new", "standing"];
+    refreshQueries(client, [{ queryKey: ["comments", "CORE-1"] }]);
+    await advance(300);
+    const nextPage = observer.fetchNextPage();
+    await advance(3_000);
+    await nextPage;
+
+    expect(observer.getCurrentResult().data?.pages.flatMap((page) => page.comments)).toEqual([
+      "new",
+      "standing",
+      "older",
+    ]);
+  } finally {
+    stop();
+    client.clear();
   }
 });
 
