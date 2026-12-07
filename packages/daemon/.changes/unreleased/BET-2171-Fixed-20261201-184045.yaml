@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    The owner-step notice of the owner's acceptance holds the task text of the plan version in
+    force when the outbox publishes it. Before, the notice went out with the text its task was
+    composed with, so a parent whose task ends with `acceptance:owner` and that came back to
+    accepting from `awaiting_children` after a later text-only version of its plan told its owner
+    the earlier text. The publish now puts the plan's text in force into the task's owner's part
+    by the same read and rewrite that the send of a held task uses, at the issue's generation
+    that the delivery's read of its tree found, and keeps the daemon's line after that part as it
+    is.
+time: 2026-12-01T18:40:45Z
+custom:
+    Issue: BET-2171

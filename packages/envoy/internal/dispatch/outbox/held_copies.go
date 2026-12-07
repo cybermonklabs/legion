@@ -36,13 +36,10 @@ type heldCopies struct {
 	registered sync.Once
 }
 
-// heldCopyKey names one comment_fallback_copies row: its comment and destination.
 type heldCopyKey struct {
 	comment, destination string
 }
 
-// heldCopy is one row's entry: its owner, when a pass first and last found it waiting behind an
-// earlier event, and whether its WARN was logged.
 type heldCopy struct {
 	owner       string
 	since, seen time.Time
@@ -53,7 +50,6 @@ func newHeldCopies(clk clock.Clock) *heldCopies {
 	return &heldCopies{clock: clk, rows: map[heldCopyKey]*heldCopy{}}
 }
 
-// register adds the record's two gauges to registry, once; a nil registry adds none.
 func (h *heldCopies) register(registry *metrics.Registry) {
 	if h == nil || registry == nil {
 		return
@@ -68,9 +64,6 @@ func (h *heldCopies) register(registry *metrics.Registry) {
 	})
 }
 
-// hold records that row, a copy of event's comment, waits behind the earlier event by, and logs
-// its WARN once it has waited model.MentionCopyHeldWarnAfter, on the record's clock, since a pass
-// first found it waiting.
 func (h *heldCopies) hold(row fallbackCopy, event model.Event, by model.MentionCopyHolder) {
 	if h == nil {
 		return
@@ -107,7 +100,6 @@ func (h *heldCopies) hold(row fallbackCopy, event model.Event, by model.MentionC
 	}
 }
 
-// forget drops row from the record: a pass decided it otherwise.
 func (h *heldCopies) forget(row fallbackCopy) {
 	if h == nil {
 		return
@@ -117,8 +109,6 @@ func (h *heldCopies) forget(row fallbackCopy) {
 	h.mu.Unlock()
 }
 
-// samples is how many copies wait and how long the oldest has, as of now, leaving out an entry no
-// pass has found waiting for fallbackClaim. It only reads.
 func (h *heldCopies) samples(now time.Time) (count int64, oldest time.Duration) {
 	if h == nil {
 		return 0, 0
@@ -135,7 +125,6 @@ func (h *heldCopies) samples(now time.Time) (count int64, oldest time.Duration) 
 	return count, oldest
 }
 
-// eventOwner is the owner the outbox orders event among: its issue, its document or its project.
 func eventOwner(event model.Event) string {
 	switch {
 	case event.IssueKey != nil:

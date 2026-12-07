@@ -64,7 +64,6 @@ func EnsureProjectOwners(ctx context.Context, pool *Pool, fallback string, give 
 		len(stranded), because, strings.Join(stranded, ", "))
 }
 
-// ownerlessProjects is the key of every project with no owner, sorted.
 func ownerlessProjects(ctx context.Context, pool *Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select key from projects where owner is null order by key`)
 	if err != nil {

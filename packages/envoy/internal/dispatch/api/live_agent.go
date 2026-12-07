@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,10 +30,9 @@ import (
 // session.
 //
 // A viewer that cannot keep up ends its subscription (behind) rather than losing a frame. The relay
-// never parses a frame, so it cannot tell a superseded snapshot from a tool result or the settled
-// frame of an earlier message, and dropping the wrong one leaves a tool call reading "running…"
-// until the page reloads. Ending costs the page a subscribe, and the subscribe rebuilds from the
-// session's own replay, which is exactly the state that was lost.
+// reads only the timing fields and kind, so it cannot tell a superseded snapshot from the settled
+// frame of an earlier message. Dropping the wrong one leaves a tool call reading "running…" until
+// the page reloads. Ending costs the page a subscribe, which rebuilds from the session's own replay.
 
 // The events an agent frame names: whether anyone answers on the session's control subject, the
 // history the session can still replay, and one frame it published.
@@ -79,7 +82,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 // one, then each frame the session publishes, and an ended frame should the view fall behind
 // (behind), or the relay drop the viewer or fail it (dropped).
 func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer, sub string, sessionID string) liveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running := runSubscription(ctx, func(ctx context.Context) { s.relayAgentConversation(ctx, stream, sub, sessionID) })
+	running.agentExit = &s.natsExit
+	return running
 }
 
 // relayAgentConversation is one agent subscription's whole life: it returns once the subscription
@@ -101,7 +106,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		queue.push(frame)
 	})
 	if err != nil {
-		endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "subscribe to the session's frames", err)
 		return
 	}
 	var stopRelayOnce sync.Once
@@ -111,7 +116,7 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	// before the first turn, not after it.
 	if err := source.Watch(sessionID); err != nil {
 		stopRelay()
-		endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
+		s.endAgentAfterFailure(ctx, stream, sub, "tell the session a viewer is attached", err)
 		return
 	}
 
@@ -121,15 +126,22 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			slog.Warn("dispatch: skipped agent frames that are not JSON", "skipped", skipped)
 		}
 	}()
-	// send writes data, which the socket carries as JSON it never parses, as sub's agent frame named
-	// event. A session's bytes that are not JSON could not be carried at all (the writer would close
-	// the socket), so they are skipped and counted. It is false once the subscription has ended.
+	clk := s.clock()
+	var wire agentFrameWire
+	// Count and skip invalid JSON here rather than letting it close the socket's writer. For live
+	// output, prepare the stamp here but take the relay time only once the writer is ready.
 	send := func(event string, data []byte) bool {
-		if !json.Valid(data) {
+		frame := liveAgentFrame(sub, event, data)
+		if event == agentEventFrame {
+			frame.Data, frame.timing = wire.prepare(data)
+		} else if !json.Valid(data) {
+			frame.Data = nil
+		}
+		if frame.Data == nil {
 			skipped++
 			return true
 		}
-		return stream.SendWait(ctx, liveAgentFrame(sub, event, data)) == nil
+		return stream.SendWait(ctx, frame) == nil
 	}
 	// answer says whether anyone is listening on the session's control subject, which says whether
 	// it can stream at all - every plugin release that can answers, and one that predates the live
@@ -162,7 +174,31 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	rearm := time.NewTicker(s.agentWatchInterval)
+	// tick is one re-arm's work: the session hears again that a viewer is attached and, while it
+	// has not answered on its control subject, is asked again for its replay. It is false once the
+	// view has ended.
+	tick := func() bool {
+		if err := source.Watch(sessionID); err != nil {
+			stopRelay()
+			s.endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+			return false
+		}
+		if responding {
+			return true
+		}
+		// The session was not on its control subject when this viewer arrived. It may be now - a
+		// session restarted onto a plugin that streams - so every re-arm asks again, and the first
+		// answer delivers its history without the page subscribing again.
+		retry, answered := s.replayAgentStream(ctx, source, sessionID)
+		if !answered {
+			return true
+		}
+		responding = true
+		return answer(retry, true)
+	}
+	// The re-arm runs every agentStreamWatchInterval on the server's clock, so the session hears
+	// from this viewer.
+	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
@@ -174,26 +210,12 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		case <-dropped:
 		case <-queue.wake:
 			frames, size = queue.take()
-		case <-rearm.C:
-			if err := source.Watch(sessionID); err != nil {
-				stopRelay()
-				endAgentAfterFailure(ctx, stream, sub, "re-arm the session", err)
+		case <-rearm.C():
+			rearm.Took()
+			if !tick() {
 				return
 			}
-			if responding {
-				continue
-			}
-			// The session was not on its control subject when this viewer arrived. It may be now -
-			// a session restarted onto a plugin that streams - so every re-arm asks again, and the
-			// first answer delivers its history without the page subscribing again.
-			retry, answered := s.replayAgentStream(ctx, source, sessionID)
-			if !answered {
-				continue
-			}
-			responding = true
-			if !answer(retry, true) {
-				return
-			}
+			rearm.Next()
 			continue
 		}
 		// A frame goes only while nothing has ended the view: sending what was queued after the
@@ -214,15 +236,16 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 
 // endAgentAfterFailure ends a view whose relay call failed with an ended frame (dropped), so its
 // page subscribes again rather than watching a session that never hears of it. It waits
-// agentStreamRetry first: a page answers an ended frame by subscribing again at once, and a relay
-// that keeps failing would otherwise have the page and the subscription take turns as fast as the
-// failure comes back. A view whose own context ended (stopped, or its socket closed) sends nothing.
-func endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
+// agentStreamRetry on the server's clock first: a page answers an ended frame by subscribing again
+// at once, and a relay that keeps failing would otherwise have the page and the subscription take
+// turns as fast as the failure comes back. A view whose own context ended (stopped, or its socket
+// closed) sends nothing.
+func (s *server) endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
 	slog.Warn("dispatch: an agent view could not "+what+"; it ends, and its page subscribes again", "error", err)
-	if !waitFor(ctx, agentStreamRetry) {
+	if s.clock().Sleep(ctx, agentStreamRetry) != nil {
 		return
 	}
 	_ = stream.SendWait(ctx, liveEnded(sub, liveEndedDropped))
@@ -232,4 +255,140 @@ func endAgentAfterFailure(ctx context.Context, stream liveStreamer, sub, what st
 // responder verdict Dispatch writes (responderEvent).
 func liveAgentFrame(sub, event string, data []byte) LiveAgentFrame {
 	return LiveAgentFrame{Type: "agent", Sub: sub, Event: event, Data: data}
+}
+
+// agentFrameWire reuses a decoder for one subscription. The decoder reads directly from
+// a bytes.Buffer over the frame; it does not decode or copy the output and unknown fields.
+type agentFrameWire struct {
+	reader  bytes.Buffer
+	decoder jsontext.Decoder
+}
+
+// agentFrameTiming is the publish stamp and the offset of the JSON object's closing brace. A
+// zero offset means this frame has no usable stamp.
+type agentFrameTiming struct {
+	publishedAt int64
+	closing     int
+}
+
+const maxEpochMillis = 1<<53 - 1 // largest integer JavaScript can represent exactly
+
+// prepare returns the JSON to send (nil for invalid JSON), with any forged relay stamp removed,
+// and the metadata the writer needs to stamp a live output frame without decoding it again.
+func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
+	w.reader = *bytes.NewBuffer(data)
+	d := &w.decoder
+	d.Reset(&w.reader, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	defer func() {
+		// A subscription may go idle after a frame. Do not keep its bytes in the decoder.
+		w.reader = bytes.Buffer{}
+		d.Reset(&w.reader)
+	}()
+	if d.PeekKind() != '{' {
+		if json.Valid(data) {
+			return data, agentFrameTiming{}
+		}
+		return nil, agentFrameTiming{}
+	}
+	if _, err := d.ReadToken(); err != nil {
+		return nil, agentFrameTiming{}
+	}
+	opening := int(d.InputOffset())
+	var output, hasPublishedAt bool
+	publishedAt := int64(-1)
+	type span struct{ start, end int }
+	var relayFields []span
+	for d.PeekKind() == '"' {
+		start := int(d.InputOffset())
+		key, err := d.ReadToken()
+		if err != nil {
+			return nil, agentFrameTiming{}
+		}
+		name := key.String()
+		if name == "kind" && d.PeekKind() == '"' {
+			kind, err := d.ReadToken()
+			if err != nil {
+				return nil, agentFrameTiming{}
+			}
+			switch kind.String() {
+			case "message", "tool-result":
+				output = true
+			default:
+				output = false
+			}
+			continue
+		}
+		value, err := d.ReadValue()
+		if err != nil {
+			return nil, agentFrameTiming{}
+		}
+		switch name {
+		case "kind":
+			output = false
+		case "publishedAt":
+			if !hasPublishedAt && len(value) <= 16 {
+				if at, err := strconv.ParseInt(string(value), 10, 64); err == nil && at >= 0 && at <= maxEpochMillis {
+					publishedAt = at
+				}
+			} else {
+				publishedAt = -1
+			}
+			hasPublishedAt = true
+		case "relayedAt":
+			// The sender cannot supply Dispatch's time. Join adjacent members into one cut.
+			end := int(d.InputOffset())
+			if last := len(relayFields) - 1; last >= 0 && relayFields[last].end == start {
+				relayFields[last].end = end
+			} else {
+				relayFields = append(relayFields, span{start, end})
+			}
+		}
+	}
+	if token, err := d.ReadToken(); err != nil || token.Kind() != '}' {
+		return nil, agentFrameTiming{}
+	}
+	closing := int(d.InputOffset()) - 1
+	if len(bytes.Trim(data[closing+1:], " \t\r\n")) != 0 {
+		return nil, agentFrameTiming{}
+	}
+	if !output {
+		publishedAt = -1
+	}
+	if len(relayFields) == 0 {
+		if publishedAt < 0 {
+			return data, agentFrameTiming{}
+		}
+		return data, agentFrameTiming{publishedAt: publishedAt, closing: closing}
+	}
+	clean := make([]byte, 0, len(data))
+	copied := 0
+	for _, field := range relayFields {
+		clean = append(clean, data[copied:field.start]...)
+		copied = field.end
+		if field.start == opening {
+			// The removed prefix had no leading comma, so cut the one before the next member.
+			copied += bytes.IndexByte(data[copied:closing], ',') + 1
+		}
+	}
+	clean = append(clean, data[copied:closing]...)
+	timing := agentFrameTiming{}
+	if publishedAt >= 0 {
+		timing = agentFrameTiming{publishedAt: publishedAt, closing: len(clean)}
+	}
+	return append(clean, data[closing:]...), timing
+}
+
+// relay stamps the actual relay time even when the publisher's wall clock is ahead. A negative
+// publish-to-relay duration never enters the histogram.
+func (t agentFrameTiming) relay(data []byte, at time.Time) ([]byte, int64, bool) {
+	relayedAt := at.UnixMilli()
+	if relayedAt < 0 || relayedAt > maxEpochMillis {
+		return data, 0, false
+	}
+	const member = `,"relayedAt":`
+	stamped := make([]byte, 0, len(data)+len(member)+16)
+	stamped = append(stamped, data[:t.closing]...)
+	stamped = append(stamped, member...)
+	stamped = strconv.AppendInt(stamped, relayedAt, 10)
+	return append(stamped, data[t.closing:]...), relayedAt - t.publishedAt, relayedAt >= t.publishedAt
 }

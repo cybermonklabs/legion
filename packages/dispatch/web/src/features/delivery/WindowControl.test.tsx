@@ -38,11 +38,6 @@ test("a pick of the window the list shows calls back with nothing", async () => 
   }
 });
 
-// R3: every list of options a reader picks from holds a text box that narrows the options. The
-// Window is the shared list's single pick of the presets and the custom range: pressed, it opens
-// with one text box, a typed word leaves the windows it matches, and Enter on the one left is the
-// pick a select's was - a preset calls back with that preset, and Custom range… opens the range's
-// fields.
 test("the Window list opens with a text box, a typed word narrows the windows, and a pick calls back or opens the range", async () => {
   const user = userEvent.setup();
   const onChange = mock();

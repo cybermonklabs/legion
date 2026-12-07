@@ -1,12 +1,15 @@
 // Package publishfixture is the format of one captured answer of the Envoy listener's publish
 // route, a fixture <id>.json of internal/notify/testdata/publish (its README.md says what each
-// member holds), and the one reader of it. It imports nothing from package notify, whose tests
-// import it.
+// member holds), with its one writer, Write, which the capture program publishcapture writes each
+// fixture with, and its one reader, Read, which the tests read each fixture with. It imports
+// nothing from package notify, whose tests import it.
 package publishfixture
 
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,12 @@ import (
 	"os"
 	"path/filepath"
 )
+
+// inlineBodyLimit is the largest request body a fixture holds inline. Write saves a larger one,
+// such as the 4.5 MiB and 1.5 MiB publishes of 413-body and 413-forward-too-large, gzipped in a
+// file of its own beside the fixture, which keeps every fixture under the repository's 2 MiB file
+// bound.
+const inlineBodyLimit = 256 << 10
 
 // Fixture is one answer the listener's publish route gave, the request that drew it, and where
 // both came from.
@@ -50,6 +59,43 @@ type Response struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers"`
 	Body    string            `json:"body"`
+}
+
+// Write writes fixture to dir as <Answer>.json, with body, the bytes of the request body, saved
+// so that Read gives them back: inline as Request.Body where body is no larger than
+// inlineBodyLimit, else gzipped in <Answer>.request.json.gz beside the fixture, which
+// Request.BodyGzip names. It sets Request.BodySHA256 to body's digest, and Request.Body and
+// Request.BodyGzip whatever fixture held in them. The fixture is indented by two spaces and
+// written with no HTML escaping, so a response body's "<" and "&" read as the listener wrote
+// them; an inline body keeps the escapes its own encoding gave it, which Read's compacting leaves.
+func Write(dir string, fixture Fixture, body []byte) error {
+	digest := sha256.Sum256(body)
+	fixture.Request.BodySHA256 = hex.EncodeToString(digest[:])
+	fixture.Request.Body, fixture.Request.BodyGzip = nil, ""
+	if len(body) > inlineBodyLimit {
+		fixture.Request.BodyGzip = fixture.Answer + ".request.json.gz"
+		var zipped bytes.Buffer
+		writer := gzip.NewWriter(&zipped)
+		if _, err := writer.Write(body); err != nil {
+			return err
+		}
+		if err := writer.Close(); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, fixture.Request.BodyGzip), zipped.Bytes(), 0o644); err != nil {
+			return err
+		}
+	} else {
+		fixture.Request.Body = body
+	}
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(fixture); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, fixture.Answer+".json"), encoded.Bytes(), 0o644)
 }
 
 // Read decodes the fixture <id>.json in dir, and reads the bytes of the request body it saved: its

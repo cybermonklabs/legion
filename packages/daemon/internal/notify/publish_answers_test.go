@@ -4,8 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,9 +20,15 @@ import (
 )
 
 // capturedAnswersDir holds the answers of the listener's publish route to a role publish request,
-// one <id>.json each (testdata/publish/README.md says the layout, how each fixture was captured
-// from a live listener, and which three are edited by text rather than captured as they read).
+// one <id>.json each (testdata/publish/README.md says the layout and how each fixture was captured
+// from a live listener).
 const capturedAnswersDir = "testdata/publish"
+
+// capturedAnswersDirVariable names a directory of fixtures that
+// TestEveryAnswerOfThePublishRouteHasACapturedFixture judges in place of capturedAnswersDir, read
+// only when it is set. capture.sh sets it to judge each fixture it writes by capturedAnswerRules,
+// so the rules of an answer have one copy, this one.
+const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 
 // The listeners the answers were captured from: every answer of the listener at
 // capturedListener, which confirms a role message before it answers, and the receipt_timeout of
@@ -49,8 +59,7 @@ type capturedAnswerRule struct {
 
 // capturedAnswerRules are the answers of the publish route to a role publish request, by id: each
 // answer the route's code can give that request, so that the daemon's reading of every one is
-// tested against an answer a listener wrote (three of them edited by text, as
-// testdata/publish/README.md says), each as the listener at capturedListener writes it
+// tested against an answer a listener wrote, each as the listener at capturedListener writes it
 // (packages/envoy/cmd/listener: apiauth.go's apiAuth and refuseIdentityToken, starting_gate.go's
 // refuse, body_limit.go's readAPIBody, api.go's publishHandler and writeBusUnavailable,
 // confirmed.go's roleSend, role_holder.go's writeRoleHolderError and writeRoleClaimUnreadable),
@@ -110,49 +119,45 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// capturedAnswerProblems is every way the fixtures in dir fall short of the list: an answer with
-// no fixture, a fixture that names no answer of the list, and a fixture that is not the answer it
-// is named for, or not a role publish request, or names no capture that made it.
-func capturedAnswerProblems(dir string) []string {
-	var problems []string
+// capturedUnlistedProblems is every file of dir that no answer of the list owns: a fixture that
+// names no answer of the list, and a gzipped request body that no listed fixture's body_gzip
+// names, such as one beside a fixture whose body is inline.
+func capturedUnlistedProblems(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return []string{fmt.Sprintf("read %s: %v", dir, err)}
 	}
-	found := map[string]bool{}
-	var zipped []string
+	var problems []string
+	named := map[string]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
-		switch {
-		case strings.HasSuffix(name, ".request.json.gz"):
-			zipped = append(zipped, name)
-		case strings.HasSuffix(name, ".json"):
-			id := strings.TrimSuffix(name, ".json")
-			if _, listed := capturedAnswerRules[id]; !listed {
-				problems = append(problems, fmt.Sprintf("%s names no answer of the list", name))
-				continue
-			}
-			found[id] = true
-			problems = append(problems, capturedFixtureProblems(dir, id)...)
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if _, listed := capturedAnswerRules[id]; !listed {
+			problems = append(problems, fmt.Sprintf("%s names no answer of the list", name))
+			continue
+		}
+		// A fixture that does not decode names no body; capturedFixtureProblems reports it.
+		if fixture, _, _ := publishfixture.Read(dir, id); fixture.Request.BodyGzip != "" {
+			named[fixture.Request.BodyGzip] = true
 		}
 	}
-	for id := range capturedAnswerRules {
-		if !found[id] {
-			problems = append(problems, fmt.Sprintf("%s has no captured fixture (%s.json)", id, id))
-		}
-	}
-	for _, name := range zipped {
-		if id := strings.TrimSuffix(name, ".request.json.gz"); !found[id] {
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasSuffix(name, ".request.json.gz") && !named[name] {
 			problems = append(problems, fmt.Sprintf("%s is the request body of no fixture", name))
 		}
 	}
-	slices.Sort(problems)
 	return problems
 }
 
-// capturedFixtureProblems is every way the fixture of id is not that answer to a role publish
-// request, or does not say where it came from.
+// capturedFixtureProblems is every way dir's fixture of id is missing, or is not that answer to a
+// role publish request, or does not say where it came from.
 func capturedFixtureProblems(dir, id string) []string {
+	if _, err := os.Stat(filepath.Join(dir, id+".json")); errors.Is(err, fs.ErrNotExist) {
+		return []string{fmt.Sprintf("%s has no captured fixture (%s.json)", id, id)}
+	}
 	var problems []string
 	fail := func(format string, args ...any) {
 		problems = append(problems, id+": "+fmt.Sprintf(format, args...))
@@ -256,20 +261,63 @@ func capturedRequestProblems(id string, request publishfixture.Request, body []b
 
 // TestEveryAnswerOfThePublishRouteHasACapturedFixture holds the fixtures of testdata/publish to
 // the list of the answers the listener's publish route gives a role publish request
-// (capturedAnswerRules): each answer has a fixture captured from the listener the list names,
-// holding that answer and a captured role publish request, and no fixture names any other.
+// (capturedAnswerRules): no fixture names an answer the list does not hold, and each answer, in a
+// subtest of its id, has a fixture captured from the listener the list names, holding that answer
+// and a captured role publish request. With capturedAnswersDirVariable set it judges the
+// directory that names instead; capture.sh runs the subtest of one id over a directory that holds
+// that fixture alone.
 func TestEveryAnswerOfThePublishRouteHasACapturedFixture(t *testing.T) {
 	t.Parallel()
-	for _, problem := range capturedAnswerProblems(capturedAnswersDir) {
-		t.Error(problem)
+	dir := capturedAnswersDir
+	if judged := os.Getenv(capturedAnswersDirVariable); judged != "" {
+		dir = judged
 	}
-	if t.Failed() {
-		t.Logf("%s/README.md describes the fixtures and how they were captured", capturedAnswersDir)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("%s/README.md describes the fixtures and how capture.sh makes them", capturedAnswersDir)
+		}
+	})
+	for _, problem := range capturedUnlistedProblems(dir) {
+		t.Error(problem)
 	}
 	// Every id names its answer's status first, so a fixture is never filed under another status.
 	for id, rule := range capturedAnswerRules {
 		if status, _, _ := strings.Cut(id, "-"); status != strconv.Itoa(rule.status) {
 			t.Errorf("the answer %s is listed as a %d", id, rule.status)
 		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(capturedAnswerRules)) {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			for _, problem := range capturedFixtureProblems(dir, id) {
+				t.Error(problem)
+			}
+		})
+	}
+}
+
+// A gzipped request body that no fixture's body_gzip names is a file no answer of the list owns,
+// though a fixture of its id stands beside it: here 200-holder.json, whose body is inline, beside
+// a 200-holder.request.json.gz. The gzipped body 413-body.json names is owned, and is no problem.
+func TestAGzippedBodyNoFixtureNamesIsUnlisted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	copied := func(from, to string) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(capturedAnswersDir, from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, to), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied("200-holder.json", "200-holder.json")
+	copied("413-body.json", "413-body.json")
+	copied("413-body.request.json.gz", "413-body.request.json.gz")
+	copied("413-body.request.json.gz", "200-holder.request.json.gz")
+	want := []string{"200-holder.request.json.gz is the request body of no fixture"}
+	if got := capturedUnlistedProblems(dir); !slices.Equal(got, want) {
+		t.Errorf("capturedUnlistedProblems = %q, want %q", got, want)
 	}
 }

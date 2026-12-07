@@ -61,14 +61,16 @@ type issueResponse struct {
 	Labels                 []string        `json:"labels"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
-	DecisionsArtifactID    string          `json:"decisions_artifact_id"`
 	LastSeq                int64           `json:"last_seq"`
 	ResolvedRepo           *string         `json:"resolved_repo"`
 	BlockedBy              []string        `json:"blocked_by"`
 	Claim                  *claimResponse  `json:"claim"`
+	ExternalLinks          []IssueLink     `json:"external_links"`
 }
 
-// issue is the response as Issue: Dispatch's issue detail, and the issue its PATCH answers with.
+// issue is the response as Issue: the issue as Dispatch's row read of one issue answers it
+// (IssueRow's GET /api/v2/issues/{key}?exclude=artifacts), as the detail reads IssueRow falls
+// back to answer it, and as Dispatch's PATCH of an issue answers it.
 func (r issueResponse) issue() Issue {
 	return Issue{
 		Key:                    r.Key,
@@ -83,12 +85,12 @@ func (r issueResponse) issue() Issue {
 		HandedOver:             CarriesLegionLabel(r.Labels),
 		PrimaryArtifactID:      r.PrimaryArtifactID,
 		VerificationArtifactID: r.VerificationArtifactID,
-		DecisionsArtifactID:    r.DecisionsArtifactID,
 		LastSeq:                r.LastSeq,
 		ResolvedRepo:           deref(r.ResolvedRepo),
 		BlockedBy:              r.BlockedBy,
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
+		Links:                  r.ExternalLinks,
 	}
 }
 
@@ -257,20 +259,29 @@ type actor struct {
 }
 
 type daemonWrite struct {
-	Status           string   `json:"status,omitempty"`
-	Labels           []string `json:"labels,omitempty"`
-	LabelsAdd        []string `json:"labels_add,omitempty"`
-	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Body             string   `json:"body,omitempty"`
-	Actor            actor    `json:"actor"`
+	Status                    string   `json:"status,omitempty"`
+	Labels                    []string `json:"labels,omitempty"`
+	LabelsAdd                 []string `json:"labels_add,omitempty"`
+	ExpectedSequence          int64    `json:"expected_sequence,omitempty"`
+	RefuseOpenForeignChildren bool     `json:"refuse_open_foreign_children,omitempty"`
+	Body                      string   `json:"body,omitempty"`
+	Actor                     actor    `json:"actor"`
 }
 
-// artifactUpload is the body of a document upload: its name, its markdown and the daemon's actor,
-// all fields Dispatch's JSON upload reads.
+// artifactUpload is the body of a document upload: its name, its markdown, the daemon's actor and,
+// where the upload replaces a version it read, the token of that version, all fields Dispatch's
+// JSON upload reads.
 type artifactUpload struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
-	Actor   actor  `json:"actor"`
+	Name         string              `json:"name"`
+	Content      string              `json:"content"`
+	Actor        actor               `json:"actor"`
+	Precondition *uploadPrecondition `json:"precondition,omitempty"`
+}
+
+// uploadPrecondition is the precondition of an upload that replaces a version it read: that
+// version's whole-document token.
+type uploadPrecondition struct {
+	Document string `json:"document"`
 }
 
 type gatedStepsWrite struct {

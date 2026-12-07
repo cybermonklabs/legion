@@ -27,15 +27,18 @@ import {
   pageFocusedRow,
   pageHairBg,
   pageHairBorder,
-  pageInkText,
   pageKindBullet,
-  pageLineBorder,
-  pageMutedText,
   pagePaperBg,
-  pageQuietText,
   pageStateText,
   pageWordsText,
 } from "../../../theme/classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../../theme/shell-classes";
+import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -229,7 +232,7 @@ export function SpecFilterBody({
 }): ReactNode {
   const navigate = useNavigate();
   // The body waits on the reads of what it draws, and on no other, so a document it draws
-  // nothing from - the plan, the decisions document's blocks - changes nothing here, whether
+  // nothing from - the plan - changes nothing here, whether
   // its read is out or was refused. Each read is watched under the key the page's tree fills
   // (`useIssueTree.ts`) by an observer that sends no request of its own (`treeRead`). A read
   // is held where it holds an answer, never by its status: a read the page asks again - on
@@ -308,7 +311,7 @@ export function SpecFilterBody({
       reads: [lineRead(resultsQuery, resultsRead), lineRead(checksQuery, checksRead)],
     },
     {
-      line: "decisions",
+      line: "issue-decisions",
       message: STATE_LINES.issue_decisions_unreadable,
       reads: [lineRead(decisionsQuery, decisionsRead)],
     },
@@ -995,8 +998,8 @@ function useOnScreenUnderHeads(
   };
 }
 
-/** Scrolls the page until `element` stands below its view's column heads, where its top is
- *  under them; nothing where the heads are not drawn. */
+/** Scrolls what carries `element` - the page, on the issue page - until `element` stands below
+ *  its view's column heads, where its top is under them; nothing where the heads are not drawn. */
 function clearOfHeads(element: HTMLElement): void {
   const heads = element
     .closest("[data-spec-body]")
@@ -1004,7 +1007,7 @@ function clearOfHeads(element: HTMLElement): void {
     ?.getBoundingClientRect();
   if (heads === undefined || heads.height === 0) return;
   const top = element.getBoundingClientRect().top;
-  if (top < heads.bottom) window.scrollBy({ top: top - heads.bottom - CLEARANCE });
+  if (top < heads.bottom) moveTheScroll(element, top - heads.bottom - CLEARANCE);
 }
 
 /** The key `event` is as one of the keymap's single-key bindings reads it - a letter in lower
@@ -1300,7 +1303,7 @@ function DecisionCell({
       } ${rule} ${pageMutedText}`}
       data-decision-id={decision?.id}
       // The node the cell is drawn as, which Details draws while the cell has the focus: for a
-      // person's decision, drawn by their answer, the section of `decisions.md` that names it.
+      // person's decision, drawn by their answer, the node that holds it.
       data-node-id={decision?.node ?? decision?.id}
       data-said={decision?.said}
       data-spec-cell=""

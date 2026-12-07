@@ -17,9 +17,6 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
-// graphWrite is what one record states about the store: the nodes of the roles, sessions and
-// pages it reached, the delivered_to tuples of what it delivered, and the claims - each role's
-// holder and what hangs under what - which are written only where they change (graphstore.Claim).
 type graphWrite struct {
 	nodes  []graphstore.Node
 	tuples []graphstore.Tuple

@@ -19,7 +19,7 @@ const (
 	readWritesUnset readWrites = iota
 	// readWritesNothing is a read: a route a read-only credential may call. Wherever its writes
 	// run, on the request's own context or on the server's context in work the request starts or
-	// waits on, such a route writes nothing but these eight:
+	// waits on, such a route writes nothing but these nine:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
 	//   - the update of a personal token's last_used_at;
@@ -29,7 +29,9 @@ const (
 	//   - a project's term statistics refresh, in search_term_stats, search_term_totals and
 	//     search_term_queue;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
-	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed.
+	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
+	//   - a search's record, the insert into search_records each search the search routes serve
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState), which no read-only credential may
@@ -217,8 +219,12 @@ const asOfRemovedDocumentNotListed = "A document removed after the cut is not li
 const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. " +
 	asOfRemovedDocumentAtACut
 
+// asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
+const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE where no file store is configured."
+
 // asOfBlocksAtACut is what both block routes answer at a cut.
-const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut."
+const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut. " + asOfTypelessVersionAtACut
 
 // asOfPostHistoryAtACut is what the history route of a post of kind post ("comment" or
 // "message") answers at a cut.

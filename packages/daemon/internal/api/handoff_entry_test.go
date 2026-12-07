@@ -45,7 +45,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 
 	// The implementer's round ends and the issue enters testing: the tester's first entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -70,7 +70,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// The implementer's second round ends and the issue is in testing again: the tester's second
 	// entry, which its first task's turn knows nothing of.
 	takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: "handoff-2",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Testing)
 	_, secondStart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
@@ -312,7 +312,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 
 	// The implementer's round ends and the tester takes the task of the testing phase's entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -825,16 +825,16 @@ func recordedCompletions(t *testing.T, h *harness, role claim.Role) int {
 // carries no hook of it at all and every delivery of that machine's holds (supervise's
 // phaseHolds), which is a test passing with the rule it is about never asked.
 func holdPhases(h *harness) {
-	h.supervisor.deps.PhaseHolds = func(ctx context.Context, key string, queuedFor phase.Phase, generation uint64) (bool, error) {
+	h.supervisor.deps.PhaseHolds = func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 		var issue *record.Issue
 		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			issue, err = record.NewStore().Issue(ctx, tx, key)
+			issue, err = record.NewStore().Issue(ctx, tx, c.Issue)
 			return err
 		}); err != nil {
 			return false, err
 		}
-		return record.PhaseHolds(issue, queuedFor, generation), nil
+		return record.PhaseHolds(issue, d.Phase, d.Generation), nil
 	}
 }
 

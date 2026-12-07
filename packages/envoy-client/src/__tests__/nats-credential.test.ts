@@ -256,9 +256,8 @@ describe("which credential a session connects to NATS with", () => {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});
-    // The reason is typed too (`noSessionNamed`), for a caller with a remedy of its own
-    // (`operatorNatsSeed`), which branches on it rather than on the text. Every other reason
-    // stays untyped: the rows above hold each one with `toEqual({ off })`.
+    // The reason is typed too (`noSessionNamed`). Every other reason stays untyped:
+    // the rows above hold each one with `toEqual({ off })`.
     expect(settings.enabled && settings.inbound).toEqual({
       off: "NATS_AUTH is broker, but this process names no session for its NATS connection's token",
       noSessionNamed: true,

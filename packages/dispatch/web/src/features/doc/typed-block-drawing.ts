@@ -3,17 +3,12 @@ import {
   askOpenerLines,
   askOpeners,
   parseBlockPointerValue,
-} from "@legion/contracts";
-import type { DOMOutputSpec, Node as ProseMirrorNode } from "prosemirror-model";
+} from "@legion/contracts/dispatch-block-ref";
+import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
 
 import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
-import {
-  askBlockTint,
-  askUrgencyAccent,
-  borderDefault,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 
@@ -24,6 +19,15 @@ import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
  * server-owned attribute (LEGION-67).
  */
 const BLOCK_IDENTITY_ATTRIBUTE = "blockId";
+
+export const TYPED_BLOCK_TYPE_ATTRIBUTE = "data-proof-block-type";
+
+/**
+ * The block types whose identity is a name a reader reads, so the header draws it as the block's
+ * own text: a plan role's id is the role's name, the word a plan task's `steps` names it by. Every
+ * other type's identity is an address, which the header hides.
+ */
+const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
 
 function attributeValue(value: unknown): string {
   return Array.isArray(value) ? JSON.stringify(value) : String(value);
@@ -107,12 +111,13 @@ function drawnAttributes(
  * The header reads as a label rather than a dump: the block's name is an eyebrow, a `kind` is a
  * badge beside it, a `title` is the header's own text, and any other attribute the author wrote
  * follows as a quiet name/value pair, a `block[]` one as a link to each block it points at
- * (`drawnAttributes`). What the author did not write never appears - the block's
- * identity, and every attribute the type's schema marks `server`, which is where the parser's
- * complaint and a decision's recorded state live. `type` is that schema entry; without one
- * (a node whose type the schema no longer describes) only the identity is hidden, and a
- * `block[]` attribute of such a type reads as the value it is. In the editor
- * it is the node view's drawing (`typedBlockView`), never the node's `toDOM`: HTML of the
+ * (`drawnAttributes`). A type whose identity is a name (`NAMED_BY_IDENTITY`, a plan role) shows
+ * that name as the header's own text, beside the block's name. What the author did not write
+ * never appears - every other type's identity, and every attribute the type's schema marks
+ * `server`, which is where the parser's complaint and a decision's recorded state live. `type`
+ * is that schema entry; without one (a node whose type the schema no longer describes) only the
+ * identity is hidden, and a `block[]` attribute of such a type reads as the value it is. In the
+ * editor it is the node view's drawing (`typedBlockView`), never the node's `toDOM`: HTML of the
  * document - a copy, a drag, or the editor's plain-text paste, which renders the markdown it
  * parsed through `toDOM` - carries only the block's section and content, which is all its parse
  * rule reads. In the read-only text engine (a comment, ask or message body) it is the schema's
@@ -124,6 +129,11 @@ export function renderTypedBlock(
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
 ): DOMOutputSpec {
   const shown = drawnAttributes(node, type);
+  const identity = node.attrs[BLOCK_IDENTITY_ATTRIBUTE];
+  const naming: DOMOutputSpec[] =
+    NAMED_BY_IDENTITY[node.type.name] === true && typeof identity === "string" && identity !== ""
+      ? [["span", { "data-proof-block-title": "" }, identity]]
+      : [];
   const title = shown.find((attribute) => attribute.name === "title");
   const kind = shown.find((attribute) => attribute.name === "kind");
   const rest = shown.filter((attribute) => attribute.name !== "title" && attribute.name !== "kind");
@@ -164,12 +174,13 @@ export function renderTypedBlock(
     "section",
     {
       class: `proof-typed-block proof-typed-block-${node.type.name}`,
-      "data-proof-block-type": node.type.name,
+      [TYPED_BLOCK_TYPE_ATTRIBUTE]: node.type.name,
     },
     [
       "header",
       { contenteditable: "false", "data-proof-block-summary": "" },
       ["span", { "data-proof-block-name": "" }, node.type.name],
+      ...naming,
       ...badge,
       ...heading,
       ...others,
@@ -200,14 +211,15 @@ export interface AskBlockFacts {
 
 /**
  * The ask the server reads for a block, keyed by the block's id. Mostly its row (`ask`): the
- * block's own ask on its document, or, for a copy of an ask on another document of the same owner
- * (the same block id, asking the same), that source ask and the `dispatch://` address of the
- * document it is on (`copiedFrom`), from `GET /api/v1/issues/{key}/asks` or a project document's
- * asks (`servedAskOf`). Otherwise what the document's live text answers for the block in its
- * `asks` member, or, from a Dispatch of the release before, which sends none, renders on the
- * block's opening line (`rendered`, `liveAskOf`): a copy on a project document reads its source
- * there, since no route lists the asks of a project's other documents. A person's answer is held
- * on the ask alone, so a block reads its state and answer from here.
+ * block's own ask on its document, or, for a copy of an ask on another document of the same owner,
+ * that source ask, the one the document's live text names as the copy's (`copied_from`), and the
+ * `dispatch://` address of the document it is on (`copiedFrom`, `copied_from_document`), from
+ * `GET /api/v1/issues/{key}/asks` or a project document's asks (`servedAskOfBlock`). Otherwise
+ * what the document's live text answers for the block in its `asks` member, or, from a Dispatch
+ * of the release before, which sends none, renders on the block's opening line (`rendered`,
+ * `liveAskOf`): a copy on a project document reads its source there, since no route lists the
+ * asks of a project's other documents. A person's answer is held on the ask alone, so a block
+ * reads its state and answer from here.
  */
 export type ServedAsk =
   | { readonly ask: Ask; readonly copiedFrom?: string }
@@ -314,38 +326,20 @@ function recordedAnswer(attrs: Readonly<Record<string, unknown>>): AnswerFacts {
 }
 
 /**
- * The ask the server reads for the block `blockId` of the document `artifactId`, among `asks`, the
- * asks of its owner: the block's own ask, or the ask on another document of the owner it is a copy
- * of, which carries the same block id, with that document's `dispatch://` address. `project` is
- * the owner's project where it is a project, whose documents' asks name no issue.
+ * The block `blockId`'s own ask among `asks`, the asks of the owner of the document
+ * `artifactId`: the ask indexed from that block of that document. A copy has no ask of its own,
+ * and the ask on another document that carries the same block id is not its source by that alone
+ * (`servedAskOfBlock`).
  */
 export function servedAskOf(
   asks: readonly Ask[],
   artifactId: string,
-  blockId: string,
-  project?: string
+  blockId: string
 ): ServedAsk | undefined {
   const own = asks.find(
     (candidate) => candidate.block_id === blockId && candidate.block_artifact?.id === artifactId
   );
-  if (own !== undefined) {
-    return { ask: own };
-  }
-  const source = asks.find(
-    (candidate) =>
-      candidate.block_id === blockId &&
-      candidate.block_artifact !== undefined &&
-      candidate.block_artifact.id !== artifactId
-  );
-  const document = source?.block_artifact;
-  if (source === undefined || document === undefined) {
-    return undefined;
-  }
-  const place = document.primary ? "spec" : `artifact/${encodeURIComponent(document.slug)}`;
-  const owner = source.issue_key ?? project;
-  return owner === undefined || owner === null
-    ? { ask: source }
-    : { ask: source, copiedFrom: `dispatch://${owner}/${place}` };
+  return own === undefined ? undefined : { ask: own };
 }
 
 /**
@@ -410,20 +404,29 @@ export function liveAskOf(
 
 /**
  * The server's read of the ask the block `blockId` of the document `artifactId` shows, as the
- * document page and the Inbox's reading pane both read it: its row among `asks`, the asks of the
- * document's owner (`servedAskOf`), else what `text`, the document's live text, answers for the
- * block (`liveAskOf`), which is the one read of a copy's source on a project document: the
- * document's own asks hold no row of another document's. `project` is the owner's project where
- * it is a project.
+ * document page and the Inbox's reading pane both read it: its own row among `asks`, the asks of
+ * the document's owner (`servedAskOf`), else what `text`, the document's live text, answers for
+ * the block (`liveAskOf`). For a copy, that answer names its source by id (`copied_from`), as the
+ * server matched it - by the question, the options and more than the block id, and the earliest
+ * source where several match - and the source's row is the one of `asks` with that id, with the
+ * document the answer names it on. Another document's ask under the same block id is no source
+ * of it: a copy whose answer names none, or a source `asks` does not hold - a project document's,
+ * whose asks list no other document's - reads what the live text answers. A text not yet read
+ * names no source either.
  */
 export function servedAskOfBlock(
   asks: readonly Ask[],
   text: { readonly markdown: string; readonly asks?: readonly TextAsk[] | null } | undefined,
   artifactId: string,
-  blockId: string,
-  project?: string
+  blockId: string
 ): ServedAsk | undefined {
-  return servedAskOf(asks, artifactId, blockId, project) ?? liveAskOf(text, blockId);
+  const own = servedAskOf(asks, artifactId, blockId);
+  if (own !== undefined) return own;
+  const live = liveAskOf(text, blockId);
+  const copied = live !== undefined && "rendered" in live ? live.rendered.copiedFrom : undefined;
+  if (copied === undefined) return live;
+  const source = asks.find((ask) => ask.id === copied.ask);
+  return source === undefined ? live : { ask: source, copiedFrom: copied.document };
 }
 
 /**
@@ -516,7 +519,7 @@ export function renderAskBlockShell(node: ProseMirrorNode): DOMOutputSpec {
   const shell = askBlockShell(askBlockFacts(node));
   return [
     "section",
-    { class: shell.frameClass, "data-proof-block-type": "ask", ...shell.stamps },
+    { class: shell.frameClass, [TYPED_BLOCK_TYPE_ATTRIBUTE]: "ask", ...shell.stamps },
     ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-header": "" }],
     ["div", { class: shell.contentClass, "data-proof-block-content": "" }, 0],
     ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-footer": "" }],

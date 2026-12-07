@@ -19,7 +19,6 @@ func elementVersions(since, creatableSince int) BlockElementVersions {
 	return BlockElementVersions{Since: since, CreatableSince: creatableSince}
 }
 
-// ElementKind is what an Element names.
 type ElementKind string
 
 const (
@@ -75,17 +74,17 @@ type compiledManifest struct {
 	// attributes' names, sorted.
 	linkKinds         []string
 	pointerAttributes map[string][]string
-	// markdownServerAttributes maps each typed block declaring a server attribute its markdown
-	// carries (BlockAttributeSchema.InMarkdown) to those attributes' names, in declaration order
-	// (ServerAttributesInMarkdown).
+	// serverAttributes maps each typed block declaring a server attribute to those attributes'
+	// names, in declaration order (ServerAttributes), and markdownServerAttributes maps it to the
+	// ones among them its markdown carries (BlockAttributeSchema.InMarkdown,
+	// ServerAttributesInMarkdown).
+	serverAttributes         map[string][]string
 	markdownServerAttributes map[string][]string
 	// admitted maps each typed block a type's parents name to the types it admits after its own
 	// content (BlockTypeSchema.Parents), and placed holds each type that names parents: such a
 	// type is in no node group (isBlockNodeType), so it stands only where a parent admits it.
 	admitted map[string]map[string]bool
 	placed   map[string]bool
-	// maxSince is the highest since among the declared elements: no document's DocumentSince
-	// is higher.
 	maxSince int
 	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
@@ -99,9 +98,6 @@ type compiledManifest struct {
 // once and takes no lock.
 var active atomic.Pointer[compiledManifest]
 
-// embedded is this binary's own manifest, the one blocks.json declares. Its version is the
-// highest this build handles (BuiltSchemaVersion), and its nodes and marks are the ones the
-// store's manifest is installed with (Install).
 var embedded *compiledManifest
 
 func init() {
@@ -113,7 +109,6 @@ func init() {
 	compiled.install()
 }
 
-// install makes m the installed manifest.
 func (m *compiledManifest) install() {
 	active.Store(m)
 }
@@ -272,14 +267,10 @@ func embeddedElements() (nodes, marks []BlockSchemaElement) {
 	return declared.Nodes, declared.Marks
 }
 
-// BuiltSchemaVersion is the highest schema version this binary handles: the version of the file
-// it embeds, and the version it installs a newer store at (Install).
 func BuiltSchemaVersion() int {
 	return embedded.schema.Version
 }
 
-// compileManifest compiles raw, a manifest in blocks.json's format, which it also keeps as the
-// bytes SchemaJSON serves.
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -300,6 +291,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		versions:                 make(map[Element]BlockElementVersions),
 		uncreatable:              make(map[Element]bool),
 		pointerAttributes:        map[string][]string{},
+		serverAttributes:         map[string][]string{},
 		markdownServerAttributes: map[string][]string{},
 		admitted:                 map[string]map[string]bool{},
 		placed:                   map[string]bool{},
@@ -355,15 +347,18 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			compiled.admitted[parent][typ.Name] = true
 			compiled.placed[typ.Name] = true
 		}
-		var pointers, markdownServer []string
+		var pointers, server, markdownServer []string
 		for _, attribute := range typ.Attributes {
 			name, attr := attribute.Name, attribute.BlockAttributeSchema
 			if attr.Kind == BlockAttributeBlockList {
 				linkKinds[name] = struct{}{}
 				pointers = append(pointers, name)
 			}
-			if attr.Server && attr.InMarkdown() {
-				markdownServer = append(markdownServer, name)
+			if attr.Server {
+				server = append(server, name)
+				if attr.InMarkdown() {
+					markdownServer = append(markdownServer, name)
+				}
 			}
 			if err := declare(Element{Kind: AttributeElement, Block: typ.Name, Name: name}, elementVersions(attr.Since, attr.CreatableSince)); err != nil {
 				return nil, err
@@ -388,6 +383,9 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			slices.Sort(pointers)
 			compiled.pointerAttributes[typ.Name] = pointers
 		}
+		if len(server) > 0 {
+			compiled.serverAttributes[typ.Name] = server
+		}
 		if len(markdownServer) > 0 {
 			compiled.markdownServerAttributes[typ.Name] = markdownServer
 		}
@@ -402,7 +400,6 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	return compiled, nil
 }
 
-// normalizeVersions writes 1 for every since and creatable_since the manifest leaves out.
 func normalizeVersions(value *BlockSchema) {
 	one := func(since, creatableSince *int) {
 		if *since == 0 {
@@ -443,8 +440,6 @@ func normalizeVersions(value *BlockSchema) {
 	}
 }
 
-// validateElementVersions refuses numbers no build can act on: an element read before version 1,
-// read only from a version after the manifest's own, or created before it is read.
 func validateElementVersions(element Element, versions BlockElementVersions, version int) error {
 	switch {
 	case versions.Since < 1 || versions.CreatableSince < 1:
@@ -470,9 +465,6 @@ func SchemaCreatable() int {
 	return active.Load().creatable
 }
 
-// creatable reports whether this build may create element: false only for an element its manifest
-// declares with a creatable_since above SchemaVersion. It reports true for an element the manifest
-// does not declare; its one caller, writtenDefault, asks it only of a declared attribute.
 func creatable(element Element) bool {
 	return !active.Load().uncreatable[element]
 }

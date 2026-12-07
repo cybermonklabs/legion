@@ -1,4 +1,5 @@
 import type { CreateMessageInput } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
@@ -7,22 +8,17 @@ import type { Agent, DeliveryCapability, Message } from "../../../api/types";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../../hooks/useSending";
-import {
-  bgTransparent,
-  pageComposer,
-  pageFailedText,
-  pageInkText,
-  pageMutedText,
-  pageSend,
-} from "../../../theme/classes";
+import { bgTransparent, pageComposer, pageFailedText, pageSend } from "../../../theme/classes";
+import { pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { composerNameOf } from "../../conversation/composer-names";
 import { deliveryModesOf } from "../../conversation/delivery";
 import { deliveryPlan } from "../../conversation/send-request";
+import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
-import { composerNameOf } from "../../conversation/useKeptDrafts";
 import { registeredAgent } from "../../refs/agent-registry";
+import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
-import { partyOfAddress } from "../../refs/routes";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { authorText, pageChrome } from "../page-structure";
@@ -116,6 +112,10 @@ export function MessageBox({
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
   const field = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const node = field.current;
+    return () => cancelListTabExit(node);
+  }, []);
   const { sending } = useSending(sendKey);
   // R10 and R15: the registry as the cache holds it, never read here, and only a current list.
   const { agents, current } = useAgents(false);
@@ -168,6 +168,7 @@ export function MessageBox({
             unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
           }}
           onKeyDown={(event) => {
+            if (textareaListKey(event, event.currentTarget)) return;
             if (submitOnModifiedEnter(event)) return;
             if (event.key === "Escape" && onLeave !== undefined && !inputMethodKey(event)) {
               event.preventDefault();
@@ -197,8 +198,6 @@ export function MessageBox({
       ) : null}
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
-          {/* Dispatch's own words for the refusal are a value of the page. The page's line
-              stands where Dispatch gave none, as for a lost connection. */}
           {write.error instanceof ApiError ? (
             <span {...authorText}>{write.error.message}</span>
           ) : (

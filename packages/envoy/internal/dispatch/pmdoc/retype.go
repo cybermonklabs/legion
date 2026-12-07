@@ -5,16 +5,10 @@ import (
 	"fmt"
 )
 
-// ErrUnknownBlockType reports a retype to a type the block schema does not declare.
 var ErrUnknownBlockType = errors.New("unknown typed block")
 
-// ErrBlockNotRetypable reports a retype of a block that is neither a paragraph nor a typed block.
 var ErrBlockNotRetypable = errors.New("block cannot be retyped")
 
-// RetypeBlock turns the block carrying blockID into a typed block in place. A
-// paragraph becomes the new block's body and receives a fresh identity from the
-// document closer; a typed block keeps its body and takes the new type's
-// attributes. The typed wrapper keeps blockID.
 func RetypeBlock(doc *Node, blockID, typeName string, attributes Attrs) (*Node, error) {
 	if doc == nil || doc.Type != "doc" {
 		return nil, fmt.Errorf("%w: RetypeBlock wants a doc", ErrSchema)
@@ -183,8 +177,6 @@ func SetBlockBody(doc *Node, blockID string, children []*Node, attributes Attrs)
 	return out, nil
 }
 
-// validateTransformed is the validation of out, the tree a transform made from doc: out is within
-// the schema, and it adds no element this build cannot create (refuseUncreatable).
 func validateTransformed(out, doc *Node) error {
 	if err := out.Validate(); err != nil {
 		return err

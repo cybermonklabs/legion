@@ -166,16 +166,12 @@ func isUntypedContainer(nodeType string) bool {
 	return false
 }
 
-// carryUnchangedChild carries the ids of a pair of unchanged children: none for a text run, and
-// every block's that takes one for an element.
 func (c blockIDCarrier) carryUnchangedChild(next, live normalizedChild) {
 	if !next.isText() {
 		c.carryUnchanged(next.element, live.element)
 	}
 }
 
-// carryUnchanged gives each block of next, which is unchanged from live (unchangedNode) and so has
-// its shape, the id of the block at its place in live (carryID).
 func (c blockIDCarrier) carryUnchanged(next, live *Node) {
 	if next.Type == "text" {
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -208,16 +209,34 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 	return info, namedWith(j, err, opts)
 }
 
+// namedRead bounds the call with the context in its options.
+// It names the error as namedWith does, even when ctx ended before the call answered.
+func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
+	ctx := requestContext(opts)
+	if ctx.Done() != nil && ctx.Err() == nil {
+		// The call can still be reading its options after the caller returns.
+		opts = slices.Clone(opts)
+		for i, opt := range opts {
+			if req, ok := opt.(*nats.StreamInfoRequest); ok && req != nil {
+				request := *req
+				opts[i] = &request
+			}
+		}
+	}
+	value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
+	return value, namedOn(ctx, j.conn, err)
+}
+
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
-	return info, namedWith(j, err, opts)
+	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+		return j.JetStreamContext.StreamInfo(stream, opts...)
+	})
 }
 
 // AccountInfo reads the account's JetStream info: the first request of the create of a bucket's
 // stream (createBucketStream).
 func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
-	info, err := j.JetStreamContext.AccountInfo(opts...)
-	return info, namedWith(j, err, opts)
+	return namedRead(j, opts, j.JetStreamContext.AccountInfo)
 }
 
 func (j namedRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {
@@ -225,8 +244,9 @@ func (j namedRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {
 }
 
 func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	message, err := j.JetStreamContext.GetLastMsg(stream, subject, opts...)
-	return message, namedWith(j, err, opts)
+	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return j.JetStreamContext.GetLastMsg(stream, subject, opts...)
+	})
 }
 
 func (j namedRequests) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
@@ -240,8 +260,9 @@ func (j namedRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, o
 }
 
 func (j namedRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	info, err := j.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
-	return info, namedWith(j, err, opts)
+	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+		return j.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
+	})
 }
 
 func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
@@ -370,10 +391,12 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // answered the same way: nothing tells the two apart without the lock.
 //
 // It is the one rule for every read of a connection's state that a caller's ctx bounds: Bounded's
-// (awaitConnected, endedUnsent), the client's wait for a connection (ensureConnWithContext), a
-// core publish's reads before and after its send (publishConfirmed, confirmPublished), a window
-// request's read before its send, which its own deadline bounds (window.observeToSend), and the
-// read that names a request's error (namedOn).
+// and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
+// (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
+// confirmPublished), a window request's read before its send, which its own deadline bounds
+// (window.observeToSend), a request's read of the connection it watches for a loss
+// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), and the read that
+// names a request's error (namedOn).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
@@ -390,17 +413,19 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // Some calls that take nats.go's lock stay on the caller's goroutine, with no bound but nats.go's.
 // nats.go takes the lock before it starts any timer of the call's or waits on its context, so a
 // timeout or a nats.Context passed to such a call bounds only what follows the lock:
-//   - the sends themselves: a core publish and its flush (publishConfirmed, confirmFlushed), a
-//     window's request publish (window.request) and its probe's flush (window.Probe), a JetStream
-//     publish (sendStored), and nats.go's own steps of a legacy JetStream request; a send left
-//     running could still go out after its caller was told it did not;
+//   - a core publish and its flush (publishConfirmed, confirmFlushed), a window's request publish
+//     (window.request) and its probe's flush (window.Probe), and legacy JetStream writes other
+//     than sendStored's publishes under nats.Context. A send left running could still go out
+//     after its caller was told it did not;
 //   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request,
 //     StartRequestStoredTo), the status listener a request of the client's own registers before
 //     it on a connection nothing follows yet (lifeOf), and the unsubscribe of one a reply answered
 //     (endReplies);
-//   - a read of the state for a call that takes no ctx: the name of a legacy JetStream request made
-//     with no nats.Context (namedWith), and Connected, SubOK, CoreSubOK and a recovery's
-//     subscriptionsHealthy, which hold no lock of the client's across it (connOpen).
+//   - a legacy JetStream read or stored publish with no context that can end (namedRead,
+//     sendStored), including its read of the connection's state (namedOn);
+//   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's
+//     across the read (connOpen). Connected reads no state of nats.go's at all
+//     (Client.ConnectedConn).
 //
 // Each send and subscribe is made right after a read found the connection connected, so it waits
 // for a handshake only when the connection drops and nats.go begins an attempt within those few
@@ -477,6 +502,7 @@ func connecting(conn *nats.Conn) bool {
 // GetMsg is the stream message get of one sequence (KeyValue.GetRevisionFromLeader), named as
 // GetLastMsg is.
 func (j namedRequests) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	message, err := j.JetStreamContext.GetMsg(stream, seq, opts...)
-	return message, namedWith(j, err, opts)
+	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+		return j.JetStreamContext.GetMsg(stream, seq, opts...)
+	})
 }

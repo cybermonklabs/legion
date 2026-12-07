@@ -14,11 +14,6 @@ import (
 // puts on a phase task's adoption lapses (internal/daemon's turnEndReportGrace).
 const reportGrace = 13 * time.Second
 
-// turnReportHold is a tester whose phase task is held before its adoption because the
-// implementer's turn has just ended and its report is owed. Its IssueBackgroundWork answers as
-// the daemon's does (claimBackgroundWork): the hold awaits the report until the grace runs out on
-// the harness's clock (retryAt) or the report comes (reported), and is a report of work running,
-// which has no deadline, once running is set.
 type turnReportHold struct {
 	*harness
 	bot               runtime.GitIdentity
@@ -26,8 +21,6 @@ type turnReportHold struct {
 	reported, running bool
 }
 
-// newTurnReportHold delivers the tester's phase task while the implementer's report is owed, and
-// fails the test unless the task is held.
 func newTurnReportHold(t *testing.T) *turnReportHold {
 	t.Helper()
 	r := &turnReportHold{harness: newHarnessOf(t, testerClaim()),
@@ -52,8 +45,6 @@ func newTurnReportHold(t *testing.T) *turnReportHold {
 	return r
 }
 
-// requireHeld fails the test if any working copy was adopted or the tester was prompted while
-// what holds its task (why) stood.
 func (r *turnReportHold) requireHeld(why string) {
 	r.t.Helper()
 	if adoptions := r.calls("AdoptWorkingCopy"); len(adoptions) != 0 {
@@ -64,8 +55,6 @@ func (r *turnReportHold) requireHeld(why string) {
 	}
 }
 
-// requireSent fails the test unless the working copy was adopted once, for the tester's App, and
-// the tester was prompted with its task once.
 func (r *turnReportHold) requireSent(when string) {
 	r.t.Helper()
 	if adoptions := r.calls("AdoptWorkingCopy"); len(adoptions) != 1 || adoptions[0].Identity != r.bot {

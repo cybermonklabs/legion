@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/specreport"
 )
 
 // A call that does not end within its bound is ended there: its line says that the step ended
@@ -26,7 +28,7 @@ func TestACallThatDoesNotEndWithinItsBoundIsEnded(t *testing.T) {
 		cli: []string{s.path}, project: "ACME", commit: otherSHA,
 		env: append(os.Environ(), s.env("hang")...), bound: 5 * time.Second, waitDelay: 500 * time.Millisecond,
 	}
-	code, id, why, stored := c.record(Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
+	code, id, why, stored := c.record(specreport.Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
 	want := "the dispatch command did not end within 5s, so the step ended it: the write may have gone out, and no answer said whether Dispatch stored it; a second run of the step is safe, since Dispatch keeps each result. The dispatch command printed: the write went out"
 	if code != -1 || id != "" || why != want || stored {
 		t.Errorf("record answers exit %d, id %q, why %q, stored %t; want exit -1, no id, why %q and not stored", code, id, why, stored, want)
@@ -47,7 +49,7 @@ func TestACommandWhoseChildHoldsItsOutputIsReadAfterTheWaitDelay(t *testing.T) {
 		cli: []string{s.path}, project: "ACME", commit: otherSHA,
 		env: append(os.Environ(), s.env("store-held")...), bound: time.Minute, waitDelay: 500 * time.Millisecond,
 	}
-	code, id, why, stored := c.record(Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
+	code, id, why, stored := c.record(specreport.Planned{Check: "a-check", Outcome: "pass", Observed: "the test passed\n"})
 	if code != 0 || id != "row-a-check" || why != "" || !stored {
 		t.Errorf("record answers exit %d, id %q, why %q, stored %t; want exit 0, id row-a-check, no why and stored", code, id, why, stored)
 	}

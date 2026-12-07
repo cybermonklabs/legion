@@ -206,7 +206,7 @@ func runCreate(p *pendingCreate, readValue func(deadline time.Time) (string, err
 	// The broker holds a secret waiting for its value for valueReadWindow from its making, so the
 	// window counts from before the store is asked to make it: the create gives up, and discards
 	// it, no later than the broker stops waiting.
-	asked := time.Now()
+	asked := promptClock.Now()
 	if err := p.begin(); err != nil {
 		end()
 		return secretFailIn(p.stderr, p.form, p.s, err)

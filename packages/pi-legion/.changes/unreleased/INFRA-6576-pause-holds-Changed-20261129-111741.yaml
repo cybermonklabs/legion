@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The replace_pod tool says when the daemon refuses it `POD_HELD_BY_PAUSE`: only for a held pod that a claim of the issue records, while a pause that began after the daemon read the project as running stands or, after the resume, while more than a launch that waits for the pod's round still needs the pod. A held pod that no claim records is refused `NO_POD` while its hold is still needed. After the resume, a held pod that nothing needs, or only such launches, is not refused and its round starts no role; the round replaces the pod only after the launcher's read of its disk finds nothing that origin lacks, and where that read keeps a pod a launch waits on, the controller gets an update-stalled notice of it, again only when a later read finds something else. The daemon's own release of an unused held pod reads a pod-owned disk the same way.
+time: 2026-11-29T11:17:41Z
+custom:
+    Issue: INFRA-6576

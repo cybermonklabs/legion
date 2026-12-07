@@ -69,6 +69,7 @@ func newSessionConsumerReapRig(t *testing.T) *sessionConsumerReapRig {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	delivery.relay = &recordingRelay{}
 	consumers, err := bus.ConnectSessionConsumers([]string{url}, 0, nil)
 	if err != nil {

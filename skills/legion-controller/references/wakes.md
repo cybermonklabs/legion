@@ -4,7 +4,7 @@ Read this when the skill's wake table sends you here, and for the every-turn che
 
 ## Trees waiting on a root claim
 
-A root architect whose claim on its root was refused waits, and nothing tells it when the holder lets go. `dispatch read` each root (a record whose `tree` is its own key) that the summary's `active` line names and whose own line reads `<KEY> admitted <status>`. When `Claimed by:` is `nobody` or ends `· not running`, post `<KEY>: the claim is free; claim it again.` as a Dispatch comment on `<KEY>` that mentions `role:<token>`. Build the token as `skill://legion-controller/references/operations.md#a-request-to-another-session` says.
+A root architect whose claim on its root was refused waits, and nothing tells it when the holder lets go. `dispatch read` each root (a record whose `tree` is its own key) that the summary's `active` line names and whose own line reads `<KEY> admitted <status>`. When `Claimed by:` is `nobody` or ends `· not running`, post `The claim on this root, which <what it delivers> (dispatch://<KEY>), is free; claim it again.` as a Dispatch comment on `<KEY>` that mentions `role:<token>`. Build the token as `skill://legion-controller/references/operations.md#a-request-to-another-session` says.
 
 ## `tick`
 
@@ -30,7 +30,7 @@ It comes only with `reason: "escalated"`: check `phase: held` and `holdReason: e
 
 ## `worker-died` (architect)
 
-The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Otherwise look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. With none, or a cause that is gone, restart the tree: `set_status` the root to `backlog`, then `todo`, in the same turn. When the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
+The root's architect ran out of launches or prompts; it comes only while the root's `phase` is not `done`. When the root reads `done` by the time you read it, the tree is parked: take nothing. Else look for the cause: `issues.<KEY>.architect.failure`, an open `capabilities` row naming its session, its last message on the root. Where `reason` says it is the owner of the root's acceptance, which only it is told, and the daemon starts it again at each failure, or a start of it is queued, take nothing; where it fails at each start for a cause that stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`, under the key of an owner of a root's acceptance), as `reason` says. Otherwise, with no cause, or one that is gone, restart the root in the same turn (`skill://legion-controller/references/session.md#restarting-a-root`); when the cause stays, ask whether to park it (`skill://legion-controller/references/park-asks.md`).
 
 ## `worker-stalled` (architect)
 
@@ -44,6 +44,10 @@ The daemon could not ask the session store for a role's start. Open one finding 
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
 
+## `workspace-kept`, `workspace-taken`
+
+Read `skill://legion-controller/references/workspace-notices.md`.
+
 ## A root architect's stuck tool call
 
 Its plugin tells you ``The architect of <KEY> has a `<tool>` call it cannot recover from on its own: <reason>``. The session will not end that call: `suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
@@ -52,4 +56,4 @@ Its plugin tells you ``The architect of <KEY> has a `<tool>` call it cannot reco
 
 Answer a mention that asks for triage or for what `read_state` or Dispatch holds as a Dispatch comment on the issue the mention is about. Write any other on the owning issue for its architect: the person's words, the URL and the issue key as a Dispatch comment that mentions the tree root's architect, never a token built from a partial issue reference. Then reply to the person on GitHub with that comment's link alone. Their words go there because the owner can read them nowhere else; a person's answer on a Dispatch ask is taken as catch-up step 5 of `skill://legion-controller/references/finding-asks.md` says, copying nothing. A person who asks how to pass a design gate approves, in Dispatch, the document of each step your `Design gate steps:` line names, and the Verification document where the root registered it as `criteria`; a project that wants no gate sets `gates.design: []` in `legion.yaml`.
 
-Post that reply with the implement App token the secrets broker lends, narrowed to the repository, as `skill://legion-controller/references/operations-steps.md#a-reply-to-a-github-mention` says: it is your one GitHub write for a mention, and you post it once.
+Post that reply with your own `gh`, as `skill://legion-controller/references/operations-steps.md#a-reply-to-a-github-mention` says: it is your one GitHub write for a mention, and you post it once.

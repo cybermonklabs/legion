@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A refused write of an observed turn rebuilds from the stored claim. The restarted send
-// must not take the still-streaming foreign turn for a phase task the agent never received.
 func TestARefusedAdoptionTurnWriteDoesNotConfirmAnUnsentPhaseTask(t *testing.T) {
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {

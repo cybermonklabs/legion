@@ -30,7 +30,9 @@
 #   (ae) a CI account holding roles/gkehub.admin on the pool project exits 1;
 #   (ag) an agent's Google service account holding roles/iam.serviceAccountTokenCreator on a holder
 #        of roles/container.admin is a finding naming the chain, through one service account and
-#        through two.
+#        through two;
+#   (di) an RBAC User subject whose Google service account name starts with a space ends within its
+#        timeout bound, prints its RBAC finding, and passes its minters step.
 
 # --- (d) A project-level container.admin held by a CI account, and by an agent's Google service
 # account (the GKE IAM step's control). The two share one world and one run, each member holding the
@@ -87,13 +89,6 @@ if row e; then
   passed "(e) each of the seven Google service account permissions held on the operator's account exits 1 naming it"
 fi
 
-# --- (f) The plan's controls on the scratch account. The three roles share one world and one run,
-# with the scratch account's flags, each held on the scratch account by a Google service account of
-# its own, perm-<its place in the list>: the check prints each holder's finding once, naming the
-# holder, so each role is still judged on its own line, one that both starts with its own member's
-# text and ends with the scratch account and its own role (want_line_with). want_recorded holds the
-# run's last line to the FINDING and UNKNOWN lines it printed, so a line printed and not recorded
-# fails the row. ---
 scratch_role_shared() {
   local role i=0
   base_world
@@ -116,7 +111,6 @@ if row f; then
   passed "(f) roles/iam.serviceAccountTokenCreator, roles/iam.serviceAccountKeyAdmin and roles/iam.serviceAccountUser on the scratch account each exit 1"
 fi
 
-# --- (n) One holder of each hold-writer right. ---
 if row n; then
   base_world
   iam "$project_res" roles/cloudsql.admin "serviceAccount:$worker_gsa"
@@ -135,7 +129,6 @@ if row n; then
   passed "(n) one holder of each hold-writer right is a finding in the report"
 fi
 
-# --- (o) The broker's one binding, and the broker account's own minters. ---
 if row o; then
   base_world
   mapfile -t args < <(args_without --broker-account --broker-workload)
@@ -166,7 +159,7 @@ fi
 
 # --- (dd) The broker's allowance is one role on the operator's account,
 # roles/iam.serviceAccountTokenCreator. A second role of the broker there is a finding. With the
-# allowance taken as any role of the broker, every other row passed (Tester5685, #5685). ---
+# allowance taken as any role of the broker, every other row passed. ---
 if row dd; then
   base_world
   iam "$gsa_res" roles/iam.serviceAccountKeyAdmin "serviceAccount:$broker"
@@ -190,28 +183,23 @@ if row q; then
   passed "(q) a Policy Analyzer answer longer than a pipe holds still finds its witness"
 fi
 
-# --- (t) IAM on a fleet member's own project. ---
 if row t; then
   base_world
   grade_member
   iam "$grade_res" roles/container.admin "serviceAccount:$grade_ci"
   run
   want_status 1 "grade-ci holding roles/container.admin on a fleet member's project"
-  # roles/container.admin holds each member permission of the container.* kind; the line names them
-  # in the check's order, from the six that make or patch a guarded namespace, ServiceAccount or pod.
   want_text "FINDING serviceAccount:$grade_ci: container.namespaces.create, container.namespaces.update, container.serviceAccounts.create, container.serviceAccounts.update, container.pods.create, container.pods.update," \
     "grade-ci holding roles/container.admin on a fleet member's project"
   want_text " on $grade_res through roles/container.admin, granted at $grade_res" "grade-ci holding roles/container.admin on a fleet member's project"
   passed "(t) a Google service account holding roles/container.admin on a fleet member's project exits 1 naming it"
 fi
 
-# --- (ad) The new container.* permissions, through IAM. ---
 if row ad; then
   new_container_rows container.replicationControllers.create container.replicationControllers.update container.nodes.proxy
   passed "(ad) container.replicationControllers.create and update and container.nodes.proxy, each held by an agent's Google service account through a role granting it alone, are each a finding naming it"
 fi
 
-# --- (ae) Who can register a cluster to the pool's fleet. ---
 if row ae; then
   base_world
   iam "$project_res" roles/gkehub.admin "serviceAccount:$ci_gsa"
@@ -222,7 +210,6 @@ if row ae; then
   passed "(ae) a CI account holding roles/gkehub.admin on the pool project exits 1"
 fi
 
-# --- (ag) IAM impersonation: who can become a holder holds what it holds. ---
 if row ag; then
   base_world
   iam "$project_res" roles/container.admin "serviceAccount:$applier"
@@ -243,4 +230,25 @@ if row ag; then
   want_text " on $project_res: serviceAccount:$worker_gsa -> impersonates serviceAccount:$relay (roles/iam.serviceAccountTokenCreator) -> impersonates serviceAccount:$applier (roles/iam.serviceAccountUser) -> roles/container.admin, granted at $project_res" \
     "an agent's account two links from a holder"
   passed "(ag) a chain through two service accounts is followed to its outermost principal"
+fi
+
+# --- (di) An RBAC User subject whose Google service account name starts with a space: a loop that
+# word-splits SORTED_KEYS drops the leading space, records the stripped name in FOUND_CHECKED, and
+# finds the unstripped account unchecked on every pass forever. The run goes through run_only, as
+# every row's does, with the check started under timeout by a wrapper, check-bounded.sh, so a
+# regression fails naming the bound rather than hanging. ---
+if row di; then
+  di_account=" lead@example-grade.iam.gserviceaccount.com"
+  di_bound=30
+  di_what="an RBAC User subject whose Google service account name starts with a space"
+  base_world
+  subject_grant operator-cluster "$(user_subject "$di_account")" create "" serviceaccounts token envoy-operator envoy-operator
+  printf '%s\n' "exec timeout -k 5 $di_bound bash $(printf '%q' "$check") \"\$@\"" >"$temporary_dir/check-bounded.sh"
+  run_script="$temporary_dir/check-bounded.sh" run
+  [ "$status" -ne 124 ] && [ "$status" -ne 137 ] || fail "$di_what: the check did not end within ${di_bound}s"
+  want_status 1 "$di_what"
+  want_line "FINDING serviceAccount:$di_account: create serviceaccounts/token envoy-operator in envoy-operator" "$di_what"
+  want_line "PASS live: minters of $di_account, which an RBAC finding names: 1 holders listed, each a person, a group judged by its members, Google's service agent or the one allowed by name, and 0 impersonation chains, each from such a principal or by design" "$di_what"
+  want_recorded "$di_what"
+  passed "(di) an RBAC User subject whose Google service account name starts with a space ends within ${di_bound}s, prints its RBAC finding, and passes its minters step"
 fi

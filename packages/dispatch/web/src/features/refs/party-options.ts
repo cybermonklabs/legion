@@ -20,12 +20,17 @@ import { recordedRoles, roleHolders } from "./role-holders";
  */
 export interface MentionOption {
   readonly capabilities: readonly string[];
-  /** Where and when: the session's directory and when it was last seen; for a role no live agent
-   *  holds, the role and that it is not running. */
+  /** The detail line's words, which the filter matches too: a running session's directory, or,
+   *  for a role no live agent holds, the role and that it is not running. */
   readonly detail: string;
   /** The name of the session the option is, or of the one holding its role, as `useAgentText`
    *  gives it: the filter matches it, and a role option's detail tooltip names it. */
   readonly holder: string;
+  /** When the session the option names was last seen, ISO (`Agent.last_seen` is epoch
+   *  milliseconds): the picker draws it after `detail` as a relative `<Timestamp>`, the exact
+   *  time on its `title` (`RefRowDetail`), and it is no search term. Undefined for a role nobody
+   *  is running, which has no session running to have been seen. */
+  readonly lastSeen?: string;
   /** The session the option is, or, for a role, the session holding it (the newest one for a
    *  role nobody holds): `AgentName` draws it. */
   readonly sessionId: string;
@@ -53,8 +58,9 @@ function roleOptions(
     })
     .map(([role, agent]) => ({
       capabilities: agent.capabilities ?? [],
-      detail: `${agent.dir} · ${new Date(agent.last_seen).toLocaleString()}`,
+      detail: agent.dir,
       holder: text.sessionText(agent.session_id, agent.title),
+      lastSeen: new Date(agent.last_seen).toISOString(),
       sessionId: agent.session_id,
       sessionTitle: agent.title,
       target: `role:${role}`,
@@ -74,8 +80,9 @@ export function mentionOptions(
       )
       .map((agent) => ({
         capabilities: agent.capabilities ?? [],
-        detail: `${agent.dir} · ${new Date(agent.last_seen).toLocaleString()}`,
+        detail: agent.dir,
         holder: text.sessionText(agent.session_id, agent.title),
+        lastSeen: new Date(agent.last_seen).toISOString(),
         sessionId: agent.session_id,
         sessionTitle: agent.title,
         target: `session:${agent.session_id}`,

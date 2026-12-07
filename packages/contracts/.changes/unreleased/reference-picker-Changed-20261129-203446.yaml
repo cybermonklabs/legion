@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch_api` waits out a GET's `503 SEARCH_BUSY` as it does `503 DATABASE_BUSY` and
+  `503 REQUEST_TIMEOUT`: it sends the same request again after the `Retry-After` the answer
+  names. The OpenAPI description of `GET /api/v1/search` and `GET /api/v1/search/results` says
+  both take a `q` of one ASCII digit, and names `503 SEARCH_BUSY` with `Retry-After: 1` for a
+  meaning search refused before it takes a slot.
+time: 2026-11-29T20:34:46Z

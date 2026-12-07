@@ -50,15 +50,17 @@ func (w *wake) leave() {
 // WakeQueue is the queue a paced wake of c waits in, and the one statement of the rule that sorts
 // them (dispatch://INFRA-5682 R1, R2): the first queue (wakepace.First) for a claim whose message
 // mark stands (Claim.MessageMarked) — a wake for a role with an Envoy message waiting, which Envoy
-// drops once it has kept it an hour — and for one whose death is charged (Claim.DeathCharged), the
-// relaunch of a role whose own process died; the second (wakepace.Second) for every other. A
-// displaced relaunch charges no death, so it waits in the second queue with the rest of a
-// restart's backlog, which the pacer still lets out one turn in four. The gate reads it for the
-// place it joins (placeFor), a mark that comes while the wake waits moves the wake by it
-// (markMessage), and the boot reads it for the places it takes (internal/daemon's
-// placeRelaunches), so the three never sort a claim apart.
+// drops once it has kept it an hour — and for one that holds a charged death (Claim.chargedDeath),
+// the relaunch of a role whose own process died; the second (wakepace.Second) for every other. A
+// displaced relaunch charges no death, and neither does the relaunch of an end from outside the
+// pod, though its decision writes Claim.DeathCharged (decidedFromOutside), so each waits in the
+// second queue with the rest of a restart's backlog, which the pacer still lets out one turn in
+// four. The gate reads it for the place it joins (placeFor), a mark that comes while the wake
+// waits moves the wake by it (markMessage), the release of a launch a pause held joins it
+// (letOutHeldLaunch), and the boot reads it for the places it takes (internal/daemon's
+// placeRelaunches), so none of them sorts a claim apart.
 func WakeQueue(c *Claim) wakepace.Queue {
-	if c.MessageMarked() || c.DeathCharged {
+	if c.MessageMarked() || c.chargedDeath() {
 		return wakepace.First
 	}
 	return wakepace.Second
@@ -166,6 +168,10 @@ func (m *Machine) detachWake() {
 // decision ends (Machine.handle). Only a wake of the pacing's own moves: a launch the pause's gate
 // holds or one waiting for its pod's start has no place of the pacing's to move.
 //
+// The wake runs from carried, so it takes the due time carried's join was given
+// (wakepace.Place.Joined): the line its run writes names that due time beside what moved carried
+// while it waited (wakeRan), all of one join.
+//
 // Nothing is told the daemon here: the wake still waits in a queue, which it was told at the end
 // of the decision that parked it (tellWakeQueue), and its let-out is told when it comes (wakeNow).
 func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
@@ -175,7 +181,7 @@ func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	}
 	m.log.Info("supervise: the relaunch a report of the recorded death parked takes the place the boot took for it",
 		"due", carried.Estimate(), "queue", carried.Queue().String())
-	w.place = carried
+	w.place, w.dueAtJoin = carried, carried.Joined().Due
 	m.rebindWake(carried)
 	return true
 }
@@ -228,13 +234,22 @@ func messageMarked(m *Machine, _ context.Context, ev Event) error {
 // in the pacing's second queue moves to the first (wakepace.Place.Mark), its turns still counted
 // from its join, so the class every paced wake of the claim waits in stays the one WakeQueue
 // names. It writes nothing to the store, as MessageMarked states.
+//
+// The line names the due time the wake held before the move and the one it holds after it, since
+// a move to the back of a long first queue can put a wake later than it stood.
 func (m *Machine) markMessage(at time.Time) {
 	c := &m.claim
 	if !c.MessageMarked() || at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart) {
 		c.MessageMarkAt = at
 	}
-	if w := m.wake; c.MessageMarked() && w != nil && w.place != nil && w.place.Mark() {
-		m.log.Info("supervise: a waiting Envoy message marks this claim; its paced wake moves to the message queue",
-			"kind", w.kind, "markedAt", c.MessageMarkAt, "due", w.place.Estimate())
+	w := m.wake
+	if !c.MessageMarked() || w == nil || w.place == nil {
+		return
 	}
+	was := w.place.Estimate()
+	if !w.place.Mark() {
+		return
+	}
+	m.log.Info("supervise: a waiting Envoy message marks this claim; its paced wake moves to the message queue",
+		"kind", w.kind, "markedAt", c.MessageMarkAt, "wasDue", was, "due", w.place.Estimate())
 }

@@ -32,7 +32,6 @@
 #        member of a group holding roles/container.admin) is a finding naming that user (one world,
 #        one ServiceAccount a user).
 
-# --- (bb) A ServiceAccount a binding names, which does not exist yet. ---
 if row bb; then
   base_world
   subject_grant operator-cluster "$(sa_subject ci ghost)" create "" pods "" envoy-operator ""
@@ -167,7 +166,6 @@ csr_row() {
       want="create certificatesigningrequests/$1.certificates.k8s.io cluster-wide, which kube-controller-manager approves by itself"
       ;;
     create-patch-named)
-      # pn6: a create limited by name, beside a patch of that name, is no chain without a signer.
       subject_grant "$cluster" "$subject" create certificates.k8s.io certificatesigningrequests "" "" my-csr
       subject_grant "$cluster" "$subject" patch certificates.k8s.io certificatesigningrequests "" "" my-csr
       run
