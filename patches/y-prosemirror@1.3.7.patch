@@ -1,0 +1,167 @@
+diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..6cb7a2e5da312988f3f4ed36ba44633ab87a6a51 100644
+--- a/dist/y-prosemirror.cjs
++++ b/dist/y-prosemirror.cjs
+@@ -371,6 +371,22 @@ const getRelativeSelection = (pmbinding, state) => ({
+   )
+ });
+ 
++/**
++ * Sets `range` over the one character of `text` at `offset`, or over the one before it when
++ * `offset` is the end of `text`. Leaves `range` as it is when `text` is empty. Added by legion
++ * (patches/y-prosemirror@1.3.7.patch) for `_isDomSelectionInView`.
++ *
++ * @param {Range} range
++ * @param {Text} text
++ * @param {number} offset
++ */
++const selectCharacter = (range, text, offset) => {
++  if (text.length === 0) return
++  const start = math__namespace.min(offset, text.length - 1);
++  range.setStart(text, start);
++  range.setEnd(text, start + 1);
++};
++
+ /**
+  * Binding for prosemirror.
+  *
+@@ -441,27 +457,42 @@ class ProsemirrorBinding {
+     return this._domSelectionInView
+   }
+ 
++  /**
++   * Whether the selection's focus is in the viewport. Patched by legion
++   * (patches/y-prosemirror@1.3.7.patch): upstream's `_isDomSelectionInView` measured the range
++   * from the selection's anchor to its focus, and widened a collapsed range that had no rect to
++   * its container's whole contents, so a selection over a large document laid out and measured
++   * all of it on each remote change. This one measures the focus point alone.
++   */
+   _isDomSelectionInView () {
+     const selection = this.prosemirrorView._root.getSelection();
+ 
+-    if (selection == null || selection.anchorNode == null) return false
++    if (selection == null || selection.focusNode == null) return false
+ 
++    const node = selection.focusNode;
++    const offset = selection.focusOffset;
+     const range = this.prosemirrorView._root.createRange();
+-    range.setStart(selection.anchorNode, selection.anchorOffset);
+-    range.setEnd(selection.focusNode, selection.focusOffset);
+-
+-    // This is a workaround for an edgecase where getBoundingClientRect will
+-    // return zero values if the selection is collapsed at the start of a newline
+-    // see reference here: https://stackoverflow.com/a/59780954
+-    const rects = range.getClientRects();
+-    if (rects.length === 0) {
+-      // probably buggy newline behavior, explicitly select the node contents
+-      if (range.startContainer && range.collapsed) {
+-        range.selectNodeContents(range.startContainer);
++    range.setStart(node, offset);
++    range.setEnd(node, offset);
++
++    // A collapsed range has no rect at an element boundary or at the start of an empty line
++    // (https://stackoverflow.com/a/59780954). Then measure the one character or node next to the
++    // focus, never a container, which may hold the whole document.
++    let bounding = null;
++    if (range.getClientRects().length === 0) {
++      if (node.nodeType === 3) { // a text node
++        selectCharacter(range, node, offset);
++      } else {
++        const after = node.childNodes[offset];
++        const near = after || node.childNodes[offset - 1];
++        if (near != null && near.nodeType === 1) { // an element: its own box, not its text
++          bounding = near.getBoundingClientRect();
++        } else if (near != null && near.nodeType === 3) {
++          selectCharacter(range, near, near === after ? 0 : near.length);
++        }
+       }
+     }
+-
+-    const bounding = range.getBoundingClientRect();
++    if (bounding === null) bounding = range.getBoundingClientRect();
+     const documentElement = dom__namespace.doc.documentElement;
+ 
+     return bounding.bottom >= 0 && bounding.right >= 0 &&
+diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..bfe9dbadfbca39a8076fd5799c0bc95efccdcf77 100644
+--- a/src/plugins/sync-plugin.js
++++ b/src/plugins/sync-plugin.js
+@@ -297,6 +297,22 @@ export const getRelativeSelection = (pmbinding, state) => ({
+   )
+ })
+ 
++/**
++ * Sets `range` over the one character of `text` at `offset`, or over the one before it when
++ * `offset` is the end of `text`. Leaves `range` as it is when `text` is empty. Added by legion
++ * (patches/y-prosemirror@1.3.7.patch) for `_isDomSelectionInView`.
++ *
++ * @param {Range} range
++ * @param {Text} text
++ * @param {number} offset
++ */
++const selectCharacter = (range, text, offset) => {
++  if (text.length === 0) return
++  const start = math.min(offset, text.length - 1)
++  range.setStart(text, start)
++  range.setEnd(text, start + 1)
++}
++
+ /**
+  * Binding for prosemirror.
+  *
+@@ -367,27 +383,42 @@ export class ProsemirrorBinding {
+     return this._domSelectionInView
+   }
+ 
++  /**
++   * Whether the selection's focus is in the viewport. Patched by legion
++   * (patches/y-prosemirror@1.3.7.patch): upstream's `_isDomSelectionInView` measured the range
++   * from the selection's anchor to its focus, and widened a collapsed range that had no rect to
++   * its container's whole contents, so a selection over a large document laid out and measured
++   * all of it on each remote change. This one measures the focus point alone.
++   */
+   _isDomSelectionInView () {
+     const selection = this.prosemirrorView._root.getSelection()
+ 
+-    if (selection == null || selection.anchorNode == null) return false
++    if (selection == null || selection.focusNode == null) return false
+ 
++    const node = selection.focusNode
++    const offset = selection.focusOffset
+     const range = this.prosemirrorView._root.createRange()
+-    range.setStart(selection.anchorNode, selection.anchorOffset)
+-    range.setEnd(selection.focusNode, selection.focusOffset)
++    range.setStart(node, offset)
++    range.setEnd(node, offset)
+ 
+-    // This is a workaround for an edgecase where getBoundingClientRect will
+-    // return zero values if the selection is collapsed at the start of a newline
+-    // see reference here: https://stackoverflow.com/a/59780954
+-    const rects = range.getClientRects()
+-    if (rects.length === 0) {
+-      // probably buggy newline behavior, explicitly select the node contents
+-      if (range.startContainer && range.collapsed) {
+-        range.selectNodeContents(range.startContainer)
++    // A collapsed range has no rect at an element boundary or at the start of an empty line
++    // (https://stackoverflow.com/a/59780954). Then measure the one character or node next to the
++    // focus, never a container, which may hold the whole document.
++    let bounding = null
++    if (range.getClientRects().length === 0) {
++      if (node.nodeType === 3) { // a text node
++        selectCharacter(range, node, offset)
++      } else {
++        const after = node.childNodes[offset]
++        const near = after || node.childNodes[offset - 1]
++        if (near != null && near.nodeType === 1) { // an element: its own box, not its text
++          bounding = near.getBoundingClientRect()
++        } else if (near != null && near.nodeType === 3) {
++          selectCharacter(range, near, near === after ? 0 : near.length)
++        }
+       }
+     }
+-
+-    const bounding = range.getBoundingClientRect()
++    if (bounding === null) bounding = range.getBoundingClientRect()
+     const documentElement = dom.doc.documentElement
+ 
+     return bounding.bottom >= 0 && bounding.right >= 0 &&
