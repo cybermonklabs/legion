@@ -318,6 +318,10 @@ type windowQueueReadEntry struct {
 	Position int    `json:"position"`
 }
 
+// queueReadRetention is how long merge_bot_queue_reads keeps a queue read: the merge bot's
+// print-only comparison reads one day, and its goal check the 7 days after the cutover.
+const queueReadRetention = 30 * 24 * time.Hour
+
 // recordQueueRead records entries, repo's merge queue as a read that began at started found it,
 // by the merge group each entry's head commit names (windowQueueEntry.Group), as one row of
 // merge_bot_queue_reads: each group once, where its first entry stands, with its entries in queue
@@ -325,7 +329,10 @@ type windowQueueReadEntry struct {
 // last read and merge_window_merge_groups no members, so this row is the only record of which
 // pull requests each merge group held. It runs in the read's transaction, so a read that fails
 // records none. A second read begun at the same moment, which the reads' one-at-a-time lease
-// leaves to no more than the database clock's resolution, writes over the first.
+// leaves to no more than the database clock's resolution, writes over the first. It also deletes
+// repo's reads that began more than queueReadRetention before started: the reads are the table's
+// only writer, as they are the merge groups' pruner, so a repository the window reads keeps a
+// bounded record.
 func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
 	groups := []windowQueueReadGroup{} // never nil: a nil slice is SQL null, which the column refuses
 	at := map[string]int{}
@@ -338,8 +345,12 @@ func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.T
 		}
 		groups[k].Entries = append(groups[k].Entries, windowQueueReadEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position})
 	}
-	_, err := tx.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3)
-		on conflict (repo, read_at) do update set groups = excluded.groups`, repo, started, groups)
+		on conflict (repo, read_at) do update set groups = excluded.groups`, repo, started, groups); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `delete from merge_bot_queue_reads where repo = $1 and read_at < $2::timestamptz - $3::interval`,
+		repo, started, queueReadRetention)
 	return err
 }
