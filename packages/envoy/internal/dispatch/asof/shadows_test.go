@@ -27,10 +27,10 @@ var shadowedTables = []string{
 	"project_rank_orders", "ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
-// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut: graph_tuples,
-// since no read at a cut takes a fact off a tuple (asof's graphTuplesShadow), and
-// artifact_version_counts, since a read at a cut counts an artifact's versions at the cut itself
-// (asof's artifactVersionCountsShadow).
+// emptyAtEveryCut are the shadowed tables whose shadow holds no row at any cut (noRowAtAnyCut):
+// graph_tuples, since no read at a cut takes a fact off a tuple, and artifact_version_counts,
+// since a read at a cut counts an artifact's versions at the cut itself (each table's entry in
+// shadows).
 var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_counts": true}
 
 // column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
@@ -1115,13 +1115,13 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 	}
 }
 
-// At a cut, an artifact's kept count of versions, read as api's keptVersionCount reads it, counts
+// At a cut, an artifact's kept count of versions, read as model.KeptVersionCount reads it, counts
 // the versions the artifact held at or before the cut, not the present count and not the highest
 // version number: a cut between two saves answers the count then, a document with no version yet
 // at the cut answers 0, and a sparse version sequence (versions 1 and 3) answers 2 rather than 3.
 // The present artifact_version_counts holds each document's count, which the triggers stored, and
-// at every cut its shadow answers no row (artifactVersionCountsShadow), so the read counts the
-// versions of the artifact_versions shadow.
+// at every cut its shadow answers no row (noRowAtAnyCut), so the read counts the versions of the
+// artifact_versions shadow.
 func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -1160,12 +1160,8 @@ func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
 	insertVersion(sparse, 1, when(t, "2026-11-10T09:00:00Z"))
 	insertVersion(sparse, 3, when(t, "2026-11-10T11:00:00Z"))
 
-	// keptCount is api's keptVersionCount, by the same expression, for each artifact of the issue.
-	const keptCount = `
-		select artifacts.id::text,
-		       coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id),
-		                (select count(*)::integer from artifact_versions counted where counted.artifact_id = artifacts.id))
-		from artifacts where artifacts.issue_key = $1`
+	// keptCount is model.KeptVersionCount for each artifact of the issue.
+	const keptCount = `select artifacts.id::text, ` + model.KeptVersionCount + ` from artifacts where artifacts.issue_key = $1`
 	var stored int
 	if err := w.database.Pool.QueryRow(ctx, `
 		select count(*) from artifact_version_counts

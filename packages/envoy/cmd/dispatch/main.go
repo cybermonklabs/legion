@@ -699,10 +699,11 @@ func main() {
 	}
 	// artifact_version_counts (migration 20261203071000) holds each artifact's version count, kept
 	// by 20261203071001's database triggers from the deploy on so pods of the older build keep it
-	// during a roll, and this stores a row for each artifact that has none, those whose versions
-	// were all written before the triggers, in committed batches before this process listens. An
-	// artifact with no row is counted by each reader with count(*). A failed fill exits this pod,
-	// stops the rollout and leaves the old pods serving.
+	// during a roll, and this stores a row for each artifact that has none, in committed batches
+	// before this process listens: one whose versions were all written before the triggers, or one
+	// with no version written since its creation, an artifact made after the triggers that has no
+	// version yet among them. An artifact with no row is counted by each reader with count(*). A
+	// failed fill exits this pod, stops the rollout and leaves the old pods serving.
 	if filled, err := store.FillVersionCounts(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: fill artifact_version_counts for the artifacts stored before this release", "error", err)
 		os.Exit(1)

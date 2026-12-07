@@ -857,12 +857,7 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
 		left join artifact_versions v on v.artifact_id = a.id
-		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
-		  and e.to_kind not in `+itemBlockKinds+`
-		  and (e.to_kind <> 'block' or d.node_id is not null)
-		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
-		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		`+outgoingMentionsWhere()+`
 		order by e.to_kind, e.to_id, v.number
 	`, artifactID, nodeKinds, VisibilityArg(who))
 	if err != nil {
@@ -934,6 +929,21 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 	return outgoing, nil
 }
 
+// outgoingMentionsWhere is the WHERE clause Outgoing and OutgoingRows share, over graph_edges e,
+// document_blocks d and artifacts a. It keeps each mention the artifact $1 writes of a node of a
+// kind of $2. It leaves out a block of an ask, a comment or a message, and a block no version
+// holds. It keeps a mention only where the viewer $3 may see the document that writes it, the
+// target, and a block's document. It is built at each call, since VisibleKind and VisibleEnd
+// read the node registry, which the package's init fills.
+func outgoingMentionsWhere() string {
+	return `where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+		  and e.to_kind not in ` + itemBlockKinds + `
+		  and (e.to_kind <> 'block' or d.node_id is not null)
+		  and ` + VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3") + `
+		  and ` + VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3") + `
+		  and (e.to_kind <> 'block' or ` + VisibleKind("artifact", "a.ref_key", "$3") + `)`
+}
+
 // OutgoingRows is Outgoing without the artifact_versions join or version columns: the same edges,
 // order, visibility and de-duplication by to_id, with each resolved Artifact holding its own row
 // alone (Versions nil), for callers that read heads separately (listArtifactReferencesV2).
@@ -945,12 +955,7 @@ func OutgoingRows(ctx context.Context, q Queryer, who model.Actor, artifactID st
 		from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
-		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
-		  and e.to_kind not in `+itemBlockKinds+`
-		  and (e.to_kind <> 'block' or d.node_id is not null)
-		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
-		  and `+VisibleEnd(AnyKind, "e.to_kind", "e.to_id", true, "$3")+`
-		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		`+outgoingMentionsWhere()+`
 		order by e.to_kind, e.to_id
 	`, artifactID, nodeKinds, VisibilityArg(who))
 	if err != nil {

@@ -116,9 +116,9 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 		},
 		{
 			name:      "artifact with no row of artifact_version_counts (sparse versions 1 and 3)",
-			issueDoc:  insertArtifact(&issue.Key, "VCRD", "", "null-doc", "doc"),
-			projDoc:   insertArtifact(nil, "VCRD", "", "proj-null", "doc"),
-			agentFile: insertArtifact(nil, "", sessionID, "agent-null", "file"),
+			issueDoc:  insertArtifact(&issue.Key, "VCRD", "", "no-row-doc", "doc"),
+			projDoc:   insertArtifact(nil, "VCRD", "", "proj-no-row", "doc"),
+			agentFile: insertArtifact(nil, "", sessionID, "agent-no-row", "file"),
 			wantCount: 2,
 			wantMax:   3,
 		},
@@ -138,7 +138,7 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 
 	// Cite all three issue documents from both a citing document (outgoing references) and a
 	// citing issue's comment (issue reference rows).
-	citationBody := fmt.Sprintf("# Citing\n\nSee dispatch://%s/artifact/deep-doc, dispatch://%s/artifact/sparse-doc, and dispatch://%s/artifact/null-doc.\n",
+	citationBody := fmt.Sprintf("# Citing\n\nSee dispatch://%s/artifact/deep-doc, dispatch://%s/artifact/sparse-doc, and dispatch://%s/artifact/no-row-doc.\n",
 		issue.Key, issue.Key, issue.Key)
 	citingDoc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citing.md", citationBody).Artifact.ID
 	createReferenceAPIComment(t, handler, citingIssue.Key, citationBody)

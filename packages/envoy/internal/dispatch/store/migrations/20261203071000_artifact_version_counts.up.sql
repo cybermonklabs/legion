@@ -8,14 +8,17 @@
 -- too while a release rolls. Deleting the document's artifacts row cascades to its row here.
 --
 -- An artifact with no row has a count not stored yet, and every reader counts its versions with
--- count(*) (api's keptVersionCount). No trigger on artifacts gives a new artifact a row: its first
+-- count(*) (model.KeptVersionCount). No trigger on artifacts gives a new artifact a row: its first
 -- version write stores one. store.FillVersionCounts stores a row for each artifact that has none,
 -- in committed batches at boot, after every migration has run and before the process listens
 -- (cmd/dispatch/main.go).
 --
 -- artifact_versions_version_count, which 20261203071001's two statement triggers call, reads each
--- artifact of the statement's inserted or deleted rows that still exists in artifacts, in
--- artifact_id order, with the number of its rows the statement inserted or deleted, its delta.
+-- artifact of the statement's inserted rows, or of its deleted rows that still exists in
+-- artifacts, in artifact_id order, with the number of its rows the statement inserted or deleted,
+-- its delta. Every artifact of an insert's rows exists: the foreign key of artifact_versions
+-- (0001_init), which is not deferrable, checks each row before the statement's triggers run and
+-- holds the artifact's row FOR KEY SHARE until the transaction ends.
 -- It upserts the artifact's row:
 --   - no row yet: it inserts the artifact's whole count, the count(*) of artifact_versions that
 --     its own statement reads, which sees the statement's rows and every committed one, never the
@@ -25,9 +28,9 @@
 -- A writer whose insert meets another writer's row that is not committed yet waits for that
 -- writer, and then adds its own delta to the row, so two first writes of one artifact store the
 -- count of both. A delete upserts too, since an update does not see another writer's first row
--- that is not committed yet. The join to artifacts leaves out an artifact already deleted, so a
--- delete of its versions writes no row and the foreign key refuses none. The order by artifact_id
--- has two writers of the same artifacts take their rows in one order.
+-- that is not committed yet. A delete's join to artifacts leaves out an artifact already deleted,
+-- so a delete of its versions writes no row and the foreign key refuses none. The order by
+-- artifact_id has two writers of the same artifacts take their rows in one order.
 --
 -- No trigger runs on an update of a version: no writer moves a version to another artifact.
 --
@@ -58,13 +61,14 @@ declare
   changed_artifact uuid;
   delta integer;
 begin
-  -- Each artifact of the statement's rows that still exists, in artifact_id order, with its
-  -- delta: the number of its rows an insert added, or less the number a delete took away.
+  -- Each artifact of the statement's rows, in artifact_id order, with its delta: the number of
+  -- its rows an insert added, or less the number a delete took away. An insert's rows name only
+  -- artifacts that exist, which their foreign key holds until the transaction ends. A delete's
+  -- join to artifacts leaves out an artifact already deleted.
   if tg_op = 'INSERT' then
     open changes for
       select n.artifact_id, pg_catalog.count(*)::integer
         from new_rows n
-        join public.artifacts a on a.id = n.artifact_id
        group by n.artifact_id
        order by n.artifact_id;
   else

@@ -2460,25 +2460,13 @@ func (head artifactHead) newest() int {
 	return *head.number
 }
 
-// keptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
-// under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
-// keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
-// counted only where the artifact has no row there: one whose versions were all written before
-// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
-// version written since its creation. Postgres reads the count's subquery only for such an
-// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
-// artifactVersionCountsShadow), so the count is of the versions made at or before the cut. It is
-// never the newest version's number: an import that keeps the numbers its events name can skip
-// one.
-const keptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*)::integer from artifact_versions counted where counted.artifact_id = artifacts.id))`
-
 // artifactHeadsStatement reads the head (artifactHead) of every artifact whose id is in $1, one
 // row each: its newest version's number, time and size by one probe of artifact_versions'
-// (artifact_id, number) index, and the count it keeps (keptVersionCount). An artifact with no
-// version answers a null newest version and the count 0. It reads no version but the newest, so a
-// /api/v2 row costs the same for a document of one version and of a thousand.
+// (artifact_id, number) index, and the count it keeps (model.KeptVersionCount). An artifact with
+// no version answers a null newest version and the count 0. It reads no version but the newest,
+// so a /api/v2 row costs the same for a document of one version and of a thousand.
 const artifactHeadsStatement = `
-		select artifacts.id::text, newest.number, newest.created_at, newest.size, ` + keptVersionCount + `
+		select artifacts.id::text, newest.number, newest.created_at, newest.size, ` + model.KeptVersionCount + `
 		from artifacts
 		left join lateral (
 			select v.number, v.created_at, ` + model.VersionSize + ` as size

@@ -104,13 +104,3 @@ func artifactRetirementsShadow(cut string) string {
 		order by e.created_at desc limit 1) latest on true
 	where r.retired_at <= ` + cut
 }
-
-// artifactVersionCountsShadow is the shadow of artifact_version_counts: no row, at every cut. A
-// row holds the artifact's present count of versions, and no record gives the count it held at
-// the cut. An artifact with no row has a count not stored yet, which every reader counts with
-// count(*) of its versions (api's keptVersionCount), and at a cut that count reads the
-// artifact_versions shadow, so it is the number of the versions made at or before the cut, never
-// the present count and never the highest version number.
-func artifactVersionCountsShadow(string) string {
-	return "select artifact_id, version_count from public.artifact_version_counts where false"
-}

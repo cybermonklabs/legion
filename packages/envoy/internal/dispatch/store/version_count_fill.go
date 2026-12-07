@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // VersionCountFillBatch is how many artifacts with no row one statement of FillVersionCounts
@@ -30,11 +32,23 @@ const VersionCountFillBatch = 1000
 // the fill reads each artifact once. It walks them once: an artifact made during the walk with an
 // id the walk has passed has no row until its first version write stores one, as every artifact
 // made after the fill has.
+//
+// A batch's insert reads the artifacts its list names as they stand when it starts. A document
+// removal (api/artifact_removal.go) that is open on one of them deletes the artifact's versions,
+// which stores its row, 0, where it had versions, and then the artifact, which takes that row
+// with it. The insert waits on that row or on the artifact's row, and once the removal commits,
+// the foreign key refuses the insert's row of the artifact (SQLSTATE 23503). The fill then runs
+// the same batch again from the same point of the walk, and the batch's list no longer names the
+// removed artifact. Each retry follows a removal that committed, so the walk ends.
 func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 	var filled, batches int64
 	var after *string
 	for {
 		rows, last, err := fillVersionCountsBatch(ctx, pool, after)
+		if isForeignKeyViolation(err) {
+			slog.Info("dispatch: artifact_version_counts fill batch met an artifact a removal deleted, reading the batch again", "batches", batches)
+			continue
+		}
 		if err != nil {
 			return filled, err
 		}
@@ -95,8 +109,8 @@ func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int
 }
 
 // versionCountFillStatement stores, in artifact id order, the count of versions of each artifact
-// of $1 that still exists, and does nothing for one that has a row by then, which a version
-// write stored while the statement waited for it.
+// of $1 that exists when it starts, and does nothing for one that has a row by then, which a
+// version write stored while the statement waited for it.
 const versionCountFillStatement = `
 		insert into artifact_version_counts (artifact_id, version_count)
 		select a.id, (
@@ -109,3 +123,10 @@ const versionCountFillStatement = `
 		 order by a.id
 		on conflict (artifact_id) do nothing
 	`
+
+// isForeignKeyViolation reports whether err is Postgres's refusal of a row whose foreign key names
+// a row that does not exist (SQLSTATE 23503).
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}

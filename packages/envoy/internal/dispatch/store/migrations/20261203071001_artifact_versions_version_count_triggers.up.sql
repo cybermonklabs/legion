@@ -10,7 +10,7 @@
 -- how a writer stores a row that is not there yet and adds to one that is.
 --
 -- Before this migration commits, no trigger fires on a version write, so no write stores a row,
--- and every reader counts each artifact's versions with count(*) (api's keptVersionCount). From
+-- and every reader counts each artifact's versions with count(*) (model.KeptVersionCount). From
 -- its commit on, a version write of an artifact with no row stores the artifact's whole count,
 -- the versions written before the triggers among them, and a version write of an artifact with a
 -- row adds its delta. `create trigger` waits for every transaction that has written

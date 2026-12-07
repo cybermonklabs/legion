@@ -28,15 +28,14 @@ var versionCountMigrationFiles = []migrationLockSpec{
 // artifacts for 20261203071000, whose foreign key takes it, and SHARE ROW EXCLUSIVE on
 // artifact_versions for 20261203071001, whose `create trigger` takes it.
 //
-// Negative control: the text of the one migration of this change's head before the count moved
-// to a table of its own (20261203071000_artifact_version_count.up.sql, which adds the column
-// version_count to artifacts and creates its three triggers in one transaction) and its census in place
-// of 20261203071000_artifact_version_counts' files, with 20261203071001 removed with its
-// census and its entry removed from versionCountMigrationFiles. The test fails it naming artifacts
-// and AccessExclusiveLock, from the locks it reads beside the reader: the migration's `alter
-// table` waits for AccessExclusiveLock on artifacts, which the reader holds, it takes
-// AccessExclusiveLock on artifacts, an existing table that long reads hold, and it locked artifacts
-// with [AccessExclusiveLock], where the spec wants [ShareRowExclusiveLock].
+// Negative control: an `alter table artifacts add column zz int;` added to 20261203071000 asks
+// ACCESS EXCLUSIVE on artifacts, which the reader holds, and the test fails as soon as that
+// request waits, printing "20261203071000_artifact_version_counts.up.sql waits for
+// AccessExclusiveLock on relation artifacts, which it was not granted while the reader held
+// ACCESS SHARE on [artifacts artifact_versions]", "20261203071000_artifact_version_counts.up.sql
+// takes AccessExclusiveLock on artifacts, an existing table that long reads hold" and
+// "20261203071000_artifact_version_counts.up.sql locked existing table artifacts with
+// [AccessExclusiveLock ShareRowExclusiveLock], want [ShareRowExclusiveLock]".
 func TestTheVersionCountMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	requireMigrationsTakeNoAccessExclusiveLock(t, versionCountTableVersion, versionCountTriggersVersion,
@@ -64,15 +63,19 @@ func TestTheVersionCountMigrationsLockOneTableEach(t *testing.T) {
 // it waits for the other: once the document write commits, 20261203071000 applies, and
 // 20261203071001 waits only for the writers of artifact_versions.
 //
-// Negative control: the one migration of this change's head before the count moved to a table of
-// its own in place of both, as TestTheVersionCountMigrationsLockOneTableEach's control sets it
-// up. The two-table check fails it on every machine, naming the migration, artifact_versions and
-// artifacts, since it reads the migration's statements and no timing. The cycle read does not
-// fail it beside these two writes, and the migration applies on its first attempt: the version
-// write's insert takes ROW SHARE on artifacts for its foreign key, and Postgres grants a request
-// of a session that already holds a lock on a table ahead of a waiting request that lock
-// conflicts with, so the version write's row write never waits behind the migration's ACCESS
-// EXCLUSIVE.
+// Negative control: one migration that creates the triggers on both tables, 20261203071001's two
+// `create trigger` statements moved into 20261203071000, 20261203071001 removed with its census,
+// and its entry removed from versionCountMigrationFiles. The two-table check fails it on every
+// machine, since it reads the migration's statements and no timing, printing
+// "20261203071000_artifact_version_counts.up.sql locks [artifact_versions artifacts]: a migration
+// that holds the lock of one of artifacts and artifact_versions while it waits for the other
+// waits on a writer that waits on it". The cycle read fails it only when the cycle forms before
+// the migration's 500 ms lock_timeout ends its first attempt: the version write's update of its
+// document waits behind the SHARE ROW EXCLUSIVE the migration holds on artifacts, and the
+// migration waits behind the version write for SHARE ROW EXCLUSIVE on artifact_versions. The run
+// that checked this control read the cycle too, printing "the version write (backend 35447) waits
+// on backend 35449, which waits on it: a wait cycle between a write and a migration" (that run's
+// backends), and the migration gave up its first attempt and applied on its second.
 func TestTheVersionCountMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
 	t.Parallel()
 	const (
@@ -83,7 +86,7 @@ func TestTheVersionCountMigrationsApplyBesideWritesInBothLockOrders(t *testing.T
 		values ($1::uuid, 1, '# Lock order', '[]'::jsonb)`
 	)
 	requireMigrationsApplyBesideWritesInBothLockOrders(t, migrationLockOrder{
-		projection: "version_count",
+		projection: "artifact_version_counts",
 		first:      versionCountTableVersion,
 		last:       versionCountTriggersVersion,
 		count:      len(versionCountMigrationFiles),

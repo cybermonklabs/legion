@@ -37,12 +37,25 @@ var shadows = [...]shadow{
 	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
-	{Table: "artifact_version_counts", Definition: artifactVersionCountsShadow},
+	// A row of artifact_version_counts holds the artifact's present count of versions, and no
+	// record gives the count it held at the cut. An artifact with no row has a count not stored
+	// yet, which every reader counts with count(*) of its versions (model.KeptVersionCount), and at
+	// a cut that count reads the artifact_versions shadow, so it is the number of the versions made
+	// at or before the cut, never the present count and never the highest version number.
+	{Table: "artifact_version_counts", Definition: noRowAtAnyCut("artifact_version_counts")},
 	{Table: "artifact_versions", Definition: createdByTheCut("artifact_versions")},
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
 	{Table: "check_result_retractions", Definition: createdByTheCut("check_result_retractions")},
-	{Table: "graph_tuples", Definition: graphTuplesShadow},
+	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
+	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
+	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no
+	// tuple at a cut; and no other read at a cut reads the store. With no row here, that holds of
+	// every statement that names graph_tuples at a cut, a later one that reads a tuple included: it
+	// reads no tuple, never the present store. A statement that names public.graph_tuples reads the
+	// present store outside the shadows, which the relation inventory test of the shadows refuses,
+	// since neither MachineryTables nor CutReadTables lists the table.
+	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
 }
 
 // ShadowedTables are the names of the shadowed tables, in the order Shadows writes them.
@@ -81,17 +94,14 @@ func createdByTheCut(table string) func(cut string) string {
 	}
 }
 
-// graphTuplesShadow is the shadow of graph_tuples: no row, at every cut, since a read at a cut
-// takes no fact off a tuple. It takes each ask's answer state off the asks shadow, which names no
-// ask node (asksShadow's node_kind, which says why the tuples cannot give that state), so a
-// statement that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no
-// other read at a cut reads the store. With no row here, that holds of every statement that names
-// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
-// present store. A statement that names public.graph_tuples reads the present store outside the
-// shadows, which the relation inventory test of the shadows refuses, since neither
-// MachineryTables nor CutReadTables lists the table.
-func graphTuplesShadow(string) string {
-	return "select * from public.graph_tuples where false"
+// noRowAtAnyCut is the shadow of a table that holds no row at any cut: every column of the table,
+// by its name and type, and no row, so a statement that names the table at a cut reads none of
+// its rows, never the present ones. The table's entry in shadows says why it holds none.
+func noRowAtAnyCut(table string) func(cut string) string {
+	statement := "select * from public." + table + " where false"
+	return func(string) string {
+		return statement
+	}
 }
 
 // sqlList is values as a SQL list of string literals, such as ('a', 'b'). Each value is a

@@ -434,11 +434,11 @@ type referenceRowV2 struct {
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
 // version's number, time and size and the count of its versions, in one statement that answers no
 // version but the newest: each document's newest version is read over the (artifact_id, number)
-// index of artifact_versions, and its count is the one it keeps (keptVersionCount). A document
-// with no version is absent, as it is from GET /api/v1/issues/{key}/references
+// index of artifact_versions, and its count is the one it keeps (model.KeptVersionCount). A
+// document with no version is absent, as it is from GET /api/v1/issues/{key}/references
 // (loadArtifactsByRefKey).
 const referenceRowsV2Statement = `
-	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + keptVersionCount + `
+	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
 	from artifacts
 	join lateral (
 		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size

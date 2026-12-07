@@ -161,8 +161,9 @@ const insertFileVersion = `
 // filled by the boot fill, and a version written or deleted on an artifact with versions and no
 // row. It holds the count to count(*) where two first writes of one artifact race, in each order
 // their transactions can end in, where the boot fill races a write's first row both ways round,
-// and where a delete meets another writer's first row that is not committed yet; and the removal
-// of an artifact to leaving no row. At each stop of the deploy between the count's two migrations
+// where the boot fill races the removal of an artifact of its batch both ways round, and where a
+// delete meets another writer's first row that is not committed yet; and the removal of an
+// artifact to leaving no row. At each stop of the deploy between the count's two migrations
 // (20261203071000 and 20261203071001), it writes documents and versions and holds every
 // artifact's count to no row or count(*), and after the boot fill every artifact's row to
 // count(*).
@@ -197,14 +198,21 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		requireNoVersionCountRow(t, ctx, s.Pool, id, slug+" before the race", versions)
 		return id
 	}
-	// startBehind runs sql on tx, the transaction of backend pid, in a goroutine of wg, and waits
-	// until that backend waits for a lock, failing t where the statement returns first. It answers
-	// the channel the statement's error comes on.
-	startBehind := func(t *testing.T, ctx context.Context, wg *sync.WaitGroup, tx pgx.Tx, pid int32, what, sql string, args ...any) chan error {
+	// startBehind runs sql on tx, the transaction of backend pid, in a goroutine, and waits until
+	// that backend waits for a lock, failing t where the statement returns first. When t ends, it
+	// ends the statement's context and waits for the goroutine. It answers the channel the
+	// statement's error comes on.
+	startBehind := func(t *testing.T, tx pgx.Tx, pid int32, what, sql string, args ...any) chan error {
 		t.Helper()
+		raceCtx, cancel := context.WithCancel(testwait.Context(t))
+		var wg sync.WaitGroup
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
 		done := make(chan error, 1)
 		wg.Go(func() {
-			_, err := tx.Exec(ctx, sql, args...)
+			_, err := tx.Exec(raceCtx, sql, args...)
 			done <- err
 		})
 		if returned := testwait.Until(t, what+" to wait for a lock", func() (bool, bool) {
@@ -217,8 +225,43 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		}
 		return done
 	}
+	// startFill runs FillVersionCounts in a goroutine and waits until a backend of the test's
+	// database waits for a lock, failing t where the fill returns first: the fill reads through
+	// the pool, so no pid names its backend. what names the lock the fill waits on. When t ends,
+	// it ends the fill's context and waits for the goroutine. It answers the channel the fill's
+	// error comes on.
+	startFill := func(t *testing.T, what string) chan error {
+		t.Helper()
+		fillCtx, cancel := context.WithCancel(testwait.Context(t))
+		var wg sync.WaitGroup
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
+		filled := make(chan error, 1)
+		wg.Go(func() {
+			_, err := FillVersionCounts(fillCtx, s.Pool)
+			filled <- err
+		})
+		if ended := testwait.Until(t, "the fill's insert to wait on "+what, func() (bool, bool) {
+			if len(filled) == 1 {
+				return true, true
+			}
+			var waits bool
+			if err := s.Pool.QueryRow(ctx, `
+				select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+				               where not l.granted and a.datname = current_database())
+			`).Scan(&waits); err != nil {
+				t.Fatalf("read whether a backend waits for a lock: %v", err)
+			}
+			return false, waits
+		}); ended {
+			t.Fatalf("FillVersionCounts ended before it waited on %s: %v", what, <-filled)
+		}
+		return filled
+	}
 	// endWrite commits tx where commit is true, else rolls it back.
-	endWrite := func(t *testing.T, ctx context.Context, tx pgx.Tx, what string, commit bool) {
+	endWrite := func(t *testing.T, tx pgx.Tx, what string, commit bool) {
 		t.Helper()
 		if commit {
 			if err := tx.Commit(ctx); err != nil {
@@ -226,6 +269,18 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			}
 		} else if err := tx.Rollback(ctx); err != nil {
 			t.Fatalf("roll back %s: %v", what, err)
+		}
+	}
+	// requireRemovedLeavesNoRow holds the removed artifact id to no row of
+	// artifact_version_counts: the delete of its artifacts row takes its row with it.
+	requireRemovedLeavesNoRow := func(t *testing.T, id string) {
+		t.Helper()
+		var left bool
+		if err := s.Pool.QueryRow(ctx, `select exists (select from artifact_version_counts where artifact_id = $1::uuid)`, id).Scan(&left); err != nil {
+			t.Fatalf("read whether the removed artifact's row is left: %v", err)
+		}
+		if left {
+			t.Fatal("the removed artifact's row of artifact_version_counts is left, want it deleted with the artifact")
 		}
 	}
 
@@ -315,13 +370,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the removal: %v", err)
 		}
-		var left bool
-		if err := s.Pool.QueryRow(ctx, `select exists (select from artifact_version_counts where artifact_id = $1::uuid)`, id).Scan(&left); err != nil {
-			t.Fatalf("read whether the removed artifact's row is left: %v", err)
-		}
-		if left {
-			t.Fatal("the removed artifact's row of artifact_version_counts is left, want it deleted with the artifact")
-		}
+		requireRemovedLeavesNoRow(t, id)
 	})
 
 	t.Run("COPY", func(t *testing.T) {
@@ -474,18 +523,12 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 				t.Fatalf("the first write's version 3: %v", err)
 			}
 			second, secondPID := beginTitlesWrite(t, s, "the second write")
-			raceCtx, cancel := context.WithCancel(testwait.Context(t))
-			var wg sync.WaitGroup
-			t.Cleanup(func() {
-				cancel()
-				wg.Wait()
-			})
-			inserted := startBehind(t, raceCtx, &wg, second, secondPID, "the second write's version 4", insertFileVersion, id, 4)
-			endWrite(t, ctx, first, "the first write", race.firstCommits)
+			inserted := startBehind(t, second, secondPID, "the second write's version 4", insertFileVersion, id, 4)
+			endWrite(t, first, "the first write", race.firstCommits)
 			if err := testwait.Receive(t, "the second write's version 4", inserted); err != nil {
 				t.Fatalf("the second write's version 4: %v", err)
 			}
-			endWrite(t, ctx, second, "the second write", race.secondCommits)
+			endWrite(t, second, "the second write", race.secondCommits)
 			requireVersionCountEqualsLive(t, ctx, s.Pool, id, race.name, race.want)
 		})
 	}
@@ -514,38 +557,68 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			if _, err := writer.Exec(ctx, insertFileVersion, id, 3); err != nil {
 				t.Fatalf("the write's version 3: %v", err)
 			}
-			fillCtx, cancel := context.WithCancel(testwait.Context(t))
-			var wg sync.WaitGroup
-			t.Cleanup(func() {
-				cancel()
-				wg.Wait()
-			})
-			filled := make(chan error, 1)
-			wg.Go(func() {
-				_, err := FillVersionCounts(fillCtx, s.Pool)
-				filled <- err
-			})
-			if ended := testwait.Until(t, "the fill's insert to wait on the write's row", func() (bool, bool) {
-				if len(filled) == 1 {
-					return true, true
-				}
-				var waits bool
-				if err := s.Pool.QueryRow(ctx, `
-					select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
-					               where not l.granted and a.datname = current_database())
-				`).Scan(&waits); err != nil {
-					t.Fatalf("read whether a backend waits for a lock: %v", err)
-				}
-				return false, waits
-			}); ended {
-				t.Fatalf("FillVersionCounts ended before it waited on the write's row: %v", <-filled)
-			}
-			endWrite(t, ctx, writer, "the version write", race.commit)
+			filled := startFill(t, "the write's row")
+			endWrite(t, writer, "the version write", race.commit)
 			if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
 				t.Fatalf("FillVersionCounts: %v", err)
 			}
 			requireVersionCountEqualsLive(t, ctx, s.Pool, id, race.name, race.want)
 			requireVersionCountEqualsLive(t, ctx, s.Pool, other, "the other file of the batch", 1)
+		})
+	}
+
+	// The boot fill meets the removal of an artifact of its batch, open while the fill's insert
+	// waits on it: the removal deletes the artifact's versions and then the artifact, as api's
+	// removal does (artifactRemovalClears, whose first deletes the versions, then the delete of the
+	// artifact's row), and then commits. Where the artifact has no version and no row, the delete
+	// of its versions stores no row, the removal has deleted the artifact before the fill starts,
+	// and the fill's insert waits on the artifact's row. Where it is a file with 2 versions and no
+	// row, the delete of its versions stores its row, 0, the fill's insert waits on that row, and
+	// the removal deletes the artifact while the insert waits. Once the removal commits, the
+	// foreign key refuses the insert's row of the removed artifact, and the fill runs the batch
+	// again: the removed artifact has no row, the other file of the batch is filled, and every
+	// artifact's row equals its count(*).
+	//
+	// Negative control: FillVersionCounts with no retry of a batch the foreign key refuses fails
+	// both rows with "FillVersionCounts: fill a batch of artifact_version_counts: ERROR: insert or
+	// update on table "artifact_version_counts" violates foreign key constraint
+	// "artifact_version_counts_artifact_id_fkey" (SQLSTATE 23503)".
+	for _, race := range []struct {
+		name, slug   string
+		versions     int
+		removedFirst bool
+		waitsOn      string
+	}{
+		{"the fill waits on a removed artifact with no row", "fill-removed-no-row", 0, true, "the removed artifact's row"},
+		{"the fill waits on the 0 row a removal's delete of the versions stored", "fill-removed-zero-row", 2, false, "the removal's 0 row"},
+	} {
+		t.Run(race.name, func(t *testing.T) {
+			removed := fileWithNoRow(t, race.slug, race.versions)
+			other := fileWithNoRow(t, race.slug+"-other", 1)
+			removal, _ := beginTitlesWrite(t, s, "the removal")
+			if _, err := removal.Exec(ctx, `delete from artifact_versions where artifact_id = $1::uuid`, removed); err != nil {
+				t.Fatalf("the removal's delete of the versions: %v", err)
+			}
+			deleteArtifact := func() {
+				t.Helper()
+				if _, err := removal.Exec(ctx, `delete from artifacts where id = $1::uuid`, removed); err != nil {
+					t.Fatalf("the removal's delete of the artifact: %v", err)
+				}
+			}
+			if race.removedFirst {
+				deleteArtifact()
+			}
+			filled := startFill(t, race.waitsOn)
+			if !race.removedFirst {
+				deleteArtifact()
+			}
+			endWrite(t, removal, "the removal", true)
+			if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
+				t.Fatalf("FillVersionCounts: %v", err)
+			}
+			requireRemovedLeavesNoRow(t, removed)
+			requireVersionCountEqualsLive(t, ctx, s.Pool, other, "the other file of the batch", 1)
+			assertNoWrongVersionCount(t, ctx, s, race.name)
 		})
 	}
 
@@ -560,18 +633,12 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			t.Fatalf("the fill's insert: %v", err)
 		}
 		writer, writerPID := beginTitlesWrite(t, s, "the version write")
-		raceCtx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		inserted := startBehind(t, raceCtx, &wg, writer, writerPID, "the write's version 3", insertFileVersion, id, 3)
-		endWrite(t, ctx, fill, "the fill's batch", true)
+		inserted := startBehind(t, writer, writerPID, "the write's version 3", insertFileVersion, id, 3)
+		endWrite(t, fill, "the fill's batch", true)
 		if err := testwait.Receive(t, "the write's version 3", inserted); err != nil {
 			t.Fatalf("the write's version 3: %v", err)
 		}
-		endWrite(t, ctx, writer, "the version write", true)
+		endWrite(t, writer, "the version write", true)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "a write's first insert that waited on the fill's row", 3)
 	})
 
@@ -587,19 +654,13 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			t.Fatalf("the write's version 4: %v", err)
 		}
 		deleter, deleterPID := beginTitlesWrite(t, s, "the version delete")
-		raceCtx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		deleted := startBehind(t, raceCtx, &wg, deleter, deleterPID, "the delete of version 1",
+		deleted := startBehind(t, deleter, deleterPID, "the delete of version 1",
 			`delete from artifact_versions where artifact_id = $1::uuid and number = 1`, id)
-		endWrite(t, ctx, writer, "the version write", true)
+		endWrite(t, writer, "the version write", true)
 		if err := testwait.Receive(t, "the delete of version 1", deleted); err != nil {
 			t.Fatalf("the delete of version 1: %v", err)
 		}
-		endWrite(t, ctx, deleter, "the version delete", true)
+		endWrite(t, deleter, "the version delete", true)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "a delete beside another write's first row", 3)
 	})
 
@@ -629,7 +690,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			}
 		}
 
-		var written, deleted, untouched, triggered string
+		var written, deleted, untouched string
 		if !t.Run("after 20261203071000 alone no write stores a row", func(t *testing.T) {
 			written = seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "table-written", "doc", false)
 			deleted = seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "table-deleted", "doc", false)
@@ -649,7 +710,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 
 		if !t.Run("after 20261203071001 a version write stores the whole count and adds to a row", func(t *testing.T) {
 			migrateAbove(t, d, versionCountTableVersion, versionCountTriggersVersion)
-			triggered = seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "triggers-new", "doc", false)
+			triggered := seedVersionCountArtifact(t, ctx, d, stopProject, stopIssue, "triggers-new", "doc", false)
 			requireNoVersionCountRow(t, ctx, d.Pool, triggered, "a new artifact after 20261203071001", 0)
 			insertVersion(t, triggered, 1)
 			insertVersion(t, triggered, 2)

@@ -1001,9 +1001,9 @@ type artifactVersionsV2Query struct {
 // listArtifactVersionsV2 answers GET /api/v2/artifacts/{id}/versions: one page of the versions GET
 // /api/v1/artifacts/{id} carried whole in its versions[] member (loadArtifactDetails,
 // artifactVersionsStatement), ordered by number, and their total, the count the artifact keeps
-// (keptVersionCount). A file's or a picture's versions carry their tokens, as a read of a version
-// row states them (model.StateFileTokens), so a replacement of the file names the token this list
-// answers.
+// (model.KeptVersionCount). A file's or a picture's versions carry their tokens, as a read of a
+// version row states them (model.StateFileTokens), so a replacement of the file names the token
+// this list answers.
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -1016,7 +1016,7 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	var total int
 	artifact, err := scanArtifactOrNotFound(pool.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`, `+keptVersionCount+`
+		select `+docs.ArtifactColumns+`, `+model.KeptVersionCount+`
 		from artifacts where id = $1
 	`, parsed), &total)
 	if err != nil {

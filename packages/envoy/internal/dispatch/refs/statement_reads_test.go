@@ -140,7 +140,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	for _, table := range tables {
 		copyText(t, tx, table.name, table.columns, rows[table.name])
 	}
-	if slices.Contains(names, "artifacts") || slices.Contains(names, "artifact_versions") {
+	if slices.Contains(names, "artifact_versions") {
 		if _, err := tx.Exec(ctx, `
 			insert into artifact_version_counts as kept (artifact_id, version_count)
 			select a.id, (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
