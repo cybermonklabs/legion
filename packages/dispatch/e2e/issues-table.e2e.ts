@@ -326,7 +326,20 @@ test("merging an epic moves open descendants through closed intermediates and pr
       .getByRole("dialog", { name: "Merge this epic?" })
       .getByRole("button", { name: "Merge", exact: true })
       .click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    // The source closes at the end of the merge's requests, each sent once the one before it has
+    // answered: the listing, the moves, the listing again, the reason and the close (`mergeEpic`
+    // and `closeMerge`, web/src/features/project/issues-table-actions.ts). How long that chain
+    // takes is the machine's, not the row's, so the poll has no deadline of its own: Playwright
+    // reads a `timeout` of 0 as none, the row's own 60 s ends the wait, and the failure prints
+    // this message under "Test timeout of 60000ms exceeded". In 200 runs at 24c187a8 the row took
+    // p50 2 265 ms (p99 6 498 ms) and the chain p50 138 ms (at most 631 ms), so the row's 60 s is
+    // the guard; the project's 15 s `expect.timeout` would end the row on the machine's load.
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     expect((await getIssue(open.key)).parent).toBe(target.key);
     expect((await getIssue(grandchild.key)).parent).toBe(target.key);
     const closedAfter = await getIssue(closed.key);
