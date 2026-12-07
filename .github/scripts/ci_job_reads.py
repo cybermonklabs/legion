@@ -830,6 +830,9 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
+# The step of every leg of the broker-multiprocess matrix: core runs every tagged test of the
+# package but the three audit parents the other legs run, under the job's old bounds, and each
+# other leg runs its one parent; each leg then requires the pass event of each parent it ran.
 BROKER_MP_SCRIPT = f"""\
 BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
 export BASELINE_SHA
@@ -842,8 +845,15 @@ done < "$RUNNER_TEMP/audit-build.env"
 [[ -n "${{AUDIT_BINARIES:-}}" && -n "${{AUDIT_DRIVER:-}}" && -n "${{AUDIT_CONTROLS:-}}" ]] || {{ echo "the audit build step gave no inputs"; exit 1; }}
 export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
-{gotestsum_prefix('broker-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout 45m -v -run "$pattern" ./cmd/cipherd
-jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
+case "${{{{ matrix.leg }}}}" in
+  core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
+  export) pattern='^TestAuditRuntimeExport$' skip='' timeout=340m parents='["TestAuditRuntimeExport"]' ;;
+  export-large) pattern='^TestAuditRuntimeExportLarge$' skip='' timeout=340m parents='["TestAuditRuntimeExportLarge"]' ;;
+  reader-resources) pattern='^TestAuditRuntimeReaderResources$' skip='' timeout=340m parents='["TestAuditRuntimeReaderResources"]' ;;
+  *) echo "unknown broker-multiprocess leg"; exit 1 ;;
+esac
+{gotestsum_prefix('broker-multiprocess', verbose=True)} -tags multiprocess -count=1 -timeout "$timeout" -v -run "$pattern" -skip "$skip" ./cmd/cipherd
+jq -se --argjson parents "$parents" '. as $events | $parents | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
 """.rstrip()
 SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\

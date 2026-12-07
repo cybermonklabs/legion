@@ -2,7 +2,8 @@
 
 package main
 
-//ci:builds packages/envoy ./internal/cipher/store ./internal/cipher/store/advisory runtimeTargetTests compiles named real-PostgreSQL target tests from each head/control source, not from the unmodified driver's imports
+//ci:builds packages/envoy ./internal/cipher/store ./internal/cipher/store/advisory CGO_ENABLED=0 runtimeTargetTests compiles static -tags multiprocess target tests from each head/control source, not from the unmodified driver's imports
+//ci:reads packages/envoy/internal/cipher/store/audit_projection_resources_test.go runtimeTargetTests includes the tagged real native cancellation/disposition helper in each tested-source target
 
 import (
 	"bytes"
@@ -268,21 +269,25 @@ type runtimeTestBuild struct {
 	path, digest string
 }
 
-// The target is compiled from the tested source, including each mutant's code.
+// The target is compiled from the tested source, including each mutant's code, as a static
+// CGO_ENABLED=0 binary with the multiprocess tag, so its tagged real-PostgreSQL helpers are in it
+// and it runs unchanged inside a contained process.
 // A nonzero process exit alone is never a causal failure: each named test must
 // have a terminal event, and a failing control must emit its assertion's reason.
 // observations reads, for each test it names that passes, that test's structured observation from
 // its output, which the result keeps; a passing test whose observation is missing or refused is
-// UNKNOWN. No other output is kept.
-func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes map[string][]string, observations map[string]func(string) (any, error)) (auditStatus, map[string]any) {
+// UNKNOWN. No other output is kept. A test's output includes its subtests'.
+// With one contained, the target runs inside that container (runContained), and a container that
+// fails its process limit leaves the result UNKNOWN.
+func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes map[string][]string, observations map[string]func(string) (any, error), contained ...containedOptions) (auditStatus, map[string]any) {
 	t.Helper()
 	key := module + ":" + pkg
 	entry, _ := runtimeTestTargets.LoadOrStore(key, &runtimeTestBuild{})
 	build := entry.(*runtimeTestBuild)
 	build.Do(func() {
 		build.path = filepath.Join(cmdtest.TempDir(t, "runtime-target-tests-"), "target.test")
-		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", build.path, pkg)
-		cmd.Dir, cmd.Env = module, append(os.Environ(), "GOWORK=off")
+		cmd := exec.Command("go", "test", "-c", "-tags", "multiprocess", "-trimpath", "-o", build.path, pkg)
+		cmd.Dir, cmd.Env = module, append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compile tested-source %s: %v\n%s", pkg, err, out)
 		}
@@ -295,11 +300,36 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 	for i, name := range names {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
-	cmd := exec.Command("go", "tool", "test2json", "-t", "-p", pkg, build.path, "-test.v=test2json", "-test.run=^("+strings.Join(quoted, "|")+")$", "-test.timeout=5m")
-	cmd.Dir, cmd.Env = filepath.Join(module, strings.TrimPrefix(pkg, "./")), append(os.Environ(), "GOWORK=off")
-	out, runErr := cmd.Output()
-	if runErr != nil && cmd.ProcessState == nil {
-		t.Fatal(runErr)
+	args := []string{"-test.v=test2json", "-test.run=^(" + strings.Join(quoted, "|") + ")$", "-test.timeout=5m"}
+	var out []byte
+	var processExit int
+	switch len(contained) {
+	case 0:
+		cmd := exec.Command("go", append([]string{"tool", "test2json", "-t", "-p", pkg, build.path}, args...)...)
+		cmd.Dir, cmd.Env = filepath.Join(module, strings.TrimPrefix(pkg, "./")), append(os.Environ(), "GOWORK=off")
+		var runErr error
+		out, runErr = cmd.Output()
+		if runErr != nil && cmd.ProcessState == nil {
+			t.Fatal(runErr)
+		}
+		processExit = cmd.ProcessState.ExitCode()
+	case 1:
+		options := contained[0]
+		options.Binary, options.Args = build.path, args
+		got := runContained(t, options)
+		if !got.Isolation.Valid || got.OOMKilled {
+			return auditUnknown, map[string]any{"reason": "target container failed its process limit", "oom": got.OOMKilled, "isolation_valid": got.Isolation.Valid, "target_sha256": build.digest}
+		}
+		cmd := exec.Command("go", "tool", "test2json", "-t", "-p", pkg)
+		cmd.Stdin = strings.NewReader(got.Output)
+		var err error
+		out, err = cmd.Output()
+		if err != nil {
+			return auditUnknown, map[string]any{"reason": "contained target test2json conversion failed"}
+		}
+		processExit = got.Exit
+	default:
+		t.Fatal("runtime target accepts at most one contained execution")
 	}
 	type event struct{ Action, Test, Output string }
 	verdicts := map[string]string{}
@@ -322,8 +352,10 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 				verdicts[row.Test] = row.Action
 			}
 		}
-		if row.Test != "" {
-			outputs[row.Test] += row.Output
+		for _, name := range names {
+			if row.Test == name || strings.HasPrefix(row.Test, name+"/") {
+				outputs[name] += row.Output
+			}
 		}
 	}
 	status := auditPass
@@ -345,10 +377,10 @@ func runtimeTargetTests(t *testing.T, module, pkg string, names []string, causes
 			return auditUnknown, map[string]any{"test": name, "terminal": verdicts[name], "reason": "missing or skipped named target test"}
 		}
 	}
-	if cmd.ProcessState.ExitCode() != 0 && status == auditPass {
+	if processExit != 0 && status == auditPass {
 		return auditUnknown, map[string]any{"reason": "target process failed outside the named assertions"}
 	}
-	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module}
+	result := map[string]any{"tests": verdicts, "target_sha256": build.digest, "source_module": module, "contained": len(contained) == 1, "resource_scenario_complete": bytes.Contains(out, []byte("RESOURCE_SCENARIO_COMPLETE"))}
 	kept := map[string]any{}
 	for name, read := range observations {
 		if verdicts[name] != "pass" {

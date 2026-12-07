@@ -1,0 +1,509 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	exportService       = "audit-export-service"
+	exportLogin         = "system:serviceaccount:example:audit-export-login"
+	exportAccount       = "system:serviceaccount:example:audit-export-pod"
+	exportReaderAccount = "system:serviceaccount:example:audit-export-reader"
+	exportReleaseSecret = "AUDIT_EXPORT_RELEASE"
+)
+
+// exportRun records only properties selected by the common runner. Causal
+// failures do not stop subsequent operations or suppress scenario-complete.
+type exportRun struct {
+	in         auditInputs
+	e          *auditEvidence
+	selected   map[string]bool
+	seed       string
+	incomplete bool
+}
+
+func (x *exportRun) judge(property, name string, ok bool, expected string, observed any) {
+	if x.selected[property] {
+		x.e.judge(auditProperty(property), name, ok, expected, observed)
+	}
+}
+func (x *exportRun) unknown(property, name, why string) {
+	if x.selected[property] {
+		x.e.unknown(auditProperty(property), name, "complete actual runtime observation", why)
+	}
+}
+func (x *exportRun) wants(properties ...string) bool {
+	for _, p := range properties {
+		if x.selected[p] {
+			return true
+		}
+	}
+	return false
+}
+func (x *exportRun) subcase(t *testing.T, name string, run func(*testing.T)) {
+	finished := false
+	passed := t.Run(name, func(child *testing.T) { run(child); finished = true })
+	x.incomplete = x.incomplete || !finished || !passed
+}
+func (x *exportRun) complete(description string) {
+	if !x.incomplete {
+		x.e.record("", "scenario-complete", auditPass, description, "complete")
+	}
+}
+
+type exportBroker struct {
+	p         *brokerProcess
+	container *containedBroker
+}
+
+func (b *exportBroker) stop(t *testing.T, crash bool) {
+	t.Helper()
+	if b == nil {
+		return
+	}
+	if b.container != nil {
+		if crash {
+			cmd := exec.Command("docker", "kill", "--signal", "KILL", b.container.Container)
+			if err := cmd.Run(); err != nil {
+				t.Fatal("kill the owned export container")
+			}
+			<-b.p.Exited
+		} else if err := b.container.Stop(t); err != nil {
+			t.Fatal("stop the owned export container: ", err)
+		}
+		return
+	}
+	if crash {
+		_ = b.p.Cmd.Process.Kill()
+		<-b.p.Exited
+		return
+	}
+	b.p.Terminate(t)
+	if err := b.p.AwaitExit(t); err != nil {
+		t.Fatal("stop the supplied broker: ", err)
+	}
+}
+
+type exportRig struct {
+	t             *testing.T
+	x             *exportRun
+	ctx           context.Context
+	dsn           string
+	db            *pgx.Conn
+	front         *front
+	storage       *exportStorage
+	issuer        *oidctest.Issuer
+	key           *oidctest.Key
+	files         []string
+	env           []string
+	relays        [2]*pgrelay.Relay
+	brokers       [2]*exportBroker
+	routePrepared [2]bool
+	monitor       *backendMonitor
+	session       requesterSession
+}
+
+func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
+	t.Helper()
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Fatal("BROKER_TEST_DATABASE_URL is required; runtime proof cannot skip")
+	}
+	r := &exportRig{t: t, x: x, ctx: testwait.Context(t), dsn: suppliedDSN, front: newFront(t), storage: newExportStorage(t), issuer: oidctest.New(t)}
+	if r.dsn == "" {
+		r.dsn = storetest.DatabaseURL(t)
+	}
+	code, _, _ := exportCommand(t, x.in.broker, []string{"BROKER_DATABASE_URL=" + r.dsn}, "migrate")
+	if code != 0 {
+		t.Fatal("the supplied broker could not migrate its isolated export database")
+	}
+	r.db = connectToBroker(t, r.dsn)
+	var version int
+	if err := r.db.QueryRow(r.ctx, "show server_version_num").Scan(&version); err != nil || version/10000 != 18 {
+		t.Fatalf("export proof needs PostgreSQL 18; server_version_num=%d", version)
+	}
+	r.key = r.issuer.PublishKey(t, "audit-export-key")
+	secrets := exportWriteFixture(t, "export-secrets.json", []byte(`{"secrets":[{"name":"`+testSecretsPrefix+`audit-export-release","tags":{"owner":"shared","tier":"agent"},"value":"audit-export-synthetic-value"}]}`))
+	r.env = []string{
+		"BROKER_LISTEN_ADDR=127.0.0.1:0", "BROKER_PUBLIC_URL=" + r.front.URL,
+		"BROKER_SECRETS_STORE=memory", "BROKER_MEMORY_SECRETS_FILE=" + secrets,
+		"BROKER_K8S_OIDC_ISSUER=" + r.issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
+		"BROKER_SERVICE_LOGINS=" + exportService + "=" + exportLogin,
+		"BROKER_SERVICES=" + exportService + "=" + exportAccount,
+		"BROKER_API_ACCOUNTS=access-review=" + exportReaderAccount,
+		"BROKER_DRAIN_SECONDS=0", "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
+	}
+	r.env = append(productionEnv(t, r.env), r.env...)
+	for _, pair := range r.env {
+		_, value, _ := strings.Cut(pair, "=")
+		if info, err := os.Stat(value); err == nil && info.Mode().IsRegular() {
+			// Synthetic serving files, readable by the non-root contained process.
+			if err := os.Chmod(value, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			r.files = append(r.files, value)
+		}
+	}
+	parsed, err := url.Parse(r.dsn)
+	if err != nil {
+		t.Fatal("the scenario database URL does not parse")
+	}
+	for i := range r.relays {
+		r.relays[i] = pgrelay.Start(t, parsed.Host)
+	}
+	r.monitor = startBackendMonitor(t, r.ctx, r.dsn, r.relays[0], r.relays[1])
+	return r
+}
+
+func exportWriteFixture(t *testing.T, name string, content []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *exportBroker {
+	r.t.Helper()
+	if r.brokers[slot] != nil {
+		r.stop(slot, false)
+	}
+	dsn, err := r.relays[slot].URL(r.dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	u, _ := url.Parse(dsn)
+	q := u.Query()
+	q.Set("application_name", "audit-runtime-"+strconv.Itoa(slot))
+	u.RawQuery = q.Encode()
+	env := append(append([]string(nil), r.env...), "BROKER_DATABASE_URL="+u.String())
+	if enabled {
+		env = append(env, "BROKER_AUDIT_EXPORT_BUCKET=audit-runtime", "BROKER_AUDIT_TEST_GCS_URL="+r.storage.server.URL)
+	} else {
+		env = append(env, "BROKER_AUDIT_EXPORT_BUCKET=", "BROKER_AUDIT_TEST_GCS_URL=")
+	}
+	env = append(env, extra...)
+	b := &exportBroker{}
+	if contained {
+		// Only contained burst rigs use the direct service route. History rigs
+		// must retain the second cluster their own supplied DSN names.
+		if !r.routePrepared[slot] {
+			if err := prepareAuditRelay(r.t, r.relays[slot]); err != nil {
+				r.t.Fatal("prepare the measured PostgreSQL relay route: ", err)
+			}
+			r.routePrepared[slot] = true
+		}
+		b.container = startContainedBroker(r.t, containedOptions{Binary: r.x.in.broker, Env: env, Files: r.files, Name: "export-" + strconv.Itoa(slot)})
+		b.p = b.container.brokerProcess
+	} else {
+		b.p = startBroker(r.t, brokerOptions{Binary: r.x.in.broker, Env: env})
+	}
+	r.brokers[slot] = b
+	if slot == 0 {
+		r.front.route(r.t, b.p)
+	}
+	return b
+}
+func (r *exportRig) stop(slot int, crash bool) {
+	b := r.brokers[slot]
+	r.brokers[slot] = nil
+	b.stop(r.t, crash)
+}
+func (r *exportRig) restart(slot int) { r.stop(slot, false); r.start(slot, true, false) }
+
+func exportCommand(t *testing.T, binary string, env []string, args ...string) (int, []byte, []byte) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}, env...)
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	err := cmd.Run()
+	if cmd.ProcessState == nil {
+		t.Fatalf("start supplied command: %v", err)
+	}
+	return cmd.ProcessState.ExitCode(), out.Bytes(), errs.Bytes()
+}
+func (r *exportRig) rotate(fresh string) (int, []byte) {
+	code, out, _ := exportCommand(r.t, r.x.in.broker, []string{"BROKER_DATABASE_URL=" + r.dsn}, "audit-generation", "rotate", fresh)
+	return code, out
+}
+func (r *exportRig) generation() audit.SourceGeneration {
+	var id string
+	if err := r.db.QueryRow(r.ctx, "select active::text from audit_generation_registry").Scan(&id); err != nil {
+		r.t.Fatal(err)
+	}
+	value, err := audit.ParseSourceGeneration(id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return value
+}
+func (r *exportRig) cursor(g audit.SourceGeneration) audit.Cursor {
+	var phase, xid string
+	var id int64
+	if err := r.db.QueryRow(r.ctx, "select phase,coalesce(xact_id::text,'0'),last_id from audit_export_cursor where source_generation=$1", g.String()).Scan(&phase, &xid, &id); err != nil {
+		r.t.Fatal(err)
+	}
+	c := audit.Cursor{Generation: g, AuditID: id, Phase: audit.CursorLegacy}
+	if phase == "xid" {
+		c.Phase = audit.CursorXact
+		c.XactID, _ = strconv.ParseUint(xid, 10, 64)
+	}
+	return c
+}
+func (r *exportRig) restoreCursor(c audit.Cursor) {
+	phase := "legacy"
+	var xid any
+	if c.Phase == audit.CursorXact {
+		phase = "xid"
+		xid = strconv.FormatUint(c.XactID, 10)
+	}
+	if _, err := r.db.Exec(r.ctx, "update audit_export_cursor set phase=$2,xact_id=$3::text::xid8,last_id=$4,confirmed_object=null,confirmed_object_generation=null where source_generation=$1", c.Generation.String(), phase, xid, c.AuditID); err != nil {
+		r.t.Fatal(err)
+	}
+}
+func (r *exportRig) append(n int, width int, label string) []audit.Cursor {
+	rows, err := r.db.Query(r.ctx, `insert into audit(kind,actor,detail,facts)
+		select 'request.created','audit-runtime',jsonb_build_object('note',$3::text || repeat('q', $2::int) || i::text),'{}'::jsonb
+		from generate_series(1,$1::int) i returning source_generation::text,xact_id::text,id`, n, width, label)
+	if err != nil {
+		r.t.Fatal("append bounded audit fixture: ", err)
+	}
+	defer rows.Close()
+	var out []audit.Cursor
+	for rows.Next() {
+		var g, x string
+		var id int64
+		if err := rows.Scan(&g, &x, &id); err != nil {
+			r.t.Fatal(err)
+		}
+		gen, _ := audit.ParseSourceGeneration(g)
+		xid, _ := strconv.ParseUint(x, 10, 64)
+		out = append(out, audit.Cursor{Generation: gen, Phase: audit.CursorXact, XactID: xid, AuditID: id})
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return out
+}
+func (r *exportRig) await(c audit.Cursor) bool {
+	auditWait(120*time.Second, func() bool {
+		if r.cursor(c.Generation).Compare(c) >= 0 {
+			return true
+		}
+		for _, broker := range r.brokers {
+			if broker != nil && len(recordsWith(broker.p.Log(), "audit export: a round left work unexported", nil)) > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	return r.cursor(c.Generation).Compare(c) >= 0
+}
+func (r *exportRig) awaitRound(slot int, after time.Time) bool {
+	return auditWait(30*time.Second, func() bool {
+		for _, tx := range r.relays[slot].Transactions() {
+			if tx.Begin.After(after) && !tx.End.IsZero() && sourceKindOf(tx) == "discovery" {
+				return true
+			}
+		}
+		return false
+	})
+}
+func (r *exportRig) cliSession() requesterSession {
+	if r.session.enrollmentID != "" {
+		return r.session
+	}
+	pods := podBroker{t: r.t, base: r.front.URL, issuer: r.issuer, key: r.key, audience: enrolmentAudience}
+	r.session = enrolCLIPod(r.t, r.x.in.agentSecrets, pods, pods.logIn(exportService, exportLogin), exportService, exportAccount, "audit-export-pod")
+	return r.session
+}
+func (r *exportRig) release() bool {
+	s := r.cliSession()
+	code, out, _ := exportCLI(r.t, r.x.in.agentSecrets, r.front.URL, s.keyDir, exportReleaseSecret, "--reason", "audit archive availability", "--", "sh", "-c", `test "$AUDIT_EXPORT_RELEASE" = audit-export-synthetic-value && printf release-ok`)
+	return code == 0 && string(out) == "release-ok"
+}
+func exportCLI(t *testing.T, binary, base, keyDir string, args ...string) (int, []byte, []byte) {
+	t.Helper()
+	return exportCommand(t, binary, agentSecretsEnv(base, keyDir), args...)
+}
+func (r *exportRig) readerToken() string {
+	return r.issuer.Mint(r.t, r.key, r.issuer.Claims(exportReaderAccount, enrolmentAudience))
+}
+
+// grant-log is a real serving path on the work pool. The request remains below
+// its per-account burst; status and completion, never row bodies, are retained.
+func (r *exportRig) readLog(ctx context.Context, slot int, token string) int {
+	return r.readLogPeriod(ctx, slot, token, time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour))
+}
+func (r *exportRig) readLogPeriod(ctx context.Context, slot int, token string, since, until time.Time) int {
+	b := r.brokers[slot]
+	if b == nil {
+		return 0
+	}
+	period := url.Values{"since": {since.UTC().Format(time.RFC3339Nano)}, "until": {until.UTC().Format(time.RFC3339Nano)}, "limit": {"1000"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+b.p.Addr+"/v1/grant-log?"+period.Encode(), nil)
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Do(req)
+	if err != nil {
+		return 0
+	}
+	defer response.Body.Close()
+	_, err = io.Copy(io.Discard, response.Body)
+	if err != nil {
+		return 0
+	}
+	return response.StatusCode
+}
+
+type exportLoad struct {
+	cancel  context.CancelFunc
+	done    chan struct{}
+	mu      sync.Mutex
+	ok, bad int
+}
+
+func (r *exportRig) startLoad(since, until time.Time) *exportLoad {
+	ctx, cancel := context.WithCancel(r.ctx)
+	load := &exportLoad{cancel: cancel, done: make(chan struct{})}
+	token := r.readerToken()
+	var wg sync.WaitGroup
+	// Three concurrent page readers per process leave the fourth connection for
+	// its exporter. The account burst admits these six workers.
+	for slot := range 2 {
+		for range 3 {
+			wg.Add(1)
+			go func(slot int) {
+				defer wg.Done()
+				ticker := time.NewTicker(600 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-ticker.C:
+					}
+					status := r.readLogPeriod(ctx, slot, token, since, until)
+					load.mu.Lock()
+					if status == 200 {
+						load.ok++
+					} else if ctx.Err() == nil {
+						load.bad++
+					}
+					load.mu.Unlock()
+				}
+			}(slot)
+		}
+	}
+	// The CLI is driven by the caller, never by a goroutine that could call Fatal.
+	go func() { wg.Wait(); close(load.done) }()
+	return load
+}
+func (l *exportLoad) stop() (int, int) {
+	l.cancel()
+	<-l.done
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ok, l.bad
+}
+
+func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrelay.Transaction) bool) {
+	r.monitor.Stop()
+	if err := r.monitor.Err(); err != nil {
+		r.x.unknown("source-xact-no-xid", name, "the actual 100-ms backend sampler failed")
+		return
+	}
+	if len(r.monitor.Samples()) == 0 {
+		r.x.unknown("source-xact-no-xid", name, "the runtime produced no supported backend_xid samples")
+		return
+	}
+	for slot, relay := range r.relays {
+		var txs []pgrelay.Transaction
+		for _, tx := range relay.Transactions() {
+			if !tx.Begin.Before(after) {
+				txs = append(txs, tx)
+			}
+		}
+		checked, violations := checkSourcePremise(txs, r.monitor.Samples(), held)
+		var duration, xid []premiseViolation
+		for _, v := range violations {
+			if v.Rule == "xid" || v.Rule == "read-only" || v.Rule == "statement-list" {
+				xid = append(xid, v)
+			}
+			if v.Rule == "duration" || v.Rule == "open" {
+				duration = append(duration, v)
+			}
+		}
+		observed := map[string]any{"broker": slot, "checked": checked, "violations": violations}
+		present := checked["fill"] > 0 && checked["discovery"] > 0 && checked["sampler"] > 0
+		r.x.judge("source-xact-within-premise", name, present && len(duration) == 0, "every live-client fill, discovery and sampler ends within ten seconds", observed)
+		r.x.judge("source-xact-no-xid", name, present && len(xid) == 0, "each source transaction is READ ONLY, has the allowed statement list and no backend_xid", observed)
+	}
+}
+
+func exportDigest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
+func exportFresh() string             { return uuid.NewString() }
+func exportSQLSpace(sql string) string {
+	return strings.ToLower(strings.Join(strings.Fields(sql), " "))
+}
+func exportSQLIsFill(sql string) bool {
+	return strings.Contains(exportSQLSpace(sql), "audit_projection_v1")
+}
+func exportSQLIsLog(sql string) bool {
+	return strings.Contains(exportSQLSpace(sql), "left join enrollments e on e.id = a.enrollment_id")
+}
+func exportSQLIsCAS(sql string) bool {
+	return strings.HasPrefix(exportSQLSpace(sql), "update audit_export_cursor")
+}
+func exportWaitChannel[T any](t *testing.T, why string, ch <-chan T) T {
+	t.Helper()
+	return testwait.Receive(t, why, ch)
+}
+
+type exportBurstResult struct {
+	active, release bool
+	statuses        []int
+}
+
+func (r *exportRig) observeBurst(burst *auditBurst) <-chan exportBurstResult {
+	done := make(chan exportBurstResult, 1)
+	go func() {
+		result := exportBurstResult{}
+		defer func() { burst.Release(); done <- result; close(done) }()
+		result.active = burst.AwaitFourActive()
+		result.release = r.release()
+		burst.Release()
+		result.statuses = burst.Statuses()
+	}()
+	return done
+}

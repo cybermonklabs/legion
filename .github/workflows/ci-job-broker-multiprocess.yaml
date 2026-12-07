@@ -38,9 +38,42 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+  # One job per leg, each building only its own controls, so the legs run beside each other.
+  # `core` is the job as it ran before the legs, its bounds unchanged; each other leg is one audit
+  # mode whose head and controls run serially there
+  # (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
+  # A new leg's job_minutes and its go test -timeout (the tagged step's case) are measurement
+  # guards, not measured times: no new leg has run yet. Its children hold audit-check.sh's
+  # per-child guard (30 minutes for export and reader-resources, 60 for export-large) and add up
+  # to more than GitHub's 360-minute job limit (export 14 x 30, export-large 14 x 60,
+  # reader-resources 21 x 30 minutes), so the leg takes that limit, and its go test -timeout of 340
+  # minutes leaves 20 for setup, the build and the uploads, so a hung test prints its dump before
+  # GitHub cancels the job.
   broker-multiprocess:
+    name: broker-multiprocess (${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    strategy:
+      # One leg's failure leaves the others running, so each reports its own mode.
+      fail-fast: false
+      matrix:
+        include:
+          - leg: core
+            checks: c-maintenance-prerequisite,c-ci-multiprocess,c-one-writer,c-judged-type,c-caller-text,c-frozen-facts,c-legacy-backfill,c-generation-lock,c-keep-rows,c-component-file
+            evidence: ''
+            job_minutes: 60
+          - leg: export
+            checks: c-export-fence
+            evidence: -export
+            job_minutes: 360
+          - leg: export-large
+            checks: c-export-large
+            evidence: -export-large
+            job_minutes: 360
+          - leg: reader-resources
+            checks: c-reader-resources
+            evidence: -reader-resources
+            job_minutes: 360
+    timeout-minutes: ${{ matrix.job_minutes }}
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -59,7 +92,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: ${{ matrix.job_minutes }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,17 +123,27 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # The parsers hold no leg's runtime, so the core leg alone tests them.
       - name: Test the audit harness parsers
+        if: matrix.leg == 'core'
         run: bash packages/envoy/scripts/audit-check.test.sh
+      # Each leg builds the controls of its own checks alone; only core's writer and backfill read
+      # the integration base's producers.
       - name: Build the audit runtime inputs
         run: |
           set -o pipefail
           baseline=$(cat "$RUNNER_TEMP/baseline-sha")
-          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --integration-base "$baseline" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+          base=()
+          [[ "${{ matrix.leg }}" != core ]] || base=(--integration-base "$baseline")
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" "${base[@]}" --checks "${{ matrix.checks }}" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+      # core runs every tagged test of ./cmd/cipherd but the parents the other legs run, under the
+      # job's old bounds; each other leg runs its one parent under the guard the job's comment
+      # sizes. Each leg then requires the pass event of each parent it ran.
       - name: Two-process tests of the secrets broker
         env:
           # The job's own PostgreSQL service container: TestAuditRuntimeBackfill runs psql, pg_dump
-          # and pg_restore of the server's own release there, with no credential in their arguments.
+          # and pg_restore of the server's own release there, with no credential in their arguments,
+          # and the export and reader-resources rigs route their measured relays to its address.
           AUDIT_PG_SERVICE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
@@ -114,15 +157,22 @@ jobs:
           [[ -n "${AUDIT_BINARIES:-}" && -n "${AUDIT_DRIVER:-}" && -n "${AUDIT_CONTROLS:-}" ]] || { echo "the audit build step gave no inputs"; exit 1; }
           export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 45m -v -run "$pattern" ./cmd/cipherd
-          jq -se '. as $events | ["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"] | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
+          case "${{ matrix.leg }}" in
+            core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
+            export) pattern='^TestAuditRuntimeExport$' skip='' timeout=340m parents='["TestAuditRuntimeExport"]' ;;
+            export-large) pattern='^TestAuditRuntimeExportLarge$' skip='' timeout=340m parents='["TestAuditRuntimeExportLarge"]' ;;
+            reader-resources) pattern='^TestAuditRuntimeReaderResources$' skip='' timeout=340m parents='["TestAuditRuntimeReaderResources"]' ;;
+            *) echo "unknown broker-multiprocess leg"; exit 1 ;;
+          esac
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout "$timeout" -v -run "$pattern" -skip "$skip" ./cmd/cipherd
+          jq -se --argjson parents "$parents" '. as $events | $parents | all(.[]; . as $test | any($events[]; .Package == "github.com/sjawhar/envoy/cmd/cipherd" and .Test == $test and .Action == "pass"))' "$RUNNER_TEMP/go-test-events/broker-multiprocess.jsonl"
         working-directory: packages/envoy
 
       - name: Upload the maintenance and registry runtime evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: broker-maintenance-evidence-${{ github.run_attempt }}
+          name: broker-maintenance-evidence-${{ github.run_attempt }}${{ matrix.evidence }}
           path: ${{ runner.temp }}/audit-evidence
 
       # Keep each Go run's test2json events, including on failure.

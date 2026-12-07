@@ -553,9 +553,11 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // broker's runtime partition driver call), the rows a restore copies from another
 // history with that history's transaction ids (auditexport/export_test.go's copyRows), the
 // rows the projection source reads of shapes no writer produces, a root string detail, JSON null
-// facts and deep and huge values (store/audit_projection_test.go), and the backfill's fixtures:
-// more rows with no facts than one batch reads (store/audit_backfill_test.go), and one id in two
-// generations on the partitioned form (store/audit_backfill_partition_test.go).
+// facts and deep and huge values (store/audit_projection_test.go), the 32-MiB scalar the resumed
+// native-FETCH cancellation proof needs to prove cleanup before the Store closes
+// (store/audit_projection_resources_test.go), and the backfill's fixtures: more rows with no
+// facts than one batch reads (store/audit_backfill_test.go), and one id in two generations on the
+// partitioned form (store/audit_backfill_partition_test.go).
 var auditTestFixtures = []string{
 	"api/grantlog_test.go",
 	"api/redact_record_test.go",
@@ -565,6 +567,7 @@ var auditTestFixtures = []string{
 	"store/audit_backfill_partition_test.go",
 	"store/audit_backfill_test.go",
 	"store/audit_facts_test.go",
+	"store/audit_projection_resources_test.go",
 	"store/audit_projection_test.go",
 	"store/auditpartitiontest/partition.go",
 	"store/grantlog_test.go",

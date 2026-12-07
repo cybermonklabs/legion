@@ -1,0 +1,656 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/gcstest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var resourceProperties = []string{"container-isolation", "native-piece-bound", "rss-delta", "replay-reference-bytes", "rewind-same-portal", "one-selection-per-fill", "continuity-check", "no-source-during-output", "deep-malformed-refused", "source-error-no-progress", "uncertain-connection-discarded", "idle-orphan-bounded", "orphan-cleanup", "orphan-no-eligibility-delay", "backend-resource-observations", "source-xact-within-premise", "source-xact-no-xid", "work-connection-release", "work-pool-no-fallback", "admitted-burst", "archive-v1-immutable", "verifier-process-bound", "ordinary-releases-continue", "judged-large-reference", "native-source-contract", "native-cancellation-observed", "seed-fault-observed"}
+
+func TestAuditRuntimeReaderResources(t *testing.T) {
+	// Not parallel: RSS, 500m CPU and source-transaction timing limits are this test's subject.
+	if !auditChild() {
+		runAuditScenario(t, "reader-resources")
+		return
+	}
+	in := childInputs(t)
+	e := openAuditEvidence(t, in)
+	selected := runtimeProperties(t, resourceProperties...)
+	seed := os.Getenv("AUDIT_SEED")
+	switch seed {
+	case "", "resources-header-count", "resources-replay-bytes", "resources-deep-malformed":
+	default:
+		t.Fatal("unknown reader-resource seed")
+	}
+	// seed-fault-observed belongs to seed controls alone: a run with no seed has no fault to observe.
+	if seed == "" {
+		resourceUnknown(e, selected, "seed-fault-observed", "no-seed", "this run injects no seeded fault")
+	}
+	if ok, why := containerAvailable(); !ok {
+		for p := range selected {
+			e.unknown(auditProperty(p), "container-prerequisite", "Docker-capable Linux CI runner", why)
+		}
+		t.Fatal("resource execution reached an unavailable Docker prerequisite")
+	}
+	suite := &resourceSuite{t: t, e: e, selected: selected}
+	// Each family runs once per selection: a head group's cross-cutting properties are judged on
+	// the rigs of the family it names, and never start another family.
+	run := resourceFamilies(selected)
+	if run["fixtures"] {
+		runResourceFixtures(t, in, e, selected, seed, suite)
+	}
+	if run["source-failures"] {
+		runResourceSourceFailures(t, in, e, selected, suite)
+	}
+	if run["orphans"] {
+		runResourceOrphans(t, in, e, selected, suite)
+	}
+	if run["connections"] {
+		runResourceConnections(t, in, e, selected, suite)
+	}
+	if run["judged"] {
+		runResourceJudgedProof(t, in, e, selected)
+	}
+	suite.finish()
+	// Complete causal failures still reach this receipt. Fatal incomplete setup does not, and
+	// neither does a drain or shutdown that failed for a reason no judged property explains.
+	if len(suite.unfinished) > 0 {
+		e.unknown("", "scenario-complete", "every requested operation finished with a judged outcome", strings.Join(suite.unfinished, "; "))
+		return
+	}
+	e.record("", "scenario-complete", auditPass, "every requested operation finished", "complete")
+}
+func resourceJudge(e *auditEvidence, selected map[string]bool, p, caseName string, ok bool, want, got any) {
+	if selected[p] {
+		e.judge(auditProperty(p), caseName, ok, want, got)
+	}
+}
+func resourceUnknown(e *auditEvidence, selected map[string]bool, p, caseName, why string) {
+	if selected[p] {
+		e.unknown(auditProperty(p), caseName, "complete actual runtime observations", why)
+	}
+}
+
+// resourceRecord records a verdict of p when the run selected it. An UNKNOWN keeps its reason and
+// what was observed.
+func resourceRecord(e *auditEvidence, selected map[string]bool, p, caseName string, status auditStatus, why string, want, got any) {
+	if !selected[p] {
+		return
+	}
+	if status == auditUnknown {
+		raw, _ := json.Marshal(got)
+		e.unknown(auditProperty(p), caseName, want, why+"; observed "+string(raw))
+		return
+	}
+	e.judge(auditProperty(p), caseName, status == auditPass, want, got)
+}
+
+// resourceSourceError is the first error a failed export round logged after the broker's first
+// `after` such rounds, or "" when none has.
+func resourceSourceError(b *containedBroker, after int) string {
+	rows := recordsWith(b.Log(), "audit export: a round left work unexported", nil)
+	if len(rows) <= after {
+		return ""
+	}
+	s, _ := rows[after]["error"].(string)
+	return s
+}
+func resourceHasRow(s *gcstest.GCS, p auditPublished, tail string) bool {
+	key := fmt.Sprintf("audit/v1/rows/%s/%d/1/%s", p.Cursor.Generation, p.Cursor.AuditID, tail)
+	_, ok := s.Inspect(key)
+	return ok
+}
+
+func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, seed string, suite *resourceSuite) {
+	r := newResourceRig(t, in, e, suite)
+	fs := []auditFixture{auditFixtureRewind(), auditFixtureDeep(10001)}
+	heavy := selected["rss-delta"] || selected["native-piece-bound"]
+	if heavy {
+		fs = append(fs, auditFixtureLegacy128())
+		if in.label == "head" {
+			fs = append(fs, auditFixtureLegacyLarger())
+		}
+	}
+	if selected["archive-v1-immutable"] {
+		fs = append(fs, auditFixture{Name: "backfill-independent", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("payload", fixtureText("immutable inline source")))})
+	}
+	stageAuditFixtures(t, r.ctx, r.admin, fs...)
+	r.start()
+	r.warm()
+	if in.label == "head" || heavy {
+		r.warmAnother()
+	}
+	var holds []*gcstest.Hold
+	for _, s := range r.stands {
+		holds = append(holds, s.HoldNextUpload())
+	}
+	defer func() {
+		for _, h := range holds {
+			h.Release()
+		}
+	}()
+	backend := startBackendResources(t, r.ctx, r.dsn, r.relays[0])
+	baseline := make([]procStatus, len(r.brokers))
+	resetOK := make([]bool, len(r.brokers))
+	for i, b := range r.brokers {
+		isolation := b.Isolation(t)
+		resourceJudge(e, selected, "container-isolation", "effective-launch", isolation.Valid, "host network, 1GiB memory/no swap, 500m CPU, non-root, read-only root and image volumes, no IPC or writable staging", isolation)
+		resetOK[i], _ = b.ClearRefs(t)
+		baseline[i], _ = b.Status(t)
+	}
+	// Keep the first broker's CAS at its client Execute, not a database lock, so the second broker
+	// reads the same immutable batch into a separate bucket. Its deliberately held writer is not a
+	// live source transaction and does not enter the source premise.
+	var armed atomic.Bool
+	casRelease := make(chan struct{})
+	var casOnce sync.Once
+	defer casOnce.Do(func() { close(casRelease) })
+	stopCAS := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if armed.Load() && strings.HasPrefix(sourceSQL(s.SQL), "update audit_export_cursor ") {
+			return pgrelay.Steering{Hold: casRelease}
+		}
+		return pgrelay.Steering{}
+	})
+	defer stopCAS()
+	seeded := &resourceSeedRewrite{}
+	if seed == "resources-header-count" {
+		var steered atomic.Bool
+		r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+			if sourceSQL(s.SQL) == "fetch absolute 1 from audit_projection_v1" && !steered.Swap(true) {
+				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
+					if k == 'D' {
+						cols, err := pgrelay.DataRowColumns(b)
+						if err == nil && len(cols) == 22 && len(cols[20]) == 8 {
+							v := binary.BigEndian.Uint64(cols[20])
+							binary.BigEndian.PutUint64(cols[20], v+1)
+							seeded.mark(s.Conn, s.Ordinal)
+							return k, pgrelay.EncodeDataRow(cols), false
+						}
+					}
+					return k, b, false
+				}}
+			}
+			return pgrelay.Steering{}
+		})
+	}
+	if seed == "resources-replay-bytes" {
+		installResourceReplayRewrite(r.relays[0], seeded)
+	}
+	// Each reader's own failed export rounds so far: a later wait on a reader counts only its own.
+	beforeErrors := make([]int, len(r.brokers))
+	for i := range r.brokers {
+		beforeErrors[i] = r.failedRounds(i)
+	}
+	published := make([]auditPublished, 0, len(fs))
+	r.snapshotIndexKeys()
+	if _, err := r.admin.Exec(r.ctx, "begin"); err != nil {
+		t.Fatal(err)
+	}
+	var burst *auditBurst
+	if heavy {
+		burst = startAuditBurst(t, r.ctx, r.admin, r.relays, func(ctx context.Context, slot int, since, until time.Time) int {
+			return resourceHTTPLog(ctx, r, slot, since, until, 1)
+		})
+		burst.Maintain()
+	}
+	for _, f := range fs {
+		p := publishAuditFixture(t, r.ctx, r.admin, f.Name)
+		published = append(published, p)
+		if f.Name == "backfill-independent" {
+			if _, err := r.admin.Exec(r.ctx, `insert into audit_facts_backfill(source_generation,audit_id,at,facts,frozen_at) values($1,$2,$3,'{"reason":"later frozen value"}',clock_timestamp())`, p.Cursor.Generation.String(), p.Identity.AuditID, p.Identity.At); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if burst != nil {
+		fs = append(fs, auditFixture{Name: "admitted-page", Kind: "audit.resource.fixture", Detail: fixtureObject(fixtureMember("wide", fixtureString(auditFixturePart{"w", 8 << 20})))})
+		published = append(published, burst.Fixture)
+	}
+	if _, err := r.admin.Exec(r.ctx, "commit"); err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(len(r.brokers) > 1)
+	releaseCtx, stopReleases := context.WithCancel(r.ctx)
+	releaseDone := make(chan struct{})
+	go func() {
+		defer close(releaseDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-releaseCtx.Done():
+				return
+			case <-ticker.C:
+				r.releaseWithContext(releaseCtx)
+			}
+		}
+	}()
+	defer func() { stopReleases(); <-releaseDone }()
+	// pagesOK is whether every admitted grant-log page answered 200, read for the drain's serving
+	// whatever this run selected.
+	pagesOK := true
+	if burst != nil {
+		active := burst.AwaitFourActive()
+		burst.Release()
+		statuses := burst.Statuses()
+		pagesOK = len(statuses) == 3*len(r.brokers)
+		for _, s := range statuses {
+			pagesOK = pagesOK && s == http.StatusOK
+		}
+		resourceJudge(e, selected, "admitted-burst", "measured-reader-load", active && pagesOK, "four active work backends per broker with successful real admitted grant-log pages", map[string]any{"active": burst.Active, "statuses": statuses})
+	}
+	// Observe both source lifetime and serving availability while storage itself is held.
+	_ = testwait.Holds(testwait.Bounded(t, 3*time.Minute, time.Second), 100*time.Millisecond, func() bool {
+		select {
+		case <-holds[0].Entered():
+			return true
+		default:
+			return r.failedRounds(0) > beforeErrors[0] || r.brokers[0].state(t) != readerRunning
+		}
+	})
+	// Only an actually entered upload is a held output. A source error that ended the wait is not.
+	held := false
+	select {
+	case <-holds[0].Entered():
+		held = true
+	default:
+	}
+	openSources := resourceOpenSources(r.relays[0].Transactions())
+	releaseOK := r.release()
+	for _, h := range holds {
+		h.Release()
+	}
+	heldStatus, heldWhy := resourceGate(held, "no upload reached its hold, so no output was held", openSources == 0)
+	resourceRecord(e, selected, "no-source-during-output", "held-upload", heldStatus, heldWhy, "no source transaction or portal while an upload is held", map[string]any{"upload_reached": held, "open_sources": openSources})
+	resourceJudge(e, selected, "ordinary-releases-continue", "held-upload", releaseOK, "real CLI release succeeds while upload is held", map[string]any{"release_ok": releaseOK})
+	keys := make([][]string, len(r.brokers))
+	waits := make([][]auditStatus, len(r.brokers))
+	for i := range keys {
+		keys[i] = make([]string, len(fs))
+		waits[i] = make([]auditStatus, len(fs))
+	}
+	complete := true
+	for i := range r.brokers {
+		for j, p := range published {
+			keys[i][j], waits[i][j] = r.awaitRow(i, p, beforeErrors[i])
+			complete = complete && waits[i][j] == auditPass
+		}
+		if i == 1 {
+			casOnce.Do(func() { close(casRelease) })
+		}
+	}
+	casOnce.Do(func() { close(casRelease) })
+	failedPages := int32(0)
+	if burst != nil {
+		burst.StopLoad()
+		failedPages = burst.bad.Load()
+		resourceJudge(e, selected, "ordinary-releases-continue", "admitted-grant-log-serving", failedPages == 0, "every real admitted grant-log request succeeds throughout the measured drain", map[string]any{"failed_pages": failedPages})
+	}
+	stopReleases()
+	<-releaseDone
+	released, failedReleases := r.releaseCounts()
+	resourceJudge(e, selected, "ordinary-releases-continue", "through-complete-source-read", released > 2 && failedReleases == 0, "ordinary real CLI releases continue through the complete source read", map[string]any{"releases": released, "failed": failedReleases})
+	// Whether the drain completed and served is read whatever this run selected, so a control that
+	// judges a few properties never counts a drain that broke for another reason as its catch. An
+	// OOM-killed reader answers nothing more: its state is read before any request is sent to it.
+	drain := resourceDrain{Complete: complete, Served: releaseOK && failedReleases == 0 && pagesOK && failedPages == 0}
+	isolations := make([]containerIsolation, len(r.brokers))
+	for i, b := range r.brokers {
+		isolations[i] = b.Isolation(t)
+		drain.OOM = drain.OOM || isolations[i].OOMKilled
+	}
+	defer func() {
+		if !drain.explained(selected) {
+			raw, _ := json.Marshal(drain)
+			suite.incomplete("the measured drain did not complete and serve, and no judged cause explains it: " + string(raw))
+		}
+	}()
+	for i, b := range r.brokers {
+		// A stopped reader answers no request; its log is already complete.
+		if !isolations[i].OOMKilled && b.state(t) == readerRunning {
+			awaitLogCaughtUp(t, b.brokerProcess)
+		}
+	}
+	// Each observed result row is the complete native DataRow, not just its bytea field.
+	maxRow := int64(0)
+	pieces := 0
+	for _, relay := range r.relays {
+		for _, s := range relay.Statements() {
+			if strings.HasPrefix(sourceSQL(s.SQL), "fetch ") && strings.Contains(s.SQL, "audit_projection_v1") {
+				maxRow = max(maxRow, s.MaxRow)
+				pieces += s.Rows
+			}
+		}
+		safeRelayCapture(t, relay)
+	}
+	pieceStatus, pieceWhy := resourcePieceVerdict(pieces, maxRow, complete)
+	resourceRecord(e, selected, "native-piece-bound", "complete-encoded-datarows", pieceStatus, pieceWhy, "every complete encoded native DataRow of a complete export <=524288 bytes", map[string]any{"rows": pieces, "max_bytes": maxRow, "complete": complete})
+	for i, b := range r.brokers {
+		peak, _ := b.Status(t)
+		status, why := resourceRSSVerdict(resourceRSS{ResetOK: resetOK[i], Baseline: baseline[i], Peak: peak, OOM: isolations[i].OOMKilled, Viable: drain.Complete && drain.Served})
+		resourceRecord(e, selected, "rss-delta", "reader-"+strconv.Itoa(i), status, why, "peak VmHWM minus warmed post-reset idle VmRSS <=65536 KiB through a complete export with every ordinary request served", map[string]any{"reset": resetOK[i], "baseline_kib": baseline[i].VmRSS, "peak_kib": peak.VmHWM, "delta_kib": peak.VmHWM - baseline[i].VmRSS, "oom": isolations[i].OOMKilled, "drain": drain})
+	}
+	// Assertion-fail seed: only a rewritten header count that reached the broker's fill and that
+	// the head refuses for continuity fails the property. No injection, or a substitute error, is
+	// UNKNOWN.
+	if seed == "resources-header-count" {
+		reached, reach := seeded.reached(r.relays[0])
+		resourceSeedObserved(e, selected, "header-count-rewrite", reached, reach)
+		err := resourceSourceError(r.brokers[0], beforeErrors[0])
+		causal := resourceContinuityRefusal(err)
+		obs := map[string]any{"injection_reached_fill": reached, "continuity_refused": causal, "source_error": err != "", "complete": complete}
+		switch {
+		case !reached:
+			resourceUnknown(e, selected, "continuity-check", "seeded-header", "no rewritten native header count reached the broker's fill")
+		case causal:
+			drain.Causes = append(drain.Causes, "continuity-check")
+			resourceJudge(e, selected, "continuity-check", "seeded-header", false, "valid source coordinates and header continuity", obs)
+		case err == "" && complete:
+			resourceJudge(e, selected, "continuity-check", "seeded-header", true, "valid source coordinates and header continuity", obs)
+		default:
+			resourceUnknown(e, selected, "continuity-check", "seeded-header", "the corrupted header count produced a substitute outcome, not its continuity refusal")
+		}
+		return
+	}
+	// Assertion-fail seed: the rewritten replay must reach the seeded broker's archive, where the
+	// independent reference differs. No injection, or a refusal instead, is UNKNOWN.
+	if seed == "resources-replay-bytes" {
+		reached, reach := seeded.reached(r.relays[0])
+		resourceSeedObserved(e, selected, "replay-bytes-rewrite", reached, reach)
+		switch {
+		case !reached:
+			resourceUnknown(e, selected, "replay-reference-bytes", "seeded-replay", "no rewritten replayed native DataRow reached the broker's fill")
+		case !complete:
+			resourceUnknown(e, selected, "replay-reference-bytes", "seeded-replay", "the head refused the rewritten replay instead of archiving it; not this control's causal path")
+		default:
+			for j, p := range published {
+				equal, obs := compareResourceReference(t, fs[j], p, r.stands[0], keys[0][j])
+				resourceJudge(e, selected, "replay-reference-bytes", fs[j].Name+"-seeded-read-0", equal, "all reconstructed bytes equal independent reference", obs)
+			}
+		}
+		return
+	}
+	if !complete {
+		// Only the refusal a property names is its causal failure: the native NO SCROLL error for
+		// rewind-same-portal, a header, segment or ordinal refusal for continuity-check. Any other
+		// end leaves both unjudged, and each fixture row a reader never archived fails its
+		// complete reference read.
+		err := resourceSourceError(r.brokers[0], beforeErrors[0])
+		noScroll := strings.Contains(err, "55000")
+		continuity := resourceContinuityRefusal(err)
+		if noScroll {
+			drain.Causes = append(drain.Causes, "rewind-same-portal")
+		}
+		if continuity {
+			drain.Causes = append(drain.Causes, "continuity-check")
+		}
+		obs := map[string]any{"native_no_scroll_error": noScroll, "continuity_refusal": continuity, "source_error": err != "", "complete": false}
+		status, why := resourceGate(noScroll, "the drain ended without the native NO SCROLL refusal, SQLSTATE 55000", false)
+		resourceRecord(e, selected, "rewind-same-portal", "native-rewind", status, why, "complete rewind with one SCROLL portal", obs)
+		status, why = resourceGate(continuity, "the drain ended without a header, segment or ordinal refusal", false)
+		resourceRecord(e, selected, "continuity-check", "native-positioning", status, why, "complete native row with checked header/absolute mapping", obs)
+		for j := range published {
+			for i := range r.brokers {
+				switch waits[i][j] {
+				case auditFail:
+					resourceJudge(e, selected, "replay-reference-bytes", fs[j].Name+"-read-"+strconv.Itoa(i), false, "the complete archived row equals its independent reference", obs)
+				case auditUnknown:
+					resourceRecord(e, selected, "replay-reference-bytes", fs[j].Name+"-read-"+strconv.Itoa(i), auditUnknown, "the reader's log stream ended and docker could not say whether its container stopped", "the complete archived row equals its independent reference", obs)
+				}
+			}
+		}
+		return
+	}
+	for j, p := range published {
+		for i := range r.brokers {
+			equal, obs := compareResourceReference(t, fs[j], p, r.stands[i], keys[i][j])
+			resourceJudge(e, selected, "replay-reference-bytes", fs[j].Name+"-read-"+strconv.Itoa(i), equal, "all reconstructed bytes equal independent reference", obs)
+			if fs[j].Name == "backfill-independent" {
+				resourceJudge(e, selected, "archive-v1-immutable", "backfilled-null-facts", equal, "archive v1 keeps own SQL NULL facts despite later side-table facts", obs)
+			}
+		}
+	}
+	txs := r.relays[0].Transactions()
+	operations, windows, fillLogOK := resourceFillObservations(r.brokers[0])
+	nativeFills := 0
+	oneSelect := true
+	for _, tx := range txs {
+		if sourceKindOf(tx) != "fill" {
+			continue
+		}
+		nativeFills++
+		n := 0
+		for _, s := range tx.Statements {
+			q := sourceSQL(s.SQL)
+			if strings.Contains(q, "from audit ") || strings.Contains(q, "from audit as ") {
+				n++
+			}
+		}
+		oneSelect = oneSelect && n == 1
+	}
+	resourceJudge(e, selected, "one-selection-per-fill", "caller-fill-boundary", fillLogOK && operations > 0 && nativeFills == operations && oneSelect, "one selected row and portal for each actual caller fill across every pure Window", map[string]any{"caller_fills": operations, "pure_windows": windows, "native_fill_transactions": nativeFills, "observed_logs": fillLogOK})
+	rewind, traversed, latency := resourceObservedRewind(txs)
+	resourceJudge(e, selected, "rewind-same-portal", "measured-8388641-byte-scalar", rewind > 8192, "backward native reposition inside one fill exceeds 8192 bytes", map[string]any{"max_backward_payload_bytes": rewind, "native_move_rows_traversed": traversed, "first_fetch_ns": latency.Nanoseconds(), "scalar_bytes": 8388641, "redacted_interval": []int{11, 31}})
+	resourceJudge(e, selected, "continuity-check", "native-header-and-absolute", complete, "all header/count and coordinate checks passed through full EOF", map[string]any{"rows": pieces, "complete": complete})
+	// The source premise of every relay of this rig is judged once, in resourceSuite.finish; the
+	// rig's 100-ms samples so far are kept here as a parser fixture.
+	samples := r.monitor.Samples()
+	safeSamples := make([]map[string]any, 0, len(samples))
+	for _, s := range samples {
+		safeSamples = append(safeSamples, map[string]any{"at": s.At, "pid": s.PID, "state": s.State, "xact_start": s.XactStart, "backend_xid": s.BackendXID, "backend_xmin": s.BackendXmin})
+	}
+	raw, _ := json.Marshal(safeSamples)
+	auditFixtureCapture(t, "pg-stat-activity-sample.json", []string{"SQL", "select pid,state,xact_start,backend_xid,backend_xmin from pg_stat_activity where pid=any($1)", "interval=100ms"}, string(raw), 0)
+	if selected["backend-resource-observations"] {
+		report, err := backend.Report(r.ctx)
+		if err != nil {
+			e.unknown("backend-resource-observations", "isolated-inputs-for-staging", "per-operation peaks, temp costs, settings and headroom", err.Error())
+		} else {
+			e.judge("backend-resource-observations", "isolated-inputs-for-staging", true, "measurements only; aggregate production verdict belongs to INFRA-8223", report)
+		}
+	}
+	for j, p := range published {
+		result := runContained(t, containedOptions{Binary: in.broker, Env: []string{"BROKER_SECRETS_STORE=memory", "BROKER_AUDIT_TEST_GCS_URL=" + r.stands[0].URL()}, Args: []string{"audit-export", "verify", "--bucket", "audit-resource-fixture", "--index", keys[0][j], "--row-id", strconv.FormatInt(p.Identity.AuditID, 10)}, Name: "verifier"})
+		resourceJudge(e, selected, "verifier-process-bound", fs[j].Name, result.Exit == 0 && result.Isolation.Valid && !result.OOMKilled && strings.Contains(result.Output, "PASS:"), "complete independent verifier process stays within 1GiB", map[string]any{"exit": result.Exit, "oom": result.OOMKilled, "isolation_valid": result.Isolation.Valid})
+		if fs[j].Name == "deep-10001" && selected["deep-malformed-refused"] {
+			runResourceDeepVariants(t, e, selected, in, r.stands[0], keys[0][j], p, seed)
+		}
+	}
+	if selected["native-source-contract"] {
+		resourceNativeSourceContract(t, r, e, published[0])
+	}
+}
+func resourceOpenSources(txs []pgrelay.Transaction) int {
+	n := 0
+	for _, tx := range txs {
+		kind := sourceKindOf(tx)
+		if (kind == "fill" || kind == "discovery") && tx.End.IsZero() {
+			n++
+		}
+	}
+	return n
+}
+func resourceFillObservations(b *containedBroker) (int, int, bool) {
+	rows := recordsWith(b.Log(), "audit projection fill", nil)
+	ops, windows := 0, 0
+	for _, r := range rows {
+		if r["success"] != true {
+			continue
+		}
+		w, ok := r["window_calls"].(float64)
+		if !ok || w < 1 {
+			return ops, windows, false
+		}
+		ops++
+		windows += int(w)
+	}
+	return ops, windows, len(rows) > 0
+}
+func installResourceReplayRewrite(relay *pgrelay.Relay, changed *resourceSeedRewrite) {
+	// Each portal is tracked alone. A replay is a FETCH after a MOVE back below the highest native
+	// row that same portal already fetched; a new fill's DECLARE resets that record.
+	var mu sync.Mutex
+	pos := map[int]int64{}
+	seen := map[int]int64{}
+	replay := map[int]bool{}
+	relay.Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		q := sourceSQL(s.SQL)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.HasPrefix(q, "declare audit_projection_v1 "):
+			pos[s.Conn], seen[s.Conn], replay[s.Conn] = 0, 0, false
+		case q == "fetch absolute 1 from audit_projection_v1":
+			pos[s.Conn] = 1
+			seen[s.Conn] = max(seen[s.Conn], 1)
+		case strings.HasPrefix(q, "move absolute "):
+			v, _ := strconv.ParseInt(strings.Fields(q)[2], 10, 64)
+			replay[s.Conn] = v < seen[s.Conn]
+			pos[s.Conn] = v
+		case strings.HasPrefix(q, "fetch forward "):
+			k, _ := strconv.ParseInt(strings.Fields(q)[2], 10, 64)
+			isReplay := replay[s.Conn]
+			replay[s.Conn] = false
+			pos[s.Conn] += k
+			seen[s.Conn] = max(seen[s.Conn], pos[s.Conn])
+			if isReplay && !changed.Load() {
+				return pgrelay.Steering{Rewrite: func(k byte, b []byte) (byte, []byte, bool) {
+					if k == 'D' && !changed.Load() {
+						cols, err := pgrelay.DataRowColumns(b)
+						if err == nil && len(cols) == 22 && len(cols[13]) > 0 {
+							cols[13][len(cols[13])-1] ^= 1
+							changed.mark(s.Conn, s.Ordinal)
+							return k, pgrelay.EncodeDataRow(cols), false
+						}
+					}
+					return k, b, false
+				}}
+			}
+		}
+		return pgrelay.Steering{}
+	})
+}
+
+// resourceSeedRewrite records the one statement whose native DataRow a seeded relay rewrite
+// actually changed. It keeps the statement's place only, never row bytes.
+type resourceSeedRewrite struct {
+	mu            sync.Mutex
+	changed       bool
+	conn, ordinal int
+}
+
+func (w *resourceSeedRewrite) mark(conn, ordinal int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.changed, w.conn, w.ordinal = true, conn, ordinal
+}
+
+func (w *resourceSeedRewrite) Load() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.changed
+}
+
+// reached reports whether the changed answer reached the code under test: the broker's connection
+// sent a later statement after the rewritten one, so the fill read that answer and acted on it.
+func (w *resourceSeedRewrite) reached(relay *pgrelay.Relay) (bool, map[string]any) {
+	w.mu.Lock()
+	changed, conn, ordinal := w.changed, w.conn, w.ordinal
+	w.mu.Unlock()
+	obs := map[string]any{"rewritten": changed}
+	if !changed {
+		return false, obs
+	}
+	for _, s := range relay.Statements() {
+		if s.Conn == conn && s.Ordinal == ordinal {
+			obs["rewritten_sql"], obs["pid"], obs["rewrite_action"] = sourceSQL(s.SQL), s.PID, string(s.Steered)
+		}
+		if s.Conn == conn && s.Ordinal > ordinal {
+			obs["next_sql"] = sourceSQL(s.SQL)
+			return obs["rewrite_action"] == string(pgrelay.ActionRewrite), obs
+		}
+	}
+	return false, obs
+}
+
+// resourceSeedObserved judges seed-fault-observed: the seeded fault was injected and reached the
+// code under test. A missing observation is UNKNOWN, never a pass.
+func resourceSeedObserved(e *auditEvidence, selected map[string]bool, caseName string, reached bool, observed map[string]any) {
+	if !reached {
+		resourceUnknown(e, selected, "seed-fault-observed", caseName, "the seeded fault was not observed reaching the code under test")
+		return
+	}
+	resourceJudge(e, selected, "seed-fault-observed", caseName, true, "the seeded fault was injected and reached the code under test", observed)
+}
+
+func runResourceDeepVariants(t *testing.T, e *auditEvidence, selected map[string]bool, in auditInputs, stand *gcstest.GCS, key string, p auditPublished, seed string) {
+	obj, ok := stand.Inspect(key)
+	if !ok {
+		t.Fatal("deep fixture index absent")
+	}
+	if seed == "" {
+		resourceJudge(e, selected, "deep-malformed-refused", "valid-native-depth", true, "actual native source above depth 10000 verifies to EOF", map[string]any{"depth": 10001, "audit_id": p.Identity.AuditID})
+		return
+	}
+	if seed != "resources-deep-malformed" {
+		return
+	}
+	// Handled-fault seed: the unchanged head must refuse each malformed copy with its native JSON
+	// syntax refusal. A missing injection or a harness failure is UNKNOWN; any other outcome FAILs.
+	for _, variant := range []string{"mismatched-bracket", "missing-value-comma"} {
+		copyStand := gcstest.ServeGCS(t, "audit-resource-fixture")
+		body := append([]byte(nil), obj.Body...)
+		needle := []byte(strings.Repeat("[", 10001) + "0" + strings.Repeat("]", 10001))
+		at := strings.Index(string(body), string(needle))
+		if at < 0 {
+			t.Fatal("deep source did not reconstruct the independently specified nested arrays")
+		}
+		if variant == "mismatched-bracket" {
+			body[at+10002] = '}'
+		} else {
+			body[at+10001] = ','
+		}
+		body, metadata, err := resourceRehashInline(body, obj.Metadata, p.Cursor.Position())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reference, seeded := sha256.Sum256(obj.Body), sha256.Sum256(body)
+		injected := reference != seeded
+		copyStand.SeedObject(key, gcstest.Seed{ContentType: obj.ContentType, Body: body, Metadata: metadata})
+		result := runContained(t, containedOptions{Binary: in.broker, Env: []string{"BROKER_SECRETS_STORE=memory", "BROKER_AUDIT_TEST_GCS_URL=" + copyStand.URL()}, Args: []string{"audit-export", "verify", "--bucket", "audit-resource-fixture", "--index", key, "--row-id", strconv.FormatInt(p.Identity.AuditID, 10)}, Name: "deep-control"})
+		// The fault reached the verifier only if it read the seeded object from the stand.
+		read := false
+		for _, request := range copyStand.Requests() {
+			read = read || strings.HasPrefix(request, "GET ") && strings.HasSuffix(request, "/o/"+key)
+		}
+		refused := result.Exit == 4 && strings.Contains(result.Output, "row json")
+		obs := map[string]any{"injected": injected, "seeded_object_read": read, "reference_sha256": hex.EncodeToString(reference[:]), "seeded_sha256": hex.EncodeToString(seeded[:]), "exit": result.Exit, "syntax_refusal": refused, "witness": strings.Contains(result.Output, `"source_generation"`)}
+		resourceSeedObserved(e, selected, "deep-"+variant, injected && read, obs)
+		switch {
+		case !injected || !read:
+			resourceUnknown(e, selected, "deep-malformed-refused", variant, "the seeded object did not differ from its reference digest or the verifier never read it")
+		case !result.Isolation.Valid || result.OOMKilled:
+			resourceUnknown(e, selected, "deep-malformed-refused", variant, "the verifier container did not run under its declared isolation")
+		default:
+			resourceJudge(e, selected, "deep-malformed-refused", variant, refused, "the native verifier refuses the malformed deep copy as corrupt row json (exit 4) with no substitute error", obs)
+		}
+	}
+}

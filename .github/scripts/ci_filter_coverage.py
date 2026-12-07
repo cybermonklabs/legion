@@ -2095,6 +2095,11 @@ def reduce_line(line: str) -> tuple:
 # LEGION_KEPT_PROPERTY_RUNS are the counts the pull-request lane reduces: each is read at run
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
+    # The job's PostgreSQL service container, which broker-multiprocess's tagged step names to the
+    # audit runtime drivers: TestAuditRuntimeBackfill runs psql, pg_dump and pg_restore inside it,
+    # and the export and reader-resources rigs route their relays to its address. Each reads it at
+    # run time, so go compiles the same files and runs the same tests with it set as without.
+    "AUDIT_PG_SERVICE_CONTAINER",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step

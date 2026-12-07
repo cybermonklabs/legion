@@ -1,0 +1,754 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+)
+
+var exportErrorSites = []string{"first-fetch", "mid-scalar-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"}
+
+// exportCandidateRow is a native row holding a state element's payload piece that lies wholly
+// inside the element's candidate.
+type exportCandidateRow struct {
+	element int
+	piece   int64
+}
+
+// exportCandidateRows reads the published row's native coordinates (descriptor rows, declared
+// lengths and piece widths, never payload) and answers each native row whose payload piece lies
+// wholly inside a state element's candidate. Each string descriptor must declare its recipe
+// element's exact length and the native piece width, or the fixture setup is incomplete.
+func exportCandidateRows(t *testing.T, r *exportRig, p auditPublished, l exportErrorLayout) (map[int64]exportCandidateRow, [][3]int64, map[string]any) {
+	t.Helper()
+	rows, err := r.db.Query(r.ctx, `with spans as (
+		select p.* from audit a cross join lateral audit_projection_spans_v1(a.xact_id,a.kind,a.enrollment_id,a.request_id,a.grant_id,a.actor,a.detail,a.facts) p
+		where a.source_generation=$1 and a.at=$2 and a.id=$3
+	), numbered as (select row_number() over(order by record_kind,segment,ordinal) as native_row,* from spans)
+	select native_row,scalar_length,piece_bytes from numbered where record_kind=1 and segment=6 and span_kind=5 and piece=-1 order by native_row`, audit.SourceGeneration(p.Identity.SourceGeneration).String(), p.Identity.At, p.Identity.AuditID)
+	if err != nil {
+		t.Fatal("observe real native fixture coordinates: ", err)
+	}
+	defer rows.Close()
+	var descriptors [][3]int64
+	for rows.Next() {
+		var d [3]int64
+		if err := rows.Scan(&d[0], &d[1], &d[2]); err != nil {
+			t.Fatal(err)
+		}
+		descriptors = append(descriptors, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(descriptors) != len(l.elements) {
+		t.Fatalf("matrix fixture has %d string descriptors, want its %d recipe elements", len(descriptors), len(l.elements))
+	}
+	out := map[int64]exportCandidateRow{}
+	counts := make([]int64, len(l.elements))
+	for i, e := range l.elements {
+		d := descriptors[i]
+		if d[1] != exportPartsBytes(e.parts) || d[2] != exportPieceBytes {
+			t.Fatalf("matrix fixture element %d declares %d bytes in %d-byte pieces, want %d in %d", i, d[1], d[2], exportPartsBytes(e.parts), exportPieceBytes)
+		}
+		first, last, ok := e.pieces()
+		if !ok {
+			continue
+		}
+		for piece := first; piece <= last; piece++ {
+			out[d[0]+1+piece] = exportCandidateRow{element: i, piece: piece}
+			counts[i]++
+		}
+	}
+	return out, descriptors, map[string]any{"string_descriptors": len(descriptors), "candidate_rows_by_element": counts}
+}
+
+func exportAbsolute(sql, prefix, suffix string) (int64, bool) {
+	sql = exportSQLSpace(sql)
+	if !strings.HasPrefix(sql, prefix) || !strings.HasSuffix(sql, suffix) {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(sql, prefix), suffix), 10, 64)
+	return n, err == nil
+}
+
+// exportSiteTarget follows one relay's cursor statements, fill by fill, and decides where a
+// matrix cell's error lands: only at its site, and only where the statement targets native rows
+// wholly inside a candidate. The header FETCH targets the header row, so its site is the header
+// FETCH of the fill whose first source rows the layout places inside a candidate. It records each
+// fill's statements and first FETCH row, which a replay compares.
+//
+// A cached target instead fails reads of the plain prefix before a confirmed block, and only after
+// the block's confirming scan: one run of reads, with no MOVE between them, from scanFrom, the
+// string's piece 0 row, through scanTo, its last piece row. Only the match reader reads the
+// block's rows, so such a run is findKnown's scan from offset 0 to the block's end.
+type exportSiteTarget struct {
+	site             string
+	candidates       map[int64]exportCandidateRow
+	headerFill       int
+	confirmed        bool
+	fills            int
+	conns            map[int]*exportCursorState
+	statements       map[[2]int]string
+	firstRows        map[int]int64
+	fired            bool
+	fill, at         int
+	sql              string
+	first, last      int64
+	cached           bool
+	prefix           map[int64]bool
+	scanFrom, scanTo int64
+	scans            int
+	scanFill, scanAt int
+}
+
+type exportCursorState struct {
+	fill, ordinal        int
+	position, runStart   int64
+	fetched, moved, back bool
+}
+
+func newExportSiteTarget(site string, candidates map[int64]exportCandidateRow, headerFill int) *exportSiteTarget {
+	return &exportSiteTarget{site: site, candidates: candidates, headerFill: headerFill,
+		conns: map[int]*exportCursorState{}, statements: map[[2]int]string{}, firstRows: map[int]int64{}}
+}
+
+// cache makes the target fail reads of prefix rows after one confirming scan.
+func (s *exportSiteTarget) cache(prefix map[int64]bool, scanFrom, scanTo int64) {
+	s.cached, s.prefix, s.scanFrom, s.scanTo = true, prefix, scanFrom, scanTo
+}
+
+func (s *exportSiteTarget) inside(row int64) bool { _, ok := s.candidates[row]; return ok }
+
+// step observes one normalized cursor statement on conn and answers whether to fail it, and
+// after how many rows. Only a target that has seen a confirmed fragment and has not fired fails
+// a statement.
+func (s *exportSiteTarget) step(conn int, sql string) (bool, int) {
+	if strings.HasPrefix(sql, "declare audit_projection_v1 ") {
+		s.fills++
+		s.conns[conn] = &exportCursorState{fill: s.fills}
+	}
+	c := s.conns[conn]
+	if c == nil {
+		return false, 0
+	}
+	c.ordinal++
+	s.statements[[2]int{c.fill, c.ordinal}] = sql
+	inject, rows := false, 0
+	var first, last int64
+	if strings.HasPrefix(sql, "fetch absolute 1 ") {
+		inject, first, last = s.site == "header-fetch" && c.fill == s.headerFill, 1, 1
+		c.position, c.runStart, c.moved, c.back = 1, 2, false, false
+	} else if to, ok := exportAbsolute(sql, "move absolute ", " in audit_projection_v1"); ok {
+		back := to < c.position
+		target := s.inside(to + 1)
+		if s.cached {
+			target = s.prefix[to+1] && s.scans == 1
+		}
+		inject, first, last = s.site == "rewind-move-absolute" && back && target, to+1, to+1
+		c.position, c.runStart, c.moved, c.back = to, to+1, true, back
+	} else if n, ok := exportAbsolute(sql, "fetch forward ", " from audit_projection_v1"); ok {
+		first, last = c.position+1, c.position+n
+		if _, seen := s.firstRows[c.fill]; !seen {
+			s.firstRows[c.fill] = first
+		}
+		scanned := s.scans == 1
+		if s.cached && c.runStart <= s.scanFrom && c.position < s.scanTo && last >= s.scanTo {
+			s.scans++
+			if s.scans == 1 {
+				s.scanFill, s.scanAt = c.fill, c.ordinal
+			}
+		}
+		switch {
+		case s.cached && s.site == "first-fetch":
+			// An earlier fill confirmed the block, and this fill's first read is still prefix.
+			inject = !c.fetched && s.prefix[first] && scanned && s.scanFill < c.fill
+		case s.cached && s.site == "post-rewind-fetch":
+			inject = c.back && s.prefix[first] && scanned
+		case s.cached:
+		case s.site == "first-fetch":
+			inject = !c.fetched && s.inside(first)
+		case s.site == "mid-scalar-fetch":
+			// One candidate row arrives, then the error, before the next candidate row.
+			inject, rows = c.fetched && !c.moved && n >= 2 && s.inside(first) && s.inside(first+1), 1
+		case s.site == "post-rewind-fetch":
+			inject = c.back && s.inside(first)
+		}
+		c.position += n
+		c.fetched, c.moved, c.back = true, false, false
+	}
+	if !inject || !s.confirmed || s.fired {
+		return false, 0
+	}
+	s.fired, s.fill, s.at, s.sql, s.first, s.last = true, c.fill, c.ordinal, sql, first, last
+	return true, rows
+}
+
+// placement is the fired statement's safe placement evidence.
+func (s *exportSiteTarget) placement() map[string]any {
+	out := map[string]any{"fired": s.fired, "fill": s.fill, "statement": s.at, "first_row": s.first, "last_row": s.last}
+	if row, ok := s.candidates[s.first]; ok {
+		out["element"], out["piece"] = row.element, row.piece
+	}
+	if s.cached {
+		out["prefix_row"], out["confirming_scans"] = s.prefix[s.first], s.scans
+		out["confirming_scan_fill"], out["confirming_scan_statement"] = s.scanFill, s.scanAt
+		out["confirming_scan_rows"] = [2]int64{s.scanFrom, s.scanTo}
+	}
+	return out
+}
+
+// exportCachedBounds is the source, at 14a17ab6, by which a confirmed block's match bounds stay
+// cached from its confirming scan until its mark is complete.
+const exportCachedBounds = "audit/streamredact.go:167-190 findKnown confirms the block in one FindReaderIndex scan that reads " +
+	"to its end and sets the bounds ready; audit/streamredact.go:246-250 nextRedaction returns at once while matches.ready; " +
+	"audit/projection.go:191-197 Window's deferred cleanup clears the readers and lookahead, never p.state.scalar.matches, " +
+	"which carry to later windows and fills; audit/projection.go:569-577 writeScalar clears matches.ready only after the " +
+	"block's mark; audit/projection.go:609-646 read plain bytes before matches.start from the lookahead and then the " +
+	"outputReader, whose non-sequential row is a MOVE ABSOLUTE (store/audit_projection.go:388-399)"
+
+// exportObservedState names the state a cell's error meets, with its source: a live scan that has
+// consumed candidate bytes, the candidate's cached confirmed match bounds, or fixture coordinates
+// and continuation alone.
+func exportObservedState(state, site string, cached bool) (string, string) {
+	switch {
+	case site == "mid-scalar-fetch":
+		return "live-scan", ""
+	case cached:
+		return "cached-confirmed-bounds", exportCachedBounds
+	case state == "unterminated-pem-block":
+		return "fixture-coordinates", "cached confirmed bounds at this site: source-error/unterminated-pem-block/" + site + "/confirmed-block"
+	}
+	return "fixture-coordinates", ""
+}
+
+// exportPrefixTrace is the cached target's coordinates for the layout's prefixed string, from its
+// observed descriptor: the rows of pieces wholly inside the plain prefix, the string's piece 0
+// row and its last piece row.
+func exportPrefixTrace(l exportErrorLayout, descriptors [][3]int64) (map[int64]bool, int64, int64) {
+	d, e := descriptors[l.prefixed], l.elements[l.prefixed]
+	prefix := map[int64]bool{}
+	for piece := int64(0); (piece+1)*exportPieceBytes <= e.start; piece++ {
+		prefix[d[0]+1+piece] = true
+	}
+	return prefix, d[0] + 1, d[0] + (d[1]+d[2]-1)/d[2]
+}
+
+// exportNativeErrorCell runs one matrix cell. confirmedBlock selects an unterminated block whose
+// confirmed bounds are cached at the site: at the header FETCH, the block's own mark crosses that
+// fill; at the other sites, the error meets a read of the plain prefix before the block.
+func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confirmedBlock bool) {
+	caseName := state + "/" + site
+	if confirmedBlock {
+		caseName += "/confirmed-block"
+	}
+	r := newExportRig(t, x, "")
+	generation := r.generation()
+	// One transaction reads the row's counters, stages the layout and publishes the row through
+	// the expanded defaults: its xact_id is this transaction's id, read first, and its audit_id is
+	// the next value of a sequence no other session of this database writes. Only the timestamp's
+	// length is unknown here; the published row's actual header then decides, through the
+	// reference, whether the placement holds.
+	tx, err := r.db.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(r.ctx)
+	var xid string
+	var nextID int64
+	if err := tx.QueryRow(r.ctx, "select pg_current_xact_id()::text, (select case when is_called then last_value+1 else last_value end from audit_id_seq)").Scan(&xid, &nextID); err != nil {
+		t.Fatal(err)
+	}
+	xact, err := strconv.ParseUint(xid, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nominal := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: [16]byte(generation), AuditID: nextID, At: exportNominalAt},
+		Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: xact, AuditID: nextID}, Kind: "audit.resource.fixture"}
+	var layout exportErrorLayout
+	switch header := exportHeaderBytes(nominal); {
+	case confirmedBlock && site == "header-fetch":
+		layout = exportConfirmedBlockLayout("native-error-"+state+"-"+site+"-confirmed-block", header)
+	case confirmedBlock:
+		layout = exportPrefixedBlockLayout("native-error-" + state + "-" + site + "-confirmed-block")
+	default:
+		layout = exportErrorLayoutFor(state, "native-error-"+state+"-"+site, header)
+	}
+	fixture := layout.fixture
+	stageAuditFixtures(t, r.ctx, tx.Conn(), fixture)
+	p := publishAuditFixture(t, r.ctx, tx.Conn(), fixture.Name)
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	countersExact := p.Cursor.XactID == xact && p.Identity.AuditID == nextID
+	var others int
+	if err := r.db.QueryRow(r.ctx, "select count(*) from audit where source_generation=$1 and id<>$2", generation.String(), p.Identity.AuditID).Scan(&others); err != nil || others != 0 {
+		t.Fatalf("the matrix fixture must be its generation's only row, so fills count from it: %d others (%v)", others, err)
+	}
+	initial := r.cursor(p.Cursor.Generation)
+	candidates, descriptors, probe := exportCandidateRows(t, r, p, layout)
+	headerFill, plan, planned := layout.exportHeaderPlan(p)
+	target := newExportSiteTarget(site, candidates, headerFill)
+	if layout.prefixed >= 0 {
+		target.cache(exportPrefixTrace(layout, descriptors))
+	}
+	marker := "audit-relay-injected-" + state + "-" + site
+	var mu sync.Mutex
+	fired := make(chan struct{}, 1)
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		sql := exportSQLSpace(s.SQL)
+		if !strings.Contains(sql, "audit_projection_v1") {
+			return pgrelay.Steering{}
+		}
+		_, confirmed := r.storage.gcs.Inspect(exportPartKey(p.Cursor, 0))
+		mu.Lock()
+		defer mu.Unlock()
+		target.confirmed = target.confirmed || confirmed
+		inject, rows := target.step(s.Conn, sql)
+		if !inject {
+			return pgrelay.Steering{}
+		}
+		fired <- struct{}{}
+		return pgrelay.Steering{Fail: &pgrelay.Fault{Rows: rows, Code: pgrelay.FaultCode, Message: marker}}
+	})
+	r.start(0, true, false)
+	attempted := auditWait(120*time.Second, func() bool {
+		select {
+		case <-fired:
+			return true
+		default:
+		}
+		return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
+	})
+	mu.Lock()
+	hit, confirmed, fills := target.fired, target.confirmed, target.fills
+	placement := target.placement()
+	mu.Unlock()
+	if hit {
+		auditWait(20*time.Second, func() bool {
+			return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
+		})
+	}
+	log := r.brokers[0].p.Log()
+	native := strings.Contains(log, marker) && strings.Contains(log, pgrelay.FaultCode)
+	wireError := false
+	for _, statement := range r.relays[0].Steered() {
+		if statement.Steered == pgrelay.ActionFail && statement.Code == pgrelay.FaultCode && !statement.End.IsZero() {
+			wireError = true
+		}
+	}
+	// A later parser/continuity/failed-transaction exception cannot stand in for
+	// the injected error even if the exporter eventually refuses the row.
+	substitute := false
+	for _, bad := range []string{"25P02", "header counts", "native row for segment", "native row is missing", "coverage conflict", "sha256 in", "json in"} {
+		substitute = substitute || strings.Contains(log, bad)
+	}
+	_, manifest := r.storage.gcs.Inspect(exportManifestKey(p.Cursor))
+	old := r.cursor(p.Cursor.Generation) == initial
+	clean := exportNoSourceTransaction(r, 0)
+	prefixEqual := exportConfirmedPrefix(t, r.storage, fixture, p)
+	// The candidate's own mark began in the fragment that ends at the header site's boundary: that
+	// stored, confirmed prefix shows its bounds were confirmed and still cached when the next
+	// fill's header FETCH ran.
+	cachedBounds := false
+	if layout.ownMark {
+		mark, _ := plan["mark_offset"].(int64)
+		_, part, ok := r.storage.gcs.Object(exportPartKey(p.Cursor, int(layout.boundary/audit.ProjectionFragmentBytes)-1))
+		cachedBounds = ok && exportMarkPrefixStored(part, layout.boundary-mark)
+	}
+	if x.seed != "" && wireError && confirmed {
+		x.e.record("seed-fault-observed", caseName, auditPass, x.seed, map[string]any{"site": site, "state": state, "sqlstate": pgrelay.FaultCode, "confirmed_fragment": confirmed})
+	}
+	r.stop(0, false)
+	stop()
+	// The retry replays the same immutable source through the same fills: the statement that
+	// failed must recur at the same place. A header site before an unread candidate must read
+	// candidate rows first; production skips a confirmed candidate's bytes, so the cached header
+	// case rests on the stored mark prefix, and the cached prefix cases on the confirming scan.
+	replay := newExportSiteTarget("", candidates, headerFill)
+	if layout.prefixed >= 0 {
+		replay.cache(exportPrefixTrace(layout, descriptors))
+	}
+	stopReplay := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if sql := exportSQLSpace(s.SQL); strings.Contains(sql, "audit_projection_v1") {
+			mu.Lock()
+			replay.step(s.Conn, sql)
+			mu.Unlock()
+		}
+		return pgrelay.Steering{}
+	})
+	before := r.storage.inventory()
+	r.start(0, true, false)
+	done := r.await(p.Cursor)
+	stopReplay()
+	mu.Lock()
+	replayed := hit && replay.statements[[2]int{target.fill, target.at}] == target.sql
+	replayFirst, replaySeen := replay.firstRows[headerFill]
+	replayScans := replay.scans
+	scanBefore := replay.scanFill < target.fill || replay.scanFill == target.fill && replay.scanAt < target.at
+	mu.Unlock()
+	cached := layout.ownMark || layout.prefixed >= 0
+	observed, reason := exportObservedState(state, site, cached)
+	placement["observed_state"], placement["state_source"] = observed, reason
+	placement["replay_first_row_inside_candidate"] = replaySeen && replay.inside(replayFirst)
+	switch {
+	case layout.prefixed >= 0:
+		// The failed read followed exactly one confirming scan; the retry repeats that scan before
+		// the same statement, and a later fill's first FETCH is the one the reference places in
+		// the plain prefix.
+		placement["replay_confirming_scans"], placement["replay_scan_before_statement"] = replayScans, scanBefore
+		replayed = replayed && target.scans == 1 && replayScans == 1 && scanBefore
+		if site == "first-fetch" {
+			replayed = replayed && planned && target.fill == headerFill && target.scanFill < target.fill
+		}
+	case site == "header-fetch" && layout.ownMark:
+		placement["stored_mark_prefix_confirmed"] = cachedBounds
+		replayed = replayed && planned && cachedBounds
+	case site == "header-fetch":
+		replayed = replayed && planned && replaySeen && replay.inside(replayFirst)
+	}
+	placement["replayed_same_statement"] = replayed
+	placement["header_fill"], placement["header_plan"], placement["header_planned"] = headerFill, plan, planned
+	placement["replay_header_fill_first_row"], placement["probe"] = replayFirst, probe
+	placement["counters_read_in_publishing_transaction"] = countersExact
+	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes", map[string]any{"site": site, "state": state, "injection_fired": hit, "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "fills": fills})
+	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
+	equal := false
+	if found {
+		equal, _ = exportCompareFixture(t, r.storage, row, fixture, p)
+	}
+	reused := true
+	for key, o := range before {
+		now, ok := r.storage.gcs.Inspect(key)
+		reused = reused && ok && now.Generation == o.Generation && bytes.Equal(now.Body, o.Body)
+	}
+	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && exportOccurrences(exportRecords(t, r.storage), p.Cursor) == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": exportOccurrences(exportRecords(t, r.storage), p.Cursor)})
+}
+func exportConfirmedPrefix(t *testing.T, s *exportStorage, f auditFixture, p auditPublished) bool {
+	t.Helper()
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() { err := f.writeReference(writer, p); _ = writer.CloseWithError(err); done <- err }()
+	compare := &exportEqualWriter{reference: reader}
+	parts := 0
+	for {
+		_, part, ok := s.gcs.Object(exportPartKey(p.Cursor, parts))
+		if !ok {
+			break
+		}
+		_, _ = compare.Write(part)
+		parts++
+	}
+	_ = reader.Close()
+	<-done
+	return parts > 0 && compare.equal
+}
+
+func exportVerifierError(t *testing.T, x *exportRun, state string) {
+	r := newExportRig(t, x, "")
+	// Keys are deliberately not redacted by projection v1. These known-valid
+	// JSON keys put the verifier's byte scanner in each candidate-shaped string
+	// without storing unsafe caller-text values or inventing an archive object.
+	var candidate []auditFixturePart
+	switch state {
+	case "unfinished-pem-header":
+		candidate = []auditFixturePart{{Text: "-----BEGIN ", Count: 1}, {Text: "A ", Count: 6 << 20}, {Text: "x", Count: 1}}
+	case "aws-token-candidate":
+		candidate = []auditFixturePart{{Text: "AKIA", Count: 1}, {Text: "A", Count: 12 << 20}, {Text: " ", Count: 1}}
+	case "unterminated-pem-block":
+		candidate = []auditFixturePart{{Text: exportPEMHeader, Count: 1}, {Text: "A ", Count: 6 << 20}}
+	}
+	f := auditFixture{Name: "verifier-error-" + state, Kind: "audit.resource.fixture", Detail: fixtureObject(auditFixtureMember{Key: candidate, Value: fixtureNull()})}
+	stageAuditFixtures(t, r.ctx, r.db, f)
+	p := publishAuditFixture(t, r.ctx, r.db, f.Name)
+	r.start(0, true, false)
+	done := r.await(p.Cursor)
+	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
+	if !done || !found {
+		x.judge("verifier-error-not-eof", state, false, "real broker exports the complete valid source before a read fault", map[string]any{"delivered": done, "found": found})
+		return
+	}
+	r.stop(0, false)
+	// Cut inside reconstructed bytes, not in a manifest or metadata read.
+	part := exportPartKey(p.Cursor, 1)
+	cut := r.storage.arm(func(req exportStorageRequest) bool {
+		return req.Method == http.MethodGet && req.Media && req.Key == part
+	}, exportStorageAction{Cut: 1 << 20})
+	code, out := r.verify(row, false)
+	observed := false
+	select {
+	case <-cut.entered:
+		observed = true
+	default:
+	}
+	errorItself := bytes.Contains(out, []byte("read")) && (bytes.Contains(out, []byte("unexpected EOF")) || bytes.Contains(out, []byte("connection"))) && !bytes.Contains(out, []byte("short read")) && !bytes.Contains(out, []byte("sha256")) && !bytes.Contains(out, []byte("json in"))
+	x.judge("verifier-error-not-eof", state, observed && code == 1 && errorItself && exportNoWitness(out), "the real CLI returns the storage-body read error itself, not a length/digest/parse substitute, and prints no witness", map[string]any{"cut_inside_fragment": observed, "exit": code, "operational_read_error": errorItself, "no_witness": exportNoWitness(out)})
+	if x.seed != "" && observed {
+		x.e.record("seed-fault-observed", "verifier-"+state, auditPass, x.seed, map[string]any{"fragment_body_cut": true})
+	}
+}
+
+func TestAuditExportErrorSiteMatching(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		sql, prefix, suffix string
+		n                   int64
+		ok                  bool
+	}{
+		{"MOVE ABSOLUTE 42 IN audit_projection_v1", "move absolute ", " in audit_projection_v1", 42, true},
+		{"fetch forward 16 from audit_projection_v1", "fetch forward ", " from audit_projection_v1", 16, true},
+		{"fetch absolute 1 from audit_projection_v1", "fetch forward ", " from audit_projection_v1", 0, false},
+	} {
+		n, ok := exportAbsolute(row.sql, row.prefix, row.suffix)
+		if n != row.n || ok != row.ok {
+			t.Errorf("native site classification=%d/%t, want %d/%t", n, ok, row.n, row.ok)
+		}
+	}
+	// Each site fires once, at its own statement, only on candidate rows and only once armed.
+	const declare = "declare audit_projection_v1 scroll cursor without hold for select 1"
+	sequence := []string{
+		declare, "fetch absolute 1 from audit_projection_v1", "fetch forward 16 from audit_projection_v1", // rows 2-17
+		"move absolute 8 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // back to row 9, rows 9-24
+		"fetch forward 16 from audit_projection_v1",                                           // rows 25-40, mid-scalar
+		"move absolute 9 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // back to row 10, rows 10-25
+		declare, "fetch absolute 1 from audit_projection_v1", "move absolute 19 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // rows 20-35
+		declare, "fetch absolute 1 from audit_projection_v1",
+	}
+	candidates := map[int64]exportCandidateRow{}
+	for row := int64(10); row <= 40; row++ {
+		candidates[row] = exportCandidateRow{element: 1, piece: row - 10}
+	}
+	for _, want := range []struct {
+		site           string
+		fill, at, rows int
+		first          int64
+	}{
+		{"first-fetch", 2, 4, 0, 20},
+		{"mid-scalar-fetch", 1, 6, 1, 25},
+		{"rewind-move-absolute", 1, 7, 0, 10},
+		{"post-rewind-fetch", 1, 8, 0, 10},
+		{"header-fetch", 3, 2, 0, 1},
+	} {
+		for _, armed := range []bool{false, true} {
+			target := newExportSiteTarget(want.site, candidates, 3)
+			target.confirmed = armed
+			fires, rows := 0, -1
+			for _, sql := range sequence {
+				if inject, n := target.step(7, sql); inject {
+					fires, rows = fires+1, n
+				}
+			}
+			if !armed && fires != 0 {
+				t.Errorf("%s fired %d times before a confirmed fragment", want.site, fires)
+			}
+			if armed && (fires != 1 || rows != want.rows || target.fill != want.fill || target.at != want.at || target.first != want.first) {
+				t.Errorf("%s fired %d times with %d rows at fill %d statement %d row %d, want once with %d rows at fill %d statement %d row %d", want.site, fires, rows, target.fill, target.at, target.first, want.rows, want.fill, want.at, want.first)
+			}
+			if armed && target.statements[[2]int{target.fill, target.at}] != sequence[map[string]int{"first-fetch": 11, "mid-scalar-fetch": 5, "rewind-move-absolute": 6, "post-rewind-fetch": 7, "header-fetch": 13}[want.site]] {
+				t.Errorf("%s recorded a different statement than it failed", want.site)
+			}
+		}
+	}
+	// Each layout's candidates are exactly the pieces wholly inside its credential bytes, and the
+	// whole-string redactor sees the marks the placement relies on.
+	for _, want := range []struct {
+		state       string
+		element     int
+		first, last int64
+		redacted    string
+	}{
+		{"unfinished-pem-header", 1, 0, 23, ""},
+		{"aws-token-candidate", 1, 0, 19, `[redacted] stop`},
+		{"aws-token-candidate", 2, 1, 4, `[redacted] [redacted] stop`},
+		{"unterminated-pem-block", 1, 0, 24, `[redacted]`},
+		{"unterminated-pem-block", 2, 1, 5, `[redacted] [redacted]`},
+	} {
+		l := exportErrorLayoutFor(want.state, "unit", 300)
+		e := l.elements[want.element]
+		first, last, ok := e.pieces()
+		if !ok || first != want.first || last != want.last {
+			t.Errorf("%s element %d candidate pieces %d-%d (%t), want %d-%d", want.state, want.element, first, last, ok, want.first, want.last)
+		}
+		text := fixtureParts(e.parts)
+		if want.redacted == "" {
+			want.redacted = text
+		}
+		if got := (audit.Redactor{}).Text(text).String(); got != want.redacted {
+			t.Errorf("%s element %d redacts to %d bytes, want %d", want.state, want.element, len(got), len(want.redacted))
+		}
+	}
+	// The marked layout places its first mark across fill 4's boundary for every legal timestamp
+	// length, no fraction through six digits, 2 to 9 bytes before the boundary, and the arithmetic
+	// reproduces the reference's length. A header outside that range is still refused: two more
+	// counter digits put the mark at the boundary, and three fewer with no fraction put it 12
+	// bytes before.
+	generation := audit.SourceGeneration{1, 2, 3}
+	nominal := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: [16]byte(generation), AuditID: 1234, At: exportNominalAt},
+		Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: 98765, AuditID: 1234}, Kind: "audit.resource.fixture"}
+	for _, state := range []string{"aws-token-candidate", "unterminated-pem-block"} {
+		l := exportErrorLayoutFor(state, "unit", exportHeaderBytes(nominal))
+		fractions := []int{0, 123456000}
+		if state == "aws-token-candidate" {
+			fractions = []int{0, 100000000, 120000000, 123000000, 123400000, 123450000, 123456000}
+		}
+		for _, nanos := range fractions {
+			published := nominal
+			published.Identity.At = time.Date(2026, 1, 2, 3, 4, 5, nanos, time.UTC)
+			fill, evidence, ok := l.exportHeaderPlan(published)
+			mark, _ := evidence["mark_offset"].(int64)
+			if !ok || fill != 4 || mark < exportMarkedBoundary-9 || mark > exportMarkedBoundary-2 {
+				t.Errorf("%s with %d ns plans fill %d (%t), want fill 4 with its mark 2 to 9 bytes before the boundary: %v", state, nanos, fill, ok, evidence)
+			}
+		}
+		if state != "aws-token-candidate" {
+			continue
+		}
+		wider := nominal
+		wider.Cursor.XactID = 9876500
+		shorter := nominal
+		shorter.Identity.AuditID, shorter.Cursor.AuditID = 1, 1
+		shorter.Identity.At = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		for _, outside := range []auditPublished{wider, shorter} {
+			if fill, evidence, ok := l.exportHeaderPlan(outside); ok {
+				t.Errorf("%s plans fill %d for a header outside the mark's range: %v", state, fill, evidence)
+			}
+		}
+	}
+	l := exportErrorLayoutFor("unfinished-pem-header", "unit", exportHeaderBytes(nominal))
+	if fill, evidence, ok := l.exportHeaderPlan(nominal); !ok || fill < 3 {
+		t.Errorf("the verbatim layout plans fill %d (%t), want a fill from 3 inside a candidate: %v", fill, ok, evidence)
+	}
+	// The confirmed-block layout puts the block's own mark across fill 4's boundary, unfinished
+	// there for every legal timestamp: 2 to 9 of its 10 bytes come before the boundary. A header
+	// that would finish the mark exactly at the boundary is refused, since the next fill would then
+	// start with no cached bounds.
+	confirmedLayout := exportConfirmedBlockLayout("unit", exportHeaderBytes(nominal))
+	if first, last, ok := confirmedLayout.elements[1].pieces(); !ok || first != 0 || last != 24 {
+		t.Errorf("confirmed block candidate pieces %d-%d (%t), want 0-24", first, last, ok)
+	}
+	if got := (audit.Redactor{}).Text(fixtureParts(confirmedLayout.elements[1].parts)).String(); got != "[redacted]" {
+		t.Errorf("the confirmed block redacts to %d bytes, want one mark", len(got))
+	}
+	for _, nanos := range []int{0, 123456000} {
+		published := nominal
+		published.Identity.At = time.Date(2026, 1, 2, 3, 4, 5, nanos, time.UTC)
+		fill, evidence, ok := confirmedLayout.exportHeaderPlan(published)
+		mark, _ := evidence["mark_offset"].(int64)
+		if !ok || fill != 4 || evidence["own_candidate_mark"] != true || mark < exportMarkedBoundary-9 || mark > exportMarkedBoundary-2 {
+			t.Errorf("confirmed block with %d ns plans fill %d (%t), want fill 4 with its own mark unfinished: %v", nanos, fill, ok, evidence)
+		}
+	}
+	finished := nominal
+	finished.Identity.AuditID, finished.Cursor.AuditID = 123, 123
+	finished.Identity.At = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if fill, evidence, ok := confirmedLayout.exportHeaderPlan(finished); ok {
+		t.Errorf("confirmed block plans fill %d although its mark finishes at the boundary: %v", fill, evidence)
+	}
+	// Only an unfinished mark after its string's opening quote, in a whole fragment, is stored
+	// evidence of cached bounds.
+	part := bytes.Repeat([]byte{'f'}, audit.ProjectionFragmentBytes)
+	copy(part[len(part)-7:], `"[redac`)
+	for _, want := range []struct {
+		part    []byte
+		emitted int64
+		ok      bool
+	}{{part, 6, true}, {part, 5, false}, {part, 10, false}, {part[1:], 6, false}} {
+		if got := exportMarkPrefixStored(want.part, want.emitted); got != want.ok {
+			t.Errorf("stored mark prefix of %d emitted bytes in %d bytes = %t, want %t", want.emitted, len(want.part), got, want.ok)
+		}
+	}
+	// Every cell names the state its error meets: the fifteen coordinate cells point the
+	// confirmed block's non-scan sites at their cached cells, and the cached cells cite the source
+	// that keeps the bounds.
+	for _, state := range exportErrorStates {
+		for _, site := range exportErrorSites {
+			observed, reason := exportObservedState(state, site, false)
+			want := "fixture-coordinates"
+			if site == "mid-scalar-fetch" {
+				want = "live-scan"
+			}
+			cited := state == "unterminated-pem-block" && site != "mid-scalar-fetch"
+			if observed != want || (reason != "") != cited {
+				t.Errorf("%s/%s observes %q with reason %q, want %q with a reason %t", state, site, observed, reason, want, cited)
+			}
+		}
+	}
+	for _, site := range []string{"first-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"} {
+		if observed, reason := exportObservedState("unterminated-pem-block", site, true); observed != "cached-confirmed-bounds" || reason != exportCachedBounds {
+			t.Errorf("the confirmed-block %s cell observes %q with reason %q", site, observed, reason)
+		}
+	}
+	// A cached target fails a prefix read only after one run of reads from the string's piece 0
+	// row through its last piece row: the rewind and post-rewind that follow the scan, and the
+	// first FETCH of a later fill. Without that scan nothing fires.
+	cachedSequence := []string{
+		declare, "fetch absolute 1 from audit_projection_v1", "move absolute 9 in audit_projection_v1",
+		"fetch forward 16 from audit_projection_v1",                                            // structure rows 10-25
+		"move absolute 10 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // scan rows 11-26
+		"fetch forward 16 from audit_projection_v1",                                            // scan rows 27-42, through the last piece row 30
+		"move absolute 10 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // output back to row 11
+		declare, "fetch absolute 1 from audit_projection_v1", "move absolute 13 in audit_projection_v1", "fetch forward 16 from audit_projection_v1", // rows 14-29
+	}
+	prefix := map[int64]bool{}
+	for row := int64(11); row <= 18; row++ {
+		prefix[row] = true
+	}
+	for _, want := range []struct {
+		site     string
+		fill, at int
+		first    int64
+		index    int
+	}{
+		{"rewind-move-absolute", 1, 8, 11, 7},
+		{"post-rewind-fetch", 1, 9, 11, 8},
+		{"first-fetch", 2, 4, 14, 12},
+	} {
+		for _, sequence := range [][]string{cachedSequence, append(slices.Clone(cachedSequence[:6]), cachedSequence[7:]...)} {
+			target := newExportSiteTarget(want.site, nil, 0)
+			target.cache(prefix, 11, 30)
+			target.confirmed = true
+			fires := 0
+			for i, sql := range sequence {
+				if inject, _ := target.step(7+i/9, sql); inject {
+					fires++
+				}
+			}
+			scanned := len(sequence) == len(cachedSequence)
+			if !scanned && (fires != 0 || target.scans != 0) {
+				t.Errorf("cached %s fired %d times with %d scans and no confirming scan", want.site, fires, target.scans)
+			}
+			if scanned && (fires != 1 || target.fill != want.fill || target.at != want.at || target.first != want.first ||
+				target.scans != 1 || target.scanFill != 1 || target.scanAt != 7 || target.statements[[2]int{target.fill, target.at}] != sequence[want.index]) {
+				t.Errorf("cached %s fired %d times at fill %d statement %d row %d after %d scans at fill %d statement %d, want once at fill %d statement %d row %d after one scan at fill 1 statement 7",
+					want.site, fires, target.fill, target.at, target.first, target.scans, target.scanFill, target.scanAt, want.fill, want.at, want.first)
+			}
+		}
+	}
+	// The prefixed layout's candidate is the block after 8 MiB of plain text, the whole-string
+	// redactor marks only the block, and the reference places fill 4's start in the plain prefix.
+	prefixed := exportPrefixedBlockLayout("unit")
+	if first, last, ok := prefixed.elements[1].pieces(); !ok || first != 32 || last != 56 {
+		t.Errorf("prefixed block candidate pieces %d-%d (%t), want 32-56", first, last, ok)
+	}
+	if got := (audit.Redactor{}).Text(fixtureParts(prefixed.elements[1].parts)).String(); got != strings.Repeat("q", 8<<20)+"[redacted]" {
+		t.Errorf("the prefixed block redacts to %d bytes, want the plain prefix and one mark", len(got))
+	}
+	if fill, evidence, ok := prefixed.exportHeaderPlan(nominal); !ok || fill != 4 || evidence["prefix_piece"].(int64) > 31 {
+		t.Errorf("the prefixed layout plans fill %d (%t), want fill 4 inside the plain prefix: %v", fill, ok, evidence)
+	}
+	rows, scanFrom, scanTo := exportPrefixTrace(prefixed, [][3]int64{{1000, 0, exportPieceBytes}, {2000, exportPartsBytes(prefixed.elements[1].parts), exportPieceBytes}})
+	if len(rows) != 32 || !rows[2001] || !rows[2032] || rows[2033] || scanFrom != 2001 || scanTo != 2057 {
+		t.Errorf("prefixed trace has %d prefix rows, scan rows %d-%d, want 2001-2032 and 2001-2057", len(rows), scanFrom, scanTo)
+	}
+}

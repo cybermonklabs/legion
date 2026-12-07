@@ -1,0 +1,788 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+)
+
+var exportProperties = []string{
+	"once-across-histories", "sealed-drain", "held-xid-not-skipped", "replay-reconciles",
+	"adopt-validates-identity", "coverage-validation", "skipped-rotation-diagnostic",
+	"lag-includes-held", "rc-rotation-race", "source-xact-within-premise", "source-xact-no-xid",
+	"batch-bounds", "backlog-drain", "actual-winner-fresh-snapshot", "rotation-fence",
+	"no-source-during-output", "work-pool-release", "release-availability", "metrics-enabled",
+	"two-minute-delivery", "drain-operations", "open-fill-horizon", "archive-only-rows",
+}
+
+func TestAuditRuntimeExport(t *testing.T) {
+	// Not parallel: real scheduling and source-transaction durations are proof subjects.
+	if !auditChild() {
+		runAuditScenario(t, "export")
+		return
+	}
+	in := childInputs(t)
+	e := openAuditEvidence(t, in)
+	x := &exportRun{in: in, e: e, selected: runtimeProperties(t, append(append([]string(nil), exportProperties...), "seed-fault-observed")...), seed: strings.TrimSpace(exportSeedEnv())}
+	if x.wants("held-xid-not-skipped") {
+		x.subcase(t, "lower-xid-commit-and-abort", func(t *testing.T) { exportHeldXID(t, x) })
+	}
+	if x.wants("batch-bounds") {
+		x.subcase(t, "encoded-byte-boundary-split-xid", func(t *testing.T) { exportByteBoundary(t, x) })
+	}
+	if x.wants("backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations") {
+		x.subcase(t, "normal-scheduling-25000-and-new-ordinary", func(t *testing.T) { exportBacklogDelivery(t, x) })
+	}
+	if x.wants("replay-reconciles", "no-source-during-output", "release-availability", "work-pool-release") {
+		x.subcase(t, "storage-failure-crash-replay-and-capacity", func(t *testing.T) { exportNetwork(t, x) })
+	}
+	if x.wants("actual-winner-fresh-snapshot", "coverage-validation", "adopt-validates-identity") {
+		x.subcase(t, "different-candidates-actual-winner", func(t *testing.T) { exportWinner(t, x) })
+	}
+	if x.wants("metrics-enabled", "lag-includes-held") {
+		x.subcase(t, "scraped-independent-lag", func(t *testing.T) { exportLag(t, x) })
+	}
+	if x.wants("rotation-fence", "rc-rotation-race") {
+		x.subcase(t, "real-rotation-command", func(t *testing.T) { exportRotation(t, x) })
+	}
+	if x.wants("open-fill-horizon") {
+		x.subcase(t, "read-only-fill-does-not-fence-new-commit", func(t *testing.T) { exportOpenFill(t, x) })
+	}
+	if x.wants("once-across-histories", "sealed-drain", "archive-only-rows", "skipped-rotation-diagnostic") {
+		x.subcase(t, "two-postgresql-histories", func(t *testing.T) { exportHistories(t, x) })
+	}
+	x.complete("every requested export operation finished")
+}
+
+func exportTxRow(t *testing.T, ctx context.Context, tx pgx.Tx, label string) audit.Cursor {
+	t.Helper()
+	var g, xid string
+	var id int64
+	if err := tx.QueryRow(ctx, `insert into audit(kind,actor,detail,facts) values('request.created','audit-runtime',jsonb_build_object('note',$1::text),'{}') returning source_generation::text,xact_id::text,id`, label).Scan(&g, &xid, &id); err != nil {
+		t.Fatal(err)
+	}
+	generation, _ := audit.ParseSourceGeneration(g)
+	x, _ := strconv.ParseUint(xid, 10, 64)
+	return audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: x, AuditID: id}
+}
+func exportHeldXID(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	lower := connectToBroker(t, r.dsn)
+	tx, err := lower.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	lo := exportTxRow(t, r.ctx, tx, "held-lower")
+	hi := r.append(1, 0, "higher-commit")[0]
+	abortedConn := connectToBroker(t, r.dsn)
+	aborted, err := abortedConn.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := exportTxRow(t, r.ctx, aborted, "abort")
+	if err := aborted.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	r.start(0, true, false)
+	round := r.awaitRound(0, began)
+	before := r.cursor(lo.Generation)
+	beforeRows := exportRecords(t, r.storage)
+	fenced := round && before.Compare(lo) < 0 && exportOccurrences(beforeRows, hi) == 0 && exportOccurrences(beforeRows, lo) == 0
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.restart(0)
+	drained := r.await(hi)
+	rows := exportRecords(t, r.storage)
+	x.judge("held-xid-not-skipped", "held-lower-commit", fenced && drained && exportAllOnce(rows, []audit.Cursor{lo, hi}) && exportOccurrences(rows, gone) == 0, "no cursor or object passes xmin; committed lower and higher rows appear once; aborted row never appears", map[string]any{"discovery_finished": round, "fenced": fenced, "lower_occurrences": exportOccurrences(rows, lo), "higher_occurrences": exportOccurrences(rows, hi), "aborted_occurrences": exportOccurrences(rows, gone), "drained": drained})
+	// The abort arm releases xmin without ever making its row visible.
+	r.stop(0, false)
+	tx2, err := lower.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lo2 := exportTxRow(t, r.ctx, tx2, "held-then-abort")
+	hi2 := r.append(1, 0, "after-aborted-lower")[0]
+	began = time.Now()
+	r.start(0, true, false)
+	round = r.awaitRound(0, began)
+	blocked := exportOccurrences(exportRecords(t, r.storage), hi2) == 0
+	if err := tx2.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.restart(0)
+	drained = r.await(hi2)
+	rows = exportRecords(t, r.storage)
+	x.judge("held-xid-not-skipped", "held-lower-abort", round && blocked && drained && exportOccurrences(rows, lo2) == 0 && exportOccurrences(rows, hi2) == 1, "aborting the lower transaction releases the committed higher row without archiving the aborted row", map[string]any{"fenced": blocked, "drained": drained, "aborted_occurrences": exportOccurrences(rows, lo2), "committed_occurrences": exportOccurrences(rows, hi2)})
+}
+
+func exportByteBoundary(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	// Each repetition holds an actual newline, a quote, one backslash and the HTML bytes
+	// < and &: the PostgreSQL escape string E'\n"\\<&' (the Go raw string passes it unchanged).
+	// Their JSON escapes exercise encoded accounting.
+	rows, err := r.db.Query(r.ctx, `insert into audit(kind,actor,detail,facts) select 'request.created','audit-runtime',jsonb_build_object('note',repeat(E'\n"\\<&',220000)||i::text),'{}'::jsonb from generate_series(1,5)i returning source_generation::text,xact_id::text,id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected []audit.Cursor
+	for rows.Next() {
+		var g, xx string
+		var id int64
+		if err := rows.Scan(&g, &xx, &id); err != nil {
+			t.Fatal(err)
+		}
+		gen, _ := audit.ParseSourceGeneration(g)
+		xid, _ := strconv.ParseUint(xx, 10, 64)
+		expected = append(expected, audit.Cursor{Generation: gen, Phase: audit.CursorXact, XactID: xid, AuditID: id})
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		t.Fatal(rows.Err())
+	}
+	var newlines bool
+	if err := r.db.QueryRow(r.ctx, `select bool_and(strpos(detail->>'note', chr(10)) > 0 and strpos(detail->>'note', E'\\\\') = 0)
+		from audit where id = any($1::bigint[])`, []int64{expected[0].AuditID, expected[len(expected)-1].AuditID}).Scan(&newlines); err != nil {
+		t.Fatal(err)
+	}
+	r.start(0, true, false)
+	drained := r.await(expected[len(expected)-1])
+	records := exportRecords(t, r.storage)
+	bounded, counts := exportObjectBounds(r.storage)
+	indices := map[string]bool{}
+	allInline := true
+	maximal := true
+	for _, row := range records {
+		indices[row.Index] = true
+		allInline = allInline && row.Record.Form == "inline"
+	}
+	keys := make([]string, 0, len(indices))
+	for key := range indices {
+		keys = append(keys, key)
+	}
+	for _, key := range keys {
+		object, _ := r.storage.gcs.Inspect(key)
+		end, _ := audit.ParseCursor(expected[0].Generation, object.Metadata["end_cursor"])
+		for _, row := range records {
+			if row.Cursor.Compare(end) > 0 {
+				// The next record's stored line, not a re-encoding, is what the batch declined.
+				if len(object.Body)+row.Line+1 <= 8<<20 {
+					maximal = false
+				}
+				break
+			}
+		}
+	}
+	x.judge("batch-bounds", "encoded-byte-split-xid", newlines && drained && bounded && len(indices) > 1 && allInline && maximal && exportAllOnce(records, expected), "each complete ordinary record stays inline, a byte-cut batch resumes inside one xid, and encoded objects include envelopes/newlines within 8 MiB", map[string]any{"source_newlines_single_backslashes": newlines, "drained": drained, "objects": counts, "indexes": len(indices), "inline": allInline, "maximal_batches": maximal, "once": exportAllOnce(records, expected)})
+}
+
+func exportBacklogDelivery(t *testing.T, x *exportRun) {
+	if ok, why := containerAvailable(); !ok {
+		for _, p := range []string{"backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations"} {
+			x.unknown(p, "docker-process-limits", why)
+		}
+		return
+	}
+	r := newExportRig(t, x, "")
+	r.start(0, true, true)
+	r.start(1, true, true)
+	r.cliSession()
+	if !r.release() {
+		t.Fatal("warm the real CLI release before timed observations")
+	}
+	for slot := range 2 {
+		r.brokers[slot].p.Await(t, "audit export on")
+		if !r.awaitRound(slot, time.Now().Add(-time.Minute)) {
+			t.Fatal("the real startup drain did not finish before timed commits")
+		}
+	}
+	// Commit only after both startup drains. This uses normal 60-second ticks,
+	// not a restart, a sleep masquerading as a tick, or a head-only clock hook.
+	token := r.readerToken()
+	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, func(ctx context.Context, slot int, since, until time.Time) int {
+		return r.readLogPeriod(ctx, slot, token, since, until)
+	})
+	burstDone := r.observeBurst(burst)
+	start := time.Now()
+	expected := r.append(25_000, 0, "backlog-")
+	committed := time.Now()
+	planOK, plan := exportLagPlan(t, r, expected[0].Generation)
+	x.judge("backlog-drain", "actual-lag-index-only-plan", planOK, "the real25000-row backlog lag query uses INCLUDE index-only ranges without a Sort or heap scan", plan)
+	burstResult := exportWaitChannel(t, "admitted eight-backend export burst", burstDone)
+	activeBurst, burstRelease, burstStatuses := burstResult.active, burstResult.release, burstResult.statuses
+	pagesOK := len(burstStatuses) == 6
+	for _, status := range burstStatuses {
+		pagesOK = pagesOK && status == 200
+	}
+	load := r.startLoad(burst.Since, burst.Until)
+	last := expected[len(expected)-1]
+	delivered := r.await(last)
+	elapsed := time.Since(committed)
+	releaseOK := r.release()
+	good, bad := load.stop()
+	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters and six actual grant-log pages occupy four active work backends each while a real CLI release completes", map[string]any{"four_active": burst.Active, "page_statuses": burstStatuses, "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
+	rows := exportRecords(t, r.storage)
+	bounded, counts := exportObjectBounds(r.storage)
+	batchRows := []int{}
+	for _, o := range r.storage.inventory() {
+		if o.ContentType == "application/x-ndjson" {
+			batchRows = append(batchRows, bytes.Count(o.Body, []byte{'\n'}))
+		}
+	}
+	x.judge("backlog-drain", "25000-small-rows", delivered && exportAllOnce(rows, expected) && bounded && len(batchRows) >= 3, "all 25000 rows drain through unchanged 10000-row/8-MiB batches, including an xid split", map[string]any{"expected": len(expected), "once": exportAllOnce(rows, expected), "delivered": delivered, "batch_rows": batchRows, "objects": counts, "seconds": elapsed.Seconds()})
+	x.judge("two-minute-delivery", "ordinary-normal-round", delivered && elapsed <= 2*time.Minute && releaseOK && good > 0 && bad == 0, "new ordinary rows deliver within two minutes at 500m/1GiB with two racing exporters, real pages and successful CLI releases", map[string]any{"seconds": elapsed.Seconds(), "rows": len(expected), "release": releaseOK, "page_successes": good, "page_failures": bad})
+	for slot := range 2 {
+		isolation := r.brokers[slot].container.Isolation(t)
+		x.judge("two-minute-delivery", "timed-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "effective500m CPU,1GiB memory, read-only non-root process", isolation)
+	}
+	exportBatchOperations(t, x, r, "25000-and-ordinary")
+	// No held/steered source transaction is excluded from this timed run.
+	auditWait(10*time.Second, func() bool {
+		for _, relay := range r.relays {
+			for _, tx := range relay.Transactions() {
+				if !tx.Begin.Before(start) && sourceKindOf(tx) != "" && tx.End.IsZero() {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	r.assertPremise("25000-and-ordinary", start, nil)
+	for slot := range 2 {
+		active := exportFourActive(r.relays[slot], r.monitor.Samples(), start)
+		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show all four admitted work backends active in each broker", map[string]any{"broker": slot, "four_active_seen": active})
+	}
+}
+func exportFourActive(relay *pgrelay.Relay, samples []backendSample, since time.Time) bool {
+	work := map[uint32]bool{}
+	for _, s := range relay.Statements() {
+		if exportSQLIsFill(s.SQL) || exportSQLIsLog(s.SQL) {
+			work[s.PID] = true
+		}
+	}
+	counts := map[int64]map[uint32]bool{}
+	for _, s := range samples {
+		if !s.At.Before(since) && s.State == "active" && work[s.PID] {
+			tick := s.At.UnixNano() / int64(100*time.Millisecond)
+			if counts[tick] == nil {
+				counts[tick] = map[uint32]bool{}
+			}
+			counts[tick][s.PID] = true
+			if len(counts[tick]) >= 4 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func exportNetwork(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	r.start(0, false, false)
+	r.cliSession()
+	if !r.release() {
+		t.Fatal("warm the actual release")
+	}
+	r.stop(0, false)
+	expected := r.append(3, 0, "network-")
+	start := r.cursor(expected[0].Generation)
+	failure := r.storage.arm(exportIndexUpload, exportStorageAction{Fail: true})
+	r.start(0, true, false)
+	exportWaitChannel(t, "failed real index create", failure.entered)
+	r.brokers[0].p.Await(t, "audit export: a round left work unexported")
+	unchanged := r.cursor(start.Generation) == start
+	available := r.release()
+	x.judge("release-availability", "bucket-failure", unchanged && available, "a failed bucket write advances nothing and stops no actual CLI release", map[string]any{"cursor_unchanged": unchanged, "release": available})
+	r.stop(0, false)
+	hold := r.storage.arm(exportIndexUpload, exportStorageAction{Hold: true})
+	r.start(0, true, false)
+	exportWaitChannel(t, "held index upload", hold.entered)
+	noTx := exportNoSourceTransaction(r, 0)
+	x.judge("no-source-during-output", "held-index-create", noTx, "no source query/portal/transaction remains during the actual held network request", map[string]any{"no_open_source": noTx})
+	if x.wants("work-pool-release", "release-availability") {
+		exportHeldWork(t, x, r, hold)
+	}
+	r.stop(0, true)
+	hold.Release()
+	r.start(0, true, false)
+	drained := r.await(expected[len(expected)-1])
+	r.stop(0, false)
+	// Crash after confirmed index and before CAS: hold the actual update Execute.
+	newRows := r.append(3, 0, "before-cas-")
+	old := r.cursor(start.Generation)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if exportSQLIsCAS(s.SQL) {
+			once.Do(func() { entered <- struct{}{} })
+			return pgrelay.Steering{Hold: release}
+		}
+		return pgrelay.Steering{}
+	})
+	r.start(0, true, false)
+	exportWaitChannel(t, "CAS held after actual object creation", entered)
+	beforeCAS := r.cursor(old.Generation) == old
+	createdBefore := exportCreatedCount(r.storage)
+	r.stop(0, true)
+	close(release)
+	stop()
+	r.start(0, true, false)
+	replayed := r.await(newRows[len(newRows)-1])
+	createdAfter := exportCreatedCount(r.storage)
+	rows := exportRecords(t, r.storage)
+	x.judge("replay-reconciles", "index-confirmed-before-cas", drained && beforeCAS && replayed && createdAfter == createdBefore && exportAllOnce(rows, append(expected, newRows...)), "restart reconciles the recorded deterministic index, uploads no new object and archives each identity once", map[string]any{"cursor_old_before_crash": beforeCAS, "drained": replayed, "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(rows, append(expected, newRows...))})
+	if x.seed == "export-restored-cursor" {
+		exportRewoundCursor(t, x, r, start, append(expected, newRows...))
+	}
+	// An uncertain successful create must be read back rather than duplicated.
+	r.stop(0, false)
+	uncertainRows := r.append(1, 0, "uncertain-")
+	lost := r.storage.arm(exportIndexUpload, exportStorageAction{Lose: true})
+	r.start(0, true, false)
+	exportWaitChannel(t, "lost real storage response", lost.entered)
+	recovered := r.await(uncertainRows[0])
+	x.judge("replay-reconciles", "uncertain-index-response", recovered && exportOccurrences(exportRecords(t, r.storage), uncertainRows[0]) == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "occurrences": exportOccurrences(exportRecords(t, r.storage), uncertainRows[0])})
+}
+
+// exportRewoundCursor is the export-restored-cursor seed: it rewinds the committed cursor
+// from the last confirmed row to the generation's start, behind every existing index. The
+// exporter must reconcile each recorded index and compare-and-set its recorded end, with no
+// new object and every existing object unchanged.
+func exportRewoundCursor(t *testing.T, x *exportRun, r *exportRig, start audit.Cursor, rows []audit.Cursor) {
+	r.stop(0, false)
+	last := rows[len(rows)-1]
+	committed := r.cursor(start.Generation)
+	existing := r.storage.inventory()
+	createdBefore := exportCreatedCount(r.storage)
+	indexes := map[string]bool{}
+	for key, object := range existing {
+		if object.ContentType == "application/x-ndjson" {
+			indexes[key] = true
+		}
+	}
+	r.restoreCursor(start)
+	rewound := r.cursor(start.Generation)
+	injected := committed == last && rewound == start && len(indexes) >= 2
+	if injected {
+		x.e.record("seed-fault-observed", "rewound-committed-cursor", auditPass, x.seed, map[string]any{"before": committed.Position(), "after": rewound.Position(), "existing_indexes": len(indexes)})
+	}
+	r.start(0, true, false)
+	reconciled := r.await(last)
+	// Each confirmed batch must be a recorded index, and the confirmed chain must run
+	// contiguously from the rewound position to the recorded end.
+	confirmed := recordsWith(r.brokers[0].p.Log(), "audit export batch confirmed", nil)
+	recorded, foreign := 0, 0
+	contiguous := true
+	position := start.Position()
+	for _, line := range confirmed {
+		key, _ := line["index"].(string)
+		from, _ := line["start"].(string)
+		to, _ := line["end"].(string)
+		if !indexes[key] {
+			foreign++
+		}
+		recorded++
+		contiguous = contiguous && from == position
+		position = to
+	}
+	lastEnd := position
+	reused := true
+	for key, object := range existing {
+		now, ok := r.storage.gcs.Inspect(key)
+		reused = reused && ok && now.Generation == object.Generation && bytes.Equal(now.Body, object.Body)
+	}
+	createdAfter := exportCreatedCount(r.storage)
+	archived := exportRecords(t, r.storage)
+	x.judge("replay-reconciles", "rewound-committed-cursor", injected && reconciled && recorded >= 2 && foreign == 0 && contiguous && lastEnd == last.Position() && reused && createdAfter == createdBefore && exportAllOnce(archived, rows), "a cursor rewound behind existing indexes reconciles each recorded index and sets its recorded end, with no new object", map[string]any{"before": committed.Position(), "after": rewound.Position(), "reconciled": reconciled, "batches_confirmed": recorded, "existing_indexes": len(indexes), "other_indexes_confirmed": foreign, "contiguous_from_rewound": contiguous, "last_end": lastEnd, "objects_unchanged": reused, "creates_before": createdBefore, "creates_after": createdAfter, "once": exportAllOnce(archived, rows)})
+}
+func exportNoSourceTransaction(r *exportRig, slot int) bool {
+	for _, tx := range r.relays[slot].Transactions() {
+		kind := sourceKindOf(tx)
+		if (kind == "fill" || kind == "discovery") && tx.End.IsZero() {
+			return false
+		}
+	}
+	// The independent lag sampler and request transactions may legitimately
+	// run during an upload. No transaction that supplied that upload may remain.
+	pids := []int32{}
+	for _, c := range r.relays[slot].Connections() {
+		if !c.Cancel {
+			pids = append(pids, int32(c.PID))
+		}
+	}
+	var n int
+	if err := r.db.QueryRow(r.ctx, `select count(*) from pg_stat_activity
+		where pid=any($1::int4[]) and xact_start is not null
+		and (query like '%audit_projection_v1%' or query like '%from audit_generations g join audit_export_cursor%')`, pids).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n == 0
+}
+func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStorageBarrier) {
+	token := r.readerToken()
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 4)
+	count := 0
+	var mu sync.Mutex
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if exportSQLIsLog(s.SQL) {
+			mu.Lock()
+			defer mu.Unlock()
+			if count < 3 {
+				count++
+				entered <- struct{}{}
+				return pgrelay.Steering{Hold: gate}
+			}
+		}
+		return pgrelay.Steering{}
+	})
+	done := make(chan int, 3)
+	for range 3 {
+		go func() { done <- r.readLog(r.ctx, 0, token) }()
+	}
+	for range 3 {
+		exportWaitChannel(t, "grant-log Execute held without a database lock", entered)
+	}
+	fourth := r.readLog(r.ctx, 0, token)
+	available := r.release()
+	x.judge("work-pool-release", "three-pages-and-held-upload", fourth == 200 && available, "three held work consumers plus a held upload leave the export connection available for a fourth actual page", map[string]any{"fourth_status": fourth, "release": available})
+	close(gate)
+	stop()
+	for range 3 {
+		exportWaitChannel(t, "released grant-log page", done)
+	}
+	// Saturate all four work acquisitions before permitting the next exporter
+	// discovery. Request releases must remain on their own pool.
+	gate = make(chan struct{})
+	entered = make(chan struct{}, 4)
+	count = 0
+	stop = r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if exportSQLIsLog(s.SQL) {
+			mu.Lock()
+			defer mu.Unlock()
+			if count < 4 {
+				count++
+				entered <- struct{}{}
+				return pgrelay.Steering{Hold: gate}
+			}
+		}
+		return pgrelay.Steering{}
+	})
+	done = make(chan int, 4)
+	for range 4 {
+		go func() { done <- r.readLog(r.ctx, 0, token) }()
+	}
+	for range 4 {
+		exportWaitChannel(t, "four work Execute barriers", entered)
+	}
+	upload.Release()
+	// The actual confirmed object lets the exporter reach its next work-pool
+	// acquisition while every work connection remains held at Execute.
+	stored := auditWait(10*time.Second, func() bool {
+		for _, call := range r.storage.callsSince(0) {
+			if call.Created && call.End.After(time.Now().Add(-10*time.Second)) {
+				return true
+			}
+		}
+		return false
+	})
+	beforeRelease := len(r.relays[0].Statements())
+	available = r.release()
+	x.judge("release-availability", "work-pool-saturated", available, "a real agent-secrets release retains request capacity while all four work acquisitions are held", map[string]any{"held_work": count, "release": available})
+	fallback := false
+	for _, statement := range r.relays[0].Statements()[beforeRelease:] {
+		fallback = fallback || exportSQLIsCAS(statement.SQL)
+	}
+	x.judge("work-pool-release", "saturated-export-never-borrows-request-pool", stored && available && !fallback, "a confirmed upload waits for work capacity rather than issuing its CAS on request capacity", map[string]any{"upload_confirmed": stored, "request_release": available, "fallback_CAS": fallback})
+	close(gate)
+	stop()
+	for range 4 {
+		exportWaitChannel(t, "released saturated page", done)
+	}
+}
+
+func exportWinner(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	first := r.append(3, 0, "older-candidate-")
+	start := r.cursor(first[0].Generation)
+	hold := r.storage.arm(exportIndexUpload, exportStorageAction{Hold: true})
+	r.start(0, true, false)
+	candidate := exportWaitChannel(t, "older candidate held before conditional create", hold.entered)
+	later := r.append(2, 0, "newer-winner-")
+	r.start(1, true, false)
+	won := r.await(later[len(later)-1])
+	winner, held := r.storage.gcs.Inspect(candidate.Key)
+	releasedAt := time.Now()
+	hold.Release()
+	rows := exportRecords(t, r.storage)
+	var winnerReadAt time.Time
+	freshCoverage := auditWait(20*time.Second, func() bool {
+		for _, call := range r.storage.callsSince(0) {
+			if call.Key == candidate.Key && call.Method == "GET" && call.Media && call.At.After(releasedAt) && !call.End.IsZero() {
+				winnerReadAt = call.End
+			}
+		}
+		if winnerReadAt.IsZero() {
+			return false
+		}
+		for _, tx := range r.relays[0].Transactions() {
+			if tx.Begin.After(winnerReadAt) && !tx.End.IsZero() && sourceKindOf(tx) == "discovery" {
+				for _, stmt := range tx.Statements {
+					if strings.Contains(exportSQLSpace(stmt.SQL), " <= ") {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+	x.judge("actual-winner-fresh-snapshot", "two-different-candidates", won && held && !bytes.Equal(candidate.Body, winner.Body) && freshCoverage && exportAllOnce(rows, append(first, later...)), "the loser validates the actual larger winner under a new coverage snapshot and reloads its CAS state", map[string]any{"winner_committed": won, "candidate_bytes": len(candidate.Body), "winner_bytes": len(winner.Body), "different_candidates": !bytes.Equal(candidate.Body, winner.Body), "fresh_range_read": freshCoverage, "once": exportAllOnce(rows, append(first, later...))})
+	r.stop(0, false)
+	r.stop(1, false)
+	// Each injected archive fault is judged by successful refusal, not by
+	// deliberately reversing the meaning of the positive safety assertion.
+	cases := []string{"valid", "export-wrong-generation", "export-wrong-start", "export-missing-local-row", "export-malformed-record", "export-bad-digest", "export-bad-count", "export-unsupported-version", "export-conflicting-projection"}
+	for _, seed := range cases {
+		if x.seed != "" && x.seed != seed {
+			continue
+		}
+		r.restoreCursor(start)
+		other := newExportStorage(t)
+		exportSeedIndex(other, candidate.Key, winner, seed)
+		r.storage = other
+		began := time.Now()
+		r.start(0, true, false)
+		round := r.awaitRound(0, began)
+		observed := auditWait(20*time.Second, func() bool {
+			return r.cursor(start.Generation) != start || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
+		})
+		advanced := r.cursor(start.Generation).Compare(later[len(later)-1]) >= 0
+		refused := round && observed && r.cursor(start.Generation) == start && len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
+		ok := refused
+		if seed == "valid" {
+			ok = advanced
+		}
+		property := "adopt-validates-identity"
+		if seed == "export-missing-local-row" || seed == "export-conflicting-projection" {
+			property = "coverage-validation"
+		}
+		x.judge(property, seed, ok, "valid matching archive ranges reconcile; malformed, foreign, unsupported or locally incomplete/conflicting ranges stop without progress", map[string]any{"fault": seed, "advanced": advanced, "refused": refused, "discovery_finished": round})
+		if x.seed != "" {
+			stored, _ := other.gcs.Inspect(candidate.Key)
+			different := !bytes.Equal(stored.Body, winner.Body)
+			for key, value := range winner.Metadata {
+				different = different || stored.Metadata[key] != value
+			}
+			reached := false
+			for _, call := range other.callsSince(0) {
+				reached = reached || call.Key == candidate.Key && (call.Method == "GET" || call.Status == 412)
+			}
+			if different && reached {
+				x.e.record("seed-fault-observed", seed, auditPass, x.seed, map[string]any{"stored_object_differs": different, "reached_actual_storage": reached, "cursor_unchanged": r.cursor(start.Generation) == start})
+			}
+		}
+		r.stop(0, false)
+	}
+}
+
+func exportLag(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	b := r.start(0, false, false)
+	before := r.storage.callCount()
+	enabled := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_enabled")
+	lag := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")
+	x.judge("metrics-enabled", "bucket-unset", enabled[""] == 0 && len(lag) == 0 && r.storage.callCount() == before, "disabled scrape has enabled=0, absent lag and no storage request", map[string]any{"enabled": enabled, "lag_series": len(lag), "storage_requests": r.storage.callCount() - before})
+	r.stop(0, false)
+	lower := connectToBroker(t, r.dsn)
+	tx, err := lower.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	exportTxRow(t, r.ctx, tx, "held-lag")
+	var g, xx string
+	var id int64
+	if err := r.db.QueryRow(r.ctx, `insert into audit(at,kind,actor,detail,facts) values(clock_timestamp()-interval '10 minutes','request.created','audit-runtime','{"note":"lag-committed"}','{}') returning source_generation::text,xact_id::text,id`).Scan(&g, &xx, &id); err != nil {
+		t.Fatal(err)
+	}
+	gen, _ := audit.ParseSourceGeneration(g)
+	xid, _ := strconv.ParseUint(xx, 10, 64)
+	committed := audit.Cursor{Generation: gen, Phase: audit.CursorXact, XactID: xid, AuditID: id}
+	// Hold the first sample before its source query so absence is observable.
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	var once sync.Once
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if strings.Contains(exportSQLSpace(s.SQL), "set_config('statement_timeout'") {
+			once.Do(func() { entered <- struct{}{} })
+			return pgrelay.Steering{Hold: gate}
+		}
+		return pgrelay.Steering{}
+	})
+	b = r.start(0, true, false)
+	exportWaitChannel(t, "first lag sampler held", entered)
+	absent := len(scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")) == 0
+	close(gate)
+	stop()
+	var first float64
+	sampled := auditWait(10*time.Second, func() bool {
+		v := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")
+		var ok bool
+		first, ok = v[""]
+		return ok
+	})
+	var age float64
+	if err := r.db.QueryRow(r.ctx, "select extract(epoch from clock_timestamp()-min(at))::float8 from audit where source_generation=$1", committed.Generation.String()).Scan(&age); err != nil {
+		t.Fatal(err)
+	}
+	x.judge("lag-includes-held", "committed-row-behind-xmin", sampled && first >= 590 && age-first >= -2 && age-first < 5 && exportOccurrences(exportRecords(t, r.storage), committed) == 0, "independent real gauge includes the committed row held behind xmin", map[string]any{"sampled": sampled, "lag_seconds": first, "database_age_seconds": age, "not_yet_exported": exportOccurrences(exportRecords(t, r.storage), committed) == 0})
+	x.judge("metrics-enabled", "enabled-before-first-sample", absent && scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_enabled")[""] == 1, "enabled=1 with lag absent before the first successful sample", map[string]any{"lag_absent": absent})
+	// Storage failure cannot block the independent sampler's next observation.
+	r.storage.gcs.Grant("storage.objects.get")
+	if err := tx.Commit(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.restart(0)
+	b = r.brokers[0]
+	growing := auditWait(40*time.Second, func() bool {
+		return scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""] > first+1
+	})
+	x.judge("lag-includes-held", "bucket-failure-independent-growth", growing && r.cursor(committed.Generation).Compare(committed) < 0, "lag grows independently while the real bucket refuses creates", map[string]any{"growing": growing, "cursor_unadvanced": r.cursor(committed.Generation).Compare(committed) < 0})
+	// A real lock on the cursor relation causes the existing five-second
+	// sampler statement timeout without conflicting with the held writer.
+	holder := connectToBroker(t, r.dsn)
+	lock, err := holder.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lock.Exec(r.ctx, "lock table audit_export_cursor in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	b.p.Await(t, "audit export: the lag sample failed")
+	failed := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""]
+	if err := lock.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.judge("lag-includes-held", "sample-timeout-keeps-growing", failed > first, "a failed independent sample publishes the last value plus elapsed time, never false zero", map[string]any{"before": first, "after_timeout": failed})
+	r.storage.gcs.Grant("storage.objects.get", "storage.objects.create")
+	r.restart(0)
+	r.await(committed)
+	empty := auditWait(40*time.Second, func() bool {
+		return scrapeMetric(t, r.brokers[0].p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""] == 0
+	})
+	x.judge("lag-includes-held", "verified-empty-backlog", empty, "zero is published only after the verified backlog is empty", map[string]any{"empty_lag": empty})
+}
+
+func exportRotation(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	r.start(0, false, false)
+	r.cliSession()
+	if !r.release() {
+		t.Fatal("prime writer before rotating")
+	}
+	old := r.generation()
+	fresh := exportFresh()
+	holder := connectToBroker(t, r.dsn)
+	tx, err := holder.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(r.ctx, "lock table audit in share row exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	code, _ := r.rotate(fresh)
+	elapsed := time.Since(started)
+	unchanged := r.generation() == old
+	if err := tx.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.judge("rotation-fence", "five-second-timeout", code == 3 && unchanged && elapsed >= 5*time.Second && elapsed < 10*time.Second, "the real rotation command times out at its five-second fence and changes no generation", map[string]any{"exit": code, "seconds": elapsed.Seconds(), "unchanged": unchanged})
+	// Queue rotation ahead of a real CLI writer behind the relation fence.
+	tx, err = holder.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(r.ctx, "lock table audit in share row exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	rotation := make(chan int, 1)
+	go func() {
+		exit, _, _ := exportCommand(t, x.in.broker, []string{"BROKER_DATABASE_URL=" + r.dsn}, "audit-generation", "rotate", fresh)
+		rotation <- exit
+	}()
+	waiting := auditWait(3*time.Second, func() bool {
+		var n int
+		_ = r.db.QueryRow(r.ctx, "select count(*) from pg_stat_activity where datname=current_database() and $1=any(pg_blocking_pids(pid))", holder.PgConn().PID()).Scan(&n)
+		return n > 0
+	})
+	if !waiting {
+		_ = tx.Rollback(r.ctx)
+		t.Fatal("rotation did not queue behind its real relation fence")
+	}
+	s := r.cliSession()
+	releaseDone := make(chan bool, 1)
+	go func() {
+		code, out, _ := exportCLI(t, x.in.agentSecrets, r.front.URL, s.keyDir, exportReleaseSecret, "--reason", "queued rotation writer", "--", "sh", "-c", "printf rotation-release")
+		releaseDone <- code == 0 && string(out) == "rotation-release"
+	}()
+	if err := tx.Rollback(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	rotated := exportWaitChannel(t, "real rotation answer", rotation)
+	released := exportWaitChannel(t, "queued real writer release", releaseDone)
+	current := r.generation()
+	var sealedRows int
+	if err := r.db.QueryRow(r.ctx, "select count(*) from audit where source_generation=$1 and kind='grant.used' and at>$2", old.String(), started).Scan(&sealedRows); err != nil {
+		t.Fatal(err)
+	}
+	x.judge("rc-rotation-race", "queued-current-writer", rotated == 0 && released && current.String() == fresh && sealedRows == 0, "a writer queued after rotation obtains the fresh default, never its cached predecessor", map[string]any{"rotation_exit": rotated, "release": released, "fresh": current.String() == fresh, "late_sealed_rows": sealedRows})
+	retry, _ := r.rotate(fresh)
+	predecessor, _ := r.rotate(old.String())
+	x.judge("rotation-fence", "retry-and-predecessor", retry == 0 && predecessor == 4, "identical retry is idempotent and predecessor reuse is refused", map[string]any{"retry_exit": retry, "predecessor_exit": predecessor})
+}
+
+func exportOpenFill(t *testing.T, x *exportRun) {
+	r := newExportRig(t, x, "")
+	r.append(1, 0, "fill-first")
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	var once sync.Once
+	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
+		if strings.HasPrefix(exportSQLSpace(s.SQL), "fetch forward ") {
+			once.Do(func() { entered <- struct{}{} })
+			return pgrelay.Steering{Hold: gate}
+		}
+		return pgrelay.Steering{}
+	})
+	r.start(0, true, false)
+	exportWaitChannel(t, "broker A holds its live source fill", entered)
+	began := time.Now()
+	next := r.append(1, 0, "committed-during-readonly-fill")[0]
+	r.start(1, true, false)
+	selected := r.await(next)
+	ended := time.Now()
+	close(gate)
+	stop()
+	bStarted := false
+	for _, tx := range r.relays[1].Transactions() {
+		if sourceKindOf(tx) == "discovery" && tx.Begin.After(began) && tx.Begin.Before(ended) {
+			bStarted = true
+		}
+	}
+	x.judge("open-fill-horizon", "second-broker-starts-before-fill-end", selected && bStarted && time.Since(began) < 10*time.Second, "broker B starts a real round before A's fill ends and selects a row committed while A was open", map[string]any{"selected": selected, "B_round_before_A_end": bStarted, "held_seconds": time.Since(began).Seconds()})
+}

@@ -7,7 +7,7 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/audit-check-test.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-for name in test_verdict property_status declaration_valid control_verdict patch_headers; do
+for name in test_verdict property_status head_property_status aggregate_status declaration_valid control_verdict patch_headers; do
 	definition="$(sed -n "/^$name() {/,/^}/p" "$script_dir/audit-check.sh")"
 	[[ -n "$definition" ]] || { printf 'FAIL: missing function %s\n' "$name"; exit 1; }
 	eval "$definition"
@@ -92,8 +92,31 @@ EOF
 refused() { ! "$@"; }
 check 'a handled-fault seed header with no must-fail line is a valid declaration' declaration_valid "$(patch_headers "$work/handled.seed" | jq -c '. + {kind:"seed"}')"
 check 'a seed header without its injection observation is refused' refused declaration_valid "$(patch_headers "$work/control.seed" | jq -c '. + {kind:"seed"}')"
+# reader-resources judges a property several head groups list across all of them.
+cat >"$work/group-pass.jsonl" <<'EOF'
+{"label":"head","property":"shared","case":"a","status":"PASS"}
+{"label":"head","property":"","case":"scenario-complete","status":"PASS"}
+EOF
+jq -c 'if .property == "shared" then .status="FAIL" else . end' "$work/group-pass.jsonl" >"$work/group-fail.jsonl"
+jq -c 'select(.case != "scenario-complete")' "$work/group-pass.jsonl" >"$work/group-unfinished.jsonl"
+check 'a group property that passed in a passing, complete group run is PASS' test "$(head_property_status "$work/group-pass.jsonl" pass shared)" = PASS
+check 'a group pass without its own scenario-complete is UNKNOWN' test "$(head_property_status "$work/group-unfinished.jsonl" pass shared)" = UNKNOWN
+check 'a group pass whose named test failed is UNKNOWN' test "$(head_property_status "$work/group-pass.jsonl" fail shared)" = UNKNOWN
+check 'a group that never ran is UNKNOWN' test "$(head_property_status "$work/group-missing.jsonl" unknown shared)" = UNKNOWN
+check 'a property every listing group passed is PASS' test "$(aggregate_status PASS PASS)" = PASS
+check 'FAIL in any listing group wins over PASS' test "$(aggregate_status PASS "$(head_property_status "$work/group-fail.jsonl" fail shared)")" = FAIL
+check 'FAIL in any listing group wins over UNKNOWN' test "$(aggregate_status UNKNOWN FAIL PASS)" = FAIL
+check 'a missing listing group leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-missing.jsonl" unknown shared)")" = UNKNOWN
+check 'a listing group pass without its scenario-complete leaves the property UNKNOWN' test "$(aggregate_status PASS "$(head_property_status "$work/group-unfinished.jsonl" pass shared)")" = UNKNOWN
+check 'a property no group judged is UNKNOWN' test "$(aggregate_status)" = UNKNOWN
 status=0
 bash "$script_dir/audit-check.sh" nonexistent >"$work/usage" 2>&1 || status=$?
 check 'an undelivered mode is a usage error' test "$status" = 2
+status=0
+bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --checks 'c-export-fence,export' >"$work/usage" 2>&1 || status=$?
+check 'a --checks entry that is no check id is a usage error' test "$status" = 2
+status=0
+bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --broker-only --checks c-export-fence >"$work/usage" 2>&1 || status=$?
+check 'a broker-only build takes no --checks' test "$status" = 2
 if [[ "$failed" != 0 ]]; then printf 'audit-check.test: %s failed\n' "$failed"; exit 1; fi
 echo 'audit-check.test: passed'

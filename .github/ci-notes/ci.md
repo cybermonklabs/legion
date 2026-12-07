@@ -4455,28 +4455,48 @@ These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
 
-Before the tagged run, this job checks the shared parser and calls `audit-check.sh build` once,
-with `--integration-base` set to the same `BASELINE_SHA`.
-That build makes the head broker, client, driver and source-invariant test, the integration-base
-broker and client, the unchanged architecture checker and its test binary with the `go list`
-package inventory the architecture scenario judges, and a broker for each code mutant under
-`testdata/audit-mutants`.
-It extracts the pinned previous-serving image's binaries when the runner's container runtime can
-pull that image; a seeded fault under `testdata/audit-seeds` runs the unchanged head broker.
-The normal tagged discovery still chooses the tests, and the step then requires a pass event from
-each of the eleven audit entry points.
+The job runs as a matrix of four legs, each on a runner of its own, so the legs run beside each
+other: `core` is the job as it ran before the legs, and `export`, `export-large` and
+`reader-resources` each run one audit mode, its head and its controls.
+Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
+declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
+checks the shared parser and passes `--integration-base` set to the same `BASELINE_SHA`.
+That build makes the head broker, client and driver, and a broker for each code mutant of the
+leg's checks under `testdata/audit-mutants`; a seeded fault under `testdata/audit-seeds` runs the
+unchanged head broker.
+`core`'s build also makes the source-invariant test, the unchanged architecture checker and its
+test binary with the `go list` package inventory the architecture scenario judges, and the
+integration-base broker and client, and it extracts the pinned previous-serving image's binaries
+when the runner's container runtime can pull that image.
+The other legs' modes read none of those, so their builds make none of them.
+In `core` the normal tagged discovery still chooses the tests, less the three parents the other
+legs run (`-skip`), and the step then requires a pass event from each of the eleven audit entry
+points; each other leg runs its one parent (`TestAuditRuntimeExport`,
+`TestAuditRuntimeExportLarge` or `TestAuditRuntimeReaderResources`) and requires its pass event.
 `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`,
-`architecture`, `maintenance`, `locks` and `schema` use the same event/property/control runner
-and retain each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
+`architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`
+use the same event/property/control runner and retain each mutant's own source and binary
+identity through `AUDIT_SOURCE_ROOT`.
+`reader-resources` runs its head as five groups, one driver run each, and judges a property that
+several groups list across all of them.
 The result-writer target observes uncertain-unlock backend disposal before the command's
 deferred `Store.Close`; the relay suppresses rows without closing its transport.
 The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
 A's builder backend still alive without the runner class before its connection closes.
-An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
-a missing or skipped runtime entry point.
-The job's bound is 60 minutes and the tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
+An always-run upload keeps each leg's safe evidence, `core`'s under its old artifact name and
+each other leg's under that name with the leg appended, and explicit named terminal-event checks
+refuse a missing or skipped runtime entry point.
+`core`'s bound is 60 minutes and its tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
 the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
 once for the old-boot control, and runs the scenario again for each of its controls.
+The durations of the `export`, `export-large` and `reader-resources` legs are unmeasured: none
+has run yet.
+Their bounds are measurement guards, not budgets: each child of those modes has a 30-minute guard
+(`export`, and each `reader-resources` head group and control) or a 60-minute one
+(`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
+each leg's job takes that limit and its tagged step a `-timeout` of 340 minutes.
+Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed,
+before this change merges.
 The head broker and client, control brokers, integration-base broker and client, the architecture
 checker and its test binary, copied maintenance brokers, archived lock/schema baseline broker,
 storetest bootstraps and copied-source test targets use `-trimpath`.
