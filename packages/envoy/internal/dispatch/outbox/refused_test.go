@@ -51,7 +51,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	switch item.Topic {
 	case p.refuse:
 		// The words the bus uses for a message past the server's maximum payload (bus.Client).
-		return fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
+		return fmt.Errorf("bus: %w: a message of %d bytes, its headers included, against the server's max payload of %d bytes",
 			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload)
 	case p.fail:
 		return fmt.Errorf("bus: publish %q: %w", item.Topic, p.failure)
@@ -396,7 +396,7 @@ func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	defer p.mu.Unlock()
 	if _, seen := p.refused[item.EventID]; !seen {
 		p.refused[item.EventID] = item
-		return answered(fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
+		return answered(fmt.Errorf("bus: %w: a message of %d bytes, its headers included, against the server's max payload of %d bytes",
 			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
 	}
 	p.standIns[item.EventID] = append(p.standIns[item.EventID], item)

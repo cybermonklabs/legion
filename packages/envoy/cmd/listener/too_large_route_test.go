@@ -139,24 +139,28 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // context deadline exceeded" with Retry-After: 1, though the bus was never asked. Under the live
 // one the refusal came only after the route's own bus work for the message.
 //
-// The rows: a topic publish; a send to a live session in consumer delivery, which the route probes;
-// a send to a stopped session only its known-session record names, whose entry the route reads
-// from the bucket and for which it reports a wake; a send to a session neither store knows, which
-// the route answered 404 after that read and a wake; and a publish from a sender whose count under
-// the sender limit is empty, which the route answered 429. Every row must be 413 with no
-// Retry-After, nothing may reach the row's subjects (its own publish, its target's relay subject,
-// the reads of its target's session record) while the route runs, and no wake report may be
-// raised: none in flight once the route answers, and none published. The controls are the first
-// three with a message within the bound and a live deadline, each published, which the same watch
-// sees, so a watch that could not see a send cannot pass the refusals; and a small publish from
-// the limited sender after the refusals, which is the 429, so the limited rows' count was empty
-// when their 413s came.
+// The rows: a topic publish; a publish on a topic main sends over core NATS, one no stream subject
+// captures, which the route answered 400 after its read of the deployed subjects under a live
+// deadline; a send to a live session in consumer delivery, which the route probes; a send to a
+// stopped session only its known-session record names, whose entry the route reads from the bucket
+// and for which it reports a wake; a send to a session neither store knows, which the route
+// answered 404 after that read and a wake; and a publish from a sender whose count under the sender
+// limit is empty, which the route answered 429. Every row must be 413 with no Retry-After, nothing
+// may reach the row's subjects (its own publish, its target's relay subject, the reads of its
+// target's session record) while the route runs, and no wake report may be raised: none in flight
+// once the route answers, and none published. The controls are the first three with a message
+// within the bound and a live deadline, each published, which the same watch sees, so a watch that
+// could not see a send cannot pass the refusals; and a small publish from the limited sender after
+// the refusals, which is the 429, so the limited rows' count was empty when their 413s came.
 //
 // The header band is a publish whose envelope is within the bound and whose Nats-Msg-Id header
 // takes it past, sent by that limited sender under each deadline. Only the route's early check,
 // counting the header, answers it 413: a check that left the header out would let it through to
 // the sender limit, whose 429 comes before the publish could refuse it, so the row tells the
-// early refusal from the publish's own by its status.
+// early refusal from the publish's own by its status. A message of the same band on the core
+// topic carries no header, as its publish over core NATS carries none, so the early check must let
+// it through to the route's own refusal of a topic no stream subject captures, the 400 under a
+// live deadline: a check that counted a header there would answer it 413.
 //
 // The band the route's check leaves is a message within the bound until the route adds its sender
 // stamp (senderStamp). A publish of one is 413 whatever is left of its deadline, refused by the
@@ -177,6 +181,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	const (
 		live, stopped, unknown, limited = "ses_413_live", "ses_413_stopped", "ses_413_unknown", "ses_413_limited"
 		topic                           = "notifications.team.too-large"
+		coreTopic                       = "notifications.lxspec.too-large.all"
 	)
 	rig.register(t, live, nil)
 	rig.register(t, stopped, nil)
@@ -195,7 +200,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 		"$JS.API.STREAM.MSG.GET.KV_" + bus.SessionBucket,
 	}
 	watch := watchSubjects(t, rig.url, append([]string{
-		topic, bus.LegionWakeTopic,
+		topic, coreTopic, bus.LegionWakeTopic,
 		contracts.LegacyAgentSubject(live), bus.DeliverSubject(live),
 		contracts.LegacyAgentSubject(stopped), bus.DeliverSubject(stopped),
 		contracts.LegacyAgentSubject(unknown), bus.DeliverSubject(unknown),
@@ -250,7 +255,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	// sends.
 	headerKey := id.New()
 	headerEnvelope := func(text string) contracts.Envelope {
-		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: limited, Message: text}, contracts.ExpectsReplyUnset), topic, publishDedupePrefix+headerKey)
+		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: limited, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+headerKey)
 	}
 	band := bandText(t, func(text string) int { return storedSize(t, headerEnvelope(text)) }, maxPayload+1)
 	if encoded, err := json.Marshal(headerEnvelope(band)); err != nil || len(encoded) > maxPayload {
@@ -263,6 +268,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 			body map[string]string
 		}{
 			{"a topic publish", "/v1/messages/publish", map[string]string{"topic": topic, "message": oversized}},
+			{"a publish on a topic main sends over core NATS", "/v1/messages/publish", map[string]string{"topic": coreTopic, "message": oversized}},
 			{"a send to a live session", "/v1/messages/send", map[string]string{"target_session": live, "message": oversized}},
 			{"a send to a stopped session", "/v1/messages/send", map[string]string{"target_session": stopped, "message": oversized}},
 			{"a send to a session neither store knows", "/v1/messages/send", map[string]string{"target_session": unknown, "message": oversized}},
@@ -287,7 +293,27 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	}
 	watch.through(t, conn)
 
-	stamp := senderStamp(context.Background(), rig.deps.registry, rig.deps.sessions, live)
+	// The core topic's band: an envelope within the bound by itself and one byte past it with the
+	// Nats-Msg-Id header a stored publish of it would carry, which its publish over core NATS does
+	// not carry.
+	coreKey := id.New()
+	coreEnvelope := func(text string) contracts.Envelope {
+		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", Message: text}, contracts.ExpectsReplyUnset), coreTopic, bus.PublishDedupePrefix+coreKey)
+	}
+	coreBand := bandText(t, func(text string) int { return storedSize(t, coreEnvelope(text)) }, maxPayload+1)
+	if !rig.harness.client.UsesCoreTransport(coreTopic) {
+		t.Fatalf("UNKNOWN: %s does not travel over core NATS, so its row checks nothing of the core transport", coreTopic)
+	}
+	coreBandName := "a publish on the core topic within the bound but for a header its transport does not carry, its deadline live"
+	if recorder := request(context.Background(), "/v1/messages/publish", map[string]string{"topic": coreTopic, "message": coreBand, "idempotency_key": coreKey}); recorder.Code != http.StatusBadRequest ||
+		!strings.Contains(recorder.Body.String(), "no stream subject captures "+coreTopic) {
+		t.Errorf("%s: status = %d, want the 400 of a topic no stream subject captures, after the size check let it through; body = %.300s", coreBandName, recorder.Code, recorder.Body.String())
+	}
+	if sent := watch.through(t, conn); slices.Contains(sent, coreTopic) {
+		t.Errorf("%s sent %v while the route ran, including %s: the message was published", coreBandName, sent, coreTopic)
+	}
+
+	stamp := senderStamp(context.Background(), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, live)
 	if stamp == nil {
 		t.Fatalf("UNKNOWN: %s has no sender stamp, so the stamp band is empty", live)
 	}
@@ -308,7 +334,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	}
 	publishKey := id.New()
 	publishBand := stampBand("the publish's band message", func(text string) contracts.Envelope {
-		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: live, Message: text}, contracts.ExpectsReplyUnset), topic, publishDedupePrefix+publishKey)
+		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: live, Message: text}, contracts.ExpectsReplyUnset), topic, bus.PublishDedupePrefix+publishKey)
 	})
 	for _, deadline := range deadlines {
 		recorder := request(deadline.ctx, "/v1/messages/publish", map[string]string{

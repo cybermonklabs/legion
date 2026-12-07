@@ -22,20 +22,26 @@ import (
 // core one is refused on an ended context first (publishConfirmed), and a wait for a reconnect
 // comes before either, so a caller whose time had run out read the refusal as a bus that did not
 // answer, though the bus was never asked. The sends that make it are every one a caller's payload
-// reaches: PublishStoredAck and the raw stored writes through publishStoredRaw,
-// PublishCoreContext, StartRequestStoredTo, a window's sends (window.send, window.request) and
-// SessionConsumers.Publish. A publish window reads its deadline before this check (WindowUntil). It
-// reads Client.maxPayload, whose comment says why that field and not nats.Conn.MaxPayload.
+// reaches: the stored and core publishes of an envelope (envelopeToSend: PublishStoredAck,
+// PublishAckOn, PublishCoreContext, StartRequestStoredTo), the raw stored writes
+// (publishStoredRaw, PublishRetained), a window's sends (window.send, window.request) and
+// SessionConsumers.Publish; PublishAckWithin asks TooLargeToPublish first where its transport's
+// judgement reads. A publish window reads its deadline before this check (WindowUntil). It reads
+// Client.maxPayload, whose comment says why that field and not nats.Conn.MaxPayload.
 func (c *Client) checkSend(msg *nats.Msg) error {
 	return payloadTooLarge(int64(messageBytes(msg)), c.maxPayload.Load())
 }
 
 // TooLargeToPublish answers the ErrTooLarge a publish of item on its own topic (PublishAckWithin)
 // would meet because the message - the envelope as that publish encodes it, and the Nats-Msg-Id
-// header it carries where the envelope earns one (storedMsgID) - is past the max payload the
-// client last read, and nil for a message within it or while the client knows none. It sends
-// nothing and reads no state of nats.go's, as checkSend does not, so a caller asks it before any
-// other bus work for the message. The envelope is counted as it is encoded rather than kept.
+// header it carries where the envelope earns one (storedMsgID) and the publish takes JetStream -
+// is past the max payload the client last read, and nil for a message within it or while the
+// client knows none. The transport is the one PublishTakesJetStream answers without a read: a
+// topic the subjects the client holds send over core NATS (UsesCoreTransport) carries no header,
+// and if a read of the subjects sends it over JetStream after all, that publish's own check counts
+// the header (PublishAckOn). It sends nothing and reads no state of nats.go's, as checkSend does
+// not, so a caller asks it before any other bus work for the message. The envelope is counted as
+// it is encoded rather than kept.
 //
 // A caller may add fields to the envelope before it publishes (cmd/listener's sender stamp), and a
 // forward of it carries another dedupe key and header (StartRequestStoredTo), so nil does not
@@ -54,7 +60,7 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 	// Encode ends what it writes with a newline, which json.Marshal, and so the publish, leaves
 	// out.
 	size := int64(encoded) - 1
-	if c.publishPathOf(item.Topic) == overJetStream {
+	if !c.UsesCoreTransport(item.Topic) {
 		size += int64(messageBytes(&nats.Msg{Header: msgIDHeader(storedMsgID(item))}))
 	}
 	return payloadTooLarge(size, maxPayload)
@@ -66,12 +72,15 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 // its wait for the connection, when the connection drops again before the send. It takes the
 // message rather than a size so that no caller can measure it by another rule than checkSend's
 // (messageBytes). A send meets the size refusal only when its own check let the message through
-// because the client's max payload was not the one of the server the message went to: a reconnect
-// to a server that takes less, in the moment before onReconnect reads it. checkSubject has already
-// refused every subject nats.go would.
+// because the client's max payload was not the one of the server the message went to: none yet,
+// or a reconnect to a server that takes less, in the moment before that connection's connect
+// event reads it (noteConnection). So the bound it names is Client.maxPayload as it reads now,
+// loaded without a lock as the checks load it, which is the server's once that event has run, and
+// it names none while that bound is one the message is within (pastMaxPayload). checkSubject has
+// already refused every subject nats.go would.
 func (c *Client) refused(err error, msg *nats.Msg) error {
 	if errors.Is(err, nats.ErrMaxPayload) {
-		return pastMaxPayload(int64(messageBytes(msg)), c.Connection().MaxPayload())
+		return pastMaxPayload(int64(messageBytes(msg)), c.maxPayload.Load())
 	}
 	return Reconnecting(err)
 }
@@ -86,10 +95,15 @@ func payloadTooLarge(size, maxPayload int64) error {
 	return pastMaxPayload(size, maxPayload)
 }
 
-// pastMaxPayload is the ErrTooLarge of a message of size bytes past the server's max payload, in
-// the one wording every refusal of one uses (payloadTooLarge before a send, refused after
-// nats.go's), so a caller reads one answer whichever made it.
+// pastMaxPayload is the ErrTooLarge of a message of size bytes past the server's max payload of
+// maxPayload bytes, in the one wording every refusal of one uses (payloadTooLarge before a send,
+// refused after nats.go's), so a caller reads one answer whichever made it. A maxPayload of 0, or
+// one the message is within, is no bound nats.go refused the message by - the client had not read
+// the bound of the server the message went to (refused) - and the words name none.
 func pastMaxPayload(size, maxPayload int64) error {
+	if maxPayload <= 0 || size <= maxPayload {
+		return fmt.Errorf("%w: a message of %d bytes, its headers included, exceeds the server's max payload", ErrTooLarge, size)
+	}
 	return fmt.Errorf("%w: a message of %d bytes, its headers included, against the server's max payload of %d bytes", ErrTooLarge, size, maxPayload)
 }
 

@@ -203,156 +203,16 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	}
 }
 
-// Every send a caller's payload reaches refuses a message past the server's max payload, its
-// headers included, before it waits on a connection or reads its context. nats.go refuses such a
-// message before sending it, but only after a JetStream publish has read its context, and a core
-// publish is refused on an ended context first (publishConfirmed), so a message the bus can never
-// send was answered as a bus that did not answer whenever the caller's time had run out before
-// the send. Each send is asked under what makes that matter: an ended context, a forward's window
-// of no time. Two kinds of send are asked otherwise. The relay frame reads no time while its
-// connection is up. The publish window's two sends read their own deadline before the size
-// (WindowUntil), so they are asked under a live deadline, each on a window of its own, and each
-// refusal must come before the window pinned the connection (window.lifeEnded is nil): nats.go's
-// own refusal of the same message names the same size in the same words (refused), so only the
-// pin tells the window's own check from nats.go's. Each send is asked a body past the bound by
-// itself and, where the send writes a header, a body within the bound that the header takes one
-// byte past it. The controls are each send with a small body under the same conditions: it is
-// refused for that ended context or empty window and not for its size, or it is sent, so the
-// check cannot pass by refusing every send as too large.
-func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
-	t.Parallel()
-	rig := newSizeRig(t)
-	ended, cancel := context.WithCancel(context.Background())
-	cancel()
-	// freshWindow is a publish window of its own under a live deadline, so a send on it pins the
-	// connection only once it is past every refusal of its own.
-	freshWindow := func() *window {
-		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
-	}
-	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
-	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect the session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	const stored, core = "notifications.team.spent-time", contracts.RoleTopicPrefix + "spent-time"
-	holder := contracts.LegacyAgentSubject("ses_spent_time")
-	storedID, forwardID := storedMsgID(sizeEnvelope(stored, "")), ForwardMsgID("dispatch-size", holder)
-	frame := nats.Header{"Envoy-Test-Frame": []string{"1"}}
-	refusedFor := func(want error) func(error) bool {
-		return func(err error) bool { return errors.Is(err, want) && !errors.Is(err, ErrTooLarge) }
-	}
-	sent := func(err error) bool { return err == nil }
-	// lastWindow is the window the last window send was made on, which pinned reads.
-	var lastWindow *window
-	pinned := func() bool { return lastWindow.lifeEnded() != nil }
-	for _, path := range []struct {
-		name, when string
-		topic      string
-		header     nats.Header
-		send       func(data string) error
-		control    func(error) bool
-		// pinned, for a window's send, reports whether that send pinned the connection.
-		pinned func() bool
-	}{
-		{"a stored publish", "its context ended", stored, msgIDHeader(storedID), func(payload string) error {
-			_, err := rig.client.PublishAckWithin(ended, sizeEnvelope(stored, payload))
-			return err
-		}, refusedFor(context.Canceled), nil},
-		{"a core publish", "its context ended", core, nil, func(payload string) error {
-			return rig.client.PublishCoreContext(ended, core, sizeEnvelope(core, payload))
-		}, refusedFor(context.Canceled), nil},
-		{"a raw stored write", "its context ended", "", expectLastSubjectSequence(0), func(data string) error {
-			_, err := rig.client.PublishCursorAt(ended, stored+"-cursor", []byte(data), 0)
-			return err
-		}, refusedFor(context.Canceled), nil},
-		{"a role forward", "its window of no time", core, msgIDHeader(forwardID), func(payload string) error {
-			forward, err := rig.client.StartRequestStoredTo(holder, sizeEnvelope(core, payload), forwardID, 0)
-			if err == nil {
-				_, err = forward.Wait()
-			}
-			return err
-		}, refusedFor(ErrWindowEndedBeforePublish), nil},
-		{"a publish window's send", "its deadline live", stored, msgIDHeader(storedID), func(payload string) error {
-			lastWindow = freshWindow()
-			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
-		}, sent, pinned},
-		{"a publish window's request", "its deadline live", core, msgIDHeader(forwardID), func(payload string) error {
-			lastWindow = freshWindow()
-			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
-		}, sent, pinned},
-		{"a relay frame", "its connection up", "", frame, func(data string) error {
-			return consumers.Publish(ended, &nats.Msg{Subject: DeliverSubject("ses_spent_time"), Header: frame, Data: []byte(data)})
-		}, sent, nil},
-	} {
-		header := messageBytes(&nats.Msg{Header: path.header})
-		// body is what the send is handed for a message whose data takes size bytes: an envelope's
-		// payload, or the raw data itself.
-		body := func(size int) string {
-			if path.topic == "" {
-				return strings.Repeat("p", size)
-			}
-			return sizedPayload(t, path.topic, size)
-		}
-		rows := []struct {
-			name string
-			data int
-		}{{"a body past the bound by itself", rig.maxPayload + 1}}
-		if header > 0 {
-			rows = append(rows, struct {
-				name string
-				data int
-			}{"a body within the bound that its header takes past it", rig.maxPayload + 1 - header})
-		}
-		for _, row := range rows {
-			err := path.send(body(row.data))
-			if says := sizeText(row.data+header, rig.maxPayload); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
-				t.Errorf("%s of %s, %s: %v, want ErrTooLarge saying %q", path.name, row.name, path.when, err, says)
-			}
-			if path.pinned != nil && path.pinned() {
-				t.Errorf("%s of %s, %s, pinned the connection before it was refused: the refusal was nats.go's, not the window's own check", path.name, row.name, path.when)
-			}
-		}
-		small := "{}"
-		if path.topic != "" {
-			small = "p"
-		}
-		if err := path.send(small); !path.control(err) {
-			t.Errorf("control: %s of a small body, %s: %v, want the send's own answer to that, not ErrTooLarge", path.name, path.when, err)
-		}
-		if path.pinned != nil && !path.pinned() {
-			t.Errorf("control: %s of a small body, %s, was sent without pinning the connection, so the pin tells nothing", path.name, path.when)
-		}
-	}
-
-	// A publish window reads its own deadline before the size (WindowUntil). The rows are the
-	// window's two sends, each of a body past the bound by itself, on a window whose deadline has
-	// passed.
-	for _, past := range []struct {
-		name string
-		send func(payload string) error
-	}{
-		{"a publish window's send", func(payload string) error {
-			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
-		}},
-		{"a publish window's request", func(payload string) error {
-			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
-		}},
-	} {
-		err := past.send(sizedPayload(t, stored, rig.maxPayload+1))
-		if !errors.Is(err, ErrWindowDeadline) || errors.Is(err, ErrTooLarge) {
-			t.Errorf("%s of a body past the bound, its deadline passed: %v, want ErrWindowDeadline (WindowUntil)", past.name, err)
-		}
-	}
-}
-
 // A send whose own size check let it through meets nats.go's own refusal of the message, which
-// refused names the same ErrTooLarge in the same words, its headers included. The client here is
-// one built around a connection of its own, which keeps no max payload of that connection's
-// server, as a client reconnected to a server that takes less has the old one for the moment
-// before onReconnect reads the new. The row is a forward within the bound that its Nats-Msg-Id
-// header takes one byte past it. The client that has read the max payload refuses the same
-// forward in the same words before it sends it.
+// refused names the same ErrTooLarge in the same words, its headers included: the size of the
+// message nats.go measured, its data and header together. The client here is one built around a
+// connection of its own, which keeps no max payload of that connection's server, as a client
+// reconnected to a server that takes less keeps none of that server's for the moment before the
+// connection's connect event reads it (noteConnection). refused reads no state of nats.go's
+// (Client.maxPayload), so it names the bound only where the client keeps one the message is past,
+// and here it names none. The row is a forward within the bound that its Nats-Msg-Id header takes
+// one byte past it. The client that has read the max payload refuses the same forward before it
+// sends it, in the same words with the bound.
 func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
@@ -361,14 +221,15 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	msgID := ForwardMsgID("dispatch-size", holder)
 	header := messageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
 	item := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload+1-header))
+	unbound := fmt.Sprintf("a message of %d bytes, its headers included, exceeds the server's max payload", rig.maxPayload+1)
 	says := sizeText(rig.maxPayload+1, rig.maxPayload)
 
 	unread := &Client{Conn: rig.client.Conn}
 	if known := unread.maxPayload.Load(); known != 0 {
 		t.Fatalf("UNKNOWN: a client built around a connection reads a max payload of %d, want none, so its own check lets the forward through", known)
 	}
-	if _, err := unread.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
-		t.Fatalf("nats.go's refusal of a forward one byte past the bound with its header = %v, want ErrTooLarge saying %q", err, says)
+	if _, err := unread.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), unbound) {
+		t.Fatalf("nats.go's refusal of a forward one byte past the bound with its header, on a client that keeps no bound = %v, want ErrTooLarge saying %q", err, unbound)
 	}
 	if _, err := rig.client.StartRequestStoredTo(holder, item, msgID, 5*time.Second); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 		t.Fatalf("the size check's refusal of the same forward = %v, want ErrTooLarge saying %q", err, says)

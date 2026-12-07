@@ -71,17 +71,18 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 
 // A background start (WithConnectInBackground) installs the connection it dialed without waiting
 // for nats.go's connection lock, which a reconnect nats.go makes in the background holds across
-// its dial and handshake: the start leaves the size checks' bound unknown, and onConnect reads it
-// once the connection has connected. The client dials through a handshake hold already in force,
-// so its first attempt is held and fails at its timeout, and nats.go goes on reconnecting in the
-// background. The start runs on a goroutine of its own and is held between its dial and its
-// install (WithBeforeBackgroundInstall) until the row has seen a later attempt's CONNECT held with
-// the lock taken (AwaitAttempt). The row then lets the install run, which must be over within that
-// attempt (AnswersWithinAttempt): once the start has returned the lock must still be taken, nats.go
-// must not have let it go since the install began, and no later attempt may have reached the hold.
-// An install that read the bound would wait out the attempt, and the row would fail there, on the
-// start by name. The control is the bound itself: unknown while the hold stands, and the server's
-// once the hold is released and the client has connected.
+// its dial and handshake: the start leaves the size checks' bound unknown, and the connection's
+// connect event reads it once the connection has connected (noteConnection). The client dials
+// through a handshake hold already in force, so its first attempt is held and fails at its
+// timeout, and nats.go goes on reconnecting in the background. The start runs on a goroutine of
+// its own and is held between its dial and its install (WithBeforeBackgroundInstall) until the row
+// has seen a later attempt's CONNECT held with the lock taken (AwaitAttempt). The row then lets the
+// install run, which must be over within that attempt (AnswersWithinAttempt): once the start has
+// returned the lock must still be taken, nats.go must not have let it go since the install began,
+// and no later attempt may have reached the hold. An install that read the bound would wait out
+// the attempt, and the row would fail there, on the start by name. The control is the bound
+// itself: unknown while the hold stands, and the server's once the hold is released and the client
+// has connected.
 func TestABackgroundStartInstallsWithoutWaitingForAHeldReconnect(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))

@@ -212,7 +212,7 @@ func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0))
+	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
 	if err == nil {
 		return nil
 	}
