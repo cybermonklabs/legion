@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,6 +218,22 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
+		},
+		{
+			// A body alice's keyed request sends under a key of the step's own, 3 of its 8 bytes read
+			// so far: what the route answers is this process's count of it (receivingBodies), which
+			// stays put while the step reads it, its conditional reads included.
+			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := "tour-" + uuid.NewString()
+				body, stop := tour.served.receiving.start(model.CanonicalLogin("alice"), key,
+					io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+				t.Cleanup(stop)
+				if _, err := io.CopyN(io.Discard, body, 3); err != nil {
+					t.Fatal(err)
+				}
+				return tourRequest{Path: map[string]string{"key": key}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,

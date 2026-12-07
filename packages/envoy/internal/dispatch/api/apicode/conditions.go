@@ -83,6 +83,9 @@ var (
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
 	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
+	// RequestKeyMalformed is the {key} of GET /api/v2/request-keys/{key}/received that is no
+	// Idempotency-Key: not 1 to IdempotencyKeyMax letters, digits, '.', '_', ':' or '-'.
+	RequestKeyMalformed = Condition{"request key malformed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.
@@ -141,6 +144,10 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// RequestKeyNotReceiving is the {key} of GET /api/v2/request-keys/{key}/received under which
+	// the process asked reads no body of the caller's now: none began, it arrived whole or
+	// ended, or another process reads it.
+	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 
 // The conditions of a request body's members.

@@ -72,6 +72,10 @@ func newShapeTable(routes []apiRoute) shapeTable {
 	// Dispatch addresses a GitHub repository by owner and name. No route declares its key
 	// because Dispatch serves neither the repository collection nor a repository item.
 	table.keys["repositories"] = map[string]bool{"{owner}/{repo}": true}
+	// A keyed request is addressed by the Idempotency-Key its caller sent. No route declares that
+	// key because Dispatch serves neither a list of keys nor a key's item, only what one key's body
+	// has had read of it (GET /request-keys/{key}/received).
+	table.keys["request-keys"] = map[string]bool{"{key}": true}
 	for _, route := range routes {
 		if route.Key != "" {
 			if table.keys[route.Resource] == nil {

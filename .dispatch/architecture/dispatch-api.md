@@ -267,6 +267,8 @@ An upload creates a new document's row through `docs.QueueNewArtifact`, under `d
 Both JSON fields a multipart upload carries, its `actor` and its `precondition`, are read as the JSON body is read (`api.multipartJSONField`): a member no field of the object names is ignored and logged at debug with the route (`logUndeclaredMembers`), so one build of a fleet takes an upload another build's member rides in.
 What a misspelled key cannot do is pass as the key it misspells: a precondition left naming nothing is refused `400 INVALID_PRECONDITION` by its own shape check, in a form field as in a body, and that upload writes nothing.
 
+The keyed layer counts the bytes of each keyed request body as it reads them, by login and key, in the memory of the process reading it (`receivingBodies`, `request_key_received.go`), and `GET /api/v2/request-keys/{key}/received`, a row served at its `/api/v1` path too, answers the caller the key belongs to with that count for the newest body under the key. An upload's client asks it while its attempt waits, since the connection's buffers hold megabytes ahead of a slow line and the client's own view of its body stops long before Dispatch has it. Another process, a body not being read, and another caller's key all answer `404 KEY_NOT_RECEIVING`, and a client so answered keeps the silence bound it had before the route, so no state is shared between processes.
+
 For `POST /api/v1/agents/{session_id}/artifacts`, `multipartArtifactUpload` reads the `upload_source` field from the multipart body, not from the query or a header.
 It recognizes the marker only when the field has exactly one value and it equals `file-picker`.
 The v2 upload route does not recognize this marker.
