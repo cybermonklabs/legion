@@ -240,20 +240,25 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 }
 
 // The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
-// claim the role's phases row names: LEGION-208's task b stands at its tester's step, whose agent
-// is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds the
-// tester (ownTaskIssue); the tester's phases row runs b's step and names no claim, as the entry of
-// a step no completion of it followed leaves it. The failure of test-c holds b, and the owner's
-// retry starts test-c again and holds it for the merge: one hold, to test-c, naming #45.
+// claim the role's phases row now names: LEGION-208's task b stands at its tester's step, whose
+// agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
+// the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later row of
+// a's tester step, on entry 2, is the role's row now (record.PhaseRowOf): a's tester is the role's
+// own agent, so its entry names no claim. The failure of test-c holds b, and the owner's retry
+// starts test-c again, at the entry b's row names, which leaves a's row the role's row now, and
+// holds it for the merge: one hold, to test-c, naming #45.
 //
-// The fault it catches is a hold addressed by the role's phases row (its control: holdOf reading
-// the worker on the tester's step with no plan, stepWorker(…, nil, …), under which the hold goes to
-// the tester's own claim, which works no step of b).
+// The fault it catches is the worker of b's step read from the role's row now, a's row, in place of
+// b's own (its controls: holdOf reading the role's worker, e.stepWorker(ctx, tx, s.issue, worker,
+// workers), in place of e.scopeWorkerOf(ctx, tx, s, worker, workers), under which the hold goes to
+// the tester's own claim, which works no step of b, and the holds differ; and claimWorksOn reading
+// e.workerClaim in place of e.scopeWorkerOf, under which the failure of test-c is no failure of b's
+// worker, so b is not held).
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "b", StepPlace: 2, Entry: 1})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2})
 	apply := applyFacts(t, pool, engine)
 
 	mustTake(t, "the failure of b's tester", apply("tester-failed", failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c")))

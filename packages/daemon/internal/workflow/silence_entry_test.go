@@ -170,9 +170,10 @@ func TestASilentAgentOfATasksStepIsRepairedOnItsOwnClaim(t *testing.T) {
 // The silence of the agent of one of several tasks' steps is weighed against the phases row of
 // its own step (PhaseWorkerOwedTurn): LEGION-209 stands in testing, where tasks a and b each run at
 // their tester's step, a's under test-a and b's under test-b. a's step's row stands on entry 4 and
-// records a's completion, which raised it last, and b's on entry 3, the entry test-b was last given,
-// with none. A silence read off test-b's claim is owed its turn by b's row: it sends test-b the
-// phase's resume task on b's step, once, and tells the architect once.
+// records a's completion, which raised it last, and b's on entry 3, the entry test-b was last given:
+// it names test-b's claim, as b's entry writes it, and records no completion. A silence read off
+// test-b's claim is owed its turn by b's row: it sends test-b the phase's resume task on b's step,
+// once, and tells the architect once.
 //
 // The fault it catches is the owed turn read from the role's row now (its control:
 // PhaseWorkerOwedTurn reading record.PhaseRowOf over every row of the role, a's completed row,
@@ -187,7 +188,7 @@ func TestASilentAgentIsWeighedAgainstTheRowOfItsOwnStep(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, Claim: agentClaim(t, silenceIssue, "test-a"), StepTask: "a", StepPlace: 1,
 		Entry: silenceEntry + 1, EntryTask: "Test a.", EntryRaisedAt: silenceStep(), CompletedAt: silenceStep()})
-	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, StepTask: "b", StepPlace: 1,
+	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, Claim: agentClaim(t, silenceIssue, "test-b"), StepTask: "b", StepPlace: 1,
 		Entry: silenceEntry, EntryTask: silenceEntryTask, EntryRaisedAt: silenceStep()})
 	seedSilentAgent(t, pool, "test-b")
 	fact := aSilenceOf(claim.RoleTester, 1)
