@@ -151,7 +151,7 @@ func (r *run) readReaders() {
 			continue
 		}
 		last := iss.stages[len(iss.stages)-1]
-		if last.terminal != parked {
+		if last.terminal == unfinished {
 			continue
 		}
 		if close := recordedDone(iss.in); close.After(last.exit) {

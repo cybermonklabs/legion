@@ -131,7 +131,9 @@ func (r *dispatchReader) read(ctx context.Context, target string) ([]byte, error
 
 // issueFacts is what a collection keeps of one issue: the repository its events name, the
 // issues they name beside it, each parent they show, and the pull requests they move from one
-// issue to another.
+// issue to another. todos is each moment the issue entered Legion's line at todo from no status
+// or from one out of the workflow (raw.OutOfWorkflow), where a root's tree starts a generation: a
+// todo written over a status in the workflow, the retry of a held root among them, starts none.
 type issueFacts struct {
 	repo         string
 	related      []string
@@ -391,7 +393,7 @@ func (f *issueFacts) keep(event raw.DispatchEvent, element json.RawMessage) {
 		f.attributions = append(f.attributions, *event.Attribution)
 	}
 	if event.Issue != nil {
-		if event.Issue.Status == "todo" && f.lastStatus != "todo" {
+		if event.Issue.Status == "todo" && (f.lastStatus == "" || raw.OutOfWorkflow(f.lastStatus)) {
 			f.todos = append(f.todos, event.At)
 		}
 		f.lastStatus = event.Issue.Status

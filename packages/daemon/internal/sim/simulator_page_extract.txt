@@ -27,7 +27,8 @@ to: given apart from the slots (assumption 11).
   A workflow leave is not always a successful close.
   A leave at `backlog`, `triage` or `icebox` is no `done`.
   It ends flight and releases the slot, which a down span of the daemon or a pause of the project holds until the first pass after it (assumptions 19 and 32), and a later reopen can start the next stage.
-  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it.
+  Such a leave waits for no queue stay of its stage: the run keeps the recorded time from the end of the stage's last work segment to the leave, and a stay still in its queue then plays on apart from the issue.
+  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it, and so does the last close where Dispatch shows the issue leaving `done` after the daemon's close of its work and reaching it again.
   Exhausting an unfinished segment does not make a close.
   This applies to a finite segment that ends with `implementation_ready`, and to an edge-cut segment that a rule moves earlier.
   Forecasts take their outcomes from the fitted models, not the held-out window's future done, parked or censored disposition.
@@ -57,10 +58,11 @@ to: given apart from the slots (assumption 11).
   A design-gate wait, a hold and a wait on a person count in neither.
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
-  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow (`left_workflow`) or when its phase visit advances (`moved_on`).
-  A gate-ended wait can reopen when the gate opens again; each new course starts at that moment, never at an earlier link's start.
+  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
+  The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
+  A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
-  For children, the last child's close or move wins over gate closure, which wins over the visit's exit.
+  For children, the last child's close or move wins over the visit's exit, which wins over a gate closure in the same visit, which wins over the tree's stop.
 
 - **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
@@ -268,7 +270,7 @@ to: against the facts the window records at those moments.
   If it is wrong, `loops`: The rounds and hours of the send-back loops are the drawn rounds': a walk shorter than the record's understates their hours, and the bound understates the rounds of models whose chance of a send-back is near one.
   The reading that would test it: Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.
 
-- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it.
+- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it; in a forecast, it holds one from its entry for the run of one group the models give.
   Evidence: GitHub's queue holds a build slot for an entry while its group builds, not while it waits, and its build limit counts every group it builds, whatever project the entry is of.
   Of the 1,253 stays of other projects' pull requests that entered a merge queue in w1's span, 1,202 hold a group of their pull request that the record shows building in the stay, and the 51 that hold none stood 97 hours in their queues (`window.Repository.MergeGroups`).
   If it is wrong, every measure: Where the record holds no group, the slot is held longer than GitHub held it, which holds back this project's groups under every rule and disfavours most a rule that brings more of its own work to the queue at once.

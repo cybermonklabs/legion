@@ -300,7 +300,8 @@ type queueEntry struct {
 	// counts it from its offer until it leaves (issueRun.inQueue); it is nil for a stay no work
 	// the run plays holds: another project's, one of an issue the run runs no work of, and one
 	// outside every stage of its issue the run plays, which enters at the moment the record shows
-	// (run.queueStage).
+	// (run.queueStage); and it is nil from the moment a park ends its stage before it left its
+	// queue, which it plays on in apart from the issue (run.keepStaysApart).
 	owner *issueRun
 	// counted says the owner has counted the entry already, which a stay that enters the queue
 	// again after a removal is before it is offered (run.reEnter), and standing says the stay
@@ -2093,12 +2094,13 @@ func (r *run) offerEntry(entry *queueEntry) {
 // it, and those of the issue's pull requests the run reads whose offer has still to come, from
 // the issue's work or at their recorded moment. A merged pull request is in the base branch, and
 // GitHub's queue takes it in no more and never removes it, so no such stay plays, and none waits
-// for an offer that never comes. It answers the issue that counted one of them out, nil for none.
+// for an offer that never comes. It answers the issue whose stage holds one of them, nil for
+// none, so that the issue leaves the workflow where that stay was all it waited for.
 func (r *run) settleMerged(queue *queueRun, merged *queueEntry) *issueRun {
 	var owner *issueRun
 	end := func(stay *queueEntry) {
-		if counted := r.settleStay(stay); counted != nil {
-			owner = counted
+		if held := r.settleStay(stay); held != nil {
+			owner = held
 		}
 	}
 	queue.deferred = slices.DeleteFunc(queue.deferred, func(stay *queueEntry) bool {
@@ -2121,16 +2123,17 @@ func (r *run) settleMerged(queue *queueRun, merged *queueEntry) *issueRun {
 
 // settleStay ends a stay of a merged pull request that has not entered its queue: it plays no
 // more, so it enters no queue and no measure of one, and the issue whose stage holds it counts it
-// out where it had counted it, which settleStay answers, nil where none had. Its exit stays unset,
-// so its stage holds no obligation for it in the run (stage.lastObligation), while the record's
-// own gap to the stage's close still reads its recorded exit (stage.residual).
+// out where it had counted it. It answers that issue, nil for a stay no stage holds, whether the
+// issue had counted the stay or not: a stay still to be offered held its stage open all the same
+// (stage.entering), so its issue may leave now. Its exit stays unset, so its stage holds no
+// obligation for it in the run (stage.lastObligation), while the record's own gap to the stage's
+// close still reads its recorded exit (stage.residual).
 func (r *run) settleStay(stay *queueEntry) *issueRun {
 	stay.offered = true
-	if stay.owner == nil || !stay.counted {
-		return nil
+	if stay.owner != nil && stay.counted {
+		stay.owner.inQueue--
+		stay.counted = false
 	}
-	stay.owner.inQueue--
-	stay.counted = false
 	return stay.owner
 }
 
@@ -2219,7 +2222,9 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 // issue whose stage holds it counts it out, and that issue leaves the workflow where nothing of
 // it is left. After a removal the next stay of its pull request that waited for it comes before
 // the rule (queueRun.offerNext); after a merge the pull request has merged, and no other stay of
-// it that has not entered the queue plays (run.settleMerged). Under the models of R5 the cause of
+// it that has not entered the queue plays (run.settleMerged), and the merge ends the binding of
+// its issue's slot to the approval of its head, as the daemon's move out of merging at the merge
+// ends it (closeMerged), wherever the issue's work stands. Under the models of R5 the cause of
 // a removal is the models' own, since the causes the record or the rule's own work name are
 // outcomes of the held-out window, and a pull request of the project's issues that they remove
 // comes back (run.reEnter).
@@ -2246,6 +2251,10 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 			queue.reading.merge(entry.pullRequest)
 			if settled := r.settleMerged(queue, entry); owner == nil {
 				owner = settled
+			}
+			if merger := r.issues[entry.issue]; merger != nil && merger.bound {
+				r.unbind(merger)
+				r.touch(merger)
 			}
 		} else {
 			queue.offerNext(entry.pullRequest)
@@ -2447,11 +2456,14 @@ func (r *run) queueSettings(name string) window.QueueParams {
 }
 
 // leaveIfOver takes an issue out of the workflow only when its stage has a known terminal
-// disposition, and its work and its queue stays have ended, none of them still to enter. The
+// disposition and its work has ended. A successful close waits for its queue stays too, until
+// none of them is still in its queue or still to enter it; a park waits for none, since the
+// daemon parks an issue whatever its pull request does in the queue (stage.lastObligation). The
 // exit then follows the stage's last obligation in the run by the recorded gap that remains
 // after the last obligation of the record (stage.residual). Parking releases the slot and ends
-// flight without setting done. Unfinished work stays in flight. Either kind of exit leaves the
-// next stage reachable at its reopen.
+// flight without setting done, and each stay of the stage still in its queue or still to enter
+// it plays on apart from the issue (run.keepStaysApart). Unfinished work stays in flight. Either
+// kind of exit leaves the next stage reachable at its reopen.
 //
 // The daemon gives back the slot of an issue that is done or has left the workflow at its pass
 // (record.NeedsSlot, admit's releaseSlots), which a down span of the daemon and a pause of its
@@ -2459,12 +2471,17 @@ func (r *run) queueSettings(name string) window.QueueParams {
 // pass that runs after it (releaseHeldOver), while its done and the end of its flight stay at its
 // own exit.
 func (r *run) leaveIfOver(iss *issueRun) {
-	if iss.inQueue > 0 || !iss.workOver() || iss.current() == nil {
+	if !iss.workOver() || iss.current() == nil {
 		return
 	}
 	stage := iss.current()
-	if stage.terminal == unfinished || stage.entering() {
+	switch stage.terminal {
+	case unfinished:
 		return
+	case completed:
+		if iss.inQueue > 0 || stage.entering() {
+			return
+		}
 	}
 	settled := stage.lastObligation(iss.ended, func(stay *queueEntry) time.Time { return stay.exited })
 	if leave := settled.Add(stage.residual()); r.now.Before(leave) {
@@ -2478,6 +2495,8 @@ func (r *run) leaveIfOver(iss *issueRun) {
 	}
 	if stage.terminal == completed {
 		iss.done = r.now
+	} else {
+		r.keepStaysApart(iss, stage)
 	}
 	iss.out, iss.exited = true, r.now
 	r.unbind(iss)
@@ -2493,6 +2512,24 @@ func (r *run) leaveIfOver(iss *issueRun) {
 		iss.left = next.pieces[0].length
 	}
 	r.touch(iss)
+}
+
+// keepStaysApart takes the stays of the stage a park has just ended that are still in their
+// queue or still to enter it out of the issue's obligations: each plays on in its queue, enters
+// it and leaves it as it would have, and its stay counts in the measures of that queue, but the
+// issue counts it no more, and its leave asks nothing of the issue (run.release), whose next
+// stage holds none of it.
+func (r *run) keepStaysApart(iss *issueRun, stage *stage) {
+	for _, stay := range stage.stays {
+		if stay.owner != iss || !stay.exited.IsZero() {
+			continue
+		}
+		if stay.counted {
+			iss.inQueue--
+			stay.counted = false
+		}
+		stay.owner = nil
+	}
 }
 
 // takeSlot gives the issue one of the cap's slots: the wait it stood in for one is over.

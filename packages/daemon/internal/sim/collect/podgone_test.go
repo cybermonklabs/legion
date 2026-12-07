@@ -23,7 +23,7 @@ func TestARefreshAcceptsTheUIDFencedPodEndObservations(t *testing.T) {
 	}
 	before := rawFiles(t, out)
 	for _, name := range []string{
-		"runtime-pod-replaced.json", "supervise-pod-absent.json", "supervise-round-pod-replaced.json", "supervise-round-pod-replaced-earlier.json", "supervise-round-pod-gone.json", "supervise-round-pod-gone-earlier.json", "supervise-round-sandbox-pod-gone.json", "supervise-round-pod-lost-work.json", "supervise-round-pod-all-answered.json",
+		"runtime-pod-replaced.json", "runtime-issue-pod-replaced.json", "supervise-pod-absent.json", "supervise-round-pod-replaced.json", "supervise-round-pod-replaced-earlier.json", "supervise-round-pod-gone.json", "supervise-round-pod-gone-earlier.json", "supervise-round-sandbox-pod-gone.json", "supervise-round-pod-lost-work.json", "supervise-round-pod-kept-volume.json", "supervise-round-pod-all-answered.json",
 	} {
 		cfg.Logs = append(cfg.Logs, filepath.Join("..", "raw", "testdata", "captured", "log", name))
 	}
@@ -36,7 +36,7 @@ func TestARefreshAcceptsTheUIDFencedPodEndObservations(t *testing.T) {
 		t.Errorf("refreshed pods = %+v; want the UID's lifetime to end at 10:30", pods)
 	}
 	after := rawFiles(t, out)
-	if len(linesOf(after[raw.RawLogFile])) != len(linesOf(before[raw.RawLogFile]))+9 {
-		t.Error("refresh did not retain all nine pod-end observations")
+	if len(linesOf(after[raw.RawLogFile])) != len(linesOf(before[raw.RawLogFile]))+11 {
+		t.Error("refresh did not retain all eleven pod-end observations")
 	}
 }

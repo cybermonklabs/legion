@@ -55,9 +55,11 @@ type lineFacts struct {
 // inputs' reach from the files an operator gathered, writes each as an input of the raw
 // directory and keeps what the daemon's lines name (lineFacts). A resume whose directory holds
 // one of the three files reads it rather than the gathered files it was made from: the file
-// holds the lines the collection kept, which name what they named when they were gathered. A
-// refresh of the gathered logs (Config.RefreshLogs) reads the daemon's and the launcher's lines
-// again from the files it is given (refreshLogs).
+// holds the lines the collection kept, which name what they named when they were gathered. One
+// whose directory holds the daemon's lines and no carried gates reads the gathered files again
+// for the gate facts before the reach (readDaemonLogs). A refresh of the gathered logs
+// (Config.RefreshLogs) reads the daemon's and the launcher's lines again from the files it is
+// given (refreshLogs).
 func (c *collection) readLogs() error {
 	c.lines = lineFacts{issues: map[string]bool{}, pulls: map[namedPull]bool{}}
 	if c.cfg.RefreshLogs {
@@ -66,7 +68,7 @@ func (c *collection) readLogs() error {
 	var digests gatheredDigests
 	// The manifests say what each gathered file must hash to, so they are read for the files
 	// this collection still has to gather and for no others.
-	gathers := !c.takes(raw.RawLogFile) ||
+	gathers := !c.takes(raw.RawLogFile) || !c.takes(raw.RawCarriedGatesFile) ||
 		(len(c.cfg.LauncherLogs) > 0 && !c.takes(raw.RawLauncherFile)) ||
 		(c.cfg.Provider != "" && !c.takes(raw.RawProviderFile))
 	if gathers {
@@ -86,7 +88,10 @@ func (c *collection) readLogs() error {
 }
 
 // readDaemonLogs writes the daemon's lines of the inputs' reach, in time order, each once, and
-// keeps what they name.
+// keeps what they name. A resume that takes the daemon's lines takes the carried gates too where
+// the directory holds them, and otherwise reads the gathered files again for the gate facts
+// before the reach alone: a collection that stopped after it wrote the lines and before it wrote
+// those facts left them in no file of the directory.
 func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 	if lines, reused, err := c.reuseLines(raw.RawLogFile); err != nil {
 		return err
@@ -101,8 +106,10 @@ func (c *collection) readDaemonLogs(digests gatheredDigests) error {
 				c.lines.keep(parsed)
 			}
 		}
-		_, _, err := c.reuse(raw.RawCarriedGatesFile)
-		return err
+		if _, held, err := c.reuse(raw.RawCarriedGatesFile); err != nil || held {
+			return err
+		}
+		return c.eachDaemonLine(digests, func([]byte, raw.LogLine, [sha256.Size]byte) {})
 	}
 	type kept struct {
 		at  time.Time

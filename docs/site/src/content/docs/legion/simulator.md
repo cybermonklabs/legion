@@ -56,6 +56,7 @@ The collection reads the daemon's lines from local files, one JSON object a line
 Export one file for each hour of the window's reach, and write one manifest of sha256 digests a day, which the collection checks each file against.
 Include the earlier gate history of trees that already exist when the reach begins.
 For each tree's current generation, the collection keeps the last registration of each design step and its later gate changes.
+A root's generation starts at its first `todo` and at each `todo` after a status out of the workflow (`triage`, `backlog`, `icebox` or `done`); a `todo` written over a status in the workflow, the retry of a held root among them, starts none.
 It writes those original lines with their source digests in `carried/gates.jsonl`, apart from `log.jsonl`.
 `collect.json` names that carried file, and `raw.json` checks its digest.
 No other work before the reach enters the window.
@@ -331,6 +332,7 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'resume a recorded window for th
 The collection reuses every file the run before it left whole, and sends no request for what one of them holds: the pull requests, the timelines, the Actions runs, each issue's events, the gathered lines, and each repository's git readings and pair verdicts.
 It takes the answers of its walk of the base branches from `collect-walk.jsonl`, which the run before it wrote each of them into as it read it, so a resumed walk sends no request for a commit that run had placed, and it walks no branch at all of a repository whose `merges/<owner>__<repo>.jsonl` it holds whole.
 It reads the rest as it would have: the issues' own detail, the project's event log and the merge queue's settings, so the window it writes is the one an uninterrupted collection writes, given the same answers.
+A resume that takes `log.jsonl` and finds no `carried/gates.jsonl` beside it, as a run that stopped between the two leaves, reads the gathered lines again, held to their manifests, for the gate facts before the reach alone.
 Without `--resume` a collection refuses a directory that holds anything, because a collection that started again from nothing would send GitHub every request twice and spend the hours again.
 
 Each file is written under a name of its own and renamed once it is whole, so a file under its own name is a whole file.
@@ -428,6 +430,7 @@ sh scripts/tokens-outer.sh "$TMPDIR/legion-sim" 'add the pod lines of a recorded
 
 It reads the gathered daemon and launcher files again and checks them against the manifests given now.
 Within the reach, it adds and corrects pod starts, outbox teardowns, runtime replacements and UID-specific observations that a pod is gone.
+A runtime replacement names its issue through its claim, or as `issue` where no claim recorded a process in the pod it replaced.
 For a round-ending observation, the ended UID comes from `round: "pod:<UID>"`, not from a `pod` field that can name its replacement.
 An observation about an older UID never closes a newer pod.
 The pod lines `log.jsonl` lacks join it at their moments, after its lines of the same moment; those no file given holds leave it; and every other line of it stays where it stands, byte for byte.
@@ -435,7 +438,8 @@ A copy of a line, in another file or with its members in another order, is that 
 Every other line of the files must be a line of `log.jsonl`, and every other line of `log.jsonl` that the reader reads must be a line of the files, `supervise: launched` among them: its incarnation places the pod, and the work with it.
 The pod lines may name no issue that no other line names, since the collection read Dispatch for each issue its lines name and a refresh reads no issue again.
 A refresh that breaks either rule is refused, naming the lines, and leaves `log.jsonl` and `collect.json` as they were: the window of those files is a new collection's, and `--verdicts-from` naming this directory spares that collection the merges this one made.
-The refresh also adds the earlier gate facts to `carried/gates.jsonl`.
+The refresh writes `carried/gates.jsonl` again from the gate facts it holds and those the files given hold, under the generation rule of step 1.
+A line it holds that the rule keeps stays as its bytes stand, and a registration that the rule of an earlier collector left out comes back where a file given holds it.
 Those facts change no git want, so cached git verdicts remain valid.
 The reader uses them only to seed gates, without changing boots or down spans.
 
@@ -455,6 +459,8 @@ A refresh needs the directory's `collect.json` and a whole `log.jsonl`, and it w
 It prints that file's sha256 and its size.
 The reader reconstructs admitted parents' children waits from their live tree, gate and open-child state.
 A notice proves a wait but is not required to begin one, and a renewed notice is no phase move.
+A notice proves the tree's gate open at its moment, and each later line that closes or opens that gate closes or opens it again.
+A root that enters the workflow again ends its tree's linger there, since the recorded releases clear a linger at such a readmission and write no line of it.
 Link waits start with the issue's first work segment, including an architect at work without a slot.
 Where a tree predates the reach and the supplied history holds no registration, the window lists its gate history as unread.
 An approval alone never becomes a registration.
@@ -513,7 +519,8 @@ Only a wait on open children stops the phase, and what is left of that phase sta
 
 Under `main` an issue keeps its slot in accepting, retro and merging only while the approving review of its head binds it.
 The run writes that binding at the end of a review the record shows ending in the approval, and gives the issue a slot then, outside the cap, where it holds none.
-The merge, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
+The merge of the issue's pull request, a leave, a pull request of another number for the issue and a new generation end the binding; a push and a dismissed review end nothing.
+A merging that ends while its pull request still waits in the queue, as one does where the retro runs beside the merge, keeps the binding until that pull request merges.
 A window records no plan change and no stop of a task, so the run ends no binding for either (assumption 33).
 Under `main` the pass of a task's last step starts the merge with the retro beside it, so the run moves a recorded retro off the path to the merge.
 Each recorded release keeps no slot past the review and runs its retro on the path to the merge.
@@ -599,6 +606,8 @@ Before any comparison of rules, the forecast shows how well the rule a window ra
 A forecast draws each work segment whole, its length and its turns at their offsets in it, so the time its slots hold a worker in a turn is the fitted segments' and not the whole of each segment.
 `forecast` runs the held-out window under the rule its parts name and the queue settings in force in it, taking from the window only its arrivals with their priorities and ranks, its dependencies, its queues' entries of other projects and the forward phases of each issue's work.
 It leaves out each send-back round the window's record shows: after each segment it draws whether the work is sent back, and a send-back adds a round of rework through the issue's own phases, up to 32 rounds a stretch of work (assumption 30).
+A segment running at the window's start stays with what the record ran of it there, and the round it is sent back by after the start goes with the others.
+Another project's entry in a queue holds a build slot for the run of one group the models give, and not for the groups the window's record shows (assumption 31).
 It refuses models fitted on the held-out window itself, and it runs that window once more with its recorded lengths and outcomes, so a reader sees which part of an error comes from the models and which from the rule.
 The document it writes gives each measure with its recorded value, the forecast mean with its 95% interval and the error, and names the five measures with the largest errors, each with its cause or the words "no cause found" and the assumptions of R3 the miss puts in doubt.
 
@@ -646,7 +655,8 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A workflow leave is not always a successful close.
   A leave at `backlog`, `triage` or `icebox` is no `done`.
   It ends flight and releases the slot, which a down span of the daemon or a pause of the project holds until the first pass after it (assumptions 19 and 32), and a later reopen can start the next stage.
-  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it.
+  Such a leave waits for no queue stay of its stage: the run keeps the recorded time from the end of the stage's last work segment to the leave, and a stay still in its queue then plays on apart from the issue.
+  A later Dispatch-only close after parking keeps its recorded time when no simulated work moves it, and so does the last close where Dispatch shows the issue leaving `done` after the daemon's close of its work and reaching it again.
   Exhausting an unfinished segment does not make a close.
   This applies to a finite segment that ends with `implementation_ready`, and to an edge-cut segment that a rule moves earlier.
   Forecasts take their outcomes from the fitted models, not the held-out window's future done, parked or censored disposition.
@@ -676,10 +686,11 @@ These are the measures of the spec's R4, each over the window, in a run's output
   A design-gate wait, a hold and a wait on a person count in neither.
   A link wait opens only in flight before the end of reviewing or in `awaiting_children`; once open, it lasts until the last unfinished blocker completes, its link is removed or the issue leaves flight.
   A children wait follows the chosen release's eligibility, including an admitted parent before its first worker starts or before any work is recorded.
-  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow (`left_workflow`) or when its phase visit advances (`moved_on`).
-  A gate-ended wait can reopen when the gate opens again; each new course starts at that moment, never at an earlier link's start.
+  It ends when the last child closes or moves out, when the owner gate closes (except in `awaiting_children`), when the issue leaves the workflow or its tree stops (`left_workflow`) or when its phase visit advances (`moved_on`).
+  The gate closes as admission reads it, by a close of its row or by a registration of the row closed.
+  A gate-ended wait can reopen when the gate opens again, and a wait its tree's stop ended when the tree comes back; each new course starts at that moment, never at an earlier link's start.
   At a tie, leaving flight ends a link wait before removal or completion, and removal wins over completion.
-  For children, the last child's close or move wins over gate closure, which wins over the visit's exit.
+  For children, the last child's close or move wins over the visit's exit, which wins over a gate closure in the same visit, which wins over the tree's stop.
 
 - **`slotHours`**: the slot-hours held while a worker of the holder is in a turn (`slotHours.inTurn`) and while none is (`slotHours.noTurn`), with the issues in flight (`inFlight`) as an average, a maximum and total hours.
   An issue is in flight from the start of its first phase until it is done or leaves the workflow, counted the same way in a run and in a window's record.
@@ -890,7 +901,7 @@ Each gives the assumption, the evidence for it in a recorded window, the directi
   If it is wrong, `loops`: The rounds and hours of the send-back loops are the drawn rounds': a walk shorter than the record's understates their hours, and the bound understates the rounds of models whose chance of a send-back is near one.
   The reading that would test it: Read the phases each send-back round of a window walks, by its cause and the phase it left, against the issue's own forward work, and the most rounds one stretch of work took.
 
-- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it.
+- **31.** Another project's entry in a merge queue holds one of the queue's build slots while a group of its pull request that the record shows runs, and for its whole stay where the record shows no group of it; in a forecast, it holds one from its entry for the run of one group the models give.
   Evidence: GitHub's queue holds a build slot for an entry while its group builds, not while it waits, and its build limit counts every group it builds, whatever project the entry is of.
   Of the 1,253 stays of other projects' pull requests that entered a merge queue in w1's span, 1,202 hold a group of their pull request that the record shows building in the stay, and the 51 that hold none stood 97 hours in their queues (`window.Repository.MergeGroups`).
   If it is wrong, every measure: Where the record holds no group, the slot is held longer than GitHub held it, which holds back this project's groups under every rule and disfavours most a rule that brings more of its own work to the queue at once.

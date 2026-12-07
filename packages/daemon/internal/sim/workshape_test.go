@@ -455,3 +455,28 @@ func TestARunOverSeedsCountsTheConflictsOfEachSeedByPhase(t *testing.T) {
 		}
 	}
 }
+
+// A piece a rule lays out again keeps the read at its end where the models drew its length: the
+// read moves to the piece's new end, and the piece decides it as it ends. ACME-1's record, under
+// legion-v20.42.5, implements from 10:00 to 11:00, runs its retro from 11:00 to 12:00 and merges
+// from 12:00 to 12:20, where the daemon read its pull request's merge state. The daemon's own rule
+// runs the retro beside the merge, so a run under `main` lays the merging out from 11:00 for the
+// thirty minutes the models give every segment, to 11:30, and decides that read there.
+func TestARelaidPieceOfADrawnLengthDecidesTheReadAtItsEnd(t *testing.T) {
+	t.Parallel()
+	iss := fixtureIssue(t, "ACME-1", "10:00",
+		work(t, phase.Implementing, "10:00", "11:00"),
+		work(t, phase.Retro, "11:00", "12:00"),
+		work(t, phase.Merging, "12:00", "12:20"))
+	iss.Repo = conflictRepo
+	reads(iss, stateRead(t, "12:20", firstPull, "h1", "c2", false))
+	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule), pull(firstPull, "ACME-1", nil))
+	model := neverConflicts
+	got := runFixture(t, w, Options{
+		Admission: "main", Merge: "recorded", Priority: "priority-first", Seed: 1,
+		Lengths: drawnLengths{}, Conflicts: &model,
+	})
+	if decided := len(got.Conflicts.Decisions); decided != 1 {
+		t.Errorf("the run decided %d reads; want 1, the read at the end of the relaid merging", decided)
+	}
+}

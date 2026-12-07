@@ -2,6 +2,7 @@ package sim
 
 import (
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -193,3 +194,49 @@ func TestAnIssueWaitingInTheLineAtTheWindowsStartEntersAtItsRecordedPlace(t *tes
 		"ACME-3": ran(t, "10:00", []string{"10:00-11:00"}, "11:00"),
 	})
 }
+
+// A run that takes its outcomes from the models keeps the piece the window's start falls in,
+// with what the record ran of it before the start, where the record sends that piece back after
+// the start: the send-back and its rework are outcomes of the window (forwardWork), and the piece
+// running at the start is the forward visit of its phase (assumption 6). ACME-1 reviews from
+// 07:00 to 09:00 with the slot, the review asks for changes, it implements again to 10:00 and is
+// reviewed again to 11:00, where it leaves at done; in the second row it implemented from 06:00
+// to 07:00 before the review. The models give every segment two hours and send none back, so the
+// review the run enters at 08:00 has run an hour and runs one more: ACME-1 is done at 09:00.
+func TestASendBackAfterTheWindowsStartKeepsThePieceRunningThere(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before []window.WorkSegment
+	}{
+		{name: "the review is the first piece"},
+		{name: "an implementing piece comes before the review", before: []window.WorkSegment{
+			work(t, phase.Implementing, "06:00", "07:00"),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			segments := append(slices.Clone(row.before),
+				work(t, phase.Reviewing, "07:00", "09:00"),
+				work(t, phase.Implementing, "09:00", "10:00"),
+				work(t, phase.Reviewing, "10:00", "11:00"))
+			iss := fixtureIssue(t, "ACME-1", "06:00", segments...)
+			iss.Timeline.Slots = []window.SlotSpan{{Start: segments[0].Start, End: at(t, "11:00")}}
+			iss.Timeline.Moves = []window.PhaseMove{{
+				At: at(t, "09:00"), From: string(phase.Reviewing), To: string(phase.Implementing),
+				Trigger: "review_rejected", Cause: "review_changes",
+			}}
+			got := runFixture(t, fixtureWindow(t, 1, iss), Options{
+				Admission: "test-cap+cap=1", Merge: "recorded", Priority: "test-arrival",
+				Seed: 1, Lengths: twoHourWork{},
+			})
+			requireIssues(t, got, map[string]IssueResult{"ACME-1": ran(t, "", []string{"08:00-09:00"}, "09:00")})
+		})
+	}
+}
+
+// twoHourWork is models that give every work segment two hours, and every other length and
+// outcome as drawnLengths gives it.
+type twoHourWork struct{ drawnLengths }
+
+func (twoHourWork) Segment(phase.Phase, *rand.Rand) Work { return Work{Length: 2 * time.Hour} }

@@ -186,7 +186,7 @@ func TestWaitEndCausesFollowTheRecordsTieOrder(t *testing.T) {
 		{name: "link removal beats blocker completion", kind: WaitLink, remove: true, cause: EndedByLinkRemoved},
 		{name: "leaving flight beats link removal and completion", kind: WaitLink, remove: true, leave: true, cause: "left_workflow"},
 		{name: "last child beats gate closure and leaving", kind: WaitChildren, closeGate: true, leave: true, cause: EndedByChildrenClosed},
-		{name: "gate closure beats leaving", kind: WaitChildren, closeGate: true, leave: true, cause: EndedByGateClosed},
+		{name: "leaving beats gate closure", kind: WaitChildren, closeGate: true, leave: true, cause: "left_workflow"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -197,7 +197,7 @@ func TestWaitEndCausesFollowTheRecordsTieOrder(t *testing.T) {
 			in := fixtureIssue(t, "ACME-1", "09:00", work(t, phase.Admitted, "09:00", end))
 			in.Gates = openedGate(t, "09:00")
 			closed := "12:00"
-			if row.cause == EndedByGateClosed {
+			if row.kind == WaitChildren && row.cause != EndedByChildrenClosed {
 				closed = ""
 			}
 			other := waitFactIssue(t, "ACME-2", closed)
@@ -230,6 +230,79 @@ func TestAMovedOutChildClosesTheChildrenWait(t *testing.T) {
 	got := runFixture(t, fixtureWindow(t, 2, in, child),
 		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
 	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByChildrenClosed: {Count: 1, Hours: 2}})
+}
+
+// memberWaitingOnAChild is the member of these windows: ACME-2, entered in ACME-1's tree at 10:00,
+// stands at admitted with its child ACME-3 open from 10:00 to 15:00, and plans from 15:00 to
+// 16:00, so it waits on its children from 10:00 under its tree's open gate.
+func memberWaitingOnAChild(t *testing.T) (*window.Issue, *window.Issue) {
+	t.Helper()
+	member := fixtureIssue(t, "ACME-2", "10:00", work(t, phase.Planning, "15:00", "16:00"))
+	member.Timeline.Entries = entered(t, "ACME-1", "10:00")
+	child := waitFactIssue(t, "ACME-3", "15:00")
+	child.Parents = []window.ParentLink{{Parent: member.Key, From: at(t, "10:00")}}
+	return member, child
+}
+
+// A children wait ends when the tree the issue waits in stops, by left_workflow, as the record
+// reader ends it at a root that has left the workflow or lingers after its close, and a new wait
+// opens when the tree comes back. ACME-1, its tree's gate open from 09:00, closes at done at 12:00,
+// its tree lingering after the close, and is admitted again at 13:00, where its gate is registered
+// open again; in the second row the run runs its planning from 09:00 to 11:30 and from 13:00 to
+// 16:00. Its member ACME-2 waits on its child from 10:00 to the stop at 12:00, and again from the
+// tree's return at 13:00 to the child's close at 15:00: two waits, as the record counts them.
+func TestAChildrenWaitEndsWhenItsTreeStopsAndOpensWhenItComesBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		worked bool
+	}{
+		{name: "a root the run runs no work of"},
+		{name: "a root whose work the run runs", worked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := fixtureIssue(t, "ACME-1", "09:00")
+			if row.worked {
+				root = fixtureIssue(t, "ACME-1", "09:00",
+					work(t, phase.Planning, "09:00", "11:30"), work(t, phase.Planning, "13:00", "16:00"))
+			}
+			root.Status = append(root.Status,
+				window.StatusAt{At: at(t, "12:00"), Status: "done"}, window.StatusAt{At: at(t, "13:00"), Status: "todo"})
+			root.Timeline.Entries = append(entered(t, "ACME-1", "09:00"),
+				window.Entry{At: at(t, "13:00"), Tree: "ACME-1", Generation: 2, Reopen: true})
+			root.Timeline.Leaves = []window.Leave{{At: at(t, "12:00"), Status: "done"}}
+			if row.worked {
+				root.Timeline.Leaves = append(root.Timeline.Leaves, window.Leave{At: at(t, "16:00"), Status: "done"})
+			}
+			root.Timeline.Lingers = []window.Linger{{At: at(t, "12:00"), Until: at(t, "12:00").Add(72 * time.Hour)}}
+			root.Gates = append(openedGate(t, "09:00"),
+				window.GateEvent{At: at(t, "13:00"), Kind: "registered", Artifact: "art-2", Step: "spec", Version: 1, Open: true})
+			member, child := memberWaitingOnAChild(t)
+			got := runFixture(t, fixtureWindow(t, 2, root, member, child),
+				Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+			requireWaitHours(t, got.Scorecard, map[string]WaitHours{
+				"left_workflow": {Count: 1, Hours: 2}, EndedByChildrenClosed: {Count: 1, Hours: 2},
+			})
+		})
+	}
+}
+
+// A children wait ends when its tree's design gate closes by a registration of the gate closed,
+// as by a close of it: the wait reads the gate's state as admission does (gateAt). ACME-1's
+// architect registers its tree's gate open at 09:00 and registers it again closed at 12:00, while
+// its member ACME-2 waits on its child from 10:00: the wait ends then, by gate_closed, and none
+// opens under the gate that stays closed.
+func TestAChildrenWaitEndsWhenItsTreesGateIsRegisteredClosed(t *testing.T) {
+	t.Parallel()
+	root := fixtureIssue(t, "ACME-1", "09:00")
+	root.Timeline.Entries = entered(t, "ACME-1", "09:00")
+	root.Gates = append(openedGate(t, "09:00"),
+		window.GateEvent{At: at(t, "12:00"), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 2})
+	member, child := memberWaitingOnAChild(t)
+	got := runFixture(t, fixtureWindow(t, 2, root, member, child),
+		Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+	requireWaitHours(t, got.Scorecard, map[string]WaitHours{EndedByGateClosed: {Count: 1, Hours: 2}})
 }
 
 func TestAnInitialLinkWaitAndItsLaterReopenCountOnlyTheirOwnHours(t *testing.T) {

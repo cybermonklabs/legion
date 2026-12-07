@@ -150,8 +150,10 @@ func (b *traceBuilder) childrenWaitEnds(iss *issueTrace) {
 }
 
 // childrenGateOpen reads the generation's registered steps. A notice proves the aggregate gate
-// open at its own moment, even when its registration is outside the supplied history. Verdicts
-// never create a row. Open/close lines take precedence over verdicts where the log holds them.
+// open at its own moment, even when its registration is outside the supplied history: from there
+// the gate is the aggregate's, which each later open or close line moves, until a registration
+// gives the steps their rows again. Verdicts never create a row. Open/close lines take precedence
+// over verdicts where the log holds them.
 func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) bool {
 	var since time.Time
 	if entry := root.entryAt(at); entry != nil {
@@ -172,7 +174,9 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 		rows = append(rows, row{})
 	}
 	proven := !proof.IsZero() && !proof.Before(since)
-	aggregate := false
+	// aggregated says the notice's proof stands for the gate, and aggregateOpen whether the open
+	// and close lines since have left that gate open.
+	aggregated, aggregateOpen := false, false
 	for _, g := range root.gates {
 		if g.At.After(at) {
 			break
@@ -184,7 +188,7 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 			for i := range rows {
 				rows[i].open = true
 			}
-			aggregate = true
+			aggregated, aggregateOpen = true, true
 			proven = false
 		}
 		switch g.Kind {
@@ -195,7 +199,7 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 			}
 			if i := slices.Index(steps, step); i >= 0 {
 				rows[i] = row{g.Artifact, g.Version, true, g.Open}
-				aggregate = false
+				aggregated = false
 			}
 		case "opened", "closed":
 			for i := range rows {
@@ -204,8 +208,8 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 					rows[i].version = g.Version
 				}
 			}
-			if aggregate {
-				aggregate = g.Kind == "opened"
+			if aggregated {
+				aggregateOpen = g.Kind == "opened"
 			}
 		case "approved", "changes_requested":
 			if !b.t.gateLines {
@@ -221,8 +225,8 @@ func (b *traceBuilder) childrenGateOpen(root *issueTrace, at, proof time.Time) b
 	if proven {
 		return true
 	}
-	if aggregate {
-		return true
+	if aggregated {
+		return aggregateOpen
 	}
 	for _, row := range rows {
 		if !row.registered || !row.open {

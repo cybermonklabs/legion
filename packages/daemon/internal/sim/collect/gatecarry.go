@@ -29,13 +29,17 @@ func (c *collection) carryGate(line []byte, parsed raw.LogLine) {
 }
 
 // writeCarriedGates keeps the current generation's latest registration of each step and every
-// subsequent gate change of that document. Dispatch's transitions back to todo fence a root's
-// generations. No carried fact names a head or adds work to the git phase's ReadWork reading.
+// subsequent gate change of that document. Each todo that starts a root's generation fences the
+// generations before it (issueFacts.todos). No carried fact names a head or adds work to the git
+// phase's ReadWork reading.
 func (c *collection) writeCarriedGates() error {
 	if !c.gatheredGates {
 		return nil
 	}
-	// A refresh adds carry-in; it never discards a sourced gate fact already collected.
+	// A refresh writes the held file again under this collector's rule, from the facts it holds
+	// and those the files given now hold: a held line the rule keeps keeps its bytes and its source
+	// digest, and a fact the rule of an earlier collector left out comes back where a file given
+	// holds it.
 	if content, held, err := c.held(raw.RawCarriedGatesFile); err != nil {
 		return err
 	} else if held {

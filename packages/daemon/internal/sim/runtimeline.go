@@ -436,24 +436,28 @@ func (r *run) recordWait(iss *issueRun) {
 	_, openChildren := r.openChildSince(iss, time.Time{})
 	if iss.childrenWait.open {
 		wait := &iss.childrenWait
-		// raw.childrenWaitEnd's stable tie order is child closure or reparenting,
-		// then a gate close (except in awaiting_children), then the visit's exit.
+		// raw.childrenWaitEnds' stable tie order is child closure or reparenting, then the
+		// visit's exit, then a gate close within the same visit (except in awaiting_children),
+		// then the stop of the tree the wait began in.
 		switch {
 		case !openChildren:
 			wait.end(iss, r.now, EndedByChildrenClosed)
-		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(iss, wait):
-			wait.end(iss, r.now, EndedByGateClosed)
 		case wait.visit.stage != visit.stage || wait.inFlight && !iss.flight.flying ||
 			wait.visit.stage < 0 && leftByRecord(iss.in, r.now):
 			wait.end(iss, r.now, EndedByLeftWorkflow)
 		case wait.visit != visit:
 			wait.end(iss, r.now, EndedByMovedOn)
+		case wait.visit.phase != phase.AwaitingChildren && r.waitGateClosed(wait):
+			wait.end(iss, r.now, EndedByGateClosed)
+		case r.treeStopped(wait.tree):
+			wait.end(iss, r.now, EndedByLeftWorkflow)
 		}
 	}
-	if !iss.childrenWait.open && r.childrenWaiting(iss, tree) {
+	if !iss.childrenWait.open && !r.treeStopped(tree) && r.childrenWaiting(iss, tree) {
 		// A gate-ended course can reopen only under an open gate in the same visit,
 		// as raw.childrenWaitAgain requires. A new awaiting_children visit is
-		// independent of that gate under main's StartedParents judgement.
+		// independent of that gate under main's StartedParents judgement. A stopped tree
+		// opens no course, as the record opens none while its tree is not live.
 		wait := &iss.childrenWait
 		gateOpen, _ := r.gateOf(tree)
 		if gateOpen || wait.visit != visit || !wait.endedAtGate {
@@ -556,18 +560,12 @@ func (r *run) unworkedAdmission(iss *issueRun) time.Time {
 	return arrived
 }
 
-func (r *run) waitGateClosed(iss *issueRun, wait *waitCourse) bool {
-	root := r.w.Issues[wait.tree]
-	if root == nil {
-		return false
-	}
-	start := iss.course.Waits[wait.index].Start
-	for _, gate := range root.Gates {
-		if gate.Kind == "closed" && gate.At.After(start) && !gate.At.After(r.now) {
-			return true
-		}
-	}
-	return false
+// waitGateClosed says whether the design gate of the tree the children wait began in stands
+// closed at the run's moment, as admission reads that gate (gateOf): closed by a daemon line, by
+// a person's verdict, or by its root's architect registering its row closed again.
+func (r *run) waitGateClosed(wait *waitCourse) bool {
+	open, _ := r.gateOf(wait.tree)
+	return !open
 }
 
 // recordStart puts the issue's wait in the admission line before the start the run is making
@@ -627,16 +625,20 @@ func (r *run) closeRounds(iss *issueRun, starting phase.Phase) {
 	delete(iss.open, starting)
 }
 
-// doneOf is the close the run's course counts. An issue with no work keeps its recorded
-// close, as does an external close after the last worked stage parked; no rule moves it.
-// Link waits read the same close, rather than treating parking itself as completion.
+// doneOf is the close the run's course counts. An issue with no work keeps its recorded close,
+// and so does an issue whose last worked stage has exited where the record shows a close after
+// that exit no daemon line takes back: a Dispatch-only close after a park, and the last close
+// after Dispatch shows the issue leaving done after the daemon's close and reaching it again
+// (recordedDone), which no rule moves; it falls no earlier than the run's own exit. Link waits
+// read the same close, rather than treating parking itself as completion. A run that takes its
+// outcomes from the models reads no such close: it is an outcome of the window.
 func (r *run) doneOf(iss *issueRun) time.Time {
 	if len(iss.stages) == 0 {
 		return recordedDone(iss.in)
 	}
 	if r.lengths == nil && iss.out && iss.current() == nil {
 		last := iss.stages[len(iss.stages)-1]
-		if last.terminal == parked {
+		if last.terminal != unfinished {
 			if close := recordedDone(iss.in); close.After(last.exit) {
 				return maxTime(close, iss.exited)
 			}

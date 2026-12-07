@@ -267,6 +267,42 @@ func TestAForecastTakesOnlyArrivalsDependenciesAndOtherEntriesFromItsWindow(t *t
 	}
 }
 
+// A forecast takes another project's entries of its window's queues from the held-out window, and
+// every outcome of them from the models fitted on the other windows, the build slot each holds
+// included (R5): a group of another project's pull request that the held-out window ran is an
+// outcome of it. The held-out window's queue builds one group at a time, the models give another
+// project's stay eight hours, and the record shows the other project's pull request 30 building a
+// group from 11:00 to 11:05; the same window with that group's recorded end moved to 19:00 must
+// give the same forecast.
+func TestAForecastTakesNoBuildOfAnotherProjectsEntryFromItsWindow(t *testing.T) {
+	t.Parallel()
+	models := fitted(t)
+	for at := range models.Queues {
+		if models.Queues[at].Other {
+			models.Queues[at].Merged, models.Queues[at].Removed = []sim.Duration{sim.Duration(8 * time.Hour)}, nil
+		}
+	}
+	seeds := []uint64{1, 2, 3}
+	held := func(ends string) Window {
+		each := fixture(t, "three", "2001-03-07", 10)
+		repo := each.W.Repositories[fixtureRepo]
+		repo.QueueSettings[0].Params.MaxEntriesToBuild = 1
+		repo.MergeGroups = append(repo.MergeGroups, window.MergeGroup{
+			PullRequest: otherPull, Base: "main", BaseSHA: "c1", HeadBranch: "gh-readonly-queue/main/4",
+			Start: at(t, "2001-03-07", "11:00"), End: at(t, "2001-03-07", ends), Conclusion: "success",
+		})
+		return each
+	}
+	was := forecasts(forecastOf(t, held("11:05"), models, seeds))
+	got := forecasts(forecastOf(t, held("19:00"), models, seeds))
+	for _, name := range sortedNames(was) {
+		if got[name] != was[name] {
+			t.Errorf("%s forecast %v once another project's group in the held-out window ended at 19:00, want %v: "+
+				"the forecast held the build slot for the window's own group", name, got[name], was[name])
+		}
+	}
+}
+
 // A forecast whose models hold no conflict loop, fitted on windows that hold no whole one, still
 // adds the loop a conflict decision finds: its rework and its return are each a length of the
 // work segments the models hold, as every draw of a kind the models hold nothing of takes a

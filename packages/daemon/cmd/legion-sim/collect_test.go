@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -23,6 +24,54 @@ const (
 	testGitHubToken         = "github-token-of-the-test"
 )
 
+// collectEntrypoint is a command that collects a window, by its name, with the arguments that
+// name what it writes under dir.
+type collectEntrypoint struct {
+	name string
+	args func(dir string) []string
+}
+
+// collectEntrypoints is `legion-sim collect`, which writes a raw directory, and `legion-sim
+// collect git-wants`, which writes nothing.
+var collectEntrypoints = []collectEntrypoint{
+	{name: "collect", args: func(dir string) []string { return []string{"collect", "--out", filepath.Join(dir, "raw")} }},
+	{name: "collect git-wants", args: func(string) []string { return []string{"collect", "git-wants"} }},
+}
+
+// proxiedCollection is the run of entry, in dir, of a window of no issue, whose daemon's lines
+// are the boot the window's one part stands on, under the environment `dispatch proxy` gives a
+// command it starts in a pod: the socket, beside the pod's DISPATCH_URL and DISPATCH_TOKEN_FILE.
+// The Dispatch at that URL fails the test for any read.
+func proxiedCollection(t *testing.T, binary string, entry collectEntrypoint, dir, socket, tokenFile string) *exec.Cmd {
+	t.Helper()
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("`legion-sim %s` read %s of Dispatch at its URL; given a proxy's socket, it reads through "+
+			"that alone", entry.name, r.URL.RequestURI())
+		http.Error(w, `{"error":"read through the socket"}`, http.StatusUnauthorized)
+	}))
+	t.Cleanup(direct.Close)
+	logs := filepath.Join(dir, "daemon.jsonl")
+	boot := `{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`
+	if err := os.WriteFile(logs, []byte(boot+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := append(entry.args(dir),
+		"--project", "ACME", "--from", "2001-03-05T10:00:00Z", "--to", "2001-03-05T13:00:00Z",
+		"--before", "1h", "--after", "30m", "--tick-interval", "5m", "--collector", "abc1234",
+		"--part", "2001-03-05T09:00:00Z,legion-v20.42.5,"+strings.Repeat("a", 40)+",legion-v20.42.5",
+		"--github-api", "http://127.0.0.1:9", "--github-token-env", testGitHubTokenVariable, "--log", logs)
+	run := exec.Command(binary, args...)
+	run.Dir = dir
+	run.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
+		"DISPATCH_URL=" + direct.URL,
+		"DISPATCH_TOKEN_FILE=" + tokenFile,
+		"DISPATCH_PROXY_SOCKET=" + socket,
+		testGitHubTokenVariable + "=" + testGitHubToken,
+	}
+	return run
+}
+
 // `dispatch proxy` starts its command with its own environment and DISPATCH_PROXY_SOCKET added,
 // so a collection it runs in a pod inherits whatever DISPATCH_URL and DISPATCH_TOKEN_FILE the pod
 // holds. Given the socket, `legion-sim collect` and `legion-sim collect git-wants` each read
@@ -31,49 +80,52 @@ const (
 func TestLegionSimCollectReadsThroughTheProxySocketBesideAnInheritedTokenFile(t *testing.T) {
 	t.Parallel()
 	binary := buildLegionSim(t)
-	for _, row := range []struct {
-		name string
-		args func(dir string) []string
-	}{
-		{name: "collect", args: func(dir string) []string { return []string{"collect", "--out", filepath.Join(dir, "raw")} }},
-		{name: "collect git-wants", args: func(string) []string { return []string{"collect", "git-wants"} }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
+	for _, entry := range collectEntrypoints {
+		t.Run(entry.name, func(t *testing.T) {
 			t.Parallel()
-			direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				t.Errorf("`legion-sim %s` read %s of Dispatch at its URL; given a proxy's socket, it reads through "+
-					"that alone", row.name, r.URL.RequestURI())
-				http.Error(w, `{"error":"read through the socket"}`, http.StatusUnauthorized)
-			}))
-			t.Cleanup(direct.Close)
 			socket, reads := emptyDispatchOnASocket(t)
 			dir := t.TempDir()
-			// The daemon's boot the window's one part stands on, and no other line: a window of no issue.
-			logs := filepath.Join(dir, "daemon.jsonl")
-			boot := `{"time":"2001-03-05T09:30:00Z","level":"INFO","msg":"legion daemon started","project":"ACME","admissionCap":4}`
-			if err := os.WriteFile(logs, []byte(boot+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			args := append(row.args(dir),
-				"--project", "ACME", "--from", "2001-03-05T10:00:00Z", "--to", "2001-03-05T13:00:00Z",
-				"--before", "1h", "--after", "30m", "--tick-interval", "5m", "--collector", "abc1234",
-				"--part", "2001-03-05T09:00:00Z,legion-v20.42.5,"+strings.Repeat("a", 40)+",legion-v20.42.5",
-				"--github-api", "http://127.0.0.1:9", "--github-token-env", testGitHubTokenVariable, "--log", logs)
-			run := exec.Command(binary, args...)
-			run.Dir = dir
-			run.Env = []string{
-				"PATH=" + os.Getenv("PATH"), "HOME=" + dir,
-				"DISPATCH_URL=" + direct.URL,
-				"DISPATCH_TOKEN_FILE=" + filepath.Join(dir, "no-such-token-file"),
-				"DISPATCH_PROXY_SOCKET=" + socket,
-				testGitHubTokenVariable + "=" + testGitHubToken,
-			}
+			run := proxiedCollection(t, binary, entry, dir, socket, filepath.Join(dir, "no-such-token-file"))
 			if out, err := run.CombinedOutput(); err != nil {
 				t.Fatalf("`legion-sim %s` through the proxy's socket, beside a token file that does not exist: %v\n%s",
-					row.name, err, out)
+					entry.name, err, out)
 			}
 			if reads.Load() == 0 {
-				t.Errorf("`legion-sim %s` sent the proxy's socket no read", row.name)
+				t.Errorf("`legion-sim %s` sent the proxy's socket no read", entry.name)
+			}
+		})
+	}
+}
+
+// A proxy's socket that nothing answers on ends the collection there. Given the socket,
+// `legion-sim collect` and `legion-sim collect git-wants` read Dispatch through it alone, so they
+// fall back neither to Dispatch at its URL nor to the token file the environment names, which no
+// one can read: each exits non-zero naming the socket. The collector tries the socket again with
+// its growing wait before it gives up, so each run takes about a minute.
+func TestLegionSimCollectFailsOnAProxySocketNothingAnswers(t *testing.T) {
+	t.Parallel()
+	binary := buildLegionSim(t)
+	for _, entry := range collectEntrypoints {
+		t.Run(entry.name, func(t *testing.T) {
+			t.Parallel()
+			socket := testtmp.Socket(t, "sock")
+			dir := t.TempDir()
+			token := filepath.Join(dir, "token")
+			if err := os.WriteFile(token, []byte("dispatch-token-of-the-test\n"), 0o000); err != nil {
+				t.Fatal(err)
+			}
+			out, err := proxiedCollection(t, binary, entry, dir, socket, token).CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				t.Fatalf("`legion-sim %s` through a socket nothing answers on ended with %v, where a non-zero exit "+
+					"is wanted:\n%s", entry.name, err, out)
+			}
+			if !strings.Contains(string(out), socket) {
+				t.Errorf("`legion-sim %s` exited %d saying\n%s\nwhich names no socket %s", entry.name, exit.ExitCode(), out, socket)
+			}
+			if strings.Contains(string(out), token) {
+				t.Errorf("`legion-sim %s` said\n%s\nwhich names the token file %s, which a run given a socket reads "+
+					"nothing of", entry.name, out, token)
 			}
 		})
 	}

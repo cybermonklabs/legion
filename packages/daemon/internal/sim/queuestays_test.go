@@ -371,3 +371,47 @@ func TestALaterStayOfADroppedLoopStandsBehindAStayOfAStageTheRunDoesNotPlay(t *t
 	requireStays(t, w, opts, "11:45:00-11:55:00 merged")
 	requireDone(t, runFixture(t, w, opts), "ACME-1", "11:55:00")
 }
+
+// A stay a stage has still to offer holds that stage open, and a merge of its pull request in the
+// run settles it before its offer, so the issue leaves at that merge, whichever stay merged: one
+// the issue counts or one no stage of it holds. ACME-1 implements from 06:00 to 07:00 and leaves
+// the workflow at backlog then, before the window's start, with pull request 10 entering the
+// queue at 06:30, in that stage, which the run does not play, and standing there at the start
+// until it merges at 11:20. The record opens ACME-1 again at 10:00 for an hour of work, with a
+// stay of 10 from 11:40 to 11:55, after that work, and its leave at done at 12:00. The work ends
+// at 11:00 and the issue waits for the later stay's offer; the merge at 11:20 settles that stay,
+// which so never enters the queue, and ACME-1 leaves the workflow then, the record's five
+// minutes from the stay's recorded exit to the close having run out.
+func TestAMergeThatSettlesAStayStillToBeOfferedLetsItsIssueLeave(t *testing.T) {
+	t.Parallel()
+	iss := fixtureIssue(t, "ACME-1", "06:00",
+		work(t, phase.Implementing, "06:00", "07:00"),
+		work(t, phase.Implementing, "10:00", "11:00"))
+	iss.Timeline.Entries = []window.Entry{
+		{At: at(t, "06:00"), Tree: iss.Key, Generation: 1},
+		{At: at(t, "10:00"), Tree: iss.Key, Generation: 2, Reopen: true},
+	}
+	iss.Timeline.Leaves = []window.Leave{{At: at(t, "07:00"), Status: "backlog"}, {At: at(t, "12:00"), Status: "done"}}
+	w := queuedPull(t, iss, queueStay(t, "06:30", "11:20", "merged"), queueStay(t, "11:40", "11:55", "merged"))
+	requireStays(t, w, startedRun, "06:30:00-11:20:00 merged")
+	requireDone(t, runFixture(t, w, startedRun), "ACME-1", "11:20:00")
+}
+
+// A stay in the work of a conflict loop the run drops stands where the loop's own work did not
+// open its pull request: the pull request whose read the decision answered clean was open before
+// the loop, and its merge is what the piece the decision leaves standing ends in. ACME-1 is
+// mergeLoop's under legion-v20.42.5, with pull request 10 in the queue only from 11:45 to 11:55,
+// inside the merging it returned in, where it merges: its merging read a conflict at 10:50,
+// before the pull request entered the queue. The run's model decides that read clean, so the
+// loop is no work of the run, and 10's one stay, placed after the first merging at its recorded
+// offset from that merging's end, enters at 11:45 and merges at 11:55, and ACME-1 is done then.
+func TestTheOnlyStayOfAPullRequestInADroppedLoopStands(t *testing.T) {
+	t.Parallel()
+	iss, _ := mergeLoop(t, "conflict", "conflict")
+	w := withPulls(recordedBy(conflictWindow(t, 2, iss), recordedRule),
+		pull(firstPull, "ACME-1", nil, queueStay(t, "11:45", "11:55", "merged")))
+	model := neverConflicts
+	opts := Options{Admission: recordedRule, Merge: "recorded", Priority: "priority-first", Seed: 1, Conflicts: &model}
+	requireStays(t, w, opts, "11:45:00-11:55:00 merged")
+	requireDone(t, runFixture(t, w, opts), "ACME-1", "11:55:00")
+}

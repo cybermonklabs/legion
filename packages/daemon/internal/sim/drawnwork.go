@@ -46,24 +46,31 @@ func (r *run) dropRounds() {
 // which the issue came back into the phase the move left, which stays as the forward visit of
 // that phase. A round the window's end cuts keeps the piece it sent back, the last forward
 // visit the record shows, and none of its rework. A round sent back by a piece that ended
-// before from is the state the run enters at the window's start (run.enter), and stays.
+// before from is the state the run enters at the window's start (run.enter), and stays. A piece
+// running at from is that state too: it stays as the forward visit of its phase, with what the
+// record ran of it before from, and ends in what the visit the issue came back in ended in, while
+// the round it is sent back by after from goes.
 func forwardWork(pieces []piece, from time.Time) []piece {
 	out := make([]piece, 0, len(pieces))
-	for at := 0; at < len(pieces); {
-		sent := pieces[at]
-		if sent.back == "" || sent.recEnd.Before(from) {
-			out = append(out, sent)
-			at++
-			continue
+	for at := 0; at < len(pieces); at++ {
+		kept := pieces[at]
+		for kept.back != "" && !kept.recEnd.Before(from) {
+			back := at + 1
+			for back < len(pieces) && pieces[back].phase != kept.backFrom {
+				back++
+			}
+			if back == len(pieces) {
+				return append(out, kept)
+			}
+			returned := pieces[back]
+			if kept.recStart.Before(from) {
+				kept.back, kept.backFrom, kept.backTo = returned.back, returned.backFrom, returned.backTo
+				kept.approved, kept.merged = returned.approved, returned.merged
+				returned = kept
+			}
+			kept, at = returned, back
 		}
-		back := at + 1
-		for back < len(pieces) && pieces[back].phase != sent.backFrom {
-			back++
-		}
-		if back == len(pieces) {
-			out = append(out, sent)
-		}
-		at = back
+		out = append(out, kept)
 	}
 	return out
 }

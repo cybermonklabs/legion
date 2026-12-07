@@ -145,8 +145,9 @@ type stage struct {
 	// stays is each recorded queue stay of the issue's pull requests that the stage holds
 	// (run.queueStage): a stay its work places (a mark), a stay standing in the queue at the
 	// window's start, and a stay that ended before that start. Its work and these stays are
-	// the stage's obligations (lastObligation). marks says only where the run places facts,
-	// and holds none of the stays standing at the start or ended before it.
+	// the obligations of a stage that closes successfully, and its work alone those of one
+	// that parks (lastObligation). marks says only where the run places facts, and holds none
+	// of the stays standing at the start or ended before it.
 	stays []*queueEntry
 	// terminal is the first workflow exit after this stage's start, exit its recorded
 	// moment, and worked the recorded end of its last observed work segment. With no exit the
@@ -221,8 +222,8 @@ type issueRun struct {
 	inQueue int
 	// queueStays is each stay of the issue's pull requests the run reads (run.readQueues),
 	// whether a stage of its work holds it or not, but those a dropped conflict loop took out
-	// (dropLoopFacts): what tells a stay of such a loop that enters the queue again from one
-	// that enters it first (playedBefore).
+	// (run.dropLoopFacts): what a merge of one of its pull requests settles the stays of that
+	// have still to enter the queue (run.settleMerged).
 	queueStays []*queueEntry
 	// stretch is the moment the run began the run of pieces past implementing the issue is
 	// running, in which its head can conflict with its base; the zero time where it runs none.
@@ -448,11 +449,16 @@ func firstEntry(in *window.Issue) *window.Entry {
 }
 
 // lastObligation is the moment the stage's last obligation ended: worked for its work, and,
-// for each of its queue stays, the moment end reads of that stay. The record's side
+// for each of its queue stays where the stage ends in a successful close, the moment end reads
+// of that stay. A park waits for no queue stay: the daemon parks an issue whatever its pull
+// request does in the queue, and gives back its slot (record.NeedsSlot). The record's side
 // (residual) and the run's side (run.leaveIfOver) read the same obligations through this one
 // walk, so no obligation counts on one side alone.
 func (s *stage) lastObligation(worked time.Time, end func(*queueEntry) time.Time) time.Time {
 	last := worked
+	if s.terminal == parked {
+		return last
+	}
 	for _, stay := range s.stays {
 		last = maxTime(last, end(stay))
 	}
@@ -460,7 +466,8 @@ func (s *stage) lastObligation(worked time.Time, end func(*queueEntry) time.Time
 }
 
 // residual is the time the record shows from the stage's last obligation to its exit: from the
-// end of its last work segment or the recorded exit of its last queue stay, whichever is later.
+// end of its last work segment, or, for a successful close, the recorded exit of its last queue
+// stay where that is later (lastObligation).
 // A run keeps only this gap after its own last obligation (run.leaveIfOver), so a rule that
 // moves the work or the queue moves the close with them, and no part of the gap counts twice.
 func (s *stage) residual() time.Duration {

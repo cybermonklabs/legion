@@ -754,8 +754,18 @@ func (b *traceBuilder) enter(iss *issueTrace, ev DispatchEvent, at time.Time) {
 	}
 	iss.entries = append(iss.entries, window.Entry{At: at, Tree: tree, Generation: gen, Reopen: len(iss.entries) > 0})
 	iss.visits = append(iss.visits, visit{phase: PhaseAdmitted, enter: at})
+	iss.endLinger(at)
 	if adopted {
 		b.named[entryRef{issue: iss.key, index: len(iss.entries) - 1}] = true
+	}
+}
+
+// endLinger ends at at the linger of the issue's tree that stands then, as the issue enters the
+// workflow again: the recorded releases' readmit of a root reopened while its tree lingers clears
+// the linger and writes no `workflow: linger closed the tree`.
+func (iss *issueTrace) endLinger(at time.Time) {
+	if n := len(iss.lingers); n > 0 && iss.lingers[n-1].Closed.IsZero() && !iss.lingers[n-1].At.After(at) {
+		iss.lingers[n-1].Closed = at
 	}
 }
 
@@ -1027,6 +1037,7 @@ func (b *traceBuilder) moved(l PhaseChanged) {
 		b.unplaced("move", l.Issue, "moved out of %s while standing in no phase", l.From)
 		iss.entries = append(iss.entries, window.Entry{At: at, Tree: l.Tree, Generation: iss.generation() + 1, Reopen: true})
 		iss.visits = append(iss.visits, visit{phase: from, enter: at})
+		iss.endLinger(at)
 	case v.phase != from && v.enter.Before(b.t.start):
 		v.exit = b.t.start
 		iss.visits = append(iss.visits, visit{phase: from, enter: b.t.start, before: true})

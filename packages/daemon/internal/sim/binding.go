@@ -18,8 +18,10 @@ import (
 // a plan version that changes or removes the bound task or a stop of that task (plan_given.go,
 // plan_stop.go), and at a new generation (record's clearGeneration). A push and a dismissed
 // review end nothing. The run reads each of those a recorded window shows: the review a segment
-// ends in approval, the merging a segment ends in the merge, the issue's leave, the opening of
-// each of its pull requests, and the entry of a new generation, which only a leave comes before.
+// ends in approval, the merge of the issue's pull request in the run's queue (run.release), the
+// merging a segment ends in the merge where no stay of its stage is still in its queue or still
+// to enter it, the issue's leave, the opening of each of its pull requests, and the entry of a
+// new generation, which only a leave comes before.
 // A window records no plan version and no stop of a task, so the run ends no binding for either
 // (assumption 33).
 
@@ -27,12 +29,18 @@ import (
 func (r *run) binds() bool { return r.shaped && r.rule.bindsPastReview }
 
 // bindAt writes or ends the binding of the issue's slot at the end of the piece ended: an
-// approval of the head writes it and owes the slot to the next pass, and the merge ends it.
+// approval of the head writes it and owes the slot to the next pass, and a merging that ends in
+// the merge ends it where no stay of the stage is still in its queue or still to enter it. Where
+// one still is, the merge of that stay ends it (run.release), or the issue's leave: the daemon
+// moves the issue out of merging only at the merge, and under a rule that runs the retro beside
+// the merge, the merging ends before the merge its pull request waits for in the queue.
 func (r *run) bindAt(iss *issueRun, ended piece) {
 	switch {
 	case !r.binds():
 	case ended.merged:
-		r.unbind(iss)
+		if iss.inQueue == 0 && !iss.current().entering() {
+			r.unbind(iss)
+		}
 	case ended.approved:
 		if !iss.bound {
 			r.bound = append(r.bound, iss)

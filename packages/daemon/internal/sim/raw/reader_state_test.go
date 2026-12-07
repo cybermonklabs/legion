@@ -71,6 +71,7 @@ func TestAPodEndsAtUIDFencedReplacementOrAbsenceEvidence(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, msg, attrs string }{
 		{"runtime replacement", "sandbox runtime: the pod of a finished update round is replaced", `"sandbox":"legion-acme-acme-1","pod":"` + podA + `","claim":"legion-acme-acme-1-architect"`},
+		{"runtime replacement of an issue's pod", "sandbox runtime: the pod of a finished update round is replaced", `"sandbox":"legion-acme-acme-1","pod":"` + podA + `","issue":"ACME-1"`},
 		{"absent claims pod", "supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue", `"issue":"ACME-1","pod":"` + podA + `"`},
 		{"round replaced", "supervise: the pod of this update round is replaced and the round is over", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `","atTheBound":false,"failedNotWaitedFor":null`},
 		{"earlier release round replaced", "supervise: every worker of this update round has answered; the pod is replaced and the round is over", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `","failedNotWaitedFor":[],"rescued":null,"unchecked":""`},
@@ -78,6 +79,7 @@ func TestAPodEndsAtUIDFencedReplacementOrAbsenceEvidence(t *testing.T) {
 		{"earlier release round pod gone", "supervise: the pod this issue's update round was opened over is gone, and the pod in its place has drifted from nothing; the round is over", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `"`},
 		{"podless round", "supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over", `"issue":"ACME-1","round":"pod:` + podA + `","sandboxPod":"` + podB + `"`},
 		{"round lost work", "supervise: the pod of an open update round is gone; the roles that had not answered lost what they had not pushed", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `","lost":null`},
+		{"round pod gone over a kept volume", "supervise: the pod of an open update round is gone; its disk is a kept volume, so what the roles that had not answered did not push is still on it", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `","lost":null`},
 		{"round all answered", "supervise: the pod of this issue's update round is not there, and every claim of the round had answered; nothing was lost and the round is over", `"issue":"ACME-1","round":"pod:` + podA + `","pod":"` + podB + `"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
