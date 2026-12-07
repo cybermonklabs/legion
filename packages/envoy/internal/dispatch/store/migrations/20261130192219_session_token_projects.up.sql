@@ -16,7 +16,7 @@
 -- holds one, the reason session_owners has no unique key.
 --
 -- Row security as on the other tables of a session's rows (class S,
--- 20261128165637_row_security_sessions): enabled, not forced, with one policy named viewer, for all
+-- 20261128165805_row_security_sessions): enabled, not forced, with one policy named viewer, for all
 -- commands and to public, through dispatch_session_visible. dispatch_app takes its privileges on
 -- the table from the request role's migration (*_dispatch_app_role), which runs after this one
 -- and grants it every table of schema public. store.RowSecurityClasses classes the table.

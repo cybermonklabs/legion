@@ -206,7 +206,7 @@ func TestTheReachHoldsForATransactionWhoseStartItCannotRead(t *testing.T) {
 	// policy needs SELECT on the tables that policy reads, and on those their policies read: the
 	// reader is granted each, read from the catalog (the relations each policy depends on, from
 	// events on), so a later policy's table is granted too (migration
-	// 20261128165634_row_security_events).
+	// 20261128165749_row_security_events).
 	var policyTables string
 	if err := database.Pool.QueryRow(ctx, `
 		with recursive policy_read(rel) as (

@@ -15,4 +15,9 @@
 -- pass, whose rename targets store.ReadRepoRenames lowers), so that release writes no row the
 -- check refuses and runs beside it unchanged, and rollback is an image rollback.
 
+-- The smallest whole second at which one attempt at this lock was granted in at least 90% of the
+-- times of each sample of the production database's locks (94.1% and 91.4%); the lock test's
+-- heldTableWaits gives the samples and their waits.
+set local lock_timeout = '17s';
+
 alter table public.issues add constraint issues_repo_lower check (repo = lower(repo)) not valid;

@@ -3193,7 +3193,7 @@ and an `on conflict do nothing` that meets a hidden row, which writes nothing.
 It guards against a query that forgets a rule, not against SQL injection.
 
 **The views read under their reader's row security.**
-`graph_edges` is `security_invoker` (migration `20261128165639_graph_edges_security_invoker`), so each arm reads its table under the row security of whoever reads the view.
+`graph_edges` is `security_invoker` (migration `20261128165807_graph_edges_security_invoker`), so each arm reads its table under the row security of whoever reads the view.
 A migration that states the view again replaces its options, so it states `security_invoker = on` again, as `20261129152640_graph_edges_leakproof_arms` does, which keeps the view's 28 arms, their columns and their order.
 `graph_edge_links`, which that migration makes `security_invoker` too, holds the six arms of `graph_edges` whose edge kind is a column (`refs`, the four tables of block links, and the tuples), word for word, so a keyed read of an edge's end compares text columns of their own tables.
 
@@ -3205,10 +3205,10 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261128165628_row_security_functions` makes the readers of the settings and the rules that run as their owner.
 
-- `20261128165629` to `20261128165638`, one for each group of classes, and later `20261128230940_row_security_merged_tables`, `20261129072917_row_security_doc_retired_clients` and `20261130162054_row_security_merge_window` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout`.
+- `20261128165629` to `20261128165804`, one for each table of the classes P to CR, so that each takes one lock of `SHARE` or stronger (plan v140, `rd-merge` condition 10) and holds no table while it waits for another; `20261128165805_row_security_sessions` and `20261128165806_row_security_repositories` for the session and repository classes; and later `20261128230940_row_security_merged_tables`, `20261129072917_row_security_doc_retired_clients` and `20261130162054_row_security_merge_window` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout` or the `lock_timeout` a one-table migration sets for its table.
   `20261128230940` sets its own `lock_timeout` of 500 ms, since the counting triggers take its coverage tables in both orders.
 
-- `20261128165639_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
+- `20261128165807_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
 
 - `20261128230939_search_coverage_project_counts`, the search coverage counts by project (below).
 
@@ -3234,7 +3234,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   So the title and body of a pull request of an issue a viewer cannot see stay hidden from a viewer who reads its repository, and the read that the triggers of `pull_request_heads` owe as their invoker passes wherever the head's own write does.
   `pull_request_attribution_moves` reads through each issue it names (`from_key`, `to_key`), and by the repository rule where it names none.
 
-- `20261201042900_row_security_spec_sources` gives `spec_sources` (class P) the project policy `20261128165629_row_security_projects` gives `architecture_sources`, with catalog-only statements as above.
+- `20261201042900_row_security_spec_sources` gives `spec_sources` (class P) the project policy `20261128165632_row_security_architecture_sources` gives `architecture_sources`, with catalog-only statements as above.
 
 - `20261202060310_events_session_title_owner` makes `events_session_title`, the deferred trigger function that upserts a session's `session_titles` row at the commit, `security definer`, so a write by a session that a shared-token request names in its body commits while a project is private; `create or replace function` writes the catalog alone.
 

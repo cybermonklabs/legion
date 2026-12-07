@@ -4,7 +4,7 @@
 -- merge_window_repositories (20261129073547), pull_request_window_facts (20261129073743) and
 -- pull_request_window_checks (20261129192543), each holding rows of a repository (repo, with no
 -- issue_key column), through dispatch_repo_visible(repo), as the delivery tables do
--- (20261128165638_row_security_repositories). The delivery intake and WindowReconcile write them
+-- (20261128165806_row_security_repositories). The delivery intake and WindowReconcile write them
 -- on the system pool as the owner, so these policies hold any request-role read or write to a
 -- viewer who sees the row's repository.
 --

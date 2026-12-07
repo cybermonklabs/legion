@@ -3,7 +3,7 @@
 --
 -- Class P: spec_sources (20261130044848) holds the repositories whose approved spec a project
 -- holds, keyed by project_key and read only by the project's spec-source routes. It takes the
--- same project rule 20261128165629_row_security_projects gives architecture_sources: the key is
+-- same project rule 20261128165632_row_security_architecture_sources gives architecture_sources: the key is
 -- one the viewer sees (read once per statement), else dispatch_sees_project, which probes projects
 -- as its owner, so the policy never reads projects under row security.
 --

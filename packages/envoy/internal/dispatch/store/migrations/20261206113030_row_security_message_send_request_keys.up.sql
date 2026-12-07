@@ -3,7 +3,8 @@
 -- Class MC: message_send_request_keys (20261204090404, or 20261206082611 on a database that ran
 -- that version's first text), the request key of a direct Send, one row for each message that has
 -- one, through the message it names (message_id), via dispatch_message_id_visible, as
--- message_deliveries and every other row of a message (20261128165633_row_security_messages). A
+-- message_deliveries (20261128165743_row_security_message_deliveries) and every other row of a
+-- message, each by its table's own class MC migration (20261128165743 to 20261128165747). A
 -- request writes and reads it under its viewer in two places: the transaction that stores a direct
 -- Send inserts its key in the write batch that inserts the message, right after the message
 -- (api's createStoredMessage), so the key's check reads the row whose own check the message's

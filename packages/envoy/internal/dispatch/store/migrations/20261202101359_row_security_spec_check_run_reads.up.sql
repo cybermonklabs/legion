@@ -7,7 +7,7 @@
 -- and specresults.RecordRead and specresults.RefuseRead insert its row first in the transaction of
 -- the read, which writes the read's spec_check_results where it records them; the boot's
 -- repository-rename pass (store.RewriteRenamedRepositories) rewrites its repository on the system
--- pool. It takes the project policy 20261128165629_row_security_projects gives
+-- pool. It takes the project policy 20261128165642_row_security_spec_check_results gives
 -- spec_check_results: the key is one the viewer sees (read once per statement), else
 -- dispatch_sees_project, which probes projects as its owner, so the policy never reads projects
 -- under row security.

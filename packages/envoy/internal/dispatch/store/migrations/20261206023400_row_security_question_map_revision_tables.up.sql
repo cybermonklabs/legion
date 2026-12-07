@@ -3,16 +3,17 @@
 -- The four tables, each with the class of what its rows name (plan D4):
 --   - question_document_revisions (artifact_id) and question_version_revisions (artifact_id,
 --     number): class D, through the document each row names, via dispatch_artifact_visible, as
---     every other row of a document (20261128165631_row_security_documents) and
+--     every other row of a document (its table's own class D migration, 20261128165710 to
+--     20261128165727) and
 --     reference_excerpt_freshness (20261204150511).
 --   - question_owner_revisions (issue_key, else artifact_id, exactly one of them): class O, through
 --     the issue when issue_key is set, else through the document no issue owns, via
 --     dispatch_issue_or_document_visible, as comment_watermarks, whose rows name an owner the same
---     way (20261128165630_row_security_issue_rows). Class I alone would pass no row of a document
+--     way (20261128165707_row_security_comment_watermarks). Class I alone would pass no row of a document
 --     owner (a project document, an agent conversation's document) to any viewer the fast path
 --     does not pass.
 --   - question_project_revisions (project_key): class P, its own project column, through
---     dispatch_sees_project, as project_access (20261128165629_row_security_projects).
+--     dispatch_sees_project, as project_access (20261128165643_row_security_project_access).
 --
 -- Who reads and writes them. A request reads them under its viewer: the question map
 -- (refs.QuestionMap, refs.QuestionMapCopies, refs.ScopeOf) reads the revision of the map's

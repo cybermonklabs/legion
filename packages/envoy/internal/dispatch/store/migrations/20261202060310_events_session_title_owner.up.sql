@@ -4,7 +4,7 @@
 -- events_session_title (20261117100015) is the function of a constraint trigger on events, deferred
 -- to the commit: for each event of a session actor whose origin carries a session_title it upserts
 -- that session's row of session_titles. session_titles has row security
--- (20261128165637_row_security_sessions), and its policy is the session rule alone,
+-- (20261128165805_row_security_sessions), and its policy is the session rule alone,
 -- dispatch_session_visible(session_id). While a project is private, a session that a shared-token
 -- request names in its body is seen by no viewer but its own (access.SessionClause), and that
 -- request's viewer is the shared token's. The dispatch client stamps the session's title on the

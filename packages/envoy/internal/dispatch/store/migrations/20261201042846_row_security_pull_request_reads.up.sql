@@ -3,7 +3,7 @@
 -- Class R-repo: pull_request_reads_owed (20261130131123), pull_request_texts (20261130131125),
 -- pull_request_attribution_moves (20261130131129) and commit_pull_reads (20261130131132), each
 -- holding rows of a repository (repo), as the delivery tables do
--- (20261128165638_row_security_repositories):
+-- (20261128165806_row_security_repositories):
 --
 --   commit_pull_reads               a commit of a repository and the moment before which GitHub is
 --                                   not asked again for its pull requests. It names no pull
