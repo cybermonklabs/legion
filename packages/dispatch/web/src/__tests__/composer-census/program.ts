@@ -230,8 +230,10 @@ export function readProgram(root: string): Program {
 const LAZY_CALLS = new Set(["heldLazy", "lazy"]);
 
 /** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or the
- *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `app-lazy-pages.tsx` loads the
- *  route pages of a cold landing and `MarginColumn.tsx` the margin by. */
+ *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `MarginColumn.tsx` loads the
+ *  margin by. The route pages, `lazy` and held alike (`route-table.tsx`, `HELD_ROUTE_COMPONENTS`),
+ *  are made in maps over `ROUTE_LOADERS` and are no such constant: the census places each page
+ *  from its entry of `ROUTES` (`trees.ts`). */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
@@ -261,11 +263,13 @@ function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefin
   return undefined;
 }
 
-function resolveExport(
+/** The declaration that the export `name` of `mod` stands for, by its id (`<module>#<name>`),
+ *  followed through re-exports, and through a `lazy()` constant to the component it loads. */
+export function resolveExport(
   program: Program,
   mod: Mod,
   name: string,
-  depth: number
+  depth = 0
 ): string | undefined {
   if (depth > 8) return undefined;
   const decl = mod.decls.get(name);

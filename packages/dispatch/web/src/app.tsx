@@ -14,7 +14,6 @@ import {
   createRoutesFromElements,
   Link,
   matchRoutes,
-  Navigate,
   NavigationType,
   Route,
   useLocation,
@@ -29,53 +28,22 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { landingReadOf, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
-import {
-  AgentArtifactPage,
-  AgentsPage,
-  AnswersPage,
-  BroadcastPage,
-  BroadcastsPage,
-  DeliveryPage,
-  DocumentPage,
-  IssuePage,
-  MachinePage,
-  MachinesPage,
-  PersonPage,
-  PipelinePage,
-  PrioritiesPage,
-  PriorityPage,
-  ProjectPage,
-  SettingsPage,
-} from "./app-lazy-pages";
-import {
-  AGENT_ARTIFACT_PATH,
-  AGENT_LIVE_PATH,
-  AGENT_WORKSPACE_PATH,
-  ANSWERS_PATH,
-  CREDENTIALS_PATH,
-  INBOX_PATH,
-  ISSUE_PATH,
-  MACHINE_LOGIN_PATH,
-  PERSON_PATH,
-} from "./app-route-paths";
+import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   type AgentWorkspace,
   hasPaneFocus,
   useAgentWorkspace,
 } from "./features/agent-view/agent-workspace";
 import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
-import { LiveViewRoute, MountedLiveViews } from "./features/agent-view/MountedLiveViews";
+import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { buildInboxPath } from "./features/inbox/inbox-route";
 import { useInboxCount } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
@@ -120,7 +88,6 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
-import { NotFoundPage } from "./features/shell/NotFoundPage";
 import { PageReads } from "./features/shell/PageReads";
 import { RailButton } from "./features/shell/RailButton";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
@@ -137,7 +104,6 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
@@ -150,6 +116,8 @@ import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { HELD_ROUTE_COMPONENTS, ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -237,12 +205,14 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * the page's reads go out in the wave that follows the landing's answer.
  *
  * The address is read exactly as the landing read reads it (`landingReadOf`), so one parse
- * decides which page is coming. The document chunks go to the addresses whose page draws a
- * document and to no others: a project's document page always draws one, and an issue page
- * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
- * issue downloads no editor. The margin's chunk goes to an issue page, beside the page's own,
- * and a page or a margin whose module has arrived renders without suspending (`heldLazy`). A
- * project's document page asks for the margin's chunk once it draws. The board draws
+ * decides which page is coming, and the page's chunk is the `load` of the component the router
+ * draws for it (`HELD_ROUTE_COMPONENTS`, `route-table.tsx`). The document chunks go to the
+ * addresses whose page draws a document and to no others: a project's document page always
+ * draws one, and an issue page draws one on the tabs `issueDrawsDocument` names and on no
+ * other, so the Conversation of an issue downloads no editor. The margin's chunk goes to an
+ * issue page, beside the page's own, and a page or a margin whose module has arrived renders
+ * without suspending (`heldLazy`). A project's document page asks for the margin's chunk once
+ * it draws. The board draws
  * no document and no margin; the Inbox draws no margin, and whether its column draws a document
  * is known only once the landing names the row it opens, so neither takes these, and an address
  * that is no page of a cold landing starts nothing. A chunk that fails here is left to the
@@ -258,15 +228,15 @@ export function preloadRouteChunk(pathname: string): void {
       const issue = parseIssuePath(pathname);
       chunks =
         issue !== undefined && issueDrawsDocument(issue)
-          ? [loadDocumentChunks, IssuePage.load, loadMargin]
-          : [IssuePage.load, loadMargin];
+          ? [loadDocumentChunks, HELD_ROUTE_COMPONENTS.issue.load, loadMargin]
+          : [HELD_ROUTE_COMPONENTS.issue.load, loadMargin];
       break;
     }
     case "document":
-      chunks = [loadDocumentChunks, DocumentPage.load];
+      chunks = [loadDocumentChunks, HELD_ROUTE_COMPONENTS["project-document"].load];
       break;
     case "board":
-      chunks = [ProjectPage.load];
+      chunks = [HELD_ROUTE_COMPONENTS.project.load];
       break;
   }
   // A failure is swallowed here and nowhere else: the same imports run again under the router,
@@ -276,62 +246,21 @@ export function preloadRouteChunk(pathname: string): void {
 
 type ScreenHandle = { screen: BrowserScreen };
 
-/** The same route objects give the shell its page and give timing the route's name. */
+/**
+ * The router's routes, drawn from `ROUTES` (`route-data.ts`): one route for each path of each
+ * entry, drawing the entry's component (`ROUTE_COMPONENTS`, `route-table.tsx`) with the entry as
+ * `route`. The same route objects give the shell its page and give timing the route's name and,
+ * where the entry names one, the screen it times the visit as (`handle`).
+ */
 export const DASHBOARD_ROUTES = createRoutesFromElements(
-  <>
-    <Route
-      element={<InboxPage />}
-      handle={{ screen: "inbox" } satisfies ScreenHandle}
-      path={INBOX_PATH}
-    />
-    <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. Its screen is
-        the Inbox's, so its visit keeps the start the Inbox is timed from (`visitStart`). */}
-    <Route
-      element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
-      handle={{ screen: "inbox" } satisfies ScreenHandle}
-      path="/replies"
-    />
-    <Route element={<AgentsPage />} path="/agents" />
-    <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-    <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-    <Route
-      element={<LiveViewRoute />}
-      handle={{ screen: "live" } satisfies ScreenHandle}
-      path={AGENT_LIVE_PATH}
-    />
-    <Route
-      element={<LiveViewRoute />}
-      handle={{ screen: "live" } satisfies ScreenHandle}
-      path={AGENT_WORKSPACE_PATH}
-    />
-    <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-    <Route element={<MachinesPage />} path="/machines" />
-    <Route element={<MachinePage />} path="/machines/:machine" />
-    <Route
-      element={<IssuePage />}
-      handle={{ screen: "issue" } satisfies ScreenHandle}
-      path={ISSUE_PATH}
-    />
-    <Route element={<PrioritiesPage />} path="/priorities" />
-    <Route element={<PriorityPage />} path="/priorities/:id" />
-    <Route element={<ProjectPage />} path="/projects/:key" />
-    <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-    <Route element={<ProjectPage />} path="/projects/:key/issues" />
-    <Route element={<ProjectPage />} path="/projects/:key/documents" />
-    <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-    <Route
-      element={<InboxPage />}
-      handle={{ screen: "inbox" } satisfies ScreenHandle}
-      path={CREDENTIALS_PATH}
-    />
-    <Route element={<MachineLoginRoute />} path={MACHINE_LOGIN_PATH} />
-    <Route element={<SettingsPage />} path="/settings" />
-    <Route element={<DeliveryPage />} path="/delivery" />
-    <Route element={<PipelinePage />} path="/pipeline" />
-    <Route element={<PersonPage />} path={PERSON_PATH} />
-    <Route element={<NotFoundPage />} path="*" />
-  </>
+  ROUTES.flatMap((route) => {
+    const Page = ROUTE_COMPONENTS[route.id];
+    const handle =
+      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
+    return route.paths.map((path) => (
+      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
+    ));
+  })
 );
 
 function IssuePageFallback(): ReactNode {
@@ -424,21 +353,6 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
         {children}
       </section>
     </main>
-  );
-}
-
-/**
- * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
- * From the reading column's width, and below it while the reader has a row open, it fills the
- * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
- */
-function InboxPage(): ReactNode {
-  useDocumentTitle("Inbox · Dispatch");
-  const fillsViewport = useInboxFillsViewport();
-  return (
-    <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      <Inbox header={{ kind: "page" }} />
-    </section>
   );
 }
 
