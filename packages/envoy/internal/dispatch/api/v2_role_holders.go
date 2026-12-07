@@ -63,7 +63,10 @@ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 // publication of a role two sessions hold gets its router's 404 NO_ROUTE from an old server, which
 // does not serve the route, and never the coded 400 role-holder-set would answer it. A role is named
 // once per session, so two sessions of one role are taken. putIssueRoleHoldersFrom checks its body
-// unchanged (roleHolderSetUnchanged) and answers the set by session.
+// unchanged (roleHolderSetUnchanged) and answers the set by session. It takes no
+// expected_revision and answers no revision, since the revision is the fold's
+// (issueRoleHolders.Revision): its write raises the revision only where it changes the fold's
+// pairs.
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
