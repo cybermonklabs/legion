@@ -67,14 +67,14 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cfg := nativeFixture(t, row.text)
-			bridge := &bridge{cfg: cfg, inRun: true, log: log.New(io.Discard, "", 0)}
-			answer := make(chan error, 1)
+			bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+			answer := make(chan InboxAnswer, 1)
 			bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
 			if row.written {
 				select {
-				case err := <-answer:
-					if err != nil {
-						t.Fatal(err)
+				case got := <-answer:
+					if !got.OK {
+						t.Fatal(got.Error)
 					}
 				default:
 					t.Fatal("a complete native write was not acknowledged")
@@ -84,8 +84,8 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 				}
 			} else {
 				select {
-				case err := <-answer:
-					t.Fatalf("a final fragment settled an unwritten Send: %v", err)
+				case got := <-answer:
+					t.Fatalf("a final fragment settled an unwritten Send: %+v", got)
 				default:
 				}
 				if len(bridge.queue) != 1 || bridge.queue[0].uuid != dispatchUUID {
@@ -98,11 +98,11 @@ func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(
 
 func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"`+dispatchUUID+`","message":{"role":"user","content":"original words"}}`+"\n")
-	bridge := &bridge{cfg: cfg, inRun: true, log: log.New(io.Discard, "", 0)}
-	answer := make(chan error, 1)
+	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	answer := make(chan InboxAnswer, 1)
 	bridge.deliver(delivery{id: "new-envelope-id", uuid: dispatchUUID, content: "envoy: a replay card with other text", answer: answer})
-	if err := <-answer; err != nil {
-		t.Fatal(err)
+	if got := <-answer; !got.OK {
+		t.Fatal(got.Error)
 	}
 	if len(bridge.queue) != 0 || len(bridge.taking) != 0 {
 		t.Fatal("the native turn was queued a second time as a card")
@@ -111,8 +111,8 @@ func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testi
 
 func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowledgesIt(t *testing.T) {
 	cfg := nativeFixture(t, `{"type":"user","uuid":"another-native-turn","message":{"role":"user","content":"same words"}}`+"\n")
-	bridge := &bridge{cfg: cfg, inRun: true, log: log.New(io.Discard, "", 0)}
-	answer := make(chan error, 1)
+	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	answer := make(chan InboxAnswer, 1)
 	bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "same words", answer: answer})
 	if len(bridge.queue) != 1 {
 		t.Fatal("an unwritten Send was suppressed by matching text")
@@ -126,8 +126,8 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 	default:
 	}
 	bridge.echoed(message, dispatchUUID)
-	if err := <-answer; err != nil {
-		t.Fatal(err)
+	if got := <-answer; !got.OK {
+		t.Fatal(got.Error)
 	}
 	if len(bridge.taking) != 0 {
 		t.Fatal("the exact native echo did not settle its Send")
@@ -136,10 +136,10 @@ func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowle
 
 func TestDispatchSendDoesNotSuppressOrInjectWhenNativeReconciliationFails(t *testing.T) {
 	cfg := nativeFixture(t, "{incomplete native row\n")
-	bridge := &bridge{cfg: cfg, inRun: true, log: log.New(io.Discard, "", 0)}
-	answer := make(chan error, 1)
+	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	answer := make(chan InboxAnswer, 1)
 	bridge.deliver(delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
-	if err := <-answer; err == nil {
+	if got := <-answer; got.OK {
 		t.Fatal("an unreadable native transcript was acknowledged")
 	}
 	if len(bridge.queue) != 0 {

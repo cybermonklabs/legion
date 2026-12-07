@@ -4,7 +4,7 @@
  * turned out to be.
  */
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -41,6 +41,22 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("both callers see the failure to persist the same delivered row", async () => {
+  const directory = commandState()
+  const blocker = join(directory, "turns")
+  const file = userTurnStateFile(directory, "ses_a")
+  await writeFile(blocker, "")
+  const state = userTurnState(file, { handled: [], commands: [], rows: [] })
+  const results = await Promise.allSettled([
+    state.delivered("row-7", "m1"),
+    state.delivered("row-7", "m1"),
+  ])
+  expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
+  await rm(blocker)
+  await state.handle("m2#1")
+  expect((await readUserTurnState(file)).rows).toEqual([{ row: "row-7", message_id: "m1" }])
 })
 
 test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {
@@ -89,6 +105,7 @@ test("a relay that closes before a slash command can start refuses it without ha
     () => {
       throw new Error("the command reached the closed relay")
     },
+    async (start) => start(),
   )
   const closing = state.settleCommand(key, async () => {
     expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
@@ -133,6 +150,7 @@ test("a restarted started command retries its missing reply without running the 
     () => {
       handoffs++
     },
+    async (start) => start(),
   )
   const resumed = userTurnState(file, await readUserTurnState(file))
   expect(resumed.unansweredCommands()).toEqual([[key, "interrupted"]])
@@ -328,4 +346,23 @@ test("a failed receipt-state write remains recoverable and retries persistence",
   await rm(file, { recursive: true })
   await state.confirmReceipt(key)
   expect(userTurnState(file, await readUserTurnState(file)).receiptAttempts()).toEqual([])
+})
+
+test("a Stop's withdrawal outlives a restart, keeps the newest attempts, and a file without it holds none", async () => {
+  const file = userTurnStateFile(commandState(), "withdrawn")
+  const earlier = Array.from({ length: HANDLED_ATTEMPTS_MAX }, (_, index): [string, string] => [
+    `earlier-${index}#1`,
+    "",
+  ])
+  const state = userTurnState(file, { handled: [], commands: [], rows: [], withdrawn: earlier })
+  await state.withdraw("stopped#1", "withdrawn by a stop of turn t1")
+  const saved = await readUserTurnState(file)
+  expect(saved.withdrawn).toHaveLength(HANDLED_ATTEMPTS_MAX)
+  const resumed = userTurnState(file, saved)
+  expect(resumed.withdrawal("stopped#1")).toBe("withdrawn by a stop of turn t1")
+  expect(resumed.withdrawal("earlier-1#1")).toBe("")
+  expect(resumed.withdrawal("earlier-0#1")).toBeUndefined()
+  // A file an earlier build wrote names no withdrawal, and reads as none.
+  await writeFile(file, `${JSON.stringify({ handled: ["stopped#1"], commands: [], rows: [] })}\n`)
+  expect(userTurnState(file, await readUserTurnState(file)).withdrawal("stopped#1")).toBeUndefined()
 })

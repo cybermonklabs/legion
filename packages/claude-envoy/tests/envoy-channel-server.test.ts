@@ -366,8 +366,8 @@ async function paneSendHarness(
   const modCalls: ModCallName[] = []
   const firstWrite = Promise.withResolvers<void>()
   const secondWrite = Promise.withResolvers<void>()
-  const notifier: ChannelNotifier = {
-    async notification(notification) {
+  const notifier = {
+    async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
         case 1:
           await firstWrite.promise
@@ -376,6 +376,7 @@ async function paneSendHarness(
           await secondWrite.promise
           break
       }
+      return "taken"
     },
   }
   const server = Bun.serve({
@@ -461,11 +462,12 @@ async function paneSendHarness(
                 sideTurns.push(question)
                 return question
               },
-              deliver: ({ content, dispatchMessageId }) =>
-                notifier.notification({
+              deliver: async ({ content, dispatchMessageId }) => {
+                await notifier.notification({
                   content,
                   ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
-                }),
+                })
+              },
               expect: () => undefined,
             })
           }
@@ -566,6 +568,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
       rig.firstWrite.resolve()
       rig.secondWrite.resolve()
       const stateFile = userTurnStateFile(rig.stateDirectory, recipient)
+      // A Claude Code pane line names the person's Dispatch message, which a Stop withdraws by.
+      const written = (messageId: string) => ({
+        content: `stored ${messageId}`,
+        eventId: messageId,
+        ...(host === "Claude Code" ? { messageId } : {}),
+      })
       const replayFile = replayStateFile(rig.stateDirectory, recipient)
       try {
         relayed(rig.nats, 1, first)
@@ -588,7 +596,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         // A distinct Send to the same session arrives while the first still cannot recover.
         relayed(rig.nats, 4, listenerSend("later-send", { messageId: SECOND_SEND, recipient }))
         expect(await rig.nats.settled("_INBOX.4")).toBe("done")
-        expect(rig.writes).toEqual([{ content: `stored ${SECOND_SEND}`, eventId: SECOND_SEND }])
+        expect(rig.writes).toEqual([written(SECOND_SEND)])
         expect(rig.accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, SECOND_SEND])
         expect(rig.recoveries.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, FIRST_SEND])
 
@@ -597,10 +605,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(await rig.nats.settled("_INBOX.5")).toBe("done")
         relayed(rig.nats, 6, first, recipient, 5)
         expect(await rig.nats.settled("_INBOX.6")).toBe("done")
-        expect(rig.writes).toEqual([
-          { content: `stored ${SECOND_SEND}`, eventId: SECOND_SEND },
-          { content: `stored ${FIRST_SEND}`, eventId: FIRST_SEND },
-        ])
+        expect(rig.writes).toEqual([written(SECOND_SEND), written(FIRST_SEND)])
         expect(rig.recoveries.map(({ messageId, request }) => ({ messageId, request }))).toEqual(
           Array.from({ length: 3 }, () => ({
             messageId: FIRST_SEND,

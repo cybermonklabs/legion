@@ -14,6 +14,7 @@ import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
 import { join } from "node:path"
 import {
+  AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   legacyAgentSubject,
@@ -553,6 +554,43 @@ describe("the Codex live view", () => {
       frames: [],
     })
     stream.stop()
+  })
+
+  test("ignores an interrupt and still replays the conversation", async () => {
+    const nats = new FakeNats()
+    const stream = startCodexAgentStream({ connection: nats, sessionId: "s2" })
+    const subject = agentStreamControlSubject("s2")
+    try {
+      stream.event({ at: 1, id: "u1", kind: "user", text: "keep this conversation" })
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "interrupt", turnId: "some-turn", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.stop",
+      )
+      nats.emit(subject, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
+      nats.emit(
+        subject,
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "_INBOX.replay",
+      )
+      await waitFor(
+        async () => nats.repliesOn("_INBOX.replay").length > 0,
+        "the replay after interrupt",
+      )
+      expect(nats.repliesOn("_INBOX.stop")).toEqual([])
+      expect(JSON.parse(nats.repliesOn("_INBOX.replay")[0] ?? "null")).toMatchObject({
+        frames: expect.arrayContaining([
+          expect.objectContaining({
+            kind: "message",
+            message: expect.objectContaining({
+              parts: [{ text: "keep this conversation", type: "text" }],
+            }),
+          }),
+        ]),
+      })
+    } finally {
+      stream.stop()
+    }
   })
 
   // Under a broker token the connection is admitted as one session at a time, and the server
@@ -2205,7 +2243,11 @@ for (const boundary of ["transcript", "capability", "credentials", "accept", "ha
       released.resolve()
       if (boundary === "handoff") {
         const prepared = await preparing
-        await expect(Promise.resolve().then(() => prepared?.handoff())).rejects.toThrow()
+        await expect(
+          Promise.resolve().then(async () => {
+            await prepared?.handoff()
+          }),
+        ).rejects.toThrow()
       } else {
         expect("error" in (await result)).toBe(true)
       }
@@ -2421,7 +2463,11 @@ for (const change of ["actor", "relay"] as const) {
     expect(prepared?.acceptedKind).toBe("plain")
     if (prepared?.acceptedKind !== "plain") throw new Error("the legacy acceptance was lost")
     expect(prepared.unconfirmedWrite).toBeUndefined()
-    await expect(Promise.resolve().then(() => prepared.handoff())).rejects.toThrow()
+    await expect(
+      Promise.resolve().then(async () => {
+        await prepared.handoff()
+      }),
+    ).rejects.toThrow()
     expect(accepts).toBe(1)
   })
 }

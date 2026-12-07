@@ -19,6 +19,9 @@
 //     once it exists, which is the point of the write order the router keeps.
 //   - native-write evidence for reservations whose receipt still needs confirmation. It is
 //     separate from the bounded row history, so pruning rows cannot force another host handoff.
+//   - the attempts whose write a Stop withdrew before Claude Code took it, each with the
+//     bridge's reason. A frame of one redelivered after a restart answers the same withdrawal
+//     again rather than writing the Send after its Stop (`./user-turn-router`, `prepare`).
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -58,6 +61,7 @@ export const UserTurnStateSchema = z.object({
   interrupted: z.array(z.string()).optional(),
   receipt_states: z.array(z.tuple([z.string(), ReceiptLifecycleSchema])).optional(),
   host_queued: z.array(z.string()).optional(),
+  withdrawn: z.array(z.tuple([z.string(), z.string()])).optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
@@ -98,8 +102,13 @@ export interface UserTurnState {
   command(key: string): CommandReceipt | undefined
   /** Records a confirmed command before the channel releases the next accept. */
   queueCommand(key: string): Promise<void>
-  /** Checks the relay, records the start, and invokes the handoff in one synchronous step. */
-  startCommand(key: string, checkRecipient: () => void, handoff: () => void): Promise<void>
+  /** Waits for `guardStart`, then checks the relay, records the start and hands off without yielding. */
+  startCommand(
+    key: string,
+    checkRecipient: () => void,
+    handoff: () => void,
+    guardStart: (start: () => void) => Promise<void>,
+  ): Promise<void>
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
    *  a queued one and the file records that fact. A replay can retry the same first reply. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
@@ -131,6 +140,13 @@ export interface UserTurnState {
   messageOf(row: string): string | undefined
   delivered(row: string, messageId: string): Promise<void>
   idle(): Promise<void>
+  /** The reason a Stop gave when it withdrew the write of the attempt `key` names: the bridge's
+   *  words, or "" where the Stop held the write back before the host was asked. Undefined for an
+   *  attempt no Stop withdrew. */
+  withdrawal(key: string): string | undefined
+  /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
+   *  resolves once the file holding it is in place. */
+  withdraw(key: string, reason: string): Promise<void>
 }
 
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
@@ -144,10 +160,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const recoveryKeys = new Set(restored.commands.map(([key]) => key))
   const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
   const hostQueued = new Set(restored.host_queued ?? [])
+  const withdrawn = new Map(restored.withdrawn ?? [])
   const confirmingNative = new Map<string, Promise<void>>()
   const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
-  let writing: Promise<void> = Promise.resolve()
+  let lastWrite: Promise<void> = Promise.resolve()
+  let settled = lastWrite
 
   /** Bounds apply only to settled history, never to work a restart still has to finish. */
   const pruneSettled = <Status>(records: Map<string, Status>, settled: Status): void => {
@@ -166,6 +184,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       ...(receipts.size === 0 ? {} : { receipt_states: [...receipts] }),
       ...(hostQueued.size === 0 ? {} : { host_queued: [...hostQueued] }),
+      ...(withdrawn.size === 0 ? {} : { withdrawn: [...withdrawn].slice(-HANDLED_ATTEMPTS_MAX) }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -185,8 +204,9 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   }
 
   const afterWrites = (persist: () => void | Promise<void>): Promise<void> => {
-    const run = writing.then(persist)
-    writing = run.catch(() => undefined)
+    const run = settled.then(persist)
+    lastWrite = run
+    settled = run.catch(() => undefined)
     return run
   }
   const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
@@ -205,7 +225,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   // Confirms the reservation of `key`. An attempt that holds none, such as one retired while its
   // native write was being posted, stays as it is.
   const confirmReceipt = (key: string): Promise<void> =>
-    receipts.has(key) ? confirm(key) : writing
+    receipts.has(key) ? confirm(key) : settled
 
   return {
     handled: (key) => handled.has(key),
@@ -221,12 +241,17 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     canRecover: (key) => receipts.has(key),
     retireReservation(key) {
-      if (!receipts.delete(key)) return writing
+      if (!receipts.delete(key)) return settled
       return write()
     },
     hostQueued: (key) => hostQueued.has(key),
     queuedAtHost(key) {
       rememberBounded(hostQueued, key, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    withdrawal: (key) => withdrawn.get(key),
+    withdraw(key, reason) {
+      rememberBoundedEntry(withdrawn, key, reason, HANDLED_ATTEMPTS_MAX)
       return write()
     },
     receiptAttempts: () =>
@@ -238,7 +263,7 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     settleNativeWrite(key, receipt) {
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
-      if (!receipts.has(key) || receipts.get(key) === "confirmed") return writing
+      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
       const confirmation = (async () => {
         receipts.set(key, "written")
         // Write again after a failed persistence attempt, even when the evidence is in memory.
@@ -254,20 +279,21 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       rememberCommand(key, "queued")
       return write()
     },
-    startCommand(key, checkRecipient, handoff) {
-      return afterWrites(() => {
-        checkRecipient()
-        rememberCommand(key, "started")
-        try {
-          // The queued receipt already created the directory. A stop before this step leaves
-          // it queued. Do not yield between the rename and handing the command to the host.
-          writeAtomically(file, snapshot())
-        } catch (error) {
-          commands.set(key, "queued")
-          throw error
-        }
-        handoff()
-      })
+    startCommand(key, checkRecipient, handoff, guardStart) {
+      return afterWrites(() =>
+        guardStart(() => {
+          checkRecipient()
+          rememberCommand(key, "started")
+          try {
+            // Do not yield between recording the start and handing the command to the host.
+            writeAtomically(file, snapshot())
+          } catch (error) {
+            commands.set(key, "queued")
+            throw error
+          }
+          handoff()
+        }),
+      )
     },
     settleCommand(key, reply) {
       const pending = refusing.get(key)
@@ -303,12 +329,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     delivered(row, messageId) {
       // The router records the same pair twice by design - the append event the session reported
       // and the call that delivered it, whichever wins - and the second call has nothing to add.
-      // The write already running is the one putting this pair in place, so it is what resolves.
-      if (rows.get(row) === messageId) return writing
+      // Both callers see the actual write result, including a failure to persist the row.
+      if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
     },
-    idle: () => writing,
+    idle: () => settled,
   }
 }
 
