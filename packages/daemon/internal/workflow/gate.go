@@ -189,14 +189,23 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	// (record.Store.PutGate).
 	gate := record.DesignGate{Issue: fact.Issue, Step: step, ArtifactID: fact.ArtifactID, LatestVersion: version,
 		EverOpened: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()}
-	// An approval of an older version the gate of this document holds is kept, as a version event
-	// keeps it (classify.ApplyDesignGateEvent): a late changes request it answered stays answered.
-	// It is the person's approval the gate holds (ApprovedByPerson), never the version a basis
-	// opened the step at, which no person approved.
+	// An approval of an older version is kept, as a version event keeps it
+	// (classify.ApplyDesignGateEvent): a late changes request it answered stays answered. It is
+	// the newer of the stored person's approval and the read's (classify.NewerApproval), each
+	// below the version registered, never the version a basis opened the step at. A late event
+	// below the step's latest changes nothing (artifactIgnored), so the read is its only carrier
+	// then, with a basis or with none. Hash-mode reads are applied by registeredVerdict below.
+	var storedApproval *record.PersonApproval
 	if sameDocument {
-		if kept := stored.ApprovedByPerson(); kept != nil && kept.Version < version {
-			gate.ApprovedVersion, gate.ApprovedMark = &kept.Version, kept.Mark
-		}
+		storedApproval = below(stored.ApprovedByPerson(), version)
+	}
+	// The newest review may instead be a changes request whose event has not arrived. When it
+	// follows the stored approval, that approval no longer stands.
+	if storedApproval != nil && fact.OlderChanges != nil && fact.OlderChanges.After(storedApproval.Mark) {
+		storedApproval = nil
+	}
+	if kept := classify.NewerApproval(storedApproval, below(fact.OlderApproval, version)); kept != nil {
+		gate.ApprovedVersion, gate.ApprovedMark = &kept.Version, kept.Mark
 	}
 	// The approval the gate already holds at that version, read again, keeps the fuller mark, so a
 	// read that gave only its time never takes the sequence the live event gave.
@@ -252,9 +261,13 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	}
 	// A registration whose read predates a review the live event already told keeps that record,
 	// whatever version it was told at: it rebuilds the gate from Dispatch, and the gate seed or a
-	// late live event that follows may carry the same review again. A read that carries the
-	// verdict was applied over that record already (registeredVerdict).
-	if !record.ToldStanding(gate) && sameDocument && stored.ToldChangesVersion != nil {
+	// late live event that follows may carry the same review again. A person's approval the step
+	// keeps that followed the request answered it (SupersedingApproval), as its live event would
+	// have cleared the record. A read carrying a verdict was already applied over the record
+	// (registeredVerdict).
+	if !record.ToldStanding(gate) && sameDocument && stored.ToldChangesVersion != nil &&
+		SupersedingApproval(&gate, e.gatesStep(step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
+			Artifact: fact.ArtifactID, Version: *stored.ToldChangesVersion, Mark: stored.ToldChangesMark}) == nil {
 		gate = classify.RecordChangesTold(gate, *stored.ToldChangesVersion, stored.ToldChangesReason, stored.ToldChangesMark)
 	}
 	// The changes request the read shows is the review its live event carries, so it meets a root
@@ -344,6 +357,15 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 		e.logOnCommit(ctx, "workflow: a registration of a gate already open at its version tells the architect nothing", "issue", issue.Key, "version", gate.LatestVersion)
 	}
 	return intake.Result{}, nil
+}
+
+// below is approval where it is of a version below version, the one a registration records, and
+// nil otherwise: only an approval of an older version is kept beside the version registered.
+func below(approval *record.PersonApproval, version int) *record.PersonApproval {
+	if approval == nil || approval.Version >= version {
+		return nil
+	}
+	return approval
 }
 
 // registeredVerdict is the row a registration of the root's own document writes when its read

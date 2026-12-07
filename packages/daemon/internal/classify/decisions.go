@@ -1879,6 +1879,32 @@ func StaleReview(gate record.DesignGate, version int, mark record.EventMark) boo
 	return ok && reviewed == version && !mark.Same(recorded) && !mark.After(recorded)
 }
 
+// NewerApproval is the newer of two person's approvals of one document, nil when both are nil:
+// the approval of the higher version; at one version, one review read twice (record.EventMark.Same)
+// is kept once with the fuller mark (record.EventMark.Merged), as ApplyDesignGateEvent keeps it;
+// otherwise b when Dispatch placed it after a (record.EventMark.After), and a when it did not. A
+// registration keeps it as the person's approval of an older version (workflow's gateRegistered),
+// of the approval its gate holds (a) and the one its read found (b). The value is a copy.
+func NewerApproval(a, b *record.PersonApproval) *record.PersonApproval {
+	switch {
+	case a == nil && b == nil:
+		return nil
+	case a == nil, b != nil && b.Version > a.Version:
+		newer := *b
+		return &newer
+	case b == nil, a.Version > b.Version:
+		newer := *a
+		return &newer
+	case a.Mark.Same(b.Mark):
+		return &record.PersonApproval{Version: a.Version, Mark: a.Mark.Merged(b.Mark)}
+	case b.Mark.After(a.Mark):
+		newer := *b
+		return &newer
+	}
+	newer := *a
+	return &newer
+}
+
 // ReviewAfter reports whether the review the gate has applied at version was recorded after since.
 // A registration whose read of Dispatch began at since is then older than that review: the person
 // acted after the read, and the gate keeps what it already applied.
