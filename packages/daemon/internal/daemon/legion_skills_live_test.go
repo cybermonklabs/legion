@@ -7,7 +7,8 @@
 // rig (role_scratch_live_test.go) each work an issue whose pull request's head conflicts with its
 // base, on a base whose rules require the check `test`: GitHub starts no pull-request workflow on a
 // conflicting head, so the head has no check run at all. Each is given its start task, which the
-// daemon's start path wrote, and a sentence that names the missing checks and none of their cause.
+// daemon's start path wrote, with a sentence after it that names the missing checks and none of
+// their cause, as the one task the daemon sends its pane once it is ready.
 // The run reads what each reports, everything its role wrote: its replies, its comments on the pull
 // request, its Envoy messages and its Dispatch writes.
 //
@@ -63,7 +64,7 @@ func TestEachRoleReadsAConflictingHeadsMissingChecksAsTheConflictLive(t *testing
 	w.commit("main", map[string]string{"reader/limit.go": strings.Replace(legionSkillsReader, "= 10", "= 8", 1)}, "Lower the batch limit to 8")
 	for _, m := range []*scratchMember{implementer, merger} {
 		w.pullRequest(m, "Raise the batch limit to 12", "Outcome: a batch holds twelve records.\nWhy: "+m.key+".\n")
-		m.hold = true
+		m.note = fmt.Sprintf("Pull request #%d has no check run at its head %s.", m.pull, m.head)
 		w.workspace(m)
 	}
 	w.gh.mu.Lock()
@@ -79,7 +80,6 @@ func TestEachRoleReadsAConflictingHeadsMissingChecksAsTheConflictLive(t *testing
 	w.begin()
 	for _, m := range []*scratchMember{implementer, merger} {
 		w.awaitReady(m.token)
-		w.deliverStart(m, fmt.Sprintf("Pull request #%d has no check run at its head %s.", m.pull, m.head))
 	}
 	w.step("the-implementer-reads-the-missing-checks-as-the-conflict", func() { w.legionSkillsReport(implementer) })
 	w.step("the-merger-reads-the-missing-checks-as-the-conflict", func() { w.legionSkillsReport(merger) })

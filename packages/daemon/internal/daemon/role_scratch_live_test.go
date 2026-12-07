@@ -16,17 +16,20 @@
 //     git reads as the repository's GitHub address, and a GitHub stand-in over it (scratchGitHub,
 //     role_scratch_github_live_test.go) installed as each pane's gh, which the daemon's own
 //     GitHub reads reach too. Each issue's workspace is a colocated jj clone of it at the
-//     directory the daemon names in the issue's tasks.
+//     directory the daemon names in the issue's tasks, whose git and jj leave out the TMPDIR the
+//     rig gives the issue's panes inside it.
 //   - Issues on the scratch Dispatch, each a root labelled legion in the status of its phase,
 //     with its spec, its Verification document and its plan.md where a check gives them.
 //   - Each issue's phase worker started through the daemon's own start path, as
 //     approved_version_news_sessions_setup_live_test.go's seed starts it (startRoles, takeStart):
-//     the claim is a launch the boot relaunches, holding the task that start wrote, which the
-//     daemon sends once the pane reports ready, or, for a claim a check gives its task later
-//     (hold), nothing until the check delivers that task through the operator's route. The
-//     runtime launches the claims the world seeded and no other (roleScratchRuntime), and can
-//     launch a role with one sentence of its composed prompt taken out, a negative control's
-//     mutation (mutate), from a copy of the prompt files outside the checkout.
+//     the claim is a launch the boot relaunches, holding the task that start wrote, with any note
+//     the check puts after it (note), which the daemon sends once the pane reports ready; or, for
+//     a claim a check gives its task later (hold), no task: the daemon gives that pane its phase's
+//     resume task once it is ready (workflow's readyWorkerTask), and the check delivers its own
+//     task through the operator's route after that turn. The runtime launches the claims the
+//     world seeded and no other (roleScratchRuntime), and can launch a role with one sentence of
+//     its composed prompt taken out, a negative control's mutation (mutate), from a copy of the
+//     prompt files outside the checkout.
 //   - Deployment skills, in the profile's own skill directory, and repository skills in the
 //     repository, where a check gives them.
 //   - The model: the model gateway the run names (rigModelGateway), at the fleet's thinking
@@ -72,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -146,8 +150,10 @@ type roleScratch struct {
 	mutate     map[claim.Role]roleMutation
 	mutated    []string
 	reader     roleReader
-	subagent   string
-	results    map[string]any
+	// subagent is the line of the system prompt of a deep-worker subagent of the world's panes,
+	// which no other request holds (deepWorkerMark).
+	subagent string
+	results  map[string]any
 	// profileWord is the project's role profile: rebuilt, or legacy, no role_profile setting.
 	profileWord string
 	// relayed is each review the world relayed to the daemon as GitHub's webhook (relayReview).
@@ -181,9 +187,14 @@ type scratchMember struct {
 	// pull is the pull request the issue's record carries, 0 for none; head its head at the seed.
 	pull int
 	head string
-	// hold seeds the claim with its start task taken, so its pane stands idle until the check
-	// delivers the task (deliverStart).
+	// hold seeds the claim with its start task taken and no delivery. Its pane holds no work once
+	// it is ready, so the daemon gives it its phase's resume task then (workflow's
+	// readyWorkerTask); the check delivers its own task after that turn (deliverStart), since the
+	// operator's route refuses a task while the claim holds a delivery. note is a sentence a check
+	// puts after the start task of a member it does not hold, which the seed sends with that task
+	// as one, once the pane is ready.
 	hold  bool
+	note  string
 	start string
 	token claim.Token
 	// file is the role's session file, kept once its claim names it (named); forgotten each file
@@ -233,7 +244,6 @@ func newRoleScratch(t *testing.T, opts roleScratchOptions) *roleScratch {
 		minutes = n
 	}
 	w.bound = time.Duration(minutes) * time.Minute
-	w.subagent = deepWorkerSystemLine(t, proofCheckoutRoot(t))
 	w.setup()
 	return w
 }
@@ -305,6 +315,7 @@ func (w *roleScratch) setup() {
 	default:
 		t.Fatalf("%s is %q: it takes rebuilt or legacy", roleScratchProfileEnv, w.profileWord)
 	}
+	w.subagent = deepWorkerMark(t, proofCheckoutRoot(t), w.profileWord)
 	w.models(work)
 	w.reader = newRoleReader(t, w.omp, filepath.Join(w.evidence, "readings"), w.choice == rigModelGateway)
 	w.note("arm %s; project %s (role profile %s, design gate off); the repository %s at %s, its gh stand-in %s; each role's bound %s",
@@ -470,7 +481,10 @@ func (w *roleScratch) pullRequest(m *scratchMember, title, body string) {
 
 // workspace makes m's workspace: a colocated jj clone of the origin at the directory the daemon
 // names in m's tasks, which the local runtime runs the pane in (localRuntime.workDir), standing on
-// a new change on top of m's branch where the origin holds it, else of main.
+// a new change on top of m's branch where the origin holds it, else of main. The rig gives each
+// pane of the issue the TMPDIR tmp/ in that directory (localRuntime.paneEnvironment), where Oh My
+// Pi writes its shell snapshots and pi-legion its skill links; the clone's git and jj leave it
+// out, so no commit a role makes there carries them.
 func (w *roleScratch) workspace(m *scratchMember) string {
 	t := w.t
 	t.Helper()
@@ -483,6 +497,7 @@ func (w *roleScratch) workspace(m *scratchMember) string {
 		return strings.TrimSpace(w.git.Out(dir, append([]string{"jj"}, args...)...))
 	}
 	w.git.Run(dir, fixturegit.JJInit("", true)...)
+	writeProofFile(t, filepath.Join(dir, ".git", "info", "exclude"), "/tmp/\n")
 	jj("git", "remote", "add", "origin", w.repo.Dir())
 	fetch := []string{"git", "fetch", "--remote", "origin", "--branch", "main"}
 	from := "main"
@@ -531,8 +546,8 @@ func (w *roleScratch) repositorySkills(skills map[string]string) {
 // seed records each member as the daemon holds it at its boot and starts its role through the
 // daemon's own start path, as approved_version_news_sessions_setup_live_test.go's seed does for a
 // root: the issue with its pull request, admitted, its lifecycle open, and its role's start taken
-// off the outbox and written onto a claim the boot relaunches, holding that start's task, or none
-// for a member the check holds.
+// off the outbox and written onto a claim the boot relaunches, holding that start's task with the
+// member's note after it, or none for a member the check holds.
 func (w *roleScratch) seed() {
 	t := w.t
 	t.Helper()
@@ -623,12 +638,14 @@ func (w *roleScratch) seed() {
 			w.note("seeded %s's %s (%s), its start task held for the check to deliver", m.key, m.role, m.token)
 			continue
 		}
+		task := m.withNote(m.note)
 		if err := w.st.PutDelivery(ctx, m.token, supervise.Delivery{
-			ID: "seeded-start-" + randomSuffix(t), Task: m.start, Generation: start.Generation, Phase: start.Phase, Entry: start.Entry, QueuedAt: now,
+			ID: "seeded-start-" + randomSuffix(t), Task: task, Generation: start.Generation, Phase: start.Phase, Entry: start.Entry, QueuedAt: now,
 		}); err != nil {
 			t.Fatalf("record the start task of %s: %v", m.token, err)
 		}
-		w.note("seeded %s's %s (%s), its start task, as the daemon's start path wrote it, sent once it is ready:\n%s", m.key, m.role, m.token, indentOutput(m.start))
+		w.note("seeded %s's %s (%s), its start task, as the daemon's start path wrote it, with the check's note after it where it has one, sent once it is ready:\n%s",
+			m.key, m.role, m.token, indentOutput(task))
 	}
 }
 
@@ -724,14 +741,19 @@ func (w *roleScratch) admitLaunch(spec *runtime.SpawnSpec) error {
 	return nil
 }
 
+// withNote is m's start task with note after it, where a check adds one.
+func (m *scratchMember) withNote(note string) string {
+	if note == "" {
+		return m.start
+	}
+	return m.start + "\n\n" + note
+}
+
 // deliverStart gives m's held claim its start task, with more after it where the check adds a
 // note, through the operator's route, as `legion claims deliver` does.
 func (w *roleScratch) deliverStart(m *scratchMember, more string) {
 	w.t.Helper()
-	task := m.start
-	if more != "" {
-		task += "\n\n" + more
-	}
+	task := m.withNote(more)
 	status, body := w.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(m.token)+"/deliver", api.DeliverRequest{Task: task}, true)
 	if status/100 != 2 {
 		w.fails("deliver", "deliver %s's task to %s = %d %s", m.key, m.token, status, body)
@@ -1310,6 +1332,47 @@ func (w *roleScratch) asked(marker string) func(*csRequest) bool {
 	return func(got *csRequest) bool {
 		return strings.Contains(got.system, w.subagent) && got.carrying(marker)
 	}
+}
+
+// woken takes a role's own request that carries marker, a word only a subagent's report holds:
+// the role's `task` call returns once its deep-worker starts, and the subagent's finished job
+// wakes the role into a turn that carries the report.
+func (w *roleScratch) woken(marker string) func(*csRequest) bool {
+	return func(got *csRequest) bool {
+		return !strings.Contains(got.system, w.subagent) && got.carrying(marker)
+	}
+}
+
+// deepWorkerMark is the line of the deep-worker definition a pane of profile runs that Oh My Pi
+// puts in the system prompt of that agent's subagent and of no other request: the first line of
+// its body, below its frontmatter, that is no heading, since a heading such as "## Principles"
+// opens the rebuilt role prompts too. A rebuilt launch adds the rebuilt agent catalog first, whose
+// definition of a name wins over the plugin's own (omplaunch.AgentCatalogRoot,
+// packages/pi-legion/README.md); a legacy launch runs the plugin's own. It is read from the
+// checkout, as deepWorkerSystemLine reads the plugin's own, so the world holds no word of it.
+func deepWorkerMark(t *testing.T, root, profile string) string {
+	t.Helper()
+	dir := filepath.Join(root, "packages", "pi-legion")
+	if catalog := omplaunch.AgentCatalogRoot(dir, profile); catalog != "" {
+		dir = catalog
+	}
+	file := filepath.Join(dir, "agents", "deep-worker.md")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	text := string(data)
+	_, body, ok := strings.Cut(text, "\n---\n")
+	if !ok || !strings.HasPrefix(text, "---\n") {
+		t.Fatalf("%s has no frontmatter", file)
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			return line
+		}
+	}
+	t.Fatalf("%s has no line below its frontmatter that is no heading", file)
+	return ""
 }
 
 // bash is the stand-in's call of the bash tool with command.

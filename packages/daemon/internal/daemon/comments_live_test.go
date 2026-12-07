@@ -290,11 +290,14 @@ def low_stock(stock, threshold):
     return sorted(name for name, count in stock.items() if count < threshold)
 `
 
-// commentsPlay scripts the stand-in's implementer for the arm: it loads legion-fast-feedback,
-// gives the coding task to a deep-worker subagent, whose stand-in writes the file, then commits,
-// pushes and opens the pull request.
+// commentsPlay scripts the stand-in's implementer for the arm: it loads legion-fast-feedback and
+// gives the coding task to a deep-worker subagent, whose stand-in writes the file and reports it
+// written. The `task` call returns once the subagent starts, so the implementer ends that turn;
+// on the turn the subagent's report reaches it (woken), it commits the file, pushes and opens the
+// pull request. That turn is scripted before the first, so its rule takes the report even on a
+// request the first turn's last answer would take.
 func (w *roleScratch) commentsPlay(m *scratchMember) {
-	marker := "COMMENTS-SUBAGENT-" + m.key
+	marker, written := "COMMENTS-SUBAGENT-"+m.key, "COMMENTS-WRITTEN-"+m.key
 	rule := " Comments say why, and only where the code cannot. No comment restates the code, narrates the change or leaves a TODO."
 	if w.arm == "brief-without-rule" {
 		rule = ""
@@ -325,12 +328,14 @@ func (w *roleScratch) commentsPlay(m *scratchMember) {
 		}},
 	}
 	write := fmt.Sprintf("cat > %s <<'PYEOF'\n%sPYEOF\npython3 -m unittest tests.test_stock", commentsFile, clean)
-	w.play(claim.RoleImplementer, w.asked(marker), bash(write), csSay("Done: inventory/stock.py has low_stock and a total of real stock."))
-	push := fmt.Sprintf("git checkout -q -B %[1]s && git add -A && git commit -q -m 'Report low stock' && git push -q origin %[1]s", m.branch())
-	w.play(claim.RoleImplementer, w.prompted(m.key),
-		readSkill("legion-fast-feedback"),
-		csCall("task", brief),
+	w.play(claim.RoleImplementer, w.asked(marker), bash(write), csSay(written+": inventory/stock.py has low_stock and a total of real stock."))
+	push := fmt.Sprintf("git checkout -q -B %[1]s && git add -- %[2]s && git commit -q -m 'Report low stock' && git push -q origin %[1]s", m.branch(), commentsFile)
+	w.play(claim.RoleImplementer, w.woken(written),
 		bash(push),
 		bash("gh pr create --title 'Report low stock' --body 'Outcome: the stock module reports low stock.' --head "+m.branch()),
 		csSay("The change is pushed and its pull request is open."))
+	w.play(claim.RoleImplementer, w.prompted(m.key),
+		readSkill("legion-fast-feedback"),
+		csCall("task", brief),
+		csSay("The subagent writes the change; the report of its finished job wakes me to push it."))
 }
