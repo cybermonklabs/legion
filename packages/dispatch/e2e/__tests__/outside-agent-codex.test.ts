@@ -65,6 +65,9 @@ const release = "5.0.1";
  *  directory; a run of the leg whose cleanup took minutes (the deletion of a tree of 80 879
  *  entries) went unseen before this row. */
 const exitAfterRows = 60_000;
+/** OUTSIDE_CODEX_START_SECONDS for a run that names none: the leg's own default, 90 s
+ *  (`start_seconds` in e2e/acceptance/outside-agent-codex.sh). */
+const startSeconds = 90;
 /** The screens a run that passes answers, as each row's evidence names them: the folder trust of a
  *  first start in a git repository, the two first-run screens, and the envoy_send approval. */
 const answeredScreens =
@@ -136,7 +139,14 @@ interface CodexScenario {
   readonly tarballMismatch?: boolean;
   /** The integrity npm records for @openai/codex is not the pinned one. */
   readonly codexIntegrity?: "other";
-  /** OUTSIDE_CODEX_START_SECONDS (default 30): how long each start may hold before its turn. */
+  /** OUTSIDE_CODEX_START_SECONDS (default `startSeconds`, the real leg's own): how long each start
+   *  may hold before its turn. The leg's `drive` ends at the turn's first logged request, so only
+   *  a run held by a screen waits the window out, and a run whose start nothing holds ends as
+   *  soon under 90 s as under 30.
+   *  Under a loaded lane 30 s was too short: in k5's loaded Job at 1582cf67
+   *  (infra983-k5-head32c-68z46), the row "answering the first start otherwise than the outside
+   *  person is told to fails the rows it breaks..." failed when the screen 'Hooks need review'
+   *  drew its move after the 30 s window had closed. */
   readonly startSeconds?: number;
   /** The first-run menus draw each move late, 2.5 s after the keys, as a slow machine's Codex can:
    *  a key sent before the last move is drawn is one move more. A move comes sooner than that
@@ -185,6 +195,19 @@ const named = scenario.tokenNames ? " Its token names project EXAMPLE." : " It m
 console.log("Session " + process.env.CODEX_THREAD_ID + " acts for " + owner + ": issues you create without an assignee are assigned to " + owner + "." + named);
 `;
 }
+
+/** The stand-in `codex`'s reader of the keys its pane was sent, which the stand-in `tmux` appends a
+ *  line each: `keys()` answers the keys sent since its last call. It reads only whole lines, those
+ *  before the file's last newline, so a key `send-keys` is still writing is read once it is whole,
+ *  never as a part that counts as read and is lost: the menu would then wait for a move the leg
+ *  has already sent, and the leg sends no key twice. */
+const keysReader = `let consumed = 0;
+const keys = () => {
+  const all = readFileSync(join(pane, "keys"), "utf8").split("\\n").slice(0, -1).filter((key) => key !== "");
+  const fresh = all.slice(consumed);
+  consumed = all.length;
+  return fresh;
+};`;
 
 /** The stand-in `codex`: a Bun script with this run's state directory written into it. Its
  *  interactive start (`--no-daemon`) runs in the stand-in tmux's pane: it shows the two first-run
@@ -244,13 +267,7 @@ const show = (lines) => {
   writeFileSync(join(pane, "screen.writing"), lines.join("\\n") + "\\n");
   renameSync(join(pane, "screen.writing"), join(pane, "screen"));
 };
-let consumed = 0;
-const keys = () => {
-  const all = readFileSync(join(pane, "keys"), "utf8").split("\\n").filter((key) => key !== "");
-  const fresh = all.slice(consumed);
-  consumed = all.length;
-  return fresh;
-};
+${keysReader}
 // A slow screen reads the keys sent and draws the move only every 2.5 s.
 const pause = scenario.slowScreens ? 2500 : 25;
 const menu = async (title, options) => {
@@ -664,7 +681,7 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
       OUTSIDE_DEVICE_LOGIN_HOME: loginHome,
       OUTSIDE_LEGION_CHECKOUT: repo.dir,
       OUTSIDE_CODEX_LIST_SECONDS: "3",
-      OUTSIDE_CODEX_START_SECONDS: String(scenario.startSeconds ?? 30),
+      OUTSIDE_CODEX_START_SECONDS: String(scenario.startSeconds ?? startSeconds),
       OUTSIDE_CODEX_TSV: rows,
       // An input the leg no longer takes: the pass row reads that its provenance helper got none.
       OUTSIDE_NPM_REGISTRY: "http://registry.invalid",
@@ -1132,8 +1149,9 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
   test(
     "a first-run menu that draws each move late is answered with the entry it names, never one past it",
     async () => {
-      // The leg's own default start window, 90 s: four screens drawn 2.5 s late are no start held.
-      const run = await codexStandInRun({ slowScreens: true, startSeconds: 90 });
+      // The leg's own default start window (`startSeconds`): four screens drawn 2.5 s late are no
+      // start held.
+      const run = await codexStandInRun({ slowScreens: true });
       expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
         verdicts: Object.fromEntries(codexRows.map((name) => [name, "PASS"])),
       });
@@ -1868,4 +1886,39 @@ describe("the Codex leg's stand-in model, on the requests Codex sends it", () =>
       });
     }
   });
+});
+
+describe.skipIf(skipWithout("bun"))("the stand-in Codex's keys", () => {
+  test(
+    "a key whose line is read half-written is read once it is whole, not lost: a Down written in two parts, then an Enter, reads as Down and Enter",
+    async () => {
+      // The read between the two parts is the one a menu makes while the leg's send-keys is still
+      // writing the line; this script makes it at that point every time, with no clock.
+      const pane = scratch("keys-pane");
+      const reader = script(
+        join(scratch("keys-reader"), "read-keys.ts"),
+        `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const pane = ${JSON.stringify(pane)};
+${keysReader}
+writeFileSync(join(pane, "keys"), "Do");
+const first = keys();
+appendFileSync(join(pane, "keys"), "wn\\nEnter\\n");
+console.log(JSON.stringify([first, keys()]));
+`
+      );
+      const { code, stdout } = await runBounded({
+        argv: ["bun", reader],
+        bound: "short",
+        env: { PATH: process.env.PATH ?? "" },
+        from: import.meta.url,
+      });
+      expect({ code, read: JSON.parse(stdout) }).toEqual({
+        code: 0,
+        read: [[], ["Down", "Enter"]],
+      });
+    },
+    // The one reader, a bounded child under the short bound.
+    rowLimit("short")
+  );
 });
