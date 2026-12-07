@@ -87,7 +87,7 @@ Only the type-node reads of `pmdoc/schemanodes` (`schemanodes.Read` and `scheman
 
 `schemanodes.Read` decodes supertag and attribute nodes directly into `schemanodes.SupertagAttributes` and `schemanodes.AttributeAttributes`.
 It first reads the highest version among supertag nodes that are not gone and that declare a block type.
-In the same repeatable-read transaction, it then decodes every supertag node and every attribute node, whatever its state and whether or not it declares a block type, with their tuples, and skips gone nodes and supertags that declare no block type only after the decode.
+In the same repeatable-read transaction, it then decodes every supertag node and every attribute node, whatever its state and whether or not it declares a block type, skips gone nodes and supertags that declare no block type only after the decode, and reads the `attribute_of` tuples of each type it keeps.
 If that version is higher than `pmdoc.BuiltSchemaVersion()`, only the type-node reads of `pmdoc/schemanodes` ignore unknown keys on those two kinds of nodes, and `schemanodes.InstallFromStore` installs at the built version.
 Those reads are `schemanodes.Read` and `schemanodes.StoreTypesIn`, which reads the version first in its one batch and applies the same rule (`schemaReadOptions`).
 An invalid value for a known field still fails, and an equal or lower version leaves the decode strict.
