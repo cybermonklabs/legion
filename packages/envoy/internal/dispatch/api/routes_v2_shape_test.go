@@ -647,7 +647,7 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 // reads GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history as
 // GET /api/v2/comments/{id}/corrections and GET /api/v2/messages/{id}/corrections.
 // POST /api/v1/issues/{key}/nodes/{id}/settle, which settles a proposed node, is a row of /api/v1
-// alone. The route map renames each of the others.
+// alone.
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",
