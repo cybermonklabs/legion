@@ -9,13 +9,17 @@
  * without its line ending (`breakBeforeHtmlHandler`) and the HTML opens with the line ending
  * (`htmlAfterBreakHandler`), so `containerPhrasing` finds no line ending to replace.
  *
- * The danger it guards against is real for some HTML: CommonMark lets a block of HTML of types 1
- * to 6 (a raw tag such as `<script>`, `<!--`, `<?`, `<!` and a letter, `<![CDATA[`, a tag of a
- * block-level name such as `<div>`) interrupt a paragraph, and Go's reader refuses such a block.
- * That HTML goes four spaces past the paragraph's content, where no block opens, so the line stays
- * the paragraph's and the spaces are not its text. A complete tag of any other name (type 7)
- * interrupts no paragraph and stands at the start of its line. A list item or a quote puts its own
- * prefix before the line, as before any line it holds.
+ * The danger it guards against is real for some HTML: a block of HTML of types 1 to 6 interrupts a
+ * paragraph, and Go's reader refuses a block of HTML that either reader opens. The browser's reader
+ * (micromark) opens one on a raw tag such as `<script>`, on `<!--`, `<?`, `<!` and a letter,
+ * `<![CDATA[`, and on a tag of a block-level name such as `<div>`. Go's reader keeps goldmark's
+ * block parser, which opens one in two places more: on `meta`, a block-level name to goldmark
+ * alone (on a `meta` tag whose name a tab ends, only where nothing follows the tag on its line),
+ * and on a self-closing raw tag such as `<script/>`, which micromark reads as a complete tag
+ * (type 7). Where either reader opens a block, the HTML goes four spaces past the paragraph's
+ * content, where no block opens, so the line stays the paragraph's and the spaces are not its
+ * text. HTML on which neither reader opens one, such as `<i>`, stands at the start of its line. A
+ * list item or a quote puts its own prefix before the line, as before any line it holds.
  *
  * Text that ends in a backslash right before a break is written with that backslash escaped
  * (`x\\`), and the default's break after it makes `x\\\` and a line ending: the browser's reader
@@ -42,29 +46,47 @@ type Html = Parameters<typeof defaultHandlers.html>[0];
  *  the indented code such a line would be cannot interrupt a paragraph. */
 const PAST_ANY_BLOCK = "    ";
 
-// CommonMark's start conditions of an HTML block, read as micromark's html-flow reads them, with
-// its name lists. `htmlFlowKind` in packages/envoy/internal/dispatch/pmdoc/html_flow.go is Go's
-// reading of the same grammar.
+// Where a block of HTML opens at the start of a paragraph's later line: micromark's start
+// conditions of types 1 to 6, as its html-flow reads them with its name lists, and the conditions
+// on which goldmark's block parser (parser/html_block.go of github.com/yuin/goldmark v1.8.6), which
+// Go's reader keeps, opens one beyond them. The Go renderer asks its reader instead, of the line as
+// it writes it (`indentHTMLLine` in packages/envoy/internal/dispatch/pmdoc/render_inline.go), so a
+// condition missing here writes bytes other than Go's, which the tests hold the two to.
 /** Types 2 to 5: a comment, a processing instruction, a declaration, a CDATA section. */
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
-/** Type 1: an opening tag of a raw name, ended by a space, a tab, a line ending, `>` or the end,
- *  or by `/>`. Micromark reads a raw name ended by `/>` as a complete tag (type 7), but Go's
- *  reader keeps goldmark's block parser, which opens a block of type 1 on a self-closing raw tag
- *  too, and refuses it. */
-const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|/>|$)`, "i");
-/** Type 6: an opening or closing tag of a block-level name, ended so or by `/>`. Go's reader keeps
- *  goldmark's block parser, whose list of block-level names holds `meta` beyond micromark's: it
- *  opens a block of type 6 on `meta` as well, and refuses it. */
+/** Type 1: an opening tag of a raw name, ended by a space, a tab, a line ending, `>` or the end. */
+const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
+/** Type 6: an opening or closing tag of micromark's block-level names, ended so or by `/>`. */
 const NAMED_BLOCK_START = new RegExp(
-  `^</?(?:${[...htmlBlockNames, "meta"].join("|")})(?:[\\t\\n\\r >]|/>|$)`,
+  `^</?(?:${htmlBlockNames.join("|")})(?:[\\t\\n\\r >]|/>|$)`,
   "i"
 );
+/** goldmark's type 1 on a raw name ended by `/>` (htmlBlockType1OpenRegexp), which micromark
+ *  reads as a complete tag. goldmark's raw names are micromark's. */
+const SELF_CLOSING_RAW_TAG = new RegExp(`^<(?:${htmlRawNames.join("|")})/>`, "i");
+/** goldmark's type 6 on `meta`, which its list of block-level names holds and micromark's does not
+ *  (htmlBlockType6Regexp): an opening or closing tag, the name ended by a space, `>`, `/>`, a line
+ *  ending or the end. */
+const META_BLOCK_START = /^<\/?meta(?:[\n\r >]|\/>|$)/i;
+/** goldmark's attributePattern (parser/raw_html.go). */
+const GOLDMARK_ATTRIBUTE = `(?:[\\r\\n \\t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[\\r\\n \\t]*=[\\r\\n \\t]*(?:[^"'=<>\`\\x00-\\x20]+|'[^']*'|"[^"]*"))?)`;
+/** goldmark's type 7 on an opening `meta` tag, which becomes type 6 there because the name is on
+ *  goldmark's list (htmlBlockType7Regexp): its attributes, then ` *` and `>` or `/>`, then nothing
+ *  but spaces to the line's end. It decides only where a tab ends the name, which type 6 does not
+ *  take; then the tab opens the first attribute, so the tag holds one at least. */
+const META_COMPLETE_TAG = new RegExp(`^<meta(?=\\t)${GOLDMARK_ATTRIBUTE}+ *\\/?> *$`, "i");
 
-/** Whether `html`, at the start of a paragraph's line, opens a block of HTML of types 1 to 6 in
- *  either reader, which ends the paragraph. */
-function interruptsParagraph(html: string): boolean {
+/** Whether `html`, at the start of a paragraph's later line, opens a block of HTML of types 1 to 6
+ *  in either reader, which ends the paragraph. `alone` is whether nothing follows it on its line,
+ *  which only goldmark's type 7 asks. */
+function interruptsParagraph(html: string, alone: boolean): boolean {
   return (
-    UNNAMED_BLOCK_START.test(html) || RAW_BLOCK_START.test(html) || NAMED_BLOCK_START.test(html)
+    UNNAMED_BLOCK_START.test(html) ||
+    RAW_BLOCK_START.test(html) ||
+    NAMED_BLOCK_START.test(html) ||
+    SELF_CLOSING_RAW_TAG.test(html) ||
+    META_BLOCK_START.test(html) ||
+    (alone && META_COMPLETE_TAG.test(html.split("\n", 1)[0] ?? ""))
   );
 }
 
@@ -120,7 +142,8 @@ breakBeforeHtmlHandler.peek = defaultHandlers.break;
 
 /** remark-stringify `html` handler: the value, after a hard break that left its line ending to it
  *  (`breaksLineBeforeHtml`) the line ending first, and four spaces before a value that would open
- *  a block of HTML there. */
+ *  a block of HTML there. Nothing follows the value on its line only where it is its parent's last
+ *  child: a hard break after it, for one, writes its backslash there. */
 function htmlAfterBreakHandler(
   node: Html,
   parent: Parent | undefined,
@@ -128,13 +151,11 @@ function htmlAfterBreakHandler(
   info: Info
 ): string {
   const value = defaultHandlers.html(node);
-  if (
-    parent === undefined ||
-    !breaksLineBeforeHtml(parent, indexIn(parent, node, state) - 1, state, info)
-  ) {
-    return value;
-  }
-  return `\n${interruptsParagraph(value) ? PAST_ANY_BLOCK : ""}${value}`;
+  if (parent === undefined) return value;
+  const index = indexIn(parent, node, state);
+  if (!breaksLineBeforeHtml(parent, index - 1, state, info)) return value;
+  const alone = index === parent.children.length - 1;
+  return `\n${interruptsParagraph(value, alone) ? PAST_ANY_BLOCK : ""}${value}`;
 }
 htmlAfterBreakHandler.peek = defaultHandlers.html.peek;
 

@@ -154,7 +154,7 @@ func readAloneBeforeABlankLine(node ast.Node) bool {
 // column on, where nothing holds it off - ast.HTMLBlockType1 to ast.HTMLBlockType7, as CommonMark
 // numbers the seven kinds - or 0 where it opens none. Four columns of indentation stop it, and
 // then, read from the `<`: a raw text opening
-// (`<script`, `<pre`, `<style`, `<textarea`, the name ended by a space, a tab, `/`, `>` or the
+// (`<script`, `<pre`, `<style`, `<textarea`, the name ended by a space, a tab, `>` or the
 // line's end) is kind 1, `<!--` kind 2, `<?` kind 3, `<!` and a letter of either case kind 4
 // (opensDeclaration), `<![CDATA[` kind 5, an opening or closing tag of a block-level name
 // (htmlBlockNames) ended so, or by `/>`, kind 6, and one complete opening or closing tag of any
@@ -274,41 +274,6 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 func htmlBlockStart(line string, interrupt bool) bool {
 	kind := htmlFlowKind(line, 0)
 	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
-}
-
-// htmlInterruptsParagraph is the writer's rule for inline HTML it writes at the start of the line
-// after a hard break: it reports whether a reader ends the paragraph at the `<` line begins with,
-// where the writer holds the HTML four columns past the paragraph's content instead. The browser
-// editor's parser ends it where micromark opens a block of HTML of kinds 1 to 6 (htmlBlockStart),
-// and this package's reader there and also where goldmark's block parser, which it keeps, opens a
-// block micromark does not, which it refuses (ErrBlockHTML). Goldmark's start conditions
-// (parser/html_block.go) open such a block in two places. Its list of block-level names
-// (allowedBlockTags) holds one name beyond htmlBlockNames, `meta`, on which it opens a block of
-// kind 6, read in any case, in an opening or a closing tag, and ended as a name of that list is: by
-// a space, a tab, a line ending, the end, `>` or `/>`. And it opens a block of kind 1 on an opening
-// tag of a raw name (htmlRawNames, the same names to both parsers), read in any case, whose name
-// `/>` ends as well (htmlBlockType1OpenRegexp): micromark ends a name of kind 1 by a space, a tab,
-// a line ending, the end or `>` alone, and reads `<script/>` as a complete tag (kind 7), which
-// interrupts no paragraph.
-func htmlInterruptsParagraph(line string) bool {
-	if htmlBlockStart(line, true) {
-		return true
-	}
-	tag, ok := strings.CutPrefix(line, "<")
-	if !ok {
-		return false
-	}
-	// What stands before the `/>` is a raw name only in an opening tag: a closing one holds a `/`.
-	if before, _, found := strings.Cut(tag, "/>"); found && htmlNameIn(htmlRawNames, before) {
-		return true
-	}
-	const name = "meta"
-	tag = strings.TrimPrefix(tag, "/")
-	if len(tag) < len(name) || !strings.EqualFold(tag[:len(name)], name) {
-		return false
-	}
-	after := tag[len(name):]
-	return after == "" || strings.IndexByte(" \t\n\r>", after[0]) >= 0 || strings.HasPrefix(after, "/>")
 }
 
 // completeAttributes reads a complete opening tag's attributes from line[*at] on, state by state

@@ -9,12 +9,16 @@ import "testing"
 // of the text, a hard break and the complete tag `<i>a</i>`, at the top level, in a bullet list
 // item and in a quote, and that reading with its paragraph's first html node holding a comment or
 // a `<div>` instead and no node after it, or a `meta` tag (`<meta>` and, at the top level, `<META>`
-// and `<meta name="a">`). A complete tag of an inline name opens a block of HTML of kind 7, which
-// interrupts no paragraph, so both writers write it at the start of the line after the break. A
-// comment or a `<div>` there opens a block of HTML of kind 2 or 6, which does interrupt one, and
-// so does a `meta` tag to Go's reader, which keeps goldmark's block parser, whose list of
-// block-level names holds `meta` where the engine's does not. Both writers write such HTML four
-// columns past the paragraph's content, where no block opens, so the line stays the paragraph's.
+// and `<meta name="a">`), or a self-closing tag of a raw name (`<script/>`, `<pre/>`, `<style/>`,
+// `<textarea/>` and, at the top level, `<SCRIPT/>`). A complete tag of an inline name opens a block
+// of HTML of kind 7, which interrupts no paragraph, so both writers write it at the start of the
+// line after the break. A comment or a `<div>` there opens a block of HTML of kind 2 or 6, which
+// does interrupt one, and so do a `meta` tag and a self-closing raw tag to Go's reader, which keeps
+// goldmark's block parser: its list of block-level names holds `meta` where the engine's does not,
+// and it opens a block of kind 1 on a raw name `/>` ends (parser/html_block.go,
+// htmlBlockType1OpenRegexp), which the engine reads as a complete tag. Both writers write such
+// HTML four columns past the paragraph's content, where no block opens, so the line stays the
+// paragraph's.
 //
 // The same trees with the text `x\` before the break, and the reading of `x\`, a hard break and the
 // text `y`, stand at the top level too. There the text's backslash is written escaped, and a
@@ -44,10 +48,6 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a comment after a backslash at the top level", "x\\  \n<i>a</i>\n", "<!-- c -->", "x\\\\  \n    <!-- c -->\n", "x\\\\  \n    <!-- c -->\n"},
 		{"a block-level tag after a backslash at the top level", "x\\  \n<i>a</i>\n", "<div>", "x\\\\  \n    <div>\n", "x\\\\  \n    <div>\n"},
 		{"plain text after a backslash at the top level", "x\\  \ny\n", "", "x\\\\  \ny\n", "x\\\\  \ny\n"},
-		// A self-closing tag of a raw name (`script`, `pre`, `style`, `textarea`) is a complete tag of
-		// kind 7 to the engine, but goldmark's block parser, which Go's reader keeps, opens a block of
-		// kind 1 on it (parser/html_block.go, htmlBlockType1OpenRegexp's `/>` alternative), which Go's
-		// reader refuses: so both writers hold it four columns past the paragraph's content too.
 		{"a self-closing script tag at the top level", "x\\\n<i>a</i>\n", "<script/>", "x\\\n    <script/>\n", "x\\\n    <script/>\n"},
 		{"a self-closing pre tag at the top level", "x\\\n<i>a</i>\n", "<pre/>", "x\\\n    <pre/>\n", "x\\\n    <pre/>\n"},
 		{"a self-closing style tag at the top level", "x\\\n<i>a</i>\n", "<style/>", "x\\\n    <style/>\n", "x\\\n    <style/>\n"},

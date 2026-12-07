@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -445,18 +446,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.endLine(true)
 			r.writeSyntax("\n" + prefix)
 			// Inline HTML right after the break stands at the start of the next line, where HTML
-			// that opens a block of HTML there ends the paragraph in a reader, and Go's reader
-			// refuses that block (htmlInterruptsParagraph: `<!-- c -->`, `<div>`, `<meta>`). So
-			// such HTML is written four columns past the paragraph's content, where no block
-			// opens and the indented code the line would be cannot interrupt a paragraph: the
-			// line stays the paragraph's and both readers take the spaces off it. A complete tag
-			// of any other name (kind 7) interrupts no paragraph and stands at the line's start.
-			// The browser editor's writer spells the break so too
+			// on which a reader opens a block of HTML ends the paragraph: the browser editor's
+			// parser where micromark opens one, and Go's reader, which keeps goldmark's block
+			// parser, where goldmark does as well, and Go's reader refuses either block
+			// (ErrBlockHTML). Whether one opens can turn on the whole line, the text after the HTML
+			// included: goldmark opens one on `<meta\ta="b">` alone on its line and none on it
+			// before more text. So the line is written as it is and judged once it ends
+			// (indentHTMLLine): where Go's reader refuses it, it is written four columns past the
+			// paragraph's content, where no block opens and the indented code the line would be
+			// cannot interrupt a paragraph, so the line stays the paragraph's and both readers take
+			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
+			// at the line's start. The browser editor's writer spells the break so too
 			// (packages/proof-editor/src/hard-break-before-html.ts).
 			if index+1 < len(nodes) && nodes[index+1].Type == "html" {
-				if value, _ := nodes[index+1].Attrs["value"].(string); htmlInterruptsParagraph(value) {
-					r.writeSyntax("    ")
-				}
+				r.htmlLineAt = r.b.Len()
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
@@ -495,8 +498,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 // which goldmark can read as a paragraph. A lone `:::` at the prefix of the typed block around it
 // closes that block, which the line read on its own cannot show. A line the textblock goes on past,
 // at a line ending in its text or a hard break (continues), is judged with a line of text after
-// it: a task marker opens a list item only where the paragraph goes on.
+// it: a task marker opens a list item only where the paragraph goes on. A line inline HTML opens
+// after a hard break is judged first, as a whole (indentHTMLLine).
 func (r *renderer) endLine(continues bool) {
+	r.indentHTMLLine()
 	candidate := r.heldLineStart
 	if candidate == nil {
 		return
@@ -535,6 +540,56 @@ func (r *renderer) endLine(continues bool) {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > candidate.at; index-- {
 		r.openers[index].at += len(escape) - width
 	}
+}
+
+// pastAnyBlock is four columns of indentation: CommonMark opens no block on a line indented so far
+// past its container's content, and the indented code such a line would be cannot interrupt a
+// paragraph.
+const pastAnyBlock = "    "
+
+// indentHTMLLine ends the line inline HTML opens after a hard break (htmlLineAt), which runs from
+// there to the end of the markdown written: where Go's reader refuses the HTML's line, as written
+// and unindented, as a paragraph's later line (refusesBlockHTML), four spaces are written before
+// it, and each text `<` recorded on it (openers) moves with them. The line is asked about after
+// the line `x\`, with no container around it: it stands past its containers' prefix, which both
+// readers take off before they decide whether a block opens on it. A value of HTML that holds a
+// line feed opens its block, if any, on its first line, so that line is the one asked about. No
+// text character starts the line, so nothing is held on it (heldLineStart).
+func (r *renderer) indentHTMLLine() {
+	at := r.htmlLineAt
+	if at == 0 {
+		return
+	}
+	r.htmlLineAt = 0
+	line := r.b.Bytes()[at:]
+	if end := bytes.IndexByte(line, '\n'); end >= 0 {
+		line = line[:end]
+	}
+	const before = "x\\\n"
+	probe := make([]byte, 0, len(before)+len(line))
+	if !refusesBlockHTML(append(append(probe, before...), line...)) {
+		return
+	}
+	r.b.WriteString(pastAnyBlock)
+	written := r.b.Bytes()
+	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
+	copy(written[at:], pastAnyBlock)
+	// The openers on the line are the last ones recorded.
+	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at >= at; index-- {
+		r.openers[index].at += len(pastAnyBlock)
+	}
+}
+
+// refusesBlockHTML reports whether Go's reader refuses source for a block of HTML (ErrBlockHTML):
+// one that goldmark's block parser, which the reader keeps, opens, or one that the browser
+// editor's parser opens on a line goldmark gives a paragraph (htmlFlowRefusal). It reads source
+// with the reader Parse reads with and refuses its blocks as Parse does (refuseBlocks).
+func refusesBlockHTML(source []byte) bool {
+	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
+	if err == nil {
+		err = refuseBlocks(root, source, fromStart.line)
+	}
+	return errors.Is(err, ErrBlockHTML)
 }
 
 func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {

@@ -40,6 +40,10 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// htmlLineAt is where the line inline HTML opens after a hard break starts, past the
+	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
+	// written before any such line, so none starts at the markdown's first byte.
+	htmlLineAt int
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
