@@ -19,14 +19,17 @@ import (
 // reviewer-2 handed off at the conflicting head at entry 1, and a's reviewer at another head at
 // entry 2. With both tasks at their reviewer's step, b's pull request needs the whole answer and
 // a's does not. With a back at its tester's step, the issue stands in testing, and b's pull
-// request still needs it, while a's is of a round that stands in no review. A plan of one task and
-// a run with no plan rows weigh the reviewer's row now at the issue's phase, as before: here a's
-// one task, whose reviewer's row now is the row of a step a later version took off a's line.
+// request still needs it, while a's is of a round that stands in no review. A plan of one task
+// reads its running step's own row too (taskReviewer, record.RoleRowAt): here a's step at place 3,
+// whose reviewer reviewed another head, not the reviewer's row now, which is the row of a step a
+// later version took off a's line and holds the conflicting head. A run with no plan rows weighs
+// the reviewer's row now at the issue's phase, as before.
 //
-// The fault it catches is the head weighed against the reviewer's row now at the issue's phase
-// (its control: ConflictReviewer's `byTask := record.ClaimsByTask(stored)` read as `byTask :=
-// false`, under which b's pull request needs no whole answer, weighed against a's row at entry 2
-// while both review, and as of an issue in testing while a tests).
+// The fault it catches is the head weighed against the reviewer's row now (its control:
+// taskReviewer's `phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)` read as
+// `record.PhaseRowOf(rows, claim.RoleReviewer)`, under which b's pull request needs no whole answer
+// while a's reviewer entered last, and a's one task needs it, weighed against the removed step's
+// row).
 func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewed := func(task string, place int, entry int64, head string) record.PhaseRow {
@@ -73,19 +76,20 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 		name   string
 		stored *record.StoredPlan
 		rows   []record.PhaseRow
+		needed bool
 	}{
 		{"a plan of one task", &record.StoredPlan{
 			Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(3)}},
 			Steps: map[string][]record.PlanStep{"a": roundSteps("a", 1)},
-		}, []record.PhaseRow{reviewed("a", 3, 1, "earlier"), reviewed("a", 4, 2, "conflicting")}},
-		{"a run with no plan rows", nil, []record.PhaseRow{reviewed(defaultTask, 5, 1, "earlier"), reviewed(defaultTask, 5, 2, "conflicting")}},
+		}, []record.PhaseRow{reviewed("a", 3, 1, "earlier"), reviewed("a", 4, 2, "conflicting")}, false},
+		{"a run with no plan rows", nil, []record.PhaseRow{reviewed(defaultTask, 5, 1, "earlier"), reviewed(defaultTask, 5, 2, "conflicting")}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: roundKey, Project: "legion", Phase: phase.Reviewing, Generation: 1}
 			reviewing, needed := weigh(t, taskRecords{issue: &issue, plan: tc.stored, rows: tc.rows}, pull("legion/"+roundKey))
-			if !reviewing || !needed {
-				t.Errorf("the round of %s's pull request reviews %t and needs the whole answer %t, want both, as before", roundKey, reviewing, needed)
+			if !reviewing || needed != tc.needed {
+				t.Errorf("the round of %s's pull request reviews %t and needs the whole answer %t, want true and %t", roundKey, reviewing, needed, tc.needed)
 			}
 		})
 	}
