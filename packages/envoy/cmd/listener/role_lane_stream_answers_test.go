@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fullStreamMaxBytes is the byte limit of the small stream these tests fill (bus.WithStreamMaxBytes):
@@ -216,11 +218,20 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 // its next holder, but the stream is full, so the keep fails (bus.ErrStreamFull, which
 // keepFailureHolds holds for) and the lane holds the message and runs its delivery again. Once the
 // stream has room the next run keeps it, under the reason unclaimed, with no no_holder exception.
+// Over the three keeps the full stream refuses first, the message logs one ERROR line, its first
+// hold's: a held message logs one ERROR, not one per attempt, whether its forwards or its keeps
+// failed.
 func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes)))
 	const role = "kept-on-a-full-stream"
 	bustest.FillStream(t, harness.client)
-	cfg := wireTestRoleForwarder(t, harness.config)
+	var keeps atomic.Int32
+	cfg := harness.config
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		keeps.Add(1)
+		return harness.client.PublishStoredAck(ctx, subject, item, msgID)
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-on-a-full-stream")
 	item.Payload = `{"type":"worker-queued"}`
@@ -242,8 +253,16 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 		}
 		return false
 	})
+	testwait.Until(t, "three keeps the full stream refused", func() (int32, bool) {
+		made := keeps.Load()
+		return made, made >= 3
+	})
 	emptyFill(t, harness.client)
 	cfg.roleForwards.settled(t)
+
+	if errorLines := errorLinesOf(harness.logs.String(), item.EventID); len(errorLines) != 1 || errorLines[0]["msg"] != roleHeldLine {
+		t.Fatalf("ERROR lines for %s over %d keeps: %v, want the first hold's alone:\n%s", item.EventID, keeps.Load(), errorLines, harness.logs.String())
+	}
 
 	kept := linesIn(harness.logs.String(), "listener kept role message for the role's next holder", map[string]any{"role": role})
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptUnclaimed) {
@@ -257,10 +276,15 @@ func TestRoleLaneHoldsAMessageWhoseKeepFailedOnNATS(t *testing.T) {
 	}
 }
 
-// A held role message the listener's stop cannot keep either - the stream is full - is the one end
-// of a held message that leaves no copy anywhere, and is logged at ERROR with its event id and the
-// reason, held_at_shutdown.
+// A held role message the listener's stop cannot keep either - the stream is full - leaves no copy
+// anywhere the listener knows of, and ends under the stop rule: one ERROR line that names its
+// event id, its message id and its role, with the reason held_at_shutdown, and one count. Its
+// forwards failed on the connection, so the stream may hold one of them: the count is
+// stop_unknown, and no exception is published. However many attempts the lane made while it held
+// the message, it logged the hold at ERROR once: the row stops the listener only once the lane has
+// held the message twice and started its third attempt.
 func TestARoleMessageHeldAtShutdownThatCannotBeKeptIsLoggedAtError(t *testing.T) {
+	t.Parallel()
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes)))
 	const (
 		role   = "unkept-at-shutdown"
@@ -272,28 +296,45 @@ func TestARoleMessageHeldAtShutdownThatCannotBeKeptIsLoggedAtError(t *testing.T)
 	if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
+	var forwards atomic.Int32
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		forwards.Add(1)
 		return errors.New("nats: connection closed")
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unkept-at-shutdown")
 	item.Payload = `{"type":"worker-queued"}`
+	probe := exceptionProbe(t, harness.client)
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	waitFor(t, "the message to be held", func() bool {
-		return countLogged(harness.logs.String(), roleHeldLine, item.EventID) >= 1
+	testwait.Until(t, "the lane's third attempt at the held message", func() (int32, bool) {
+		made := forwards.Load()
+		return made, made >= 3
 	})
 	bustest.FillStream(t, harness.client)
 	cfg.roleForwards.stopHolding()
 	cfg.roleForwards.keepHeldNow()
 	cfg.roleForwards.settled(t)
 
-	unkept := linesIn(harness.logs.String(), roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
-	if len(unkept) != 1 || unkept[0]["level"] != "ERROR" || unkept[0]["reason"] != string(roleKeptAtShutdown) {
-		t.Fatalf("the unkept lines for %s are %v, want one ERROR naming %s:\n%s", item.EventID, unkept, roleKeptAtShutdown, harness.logs.String())
+	logs := harness.logs.String()
+	held := linesIn(logs, roleHeldLine, map[string]any{"event_id": item.EventID})
+	if len(held) != 1 || held[0]["level"] != "ERROR" || held[0]["attempt"] != float64(1) {
+		t.Fatalf("held lines %v after %d attempts, want one at ERROR for the first and none for the rest:\n%s", held, forwards.Load(), logs)
 	}
+	unkept := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
+	if len(unkept) != 1 || unkept[0]["level"] != "ERROR" || unkept[0]["reason"] != string(roleKeptAtShutdown) ||
+		unkept[0]["delivery_status"] != roleStopUnknownStatus || unkept[0]["role"] != role || unkept[0]["msg_id"] != bus.KeptMsgID(item.DedupeKey, role) {
+		t.Fatalf("the unkept lines for %s are %v, want one ERROR naming %s, delivery_status %s, role %s and msg_id %s:\n%s",
+			item.EventID, unkept, roleKeptAtShutdown, roleStopUnknownStatus, role, bus.KeptMsgID(item.DedupeKey, role), logs)
+	}
+	body := metricsBody(t, harness)
+	if unknown, unstored := counterValue(t, body, deliveredSeries(roleStopUnknownStatus)), counterValue(t, body, deliveredSeries(roleStopUnstoredStatus)); unknown != 1 || unstored != -1 {
+		t.Fatalf("the delivery outcome counter counts %s %d and %s %d (-1: never counted), want 1 and none:\n%s",
+			roleStopUnknownStatus, unknown, roleStopUnstoredStatus, unstored, body)
+	}
+	noException(t, probe)
 	assertNothingKept(t, harness.client, role)
 }
 

@@ -7,11 +7,11 @@ import (
 	"strings"
 )
 
-// natsClientOp is one NATS protocol operation a client sent, as a relay between a client and a
-// server reads it (readNATSClientOp): line is the operation's line, with its line ending, fields
-// are the line's whitespace-separated words, and payload is the bytes that follow a publish's
-// line, its own line ending included. bytes is what a relay writes on to the server to pass the
-// operation through.
+// natsClientOp is one NATS protocol operation a client sent, or a server sent a client, as a
+// relay between them reads it (readNATSClientOp, readNATSServerOp): line is the operation's line,
+// with its line ending, fields are the line's whitespace-separated words, and payload is the bytes
+// that follow a publish's or a delivered message's line, its own line ending included. bytes is
+// what a relay writes on to the other side to pass the operation through.
 type natsClientOp struct {
 	line    []byte
 	fields  []string
@@ -23,12 +23,25 @@ type natsClientOp struct {
 // operation and a relay never passes half a publish on. Every other operation is its line alone,
 // whatever it is: a relay that only judges publishes needs no more of the protocol than that.
 func readNATSClientOp(reader *bufio.Reader) (natsClientOp, error) {
+	return readNATSOp(reader, natsClientOp.publishes)
+}
+
+// readNATSServerOp reads one whole server operation from reader, as readNATSClientOp reads a
+// client's: a message the server delivers (MSG and HMSG, whose last field is its byte count) with
+// its payload, and every other operation as its line alone.
+func readNATSServerOp(reader *bufio.Reader) (natsClientOp, error) {
+	return readNATSOp(reader, natsClientOp.delivers)
+}
+
+// readNATSOp reads one operation from reader, with the payload its last field counts when
+// carries says the operation has one.
+func readNATSOp(reader *bufio.Reader, carries func(natsClientOp) bool) (natsClientOp, error) {
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		return natsClientOp{}, err
 	}
 	op := natsClientOp{line: line, fields: strings.Fields(string(line))}
-	if !op.publishes() {
+	if !carries(op) {
 		return op, nil
 	}
 	size, err := strconv.Atoi(op.fields[len(op.fields)-1])
@@ -47,15 +60,35 @@ func (o natsClientOp) publishes() bool {
 	return len(o.fields) >= 3 && (strings.EqualFold(o.fields[0], "PUB") || strings.EqualFold(o.fields[0], "HPUB"))
 }
 
-// subject is the subject a publish names, and empty for every other operation.
+// delivers reports whether the operation is a message the server delivers to a client, whose
+// subject is its second field.
+func (o natsClientOp) delivers() bool {
+	return len(o.fields) >= 4 && (strings.EqualFold(o.fields[0], "MSG") || strings.EqualFold(o.fields[0], "HMSG"))
+}
+
+// subject is the subject a publish or a delivered message names, and empty for every other
+// operation.
 func (o natsClientOp) subject() string {
-	if !o.publishes() {
+	if !o.publishes() && !o.delivers() {
 		return ""
 	}
 	return o.fields[1]
 }
 
-// bytes is the whole operation as the client sent it.
+// reply is the reply subject a publish names, and empty for a publish that names none and for
+// every other operation: PUB <subject> [reply] <size> and HPUB <subject> [reply] <header size>
+// <total size>.
+func (o natsClientOp) reply() string {
+	switch {
+	case !o.publishes():
+		return ""
+	case strings.EqualFold(o.fields[0], "PUB") && len(o.fields) == 4, strings.EqualFold(o.fields[0], "HPUB") && len(o.fields) == 5:
+		return o.fields[2]
+	}
+	return ""
+}
+
+// bytes is the whole operation as its sender sent it.
 func (o natsClientOp) bytes() []byte {
 	return append(o.line, o.payload...)
 }

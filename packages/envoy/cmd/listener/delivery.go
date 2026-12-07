@@ -802,8 +802,11 @@ func keepFailureHolds(err error) bool {
 // - the claim read by roleLaneClaims (listenerClaimReadTimeout) and the holder's session read by
 // roleHolderSessions.Holder (roleHolderReadTimeout) - and the keep by roleKeepPublishWindow, and
 // the stop cuts a step under the stop context that is running. A read or keep the stop cut is one
-// that failed on NATS, so the message is held, and the hold parks it (roleForwarder.hold).
-func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, roleResolution, error) {
+// that failed on NATS, so the message is held, and the hold parks it (roleForwarder.hold). A held
+// resolution that made a keep also returns that keep's own failure, its last value, for the caller
+// to record on the message it holds (roleHeld.keepAnswered); one that held on a read alone returns
+// nil there, since no read stores anything.
+func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, roleResolution, error, error) {
 	resolved, err := roles.ResolveHolder(ctx, roleLaneClaims{cfg.roleClaimStore(), cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
@@ -815,15 +818,15 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	}
 	if err == nil {
 		if resolved.State == roles.Live {
-			return sessionID, resolved.Entry, roleHolderLive, nil
+			return sessionID, resolved.Entry, roleHolderLive, nil, nil
 		}
 		if reason, keepable := roleKeptReason(resolved); keepable {
-			keepErr := keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID)
+			keepErr := keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID, laneKeepFailure)
 			if keepErr == nil {
-				return "", session.SessionEntry{}, roleMessageEnded, nil
+				return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 			}
 			if keepFailureHolds(keepErr) {
-				return sessionID, session.SessionEntry{}, roleMessageHeld, keepErr
+				return sessionID, session.SessionEntry{}, roleMessageHeld, keepErr, keepErr
 			}
 		}
 		if resolved.State == roles.Unclaimed {
@@ -834,7 +837,7 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 				},
 				exceptionReason: "no_holder",
 			})
-			return "", session.SessionEntry{}, roleMessageEnded, nil
+			return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -844,34 +847,35 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			},
 			exceptionReason: "delivery_failed",
 		})
-		return "", session.SessionEntry{}, roleMessageEnded, nil
+		return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
-		keepErr := keepRoleLaneMessage(ctx, cfg, role, item, roleClaimUnread, "")
+		keepErr := keepRoleLaneMessage(ctx, cfg, role, item, roleClaimUnread, "", laneKeepFailureEndedAtError)
 		if keepErr == nil {
 			cfg.logger.Warn("listener role holder lookup failed, so the message was kept until a claim read answers",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
 				slog.String("error", failure.Err.Error()))
-			return "", session.SessionEntry{}, roleMessageEnded, nil
+			return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 		}
 		if keepFailureHolds(keepErr) {
-			return "", session.SessionEntry{}, roleMessageHeld, fmt.Errorf("%w; the keep after it: %w", failure.Err, keepErr)
+			return "", session.SessionEntry{}, roleMessageHeld, fmt.Errorf("%w; the keep after it: %w", failure.Err, keepErr), keepErr
 		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "failed",
 			log: func(logger *logging.Logger) {
-				logger.Error("listener role holder lookup failed", slog.String("role", role), slog.String("error", failure.Err.Error()))
+				logger.Error("listener role holder lookup failed", slog.String("role", role), slog.String("event_id", item.EventID),
+					slog.String("error", failure.Err.Error()), slog.String("keep_error", keepErr.Error()))
 			},
 			exceptionReason: "delivery_failed",
 		})
 	case roles.SessionRead:
 		// The holder's record could not be read, so nothing is known about its state and nothing
 		// is taken from it; the message waits for a read that answers.
-		return sessionID, session.SessionEntry{}, roleMessageHeld, failure.Err
+		return sessionID, session.SessionEntry{}, roleMessageHeld, failure.Err, nil
 	}
-	return "", session.SessionEntry{}, roleMessageEnded, nil
+	return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 }
 
 // roleTopicDelivery takes a role-lane envelope from the lane's core subscription. An envelope the
@@ -911,7 +915,9 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // forwarding needs that guard of its own because it never goes through /v1/messages/send. The
 // forward itself is handed to the role forwarder (roleForwarder.enqueue) and its outcome reported
 // when it ends (roleForwarder.finish), so the role lane's handler returns without waiting for the
-// stream. A resolution that failed on NATS holds the message instead (roleForwarder.hold).
+// stream. A resolution that failed on NATS holds the message instead (roleForwarder.hold), with the
+// answer of the keep it made, if any, recorded on the message for the stop rule
+// (roleHeld.keepAnswered).
 //
 // The lane names its role in either form; the claim it resolves is the one that name is keyed by
 // (roleOfLaneTopic, store.RoleClaimKeyOf): the bare name, or <project>.<role> for a free-form role
@@ -992,9 +998,12 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holder, resolution, cause := resolveCoreRoleHolder(ctx, cfg, item, role)
+	sessionID, holder, resolution, cause, keepErr := resolveCoreRoleHolder(ctx, cfg, item, role)
 	switch resolution {
 	case roleMessageHeld:
+		if keepErr != nil {
+			held.keepAnswered(keepErr)
+		}
 		cfg.roleForwards.hold(item, sessionID, held, cause)
 		return
 	case roleMessageEnded:

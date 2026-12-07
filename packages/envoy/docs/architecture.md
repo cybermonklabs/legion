@@ -444,6 +444,9 @@ No other line of the listener carries that field.
 | `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
+| `stop_unstored` | A role message the listener's stop could neither forward nor keep inside its deadline, every forward and keep of which had an answer that proves the stream stored no copy: a stream refusal other than 10158, or a publish that sent nothing (`bus.ErrNotSent`, the window spent before the publish, the connection not back in time). Its one ERROR line names its event id, message id and role, and a `delivery_failed` exception tells its sender |
+| `stop_unknown` | Such a message, an answer to a forward or a keep of which left a stored copy possible: 10158 (an earlier publish under its id still in process), no acknowledgement, no responders, a flush that failed or ran out after the write, a keep the stream did not acknowledge, a read that failed, or the stop's deadline with a forward or a keep in flight. Its one ERROR line, and no exception, since its holder may read it |
+| `stop_untaken` | Role messages the lane's drain left in its subscription, counted by the drain's own count, which its one ERROR line gives (the message its handler was on included); no exception, since nothing names them |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
 | `wake_reported` | A message on the agent subject of a session with no record, once the stream stored the session's wake report and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |
 
@@ -1179,9 +1182,14 @@ responders answer, or a stream answer that can change with the stream's state, s
 stream - ends nothing: the lane holds the message, counted in `envoy_role_forwards_outstanding`,
 and runs its delivery again, under the same `Nats-Msg-Id`, for 71 hours at most, after which it
 keeps it on the kept lane; the bound is judged where each attempt starts, so a wait that ends
-late, or a forward that queued behind its holder's earlier ones, makes no attempt past it. A held
-message logs one ERROR, `listener role message held for another delivery attempt`, at its first
-hold and DEBUG after it. Held messages count against the lane's 4,096 forward slots
+late, or a forward that queued behind its holder's earlier ones, makes no attempt past it. A keep
+at the bound that fails on NATS holds the message again for that keep alone: after each wait the
+keep is made again, and no forward, until it stores the message, a rule refuses it, or the stop
+ends it. A held message logs one ERROR, `listener role message held for another delivery
+attempt`, at its first hold and DEBUG after it, whether its forwards or its keeps failed: the
+line of a lane keep that failed, `listener kept role message publish failed`, is DEBUG where the
+lane holds the message or the stop rule ends it, and ERROR only for a keep a rule refused. Held
+messages count against the lane's 4,096 forward slots
 (`roleForwardWaitLimit`): at that bound the handler waits for a slot, and its role messages wait
 in the lane's subscription. The lane logs one ERROR when its handler first waits, `role lane
 forward slots are all held; the role lane takes no more role messages until one ends`, and one
@@ -1207,13 +1215,24 @@ after the stop makes no read of the stream, so each is held and parks. Each held
 then runs under one deadline inside the drain's 2 s wait for them, so it ends
 with its own line before the main connection drains and the process exits: a message pinned to
 its holder makes its forward once more in the first half of what is left and its keep in the
-rest, and one the deadline leaves too little time for a forward is kept at once. The lane's
-outcome is one
+rest, and one the deadline leaves too little time for a forward is kept at once. A message the
+stop can neither forward nor keep by that deadline ends under the stop rule: one ERROR line,
+`listener role message the lane stopped holding was not kept`, that names its event id, its
+message id (`msg_id`, the `Nats-Msg-Id` of its keep) and its role, and one count of
+`envoy_messages_delivered_total`, `stop_unstored` where every forward and keep of it had an answer
+that proves the stream stored no copy (a stream refusal other than 10158, or a publish that sent
+nothing), and `stop_unknown` where any other answer left a copy possible. Only `stop_unstored`
+sends a `delivery_failed` exception. The messages the drain leaves in the lane's subscription end
+with one ERROR line that gives their count, and the count `stop_untaken` by that number, with no
+exception. The stop counts these after the HTTP server, which serves `/metrics`, has stopped, so
+the listener's last line, `envoy-listener shutdown complete`, carries the counter's series in
+`delivered`, as `/metrics` would serve them. The lane's outcome is one
 of two exception reasons only under a rule: `no_holder` when no session claims the role and a
 rule refused its keep, and `delivery_failed` when the holder is not live and a rule refused its
 keep (an `unresponsive` holder among them, whose claim the lane leaves alone), when a claim read
 failed and a rule refused its keep, when a rule refused the keep of a message the lane stopped
-holding or took after the stop, when NATS refused or denied the forward, when the stream refused
+holding at its bound or took after the stop, when the stop rule ends a message `stop_unstored`,
+when NATS refused or denied the forward, when the stream refused
 the message itself (too large, or a sealed stream), or when a read of the deployed stream says it
 does not capture the holder's subject. A keep's rules are the forward's: the stream's refusal of
 the message ends a keep as it ends a forward. A role claimant does not subscribe directly to its

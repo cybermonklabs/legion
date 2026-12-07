@@ -245,3 +245,59 @@ func TestAForwardQueuedPastItsBoundIsKeptNotMade(t *testing.T) {
 		t.Fatalf("kept lines %v for the queued message, want one naming %s:\n%s", kept, roleKeptPastHoldBound, logs)
 	}
 }
+
+// A keep at the hold bound that fails on NATS ends nothing: the failure proves no rule refused the
+// message, so the lane holds it again for that keep alone and makes it again after the hold's wait,
+// with no forward past the bound, until the stream stores it. The message's forwards fail on the
+// connection, so it is pinned; the second moves the listener's clock to roleHoldFirst short of the
+// bound, so its hold keeps the message at once, after the pinned forward once more that the bound
+// makes. The first two keeps fail as a keep whose connection is not back in time does, and the
+// third stores the message: one kept copy under held_past_bound, no exception, three forwards and
+// no more, and one ERROR line for the message, its first hold's.
+func TestAKeepAtTheHoldBoundThatFailsOnNATSIsMadeAgainUntilItStores(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const role = "keep-at-bound-again"
+	claimFor(t, harness, role, "ses_keep_at_bound_again")
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	var forwards, keeps atomic.Int32
+	cfg := harness.config
+	cfg.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+		if forwards.Add(1) == 2 {
+			clock.Add(int64(roleHoldBound - roleHoldFirst))
+		}
+		return stalledForward
+	})
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		if keeps.Add(1) <= 2 {
+			return bus.StoredAck{}, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)
+		}
+		return harness.client.PublishStoredAck(ctx, subject, item, msgID)
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
+	probe := exceptionProbe(t, harness.client)
+	item, msg := laneMessage(t, role, "keep-at-bound-again")
+
+	coreNATSDeliveryHandler(cfg)(msg)
+	cfg.roleForwards.settled(t)
+
+	logs := harness.logs.String()
+	if kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID, "reason": string(roleKeptPastHoldBound)}); len(kept) != 1 {
+		t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptPastHoldBound, logs)
+	}
+	if got := keeps.Load(); got != 3 {
+		t.Fatalf("the lane made %d keeps, want 3: two that failed on NATS, each made again, and the one that stored:\n%s", got, logs)
+	}
+	if got := forwards.Load(); got != 3 {
+		t.Fatalf("the lane made %d forwards, want 3: two attempts and the pinned forward once more at the bound, and none after a keep:\n%s", got, logs)
+	}
+	if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(">"), role); stored != 1 {
+		t.Fatalf("the role's kept lane holds %d copies, want 1", stored)
+	}
+	if errorLines := errorLinesOf(logs, item.EventID); len(errorLines) != 1 || errorLines[0]["msg"] != roleHeldLine {
+		t.Fatalf("ERROR lines for %s: %v, want the first hold's alone:\n%s", item.EventID, errorLines, logs)
+	}
+	noException(t, probe)
+}

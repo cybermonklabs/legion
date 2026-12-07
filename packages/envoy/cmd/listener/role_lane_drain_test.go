@@ -118,7 +118,9 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 
 // A drain that runs out with role messages still in the lane's subscription logs at ERROR how many
 // its handler had not finished, the one it is on included (nats.go's Subscription.Pending): the
-// close drops each one it had not taken, and the lane held the only copy.
+// close drops each one it had not taken, and the lane held the only copy. That line is the stop
+// rule's end of messages nothing names: the delivery outcome counter counts stop_untaken by the
+// same number, and no exception is published, since none could name a message.
 func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	release := make(chan struct{})
@@ -130,6 +132,7 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	}, newRoleForwarderLimited(harness.config, 1))
 	publisher := testnats.Connect(t, harness.client.Conn.ConnectedUrl())
 	t.Cleanup(publisher.Close)
+	probe := exceptionProbe(t, harness.client)
 	const messages = 5
 	for i := range messages {
 		publishRoleMessage(t, publisher, "drain-untaken", fmt.Sprintf("untaken %d", i))
@@ -145,9 +148,14 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	lane.drain(harness.config.logger, time.Second)
 
 	undrained := linesIn(harness.logs.String(), roleLaneUndrainedLine, nil)
-	if len(undrained) != 1 || undrained[0]["pending"] != float64(messages) {
-		t.Fatalf("the drain's ERROR lines are %v, want one naming %d pending:\n%s", undrained, messages, harness.logs.String())
+	if len(undrained) != 1 || undrained[0]["level"] != "ERROR" || undrained[0]["pending"] != float64(messages) || undrained[0]["delivery_status"] != roleStopUntakenStatus {
+		t.Fatalf("the drain's ERROR lines are %v, want one naming %d pending as %s:\n%s", undrained, messages, roleStopUntakenStatus, harness.logs.String())
 	}
+	body := metricsBody(t, harness)
+	if untaken := counterValue(t, body, deliveredSeries(roleStopUntakenStatus)); untaken != messages {
+		t.Fatalf("the delivery outcome counter counts %s %d, want %d:\n%s", roleStopUntakenStatus, untaken, messages, body)
+	}
+	noException(t, probe)
 }
 
 // A message the lane holds when the listener stops makes no keep at the stop: it parks, and keeps

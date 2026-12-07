@@ -37,21 +37,104 @@ const forcedPointModeEnv = "ROLE_LANE_FORCED_MODE"
 const lateHold = roleForwardTimeout + 200*time.Millisecond
 
 // forcedProxy relays NATS client connections to one server and acts once, at the first PUB or HPUB
-// to the subject it was armed with, on whichever connection sends it.
+// to the subject it was armed with, on whichever connection sends it. A proxy a row about the stop
+// starts (startStallProxy) instead judges every publish by its stall policy (stallWith), and reads
+// the server's side operation by operation, so that it can withhold the server's answer to a
+// publish it passed.
 type forcedProxy struct {
 	listener net.Listener
 	target   string
 	url      string
 	mode     string
+	// answers is whether the proxy reads the server's side one operation at a time
+	// (startStallProxy), which withholding an answer takes.
+	answers bool
 
 	mu      sync.Mutex
 	subject string
 	armed   bool
 	fired   int
 	conns   map[net.Conn]struct{}
+	// stall is the stall policy (stallWith), nil for none; withheld holds the reply subject of each
+	// publish it passed with its answer withheld, and stalled counts the publishes it acted on.
+	stall    func(natsClientOp) stallAct
+	withheld map[string]bool
+	stalled  int
+}
+
+// stallAct is what a stall policy does with one publish: passes it as it is, swallows it - writes
+// it nowhere, so nothing answers it and the client's wait for its answer runs out, as a server
+// that does not answer leaves it - or passes it to the server and withholds the server's answer to
+// its reply subject, so the server acts on it and the client never learns what it did.
+type stallAct int
+
+const (
+	stallPass stallAct = iota
+	stallSwallow
+	stallWithholdAnswer
+)
+
+// startStallProxy is startForcedProxy for a row that sets a stall policy (stallWith), with no
+// forced point.
+func startStallProxy(t *testing.T, uri string) *forcedProxy {
+	t.Helper()
+	return startProxyOf(t, uri, "", true)
+}
+
+// stallWith makes decide the policy every publish a client sends from now on is judged by.
+func (p *forcedProxy) stallWith(decide func(natsClientOp) stallAct) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stall = decide
+}
+
+// stallOf is what the stall policy does with op, a publish, and records the reply subject of one
+// whose answer it withholds.
+func (p *forcedProxy) stallOf(op natsClientOp) stallAct {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stall == nil {
+		return stallPass
+	}
+	act := p.stall(op)
+	if act == stallWithholdAnswer && op.reply() != "" {
+		if p.withheld == nil {
+			p.withheld = map[string]bool{}
+		}
+		p.withheld[op.reply()] = true
+	}
+	if act != stallPass {
+		p.stalled++
+	}
+	return act
+}
+
+// answerWithheld reports whether op, an operation of the server's, is the answer to a publish
+// whose answer the stall policy withholds.
+func (p *forcedProxy) answerWithheld(op natsClientOp) bool {
+	if !op.delivers() {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.withheld[op.subject()]
+}
+
+// stalledCount is how many publishes the stall policy swallowed or withheld the answer to.
+func (p *forcedProxy) stalledCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stalled
 }
 
 func startForcedProxy(t *testing.T, uri, mode string) *forcedProxy {
+	t.Helper()
+	return startProxyOf(t, uri, mode, false)
+}
+
+// startProxyOf starts a forcedProxy to the server at uri with mode, which reads the server's side
+// one operation at a time when answers says so.
+func startProxyOf(t *testing.T, uri, mode string, answers bool) *forcedProxy {
 	t.Helper()
 	server, err := url.Parse(uri)
 	if err != nil || server.Host == "" {
@@ -63,7 +146,7 @@ func startForcedProxy(t *testing.T, uri, mode string) *forcedProxy {
 	}
 	proxied := *server
 	proxied.Host = listener.Addr().String()
-	p := &forcedProxy{listener: listener, target: server.Host, url: proxied.String(), mode: mode, conns: map[net.Conn]struct{}{}}
+	p := &forcedProxy{listener: listener, target: server.Host, url: proxied.String(), mode: mode, answers: answers, conns: map[net.Conn]struct{}{}}
 	go p.serve()
 	t.Cleanup(func() {
 		_ = listener.Close()
@@ -119,9 +202,11 @@ func (p *forcedProxy) serve() {
 	}
 }
 
-// join relays one client connection. The server's bytes are copied as they come; the client's are
-// read one protocol operation at a time (readNATSClientOp), so the armed publish is found whole,
-// and this proxy's fault, its mode, is applied to that one publish.
+// join relays one client connection. The server's bytes are copied as they come, or, on a proxy
+// that withholds answers, read one operation at a time (readNATSServerOp), each answer the stall
+// policy withholds dropped; the client's are read one protocol operation at a time
+// (readNATSClientOp), so the armed publish is found whole, and this proxy's fault, its mode, is
+// applied to that one publish, and its stall policy to every one.
 func (p *forcedProxy) join(client net.Conn) {
 	upstream, err := net.Dial("tcp", p.target)
 	if err != nil {
@@ -135,14 +220,33 @@ func (p *forcedProxy) join(client net.Conn) {
 	}
 	defer closeBoth()
 	go func() {
-		_, _ = io.Copy(client, upstream)
-		closeBoth()
+		defer closeBoth()
+		if !p.answers {
+			_, _ = io.Copy(client, upstream)
+			return
+		}
+		server := bufio.NewReaderSize(upstream, 64<<10)
+		for {
+			op, err := readNATSServerOp(server)
+			if err != nil {
+				return
+			}
+			if p.answerWithheld(op) {
+				continue
+			}
+			if _, err := client.Write(op.bytes()); err != nil {
+				return
+			}
+		}
 	}()
 	reader := bufio.NewReaderSize(client, 64<<10)
 	for {
 		op, err := readNATSClientOp(reader)
 		if err != nil {
 			return
+		}
+		if op.publishes() && p.stallOf(op) == stallSwallow {
+			continue
 		}
 		if op.publishes() && p.take(op.subject()) {
 			switch p.mode {

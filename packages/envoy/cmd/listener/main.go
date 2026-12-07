@@ -2045,6 +2045,7 @@ func main() {
 		caches:    caches,
 		known:     known,
 		stopWakes: stopWakeReports,
+		metrics:   met,
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2448,6 +2449,9 @@ type listenerParts struct {
 	// stopWakes ends the wake reports still retrying (wakeReporter), nil on a shutdown reached
 	// before the reporter was built.
 	stopWakes func()
+	// metrics is the listener's registry, whose delivery outcome counter the shutdown's last line
+	// carries (shutdownListener).
+	metrics *metrics.Registry
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2564,6 +2568,10 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
 
-	logger.Info("envoy-listener shutdown complete")
+	// The role lane's stop counts its ends under the stop rule (stop_unstored, stop_unknown and
+	// stop_untaken on envoy_messages_delivered_total) once the HTTP server, which serves /metrics,
+	// has stopped, so no scrape reads them: the last line carries the counter's series as /metrics
+	// would serve them.
+	logger.Info("envoy-listener shutdown complete", slog.String("delivered", string(parts.metrics.Text("envoy_messages_delivered_total"))))
 	os.Exit(1)
 }

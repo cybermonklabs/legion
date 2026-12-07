@@ -1229,7 +1229,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if err := keepRoleLaneMessage(context.Background(), cfg, role, item, roleKeptUnclaimed, ""); err != nil {
+	if err := keepRoleLaneMessage(context.Background(), cfg, role, item, roleKeptUnclaimed, "", laneKeepFailure); err != nil {
 		t.Fatalf("keep the role message: %v; the listener log says why:\n%s", err, harness.logs.String())
 	}
 	// No second claim comes, so the keep's own handover is what hands the copy over.

@@ -1,0 +1,585 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The process rows of the stop rule (c-stop-process): each starts a listener process
+// (startRoleLaneListeners) against a NATS server behind the stall proxy (startStallProxy), has its
+// role lane hold role messages, stops it with SIGTERM, as a deploy does, and reads what the
+// stopped process left: the stream, the role's kept lane, each session's relay, the listener's
+// lines, the delivery exceptions, and the delivery outcome counter, which the process's last line
+// carries (shutdownListener), since the stop counts its ends once /metrics no longer serves.
+//
+// The Legion daemon's notice consumer (packages/daemon/internal/daemon/notice_exceptions.go) is
+// in another Go module, under internal/, which this package cannot import, so no row runs it
+// beside the listener. Each row reads every exception the listener published as that consumer
+// reads one instead (readExceptionAsTheDaemonDoes), and a row whose stop publishes none asserts
+// that no exception at all was published, which no consumer can read as malformed.
+
+// stopRowMessages is how many role messages each row has the listener hold at the stop.
+const stopRowMessages = 12
+
+// stopRig is one row's listener process behind its stall proxy, with the role it holds messages
+// of, the role's holder (empty for a role nobody claims), the stand-in that answers every
+// session's relay, a client of the server's own, and the delivery exceptions the listener
+// published.
+type stopRig struct {
+	t         *testing.T
+	uri       string
+	proxy     *forcedProxy
+	listener  *listenerProcess
+	standIn   *burstStandIn
+	role      string
+	holder    string
+	client    *bus.Client
+	publisher *natsgo.Conn
+
+	mu         sync.Mutex
+	relayed    map[string]map[string]int
+	exceptions [][]byte
+}
+
+// newStopRig starts a listener process as machine behind a stall proxy, with env added to its
+// environment, and, when claimed, registers a session through it that claims the rig's role.
+func newStopRig(t *testing.T, machine string, env []string, claimed bool) *stopRig {
+	t.Helper()
+	uri := testnats.URL(t)
+	r := &stopRig{t: t, uri: uri, proxy: startStallProxy(t, uri), relayed: map[string]map[string]int{}}
+	r.standIn = startBurstStandIn(t, uri, 8*stopRowMessages)
+	r.listener = startRoleLaneListeners(t, r.proxy.url, env, machine)[0]
+	r.role = machine + "-" + id.New()
+	if claimed {
+		r.holder = claimRoleThrough(t, r.listener, r.role)
+	}
+	r.client = connectPublisher(t, uri)
+	r.publisher = testnats.Connect(t, uri)
+	t.Cleanup(r.publisher.Close)
+	exceptions, err := r.client.Conn.Subscribe(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", func(msg *natsgo.Msg) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.exceptions = append(r.exceptions, msg.Data)
+	})
+	if err != nil {
+		t.Fatalf("subscribe to the role lanes' delivery exceptions: %v", err)
+	}
+	t.Cleanup(func() { _ = exceptions.Unsubscribe() })
+	if err := r.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the exception subscription: %v", err)
+	}
+	ctx := t.Context()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case frame := <-r.standIn.frames:
+				r.mu.Lock()
+				if r.relayed[frame.sessionID] == nil {
+					r.relayed[frame.sessionID] = map[string]int{}
+				}
+				r.relayed[frame.sessionID][frame.eventID]++
+				r.mu.Unlock()
+			}
+		}
+	}()
+	return r
+}
+
+// messages builds count new role messages of the rig's role, for the row to publish (publish)
+// once its stall policy names them.
+func (r *stopRig) messages(count int) []contracts.Envelope {
+	items := make([]contracts.Envelope, count)
+	for i := range items {
+		items[i] = newEnvelope("agent", contracts.RoleTopicPrefix+r.role, fmt.Sprintf("stop row message %d", i))
+	}
+	return items
+}
+
+// publish publishes each of items on the role's lane over core NATS, as a session on its own
+// connection does, and flushes.
+func (r *stopRig) publish(items []contracts.Envelope) {
+	r.t.Helper()
+	for _, item := range items {
+		data, err := json.Marshal(item)
+		if err != nil {
+			r.t.Fatalf("marshal a role message: %v", err)
+		}
+		if err := r.publisher.Publish(item.Topic, data); err != nil {
+			r.t.Fatalf("publish a role message on %s: %v", item.Topic, err)
+		}
+	}
+	if err := r.publisher.FlushWithContext(testwait.Context(r.t)); err != nil {
+		r.t.Fatalf("flush the role messages: %v", err)
+	}
+}
+
+// awaitHeld waits until the listener holds each of items for another delivery attempt, as the
+// first hold of each says (roleHeldLine), and returns those lines.
+func (r *stopRig) awaitHeld(items []contracts.Envelope) map[string]map[string]any {
+	r.t.Helper()
+	return testwait.Until(r.t, fmt.Sprintf("the listener to hold each of the %d role messages", len(items)), func() (map[string]map[string]any, bool) {
+		held := map[string]map[string]any{}
+		for _, item := range items {
+			for _, record := range listenerEventRecords(r.listener, item.EventID) {
+				if record["msg"] == roleHeldLine {
+					held[item.EventID] = record
+				}
+			}
+		}
+		return held, len(held) == len(items)
+	})
+}
+
+// stop sends the listener SIGTERM, waits for it to exit after its ordered shutdown, and returns
+// its output.
+func (r *stopRig) stop() string {
+	r.t.Helper()
+	r.listener.Terminate(r.t)
+	r.listener.WaitExit(r.t, "SIGTERM")
+	output := r.listener.Output.String()
+	if !strings.Contains(output, "envoy-listener shutdown complete") {
+		r.t.Fatalf("the listener did not finish its ordered shutdown:\n%s", output)
+	}
+	return output
+}
+
+// stopCounts is the delivery outcome counter the stopped listener's last line carries, read for
+// the stop rule's three labels: each is -1 where the counter never counted it.
+func (r *stopRig) stopCounts(output string) map[string]int64 {
+	r.t.Helper()
+	var delivered string
+	found := false
+	for line := range strings.SplitSeq(output, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != "envoy-listener shutdown complete" {
+			continue
+		}
+		delivered, found = record["delivered"].(string)
+	}
+	if !found {
+		r.t.Fatalf("the listener's last line carries no delivery outcome counter (delivered):\n%s", output)
+	}
+	r.t.Logf("the stopped listener's delivery outcome counter:\n%s", strings.TrimSpace(delivered))
+	counts := map[string]int64{}
+	for _, status := range []string{stopUnstoredStatus, stopUnknownStatus, stopUntakenStatus} {
+		counts[status] = counterValue(r.t, delivered, fmt.Sprintf(`envoy_messages_delivered_total{delivery_status=%q}`, status))
+	}
+	return counts
+}
+
+// endsOf is the lines the listener ended item with: kept on its role's kept lane, forwarded, or
+// the stop rule's line (roleHeldUnkeptLine).
+func (r *stopRig) endsOf(item contracts.Envelope) (kept, forwarded int, stopRule []map[string]any) {
+	for _, record := range listenerEventRecords(r.listener, item.EventID) {
+		switch record["msg"] {
+		case keptLine:
+			kept++
+		case forwardedLine:
+			forwarded++
+		case roleHeldUnkeptLine:
+			stopRule = append(stopRule, record)
+		}
+	}
+	return kept, forwarded, stopRule
+}
+
+// requireStopRuleLine fails the row unless line is the stop rule's ERROR line of item, naming its
+// event id, its message id (the Nats-Msg-Id its keep went under) and the rig's role, with status as
+// its delivery_status.
+func (r *stopRig) requireStopRuleLine(item contracts.Envelope, line map[string]any, status string) {
+	r.t.Helper()
+	if line["level"] != "ERROR" || line["event_id"] != item.EventID || line["delivery_status"] != status ||
+		line["role"] != r.role || line["msg_id"] != bus.KeptMsgID(item.DedupeKey, r.role) {
+		r.t.Fatalf("the stop rule's line for %s is %v, want it at ERROR naming its event id, delivery_status %s, role %s and msg_id %s",
+			item.EventID, line, status, r.role, bus.KeptMsgID(item.DedupeKey, r.role))
+	}
+}
+
+// requireKeptOnce fails the row unless item ended kept, once, with no other end.
+func (r *stopRig) requireKeptOnce(item contracts.Envelope) {
+	r.t.Helper()
+	kept, forwarded, stopRule := r.endsOf(item)
+	if kept != 1 || forwarded != 0 || len(stopRule) != 0 {
+		r.t.Fatalf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want kept once and nothing else; its lines: %v",
+			item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
+	}
+}
+
+// relayedTo is how often each session's relay handed the stand-in a copy of eventID.
+func (r *stopRig) relayedTo(sessionID, eventID string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.relayed[sessionID][eventID]
+}
+
+// publishedExceptions is every delivery exception the listener published, read once the
+// listener has exited and a round trip of the rig's own connection has come back, so each one the
+// server routed before it is in.
+func (r *stopRig) publishedExceptions() []daemonReadException {
+	r.t.Helper()
+	if err := r.client.Conn.FlushWithContext(testwait.Context(r.t)); err != nil {
+		r.t.Fatalf("flush the exception subscription: %v", err)
+	}
+	r.mu.Lock()
+	raw := append([][]byte(nil), r.exceptions...)
+	r.mu.Unlock()
+	read := make([]daemonReadException, len(raw))
+	for i, data := range raw {
+		read[i] = readExceptionAsTheDaemonDoes(r.t, data)
+	}
+	return read
+}
+
+// daemonReadException is what the Legion daemon's notice consumer reads of one delivery exception
+// (roleLaneException, packages/daemon/internal/daemon/notice_exceptions.go).
+type daemonReadException struct {
+	eventID, originalTopic, reason, dedupeKey string
+}
+
+// readExceptionAsTheDaemonDoes decodes data as the Legion daemon's notice consumer does (rehold):
+// an envelope the listener sent, source envoy with an event id, whose payload decodes to the
+// exception and names a reason, and fails the row on one that consumer would refuse as malformed.
+func readExceptionAsTheDaemonDoes(t *testing.T, data []byte) daemonReadException {
+	t.Helper()
+	var envelope struct {
+		EventID string `json:"event_id"`
+		Source  string `json:"source"`
+		Payload string `json:"payload"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil || envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
+		t.Fatalf("a delivery exception the daemon's consumer refuses as malformed: envelope %q from source %q (%v): %s", envelope.EventID, envelope.Source, err, data)
+	}
+	var exception struct {
+		OriginalTopic string `json:"original_topic"`
+		EventID       string `json:"event_id"`
+		Reason        string `json:"reason"`
+		DedupeKey     string `json:"dedupe_key"`
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil || exception.Reason == "" {
+		t.Fatalf("a delivery exception the daemon's consumer refuses as malformed: payload of %s (%v): %s", envelope.EventID, err, envelope.Payload)
+	}
+	return daemonReadException{eventID: exception.EventID, originalTopic: exception.OriginalTopic, reason: exception.Reason, dedupeKey: exception.DedupeKey}
+}
+
+// noStopRuleCounts fails the row when the stopped listener counted any end under the stop rule.
+func (r *stopRig) noStopRuleCounts(counts map[string]int64) {
+	r.t.Helper()
+	for status, count := range counts {
+		if count != -1 {
+			r.t.Fatalf("the delivery outcome counter counts %s %d, want none: %v", status, count, counts)
+		}
+	}
+}
+
+// toHolder reports whether op publishes on the agent subject of the rig's holder: a forward.
+func (r *stopRig) toHolder(op natsClientOp) bool {
+	return op.subject() == contracts.LegacyAgentSubject(r.holder)
+}
+
+// toKeptLane reports whether op publishes on the rig's role's kept lane: a keep.
+func (r *stopRig) toKeptLane(op natsClientOp) bool {
+	return op.subject() == bus.KeptRoleSubject(r.role)
+}
+
+// names reports whether op's payload carries item's event id.
+func names(op natsClientOp, item contracts.Envelope) bool {
+	return bytes.Contains(op.payload, []byte(item.EventID))
+}
+
+// A listener process stopped while its role lane holds 12 role messages keeps each one on its
+// role's kept lane, or forwards it, and ends none otherwise. The proxy swallows every forward to
+// the role's holder, so each forward's outcome is unknown, each message is held pinned to the
+// holder, and each forward once more at the stop is swallowed too; each keep reaches the stream.
+// Without the stop's keep of held messages - a listener that drops the messages its lane holds at
+// the stop - no message is kept, and the row names each one with no end.
+func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *testing.T) {
+	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
+	r := newStopRig(t, "stop-holds", nil, true)
+	r.proxy.stallWith(func(op natsClientOp) stallAct {
+		if r.toHolder(op) {
+			return stallSwallow
+		}
+		return stallPass
+	})
+	items := r.messages(stopRowMessages)
+	r.publish(items)
+	r.awaitHeld(items)
+
+	output := r.stop()
+
+	for _, item := range items {
+		kept, forwarded, stopRule := r.endsOf(item)
+		if kept+forwarded != 1 || len(stopRule) != 0 {
+			t.Errorf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want kept or forwarded once; its lines: %v",
+				item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
+		}
+	}
+	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != stopRowMessages {
+		t.Errorf("the role's kept lane holds %d copies, want %d", stored, stopRowMessages)
+	}
+	r.noStopRuleCounts(r.stopCounts(output))
+	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
+		t.Errorf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
+	}
+}
+
+// A listener process stopped with a full stream ends each held message it knows is unstored under
+// the stop rule. The stream is full before the messages come: it refuses every forward (10077,
+// maximum bytes exceeded), which holds each message and proves no copy was stored, and every keep
+// at the stop. Each message ends with one ERROR line that names its event id, its message id and
+// its role, and one delivery_failed exception that names it, in the shape the Legion daemon's
+// consumer reads; the count stop_unstored is 12. Without the stop rule each ends with the line
+// alone: no count, no exception.
+func TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnderTheStopRule(t *testing.T) {
+	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
+	r := newStopRig(t, "stop-full", []string{bus.StreamMaxBytesEnvVar + "=" + fmt.Sprint(fullStreamMaxBytes)}, true)
+	bustest.FillStream(t, r.client)
+	items := r.messages(stopRowMessages)
+	r.publish(items)
+	for event, line := range r.awaitHeld(items) {
+		if !strings.Contains(fmt.Sprint(line["error"]), bus.ErrStreamFull.Error()) {
+			t.Fatalf("message %s is held for %v, want the full stream", event, line["error"])
+		}
+	}
+
+	output := r.stop()
+
+	for _, item := range items {
+		kept, forwarded, stopRule := r.endsOf(item)
+		if kept != 0 || forwarded != 0 || len(stopRule) != 1 {
+			t.Fatalf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once; its lines: %v",
+				item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
+		}
+		r.requireStopRuleLine(item, stopRule[0], stopUnstoredStatus)
+	}
+	if counts := r.stopCounts(output); counts[stopUnstoredStatus] != stopRowMessages || counts[stopUnknownStatus] != -1 || counts[stopUntakenStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s %d and nothing else of the stop rule", counts, stopUnstoredStatus, stopRowMessages)
+	}
+	exceptions := r.publishedExceptions()
+	excepted := map[string]int{}
+	for _, exception := range exceptions {
+		if exception.reason != "delivery_failed" || exception.originalTopic != contracts.RoleTopicPrefix+r.role {
+			t.Fatalf("an exception names reason %q and topic %q, want delivery_failed on %s", exception.reason, exception.originalTopic, contracts.RoleTopicPrefix+r.role)
+		}
+		excepted[exception.eventID]++
+	}
+	for _, item := range items {
+		if excepted[item.EventID] != 1 {
+			t.Errorf("message %s has %d delivery_failed exceptions, want one", item.EventID, excepted[item.EventID])
+		}
+	}
+	if len(exceptions) != stopRowMessages {
+		t.Errorf("the listener published %d delivery exceptions, want %d", len(exceptions), stopRowMessages)
+	}
+	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(r.holder), r.holder) + storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != 0 {
+		t.Errorf("the stream holds %d copies on the holder's subject and the role's kept lane, want none", stored)
+	}
+}
+
+// A listener process stopped while the outcome of one message's forward is unknown sends no
+// delivery_failed for it. The proxy passes that message's first forward to the stream and
+// withholds the stream's acknowledgement, and withholds it for each forward once more; its keep at
+// the stop is swallowed, so nothing answers it either. The other 11 messages are held on forwards
+// the proxy swallows, and kept at the stop. That message ends with one ERROR line and the count
+// stop_unknown of 1, and the listener publishes no exception at all; the holder's relay delivers
+// the copy the stream stored once. A listener that counts every stop end as unstored (plant K14)
+// publishes delivery_failed for it.
+func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFailed(t *testing.T) {
+	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
+	r := newStopRig(t, "stop-forward-unknown", nil, true)
+	items := r.messages(stopRowMessages)
+	unknown := items[0]
+	r.proxy.stallWith(func(op natsClientOp) stallAct {
+		switch {
+		case r.toHolder(op) && names(op, unknown):
+			return stallWithholdAnswer
+		case r.toHolder(op), r.toKeptLane(op) && names(op, unknown):
+			return stallSwallow
+		}
+		return stallPass
+	})
+	r.publish(items)
+	r.awaitHeld(items)
+	testwait.Until(t, "the holder's relay to deliver the copy the stream stored of the message whose forward's outcome is unknown", func() (int, bool) {
+		relayed := r.relayedTo(r.holder, unknown.EventID)
+		return relayed, relayed >= 1
+	})
+
+	output := r.stop()
+
+	kept, forwarded, stopRule := r.endsOf(unknown)
+	if kept != 0 || forwarded != 0 || len(stopRule) != 1 {
+		t.Fatalf("the message whose forward's outcome is unknown ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once; its lines: %v",
+			kept, forwarded, len(stopRule), listenerEventRecords(r.listener, unknown.EventID))
+	}
+	r.requireStopRuleLine(unknown, stopRule[0], stopUnknownStatus)
+	for _, item := range items[1:] {
+		r.requireKeptOnce(item)
+	}
+	if counts := r.stopCounts(output); counts[stopUnknownStatus] != 1 || counts[stopUnstoredStatus] != -1 || counts[stopUntakenStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, stopUnknownStatus)
+	}
+	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
+		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
+	}
+	if relayed := r.relayedTo(r.holder, unknown.EventID); relayed != 1 {
+		t.Errorf("the holder's relay delivered the stored copy %d times, want once", relayed)
+	}
+	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(r.holder), r.holder); stored != 1 {
+		t.Errorf("the holder's subject holds %d copies, want the one forward the stream stored", stored)
+	}
+	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != stopRowMessages-1 {
+		t.Errorf("the role's kept lane holds %d copies, want %d", stored, stopRowMessages-1)
+	}
+}
+
+// A listener process stopped while the outcome of one message's keep is unknown sends no
+// delivery_failed for it. No forward stores a copy: the proxy swallows every forward, so each
+// message is held. At the stop the proxy passes that message's keep to the stream and withholds
+// the stream's acknowledgement, until the stop's deadline runs out with the keep in flight. That
+// message ends with one ERROR line and the count stop_unknown of 1, and the listener publishes no
+// exception at all; the other 11 are kept. Once the stopped listener is gone, a session that takes
+// the role through another listener is handed the role's kept lane, and its relay delivers each
+// kept copy once, that message's among them. A listener that counts every stop end as unstored
+// (plant K14) publishes delivery_failed for it.
+func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed(t *testing.T) {
+	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
+	r := newStopRig(t, "stop-keep-unknown", nil, true)
+	items := r.messages(stopRowMessages)
+	unknown := items[0]
+	r.proxy.stallWith(func(op natsClientOp) stallAct {
+		switch {
+		case r.toHolder(op):
+			return stallSwallow
+		case r.toKeptLane(op) && names(op, unknown):
+			return stallWithholdAnswer
+		}
+		return stallPass
+	})
+	r.publish(items)
+	r.awaitHeld(items)
+
+	output := r.stop()
+
+	kept, forwarded, stopRule := r.endsOf(unknown)
+	if kept != 0 || forwarded != 0 || len(stopRule) != 1 {
+		t.Fatalf("the message whose keep's outcome is unknown ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once; its lines: %v",
+			kept, forwarded, len(stopRule), listenerEventRecords(r.listener, unknown.EventID))
+	}
+	r.requireStopRuleLine(unknown, stopRule[0], stopUnknownStatus)
+	for _, item := range items[1:] {
+		r.requireKeptOnce(item)
+	}
+	if counts := r.stopCounts(output); counts[stopUnknownStatus] != 1 || counts[stopUnstoredStatus] != -1 || counts[stopUntakenStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, stopUnknownStatus)
+	}
+	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
+		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
+	}
+	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != stopRowMessages {
+		t.Fatalf("the role's kept lane holds %d copies, want %d: the 11 kept and the one whose keep was not acknowledged", stored, stopRowMessages)
+	}
+
+	next := startRoleLaneListeners(t, r.uri, nil, "stop-keep-unknown-next")[0]
+	nextHolder := claimRoleThrough(t, next, r.role)
+	testwait.Until(t, fmt.Sprintf("the next holder's relay to deliver each of the %d kept copies", stopRowMessages), func() (int, bool) {
+		delivered := 0
+		for _, item := range items {
+			if r.relayedTo(nextHolder, item.EventID) > 0 {
+				delivered++
+			}
+		}
+		return delivered, delivered == stopRowMessages
+	})
+	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(nextHolder), nextHolder); stored != stopRowMessages {
+		t.Errorf("the next holder's subject holds %d copies, want one of each of the %d kept", stored, stopRowMessages)
+	}
+	for _, item := range items {
+		if relayed := r.relayedTo(nextHolder, item.EventID); relayed != 1 {
+			t.Errorf("the next holder's relay delivered message %s %d times, want once", item.EventID, relayed)
+		}
+	}
+}
+
+// A listener process stopped while its role lane's handler is held past the lane's drain
+// (stopLaneDrain) counts the messages the drain leaves in the lane's subscription. Nobody claims
+// the role, so the handler keeps each message it takes, and the proxy swallows every keep: each
+// takes the handler the keep's whole window, while the messages behind it wait in the
+// subscription. The drain ends with messages untaken, and the listener logs one ERROR line that
+// gives their count, counts stop_untaken by that number and publishes no exception; every message
+// it took ends under the stop rule as unknown, since a keep nothing answered may have been stored.
+// Without the count, or the line, the row fails.
+func TestAListenerProcessStoppedWithRoleMessagesItsDrainLeavesUntakenCountsThem(t *testing.T) {
+	// Not parallel: the lane's drain ends at stopLaneDrain, and listener processes beside it would move how many messages it leaves.
+	r := newStopRig(t, "stop-untaken", nil, false)
+	r.proxy.stallWith(func(op natsClientOp) stallAct {
+		if r.toKeptLane(op) {
+			return stallSwallow
+		}
+		return stallPass
+	})
+	items := r.messages(stopRowMessages)
+	r.publish(items)
+	testwait.Until(t, "the role lane's handler to take the first message and the proxy to swallow its keep", func() (int, bool) {
+		stalled := r.proxy.stalledCount()
+		return stalled, stalled >= 1 && countRecords(r.listener, "listener received", func(record map[string]any) bool {
+			return record["topic"] == contracts.RoleTopicPrefix+r.role
+		}) >= 1
+	})
+
+	output := r.stop()
+
+	undrained := linesIn(output, roleLaneUndrainedLine, nil)
+	if len(undrained) != 1 || undrained[0]["level"] != "ERROR" || undrained[0]["delivery_status"] != stopUntakenStatus {
+		t.Fatalf("the drain's lines are %v, want one at ERROR as %s:\n%s", undrained, stopUntakenStatus, output)
+	}
+	pending, _ := undrained[0]["pending"].(float64)
+	if pending < 1 {
+		t.Fatalf("the drain left %v messages untaken, want some: the handler was held past it:\n%s", undrained[0]["pending"], output)
+	}
+	counts := r.stopCounts(output)
+	if counts[stopUntakenStatus] != int64(pending) || counts[stopUnstoredStatus] != -1 {
+		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s %d, the drain's own count, and no %s", counts, stopUntakenStatus, int64(pending), stopUnstoredStatus)
+	}
+	untaken, unended := 0, 0
+	for _, item := range items {
+		received := false
+		for _, record := range listenerEventRecords(r.listener, item.EventID) {
+			received = received || record["msg"] == "listener received"
+		}
+		kept, forwarded, stopRule := r.endsOf(item)
+		switch {
+		case !received:
+			untaken++
+		case kept+forwarded+len(stopRule) == 0:
+			unended++
+		case len(stopRule) == 1:
+			r.requireStopRuleLine(item, stopRule[0], stopUnknownStatus)
+		default:
+			t.Errorf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once", item.EventID, kept, forwarded, len(stopRule))
+		}
+	}
+	// The drain's count includes the message its handler was on when it ran out (Subscription.Pending),
+	// which ends on its own after it, or with the process.
+	t.Logf("the drain counted %v untaken: %d of the %d messages were never taken, and %d taken ones ended with no line", pending, untaken, len(items), unended)
+	if unended > 1 || (int64(pending) != int64(untaken+unended) && int64(pending) != int64(untaken+1)) {
+		t.Fatalf("%d messages were never taken and %d taken ones ended with no line, where the drain counted %v untaken:\n%s", untaken, unended, pending, output)
+	}
+	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
+		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
+	}
+}
