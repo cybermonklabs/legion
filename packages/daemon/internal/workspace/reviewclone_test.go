@@ -881,11 +881,15 @@ func TestAReviewProvisionRemovesAnOldStagingSiblingOfDigitsAndKeepsATasksReviewC
 // the clone where it stands, and each sibling named its name, reviewStagingSuffix and digits. It
 // names neither another review role's clone nor that clone's temporary sibling, nor a task's review
 // clone or its temporary sibling, nor a sibling whose suffix goes on with anything but digits, nor
-// the clone of an issue whose key begins with this one's.
+// the clone of an issue whose key begins with this one's. A parent that is not there is refused,
+// naming the clone.
 func TestAReviewProvisionWorksInItsCloneAndItsOwnTemporarySiblingsAlone(t *testing.T) {
 	t.Parallel()
 	parent := filepath.Join(t.TempDir(), "reviews", "acme", "widgets")
 	clone := filepath.Join(parent, "acme-3")
+	if dirs, err := ReviewProvisionDirs(clone); err == nil || !strings.Contains(err.Error(), clone) {
+		t.Errorf("ReviewProvisionDirs with no parent = %v, %v, want an error naming %s", dirs, err, clone)
+	}
 	for _, name := range []string{
 		"acme-3.review_12", "acme-3.review_345", "acme-3.review_x", "acme-3.review_", "acme-3.review_12a",
 		"acme-3_critic", "acme-3_critic.review_12", "acme-3.part", "acme-3.part.review_12", "acme-30.review_12",

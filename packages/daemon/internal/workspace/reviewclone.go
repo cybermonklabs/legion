@@ -188,9 +188,11 @@ const ReviewGitHubRemote = "github"
 // reviewStagingSuffix, then os.MkdirTemp's digits, ends the name of the temporary sibling a review
 // clone is made in (makeReviewClone), and reviewStagingSibling is the one rule that reads such a
 // name. The review clones of an issue's tasks stand side by side, `<key>` and `<key>.<part>`, and a
-// review role other than the built-in reviewer adds `_<role>` to its clone's name (ReviewLocation),
-// so `<key>.review_critic` is the critic's clone of the task whose slug is review. A role's name
-// begins with a letter (claim.IsRole), so no such clone is a temporary sibling.
+// slug holds no underscore (claim.IsTaskSlug), so no task's clone `<key>.<part>` is such a sibling.
+// A review role other than the built-in reviewer adds `_<role>` to its clone's name
+// (ReviewLocation), so `<key>.review_critic` is the critic's clone of the task whose slug is
+// review. A role's name begins with a letter (claim.IsRole), so no such role clone is a temporary
+// sibling either.
 const reviewStagingSuffix = ".review_"
 
 // oldReviewStagingPrefix, then os.MkdirTemp's digits, ends the name os.MkdirTemp gave a review
@@ -380,22 +382,17 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err != nil {
 		return fmt.Errorf("list the siblings of review clone %s: %w", request.Dir, err)
 	}
-	var abandoned []string
+	var abandoned, old []string
 	for _, entry := range entries {
-		if name := entry.Name(); reviewStagingSibling(base, name) {
+		name := entry.Name()
+		if reviewStagingSibling(base, name) {
 			abandoned = append(abandoned, filepath.Join(parent, name))
 		}
-	}
-	old, err := filepath.Glob(filepath.Join(parent, base+oldReviewStagingPrefix+"*"))
-	if err != nil {
-		return err
-	}
-	for _, dir := range old {
-		if mkdirTempDigits(strings.TrimPrefix(filepath.Base(dir), base+oldReviewStagingPrefix)) {
-			abandoned = append(abandoned, dir)
+		if digits, ok := strings.CutPrefix(name, base+oldReviewStagingPrefix); ok && mkdirTempDigits(digits) {
+			old = append(old, filepath.Join(parent, name))
 		}
 	}
-	for _, dir := range abandoned {
+	for _, dir := range append(abandoned, old...) {
 		if err := rolefile.RemoveTree(dir); err != nil {
 			return fmt.Errorf("remove an abandoned review clone %s: %w", dir, err)
 		}
