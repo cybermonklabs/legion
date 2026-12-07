@@ -1,7 +1,7 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
  *  behind the round-robin proxy, and each direction's comment, answer, document edit and Delivery
  *  socket is read back from the other build */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,6 +24,7 @@ import {
 } from "./api";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { firstRolloutCommit, firstRolloutRefusal, type LiveFleet } from "./first-rollout";
 import {
   apiPinCookie,
   binaryB,
@@ -72,8 +73,15 @@ import { signIn } from "./users";
  * `index.html` names (`entryChunkOf`), so a direction whose server is the previous release but
  * whose page this tree served is a failure here rather than a row that passes unnoticed.
  *
- * A run that names a `DISPATCH_E2E_WEB_DIST_B` other than this tree's dist without a B binary
- * fails before any row starts: this file reads a page of B only from the build beside that binary.
+ * With `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` set (CI's second run of this spec;
+ * e2e/first-rollout.ts), Dispatch B is the first-rollout build, the newest release before the
+ * first that registers its schema numbers, and the variable holds the run to that build: B's
+ * `COMMIT` file, beside `DISPATCH_E2E_BINARY_B`, must hold that commit, and the live registry must
+ * read a lowest schema version of 0 while B is live. Each direction checks both before it reads
+ * `pageWritable`, and fails with a sentence that names what it read. A run that sets the variable
+ * but not `DISPATCH_E2E_BINARY_B` fails before any row starts, and so does a run that names a
+ * `DISPATCH_E2E_WEB_DIST_B` other than this tree's dist without a B binary: this file reads a page
+ * of B only from the build beside that binary.
  *
  * The kept-write rows hold a write a page of one build keeps in its tab while Dispatch is
  * unreachable to a page of the other build, which a reload in the same tab can bring, and which
@@ -90,7 +98,12 @@ import { signIn } from "./users";
 /** What a message calls each process's build. */
 const builds: Record<DispatchProcess, string> = {
   a: "this tree's build (Dispatch A)",
-  b: binaryB === undefined ? "this tree's build (Dispatch B)" : "the previous build (Dispatch B)",
+  b:
+    binaryB === undefined
+      ? "this tree's build (Dispatch B)"
+      : firstRolloutCommit === undefined
+        ? "the previous build (Dispatch B)"
+        : "the first-rollout build (Dispatch B)",
 };
 
 const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
@@ -100,6 +113,15 @@ const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
  *  `webDistOf`'s to name, which this spec and e2e/two-builds.multiprocess.e2e.ts share. */
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
 const buildB = binaryB === undefined ? undefined : dirname(binaryB);
+
+if (firstRolloutCommit !== undefined && buildB === undefined) {
+  throw new Error(
+    `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT holds Dispatch B to the first-rollout build, commit ` +
+      `${firstRolloutCommit}. DISPATCH_E2E_BINARY_B is unset, so Dispatch B runs this tree. ` +
+      "Set DISPATCH_E2E_BINARY_B to that build's envoy-dispatch, or unset " +
+      "DISPATCH_E2E_FIRST_ROLLOUT_COMMIT."
+  );
+}
 
 // Without a B binary Dispatch B runs this tree's server, so a page of another build served beside
 // it is a page this file has no numbers for: `pageWritable` and `pageCarriesManifest` read B's
@@ -114,6 +136,14 @@ if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
       "envoy-dispatch, whose web/ is the dist B then serves, or unset DISPATCH_E2E_WEB_DIST_B."
   );
 }
+
+/** The commit build-dispatch-build.sh wrote beside B's binary (`COMMIT`), read only in the
+ *  first-rollout run, which holds it to `firstRolloutCommit`. Undefined when B has no such file. */
+const commitFileB = buildB === undefined ? undefined : resolve(buildB, "COMMIT");
+const commitB =
+  firstRolloutCommit !== undefined && commitFileB !== undefined && existsSync(commitFileB)
+    ? readFileSync(commitFileB, "utf8").trim()
+    : undefined;
 
 /** The schema manifest a build's server reads and admits a page by, and its page carries. A
  *  manifest before the typed blocks names no `types`, which reads here as none. */
@@ -166,12 +196,6 @@ function pageNumbers(
   }
   const manifest = manifestOf(pageProcess);
   return { creatable: schemaCreatable(manifest), version: manifest.version };
-}
-
-/** The numbers the live server processes register, as `liveFleet` reads them. */
-interface LiveFleet {
-  minVersion: number;
-  maxCreatable: number;
 }
 
 /** The numbers the live server processes register (`docs.readSchemaFleet`): the lowest V and the
@@ -271,6 +295,16 @@ function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveS
   return frames;
 }
 
+/** Refuses a first-rollout run (`DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`) whose B is not that build:
+ *  B's `COMMIT` must hold that commit, and the live registry must read a lowest schema version of
+ *  0 while B is live. The harness starts both servers before any row, so both serve and both
+ *  register when a row starts. Any other run passes. */
+async function holdToTheFirstRollout(): Promise<void> {
+  if (firstRolloutCommit === undefined) return;
+  const refusal = firstRolloutRefusal(firstRolloutCommit, commitB, await liveFleet());
+  if (refusal !== undefined) throw new Error(refusal);
+}
+
 /** Every request the round-robin proxy relayed since the row began, in order, each with the
  *  process that answered it. */
 async function proxiedRequests(): Promise<ProxiedRequest[]> {
@@ -289,7 +323,7 @@ async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
 /** Why no tab of B can be retired while A serves with the B this run was given, read from the two
  *  web dists' bytes, or undefined where one can: B's dist must differ from A's, and B's page must
  *  name its build on its live socket (`LIVE_SOCKET_WEB_BUILD_PARAM`), which Dispatch retires a page
- *  by and an older page never sends. */
+ *  by and an older page, as the first-rollout build's is, never sends. */
 function noRetiredTabOfB(): string | undefined {
   const distA = webDistOf("a");
   const dist = webDistOf("b");
@@ -311,6 +345,9 @@ for (const pageProcess of dispatchProcesses) {
     browser,
   }) => {
     test.setTimeout(120_000);
+    // The first-rollout run holds B to its commit and to a registry that reads version 0 while B
+    // is live, and pageWritable below reads the same registry.
+    await holdToTheFirstRollout();
     const on = { process: server };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue(
@@ -490,6 +527,7 @@ for (const pageProcess of ["b", "a"] as const) {
     browser,
   }) => {
     test.setTimeout(120_000);
+    await holdToTheFirstRollout();
     const on = { process: other };
     await createProject({ key: "XB", name: "Cross build" }, on);
     const issue = await createIssue({ project: "XB", title: "A kept write" }, on);
