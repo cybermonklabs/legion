@@ -1,0 +1,54 @@
+id: dispatch-api-v1
+family: dispatch-document
+owner: dispatch
+release: [legion-envoy-v]
+baseline_path: packages/contracts/schemas/dispatch-openapi.json
+source:
+  symbol: packages/envoy/internal/dispatch/api/openapi.go#RenderOpenAPI
+  paths: ["packages/envoy/internal/dispatch/**", "packages/envoy/cmd/dispatch/**"]
+steps:
+  - id: dispatch-openapi-v1
+    kind: emitter
+    generator: {kind: go-library, module: github.com/swaggest/openapi-go, pin: packages/envoy/go.mod}
+    run: "go run {overlay} ./cmd/dispatch openapi --version 1 --out {out}/packages/contracts/schemas/dispatch-openapi.json"
+    cwd: packages/envoy
+    inputs:
+      go_closure: ./cmd/dispatch
+      paths: [packages/envoy/go.mod, packages/envoy/go.sum, packages/envoy/go.work, packages/envoy/go.work.sum]
+    outputs:
+      - path: packages/contracts/schemas/dispatch-openapi.json
+        tracked:
+          reason: "its readers move off /api/v1 in the separate reader cut; routes and compatibility unchanged"
+          child: dispatch-v1-consumer-cut
+  - id: dispatch-api-v1-types
+    kind: generator
+    generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}
+    run: "bun packages/contracts/scripts/gen-api.ts --module v1 --document {out}/packages/contracts/schemas/dispatch-openapi.json --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-api.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-api.ts
+      paths: [packages/contracts/schemas/dispatch-openapi.json]
+    outputs:
+      - path: packages/contracts/src/dispatch-api.generated.ts
+writers:
+  - {path: packages/envoy/cmd/dispatch, releases: [legion-envoy-v]}
+readers:
+  - {path: packages/envoy-client, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
+  - {path: packages/pi-envoy, releases: [pi-envoy-v]}
+  - {path: packages/pi-legion, releases: [pi-legion-v]}
+  - {path: packages/claude-envoy, releases: [claude-envoy-v]}
+  - {path: packages/cipher-client, releases: [pi-envoy-v, pi-legion-v, claude-envoy-v]}
+  - {path: packages/dispatch/web, releases: [legion-envoy-v]}
+  - {path: packages/dispatch/e2e, releases: []}
+  - {path: packages/proof-editor, releases: [legion-envoy-v]}
+  - {path: packages/daemon/internal/dispatch, releases: [legion-v]}
+  - {path: packages/envoy/internal/cipher/judge, releases: [legion-envoy-v]}
+  - {path: scripts/dispatch, releases: []}
+  - {path: scripts/e2e, releases: []}
+  - {path: docs/site/generators/dispatch-api.ts, releases: []}
+  - {repository: deployment, path: .github/scripts, releases: []}
+  - {repository: deployment, path: ci-tests, releases: []}
+  - {repository: deployment, path: cluster-grants, releases: []}
+  - {repository: deployment, path: linux-sched, releases: []}
+  - {repository: deployment, path: superfans, releases: []}
+compatibility: oasdiff

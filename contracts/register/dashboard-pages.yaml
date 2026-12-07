@@ -1,0 +1,30 @@
+id: dashboard-pages
+family: closed-sets
+owner: dispatch-web
+release: [legion-envoy-v]
+baseline_path: packages/contracts/src/dashboard-pages.json
+source:
+  symbol: packages/dispatch/web/src/features/refs/dashboard-pages-file.ts#renderDashboardPages
+  paths: [packages/contracts/src/dashboard-pages.json, packages/dispatch/web/src/features/refs/dashboard-pages-file.ts]
+steps:
+  - id: gen-go-dashboard-pages
+    kind: generator
+    generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}
+    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/dispatch/text/dashboard-pages.json --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-go.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-go.ts
+      paths:
+        - packages/contracts/schemas/envelope.schema.json
+        - packages/contracts/schemas/block-schema.schema.json
+        - packages/contracts/src/dashboard-pages.json
+    outputs:
+      - path: packages/envoy/internal/dispatch/text/dashboard-pages.json
+        tracked: {reason: "go:embed in dashboard_pages.go reads it", child: closed-sets}
+writers:
+  - {path: packages/dispatch/web/src/features/refs/dashboard-pages-file.ts, releases: [legion-envoy-v]}
+readers:
+  - {path: packages/envoy/internal/dispatch/text, releases: [legion-envoy-v]}
+  - {path: packages/contracts/src/dispatch-href.ts, releases: [legion-envoy-v, pi-envoy-v, pi-legion-v, claude-envoy-v]}
+  - {path: packages/contracts/src/dispatch-issue-tabs.ts, releases: [legion-envoy-v, pi-envoy-v, pi-legion-v, claude-envoy-v]}
+compatibility: cases

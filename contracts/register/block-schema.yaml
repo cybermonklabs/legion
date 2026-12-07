@@ -1,0 +1,32 @@
+id: block-schema
+family: closed-sets
+owner: dispatch
+release: [legion-envoy-v]
+baseline_path: packages/contracts/schemas/block-schema.schema.json
+source:
+  symbol: packages/contracts/schemas/block-schema.schema.json#BlockSchema
+  paths: [packages/contracts/schemas/block-schema.schema.json]
+steps:
+  - id: gen-go-block-schema
+    kind: generator
+    generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}
+    run: "bun packages/contracts/scripts/gen-go.ts --only packages/envoy/internal/dispatch/pmdoc/schema_generated.go,packages/contracts/src/block-schema.generated.ts --out-root {out}"
+    list: "bun packages/contracts/scripts/gen-go.ts --list-outputs"
+    inputs:
+      ts_closure: packages/contracts/scripts/gen-go.ts
+      paths:
+        - packages/contracts/schemas/envelope.schema.json
+        - packages/contracts/schemas/block-schema.schema.json
+        - packages/contracts/src/dashboard-pages.json
+    outputs:
+      - path: packages/envoy/internal/dispatch/pmdoc/schema_generated.go
+        exception: {child: closed-sets}
+      - path: packages/contracts/src/block-schema.generated.ts
+writers:
+  - {path: packages/envoy/internal/dispatch/pmdoc, releases: [legion-envoy-v]}
+  - {path: packages/proof-editor, releases: [legion-envoy-v]}
+readers:
+  - {path: packages/envoy/internal/dispatch/pmdoc, releases: [legion-envoy-v]}
+  - {path: packages/proof-editor/src/block-schema.ts, releases: [legion-envoy-v]}
+  - {path: packages/dispatch/web/src/api/types.ts, releases: [legion-envoy-v]}
+compatibility: corpus

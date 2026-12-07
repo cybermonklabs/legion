@@ -28,7 +28,7 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 ## Rules
 
-- Never edit a generated Go file (`*generated.go`): change its source in `packages/contracts` and regenerate it there.
+- Generated Go files (`*generated.go`) follow `docs/contracts.md` at the repository root.
 
 - `infra/` imports packages of this module (`internal/bus` and `internal/contracts` among them) but builds apart from it:
   check a change to one of them in `infra/` too.

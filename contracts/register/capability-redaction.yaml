@@ -1,0 +1,18 @@
+id: capability-redaction
+family: daemon
+owner: daemon
+release: [legion-v]
+baseline_path: {none: "a case table: the table is its record"}
+source:
+  symbol: packages/daemon/internal/capabilities/capabilities.go#cleanDetail
+  paths: [packages/daemon/internal/capabilities/capabilities.go, packages/contracts/fixtures/capability-redaction.json]
+writers:
+  - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
+readers:
+  - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
+  - {path: packages/daemon/internal/daemon, releases: [legion-v]}
+  - {path: packages/pi-legion/src/capability-report.ts, releases: [pi-legion-v]}
+compatibility: cases
+notes: >-
+  The TypeScript cleanDetail in packages/pi-legion/src/capability-report.ts stays: it is the
+  TypeScript reader of the redaction cases, which both languages read.

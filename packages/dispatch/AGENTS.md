@@ -10,7 +10,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 ## Code (paths under `web/src/`)
 
-- API types come from `@legion/contracts`.
+- API types come from `@legion/contracts` (`docs/contracts.md` at the repository root).
 
 - Every content write goes through the store in `features/writes/`.
 

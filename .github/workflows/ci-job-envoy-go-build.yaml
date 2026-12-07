@@ -12,7 +12,7 @@ name: CI job envoy-go-build
 # tests are envoy-go-checks' and run in the merge queue only
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Fifteen independent check, build, vet and test steps run through .github/scripts/harness-pool.sh:
+# Thirteen independent check, build, vet and test steps run through .github/scripts/harness-pool.sh:
 # each of their steps queues its command and returns, the commands run beside each other, no more
 # at once than the runner has cores, and the step "Wait for the script harnesses and judge them"
 # before the uploads and the ci-ok report is their verdict, with each command's log, exit status
@@ -159,7 +159,7 @@ jobs:
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others, and "Wait for the script
       # harnesses and judge them" is their verdict and prints each one's log. Each is queued as soon
-      # as what it needs has run: these twelve right after the go-envoy restore, longest first; the
+      # as what it needs has run: these ten right after the go-envoy restore, longest first; the
       # darwin vet right after its own cache restore, which comes after them so that none of them
       # waits for it; and the edited-migrations check and the pmdoc differential right after the
       # step that writes their base. A multi-line script is the body of a shell function,
@@ -173,9 +173,6 @@ jobs:
       # the steps of .github/actions/dispatch-results, with fakes of go, bun and agent-secrets.
       - name: Test the architecture-note and spec-file rules and their commands
         run: ../../.github/scripts/harness-pool.sh start architecture-notes-and-specs gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/architecture-notes-and-specs.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/dispatch/architecture/notes/ ./internal/runnerlog/ ./internal/dispatch/specgraph/ ./cmd/architecture-check/ ./cmd/spec-check/ ./cmd/ci-report/
-        working-directory: packages/envoy
-      - name: Check the OpenAPI document is generated from the route table
-        run: ../../.github/scripts/harness-pool.sh start openapi-check go run ./cmd/dispatch openapi --check
         working-directory: packages/envoy
       # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
       - name: Pack envoy binaries
@@ -242,9 +239,6 @@ jobs:
       - name: Test the listener's wire package, its clients and wirecheck
         run: ../../.github/scripts/harness-pool.sh start listener-wire gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/listener-wire.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./listenerwire/ ./internal/wirecheck/
         working-directory: packages/envoy
-      - name: Check Go contracts are generated from the shared schema
-        run: ../../.github/scripts/harness-pool.sh start contracts-check-go bun run check:go
-        working-directory: packages/contracts
       # No CI job compares the spec files with the approved spec: R2 of The Spec gives that
       # comparison at each push to Dispatch. The guard reads every file under .github/workflows,
       # .github/actions, .github/scripts and scripts as text, names each place where the command's
@@ -363,7 +357,7 @@ jobs:
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here
-      # queued all fifteen, so a wait that finds none fails it; one that failed before its pooled
+      # queued all thirteen, so a wait that finds none fails it; one that failed before its pooled
       # steps has nothing to judge, and --allow-none keeps that from adding a second error to the
       # first. `!cancelled()` rather than `always()`: the runner signals a running step on a cancel
       # only when its condition no longer holds, and the wait answers that signal by naming each
