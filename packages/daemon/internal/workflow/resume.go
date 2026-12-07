@@ -83,8 +83,8 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 		return intake.Result{}, err
 	}
 	for _, owner := range owners.suspended {
-		issue, held := owner.scope.issue, owner.run.Claim
-		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, issue.Phase) {
+		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
+		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {
 			continue
 		}
 		row, err := e.phaseRowOn(ctx, tx, issue, owner.scope.walk, owner.role)
@@ -97,19 +97,19 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 		}
 		if behind {
 			e.logOnCommit(ctx, "workflow: the boot starts a suspended claim behind the entry its phases row names on that entry's work",
-				"issue", issue.Key, "role", owner.role, "phase", issue.Phase, "entry", row.Entry, "suspendedBy", held.SuspendedBy)
+				"issue", issue.Key, "role", owner.role, "phase", at, "entry", row.Entry, "suspendedBy", held.SuspendedBy)
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot starts a suspended claim that owns its issue's phase", "issue", issue.Key, "role", owner.role,
-			"phase", issue.Phase, "suspendedBy", held.SuspendedBy)
+			"phase", at, "suspendedBy", held.SuspendedBy)
 	}
 	return intake.Result{}, nil
 }
 
 // suspendedOwner is a claim that owns its issue's unfinished phase in a running tree and stands
 // suspended (suspendedPhaseOwners), with what a start of it is weighed against and built from:
-// the scope of the owner's step's task (scopeOfStepOn), whose copy of the issue is the issue every
-// reader of the owner reads, and on which the start the boot gives the claim is built; its tree
+// the scope of the owner's step's task (scopeOfStepOn), which stands where that task stands and
+// which every reader of the owner reads, and on which the start the boot gives the claim is built; its tree
 // root, which StartFor and OwedEntry read; the role that works the phase; that role's claim token;
 // and the role's queued rows and claim at the issue's generation, whose Claim is never nil.
 type suspendedOwner struct {
@@ -204,7 +204,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
+		// (scopeOfStep), and one role that works two of them is answered once (OpenRoleSteps). The
 		// worker is the claim of the step's open run (StepWorker, over one read of the issue's open
 		// runs), so a suspended agent on a step of another role is found under its own claim, and
 		// one claim that works the steps of two roles is answered once, for the first; a step whose

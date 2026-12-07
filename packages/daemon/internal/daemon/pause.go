@@ -294,7 +294,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
+			_, gets, err := getsBackstop(ctx, p.records, tx, *issue, issue.Phase, c)
 			if err != nil {
 				return made, err
 			}

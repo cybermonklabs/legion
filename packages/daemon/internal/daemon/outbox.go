@@ -3589,14 +3589,26 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if payload.Op == "retire_task" {
 			return r.retireStoppedTask(ctx, row, payload, issue, token)
 		}
-		// A start names the phase it was queued for, and one of a phase the issue has left is not
-		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
-		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
-		// the run as well (supervise.StartWork, the machine's own judge below).
-		if payload.Phase != "" && !issue.HoldsStart(payload) {
-			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
-				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
-			return nil
+		// A start names the phase it was queued for, the phase of the step a run of its claim
+		// works, and one whose step no longer stands is not its work: the claim runs no open run of
+		// the issue at that phase and run whose task is not held (stepStandsIn, over
+		// record.Store.StepStands; the run is the one the fence above held the row to). The
+		// supervisor asks the same rule again under the machine's lock (supervise.StartWork, the
+		// machine's own judge below).
+		if payload.Phase != "" {
+			var stands bool
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				stands, err = stepStandsIn(ctx, tx, r.records, issue.Key, payload.Generation, token, payload.Phase)
+				return err
+			}); err != nil {
+				return fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
+			}
+			if !stands {
+				r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
+					"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
+				return nil
+			}
 		}
 		// A start carries the phase entry its task is of (record.SuperviseRequest.Entry), and the
 		// role's phases row names the entry its phase is on now (record.PhaseRow.Entry). A row
@@ -3680,12 +3692,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// hand-over or a re-admission, a wake — finishes here, the one place every start row of
 			// a role runs, above StartedBy, so it records no start and the claim stays where the
 			// stop left it. A stopped task's step is no running step, so its role is read from the
-			// plan rows, and only for an issue its stopped task holds.
+			// plan rows, of the task the start names (record.SuperviseRequest.PlanTask), or, for a
+			// start that names none, of the first stopped task, and only for an issue its stopped
+			// task holds.
 			if record.HeldFor(issue, record.HoldTaskStopped) {
 				var stopped claim.Role
 				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 					var err error
-					stopped, err = workflow.StoppedStepRole(ctx, r.records, tx, issue)
+					stopped, err = workflow.StoppedStepRole(ctx, r.records, tx, issue, payload.PlanTask)
 					return err
 				}); err != nil {
 					return fmt.Errorf("read the stopped step of %s for outbox row %d: %w", issue.Key, row.ID, err)
@@ -4102,7 +4116,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// and spawned again, after this start, so the row's task goes in its place. A check start
 		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
 		// the retro's, is delivered, its row id its delivery's, and a delivery with no phase is held
-		// by nothing (supervise's phaseHolds), so the task reaches the role the record names
+		// by nothing (supervise's stepStands), so the task reaches the role the record names
 		// whatever the issue's phase.
 		held, gave := machine.Claim(), false
 		if (payload.ResumeTask || supervise.FailedOrRetired(state) || releasedHold) && keepsStartTask(held, payload) {

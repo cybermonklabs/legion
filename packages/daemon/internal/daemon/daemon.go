@@ -695,10 +695,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
 		// configured, and the launch that follows it must honour the draw it made.
-		// Only a daemon with the workflow configured has issue records to read a phase or a tree
+		// Only a daemon with the workflow configured has issue records to read a step or a tree
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
-		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
+		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
@@ -1504,11 +1504,11 @@ type plan struct {
 	// (appOwners, over sandbox.PodAppRoles) and role identities (specs.deployed), and the workflow's
 	// git identity (workflowRuntime.deployed).
 	deploymentApps appauth.DeploymentApps
-	// phaseHolds, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
+	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
-	phaseHolds           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
@@ -2616,7 +2616,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
-		PhaseHolds:                p.phaseHolds,
+		StepStands:                p.stepStands,
 		LookHolds:                 p.lookHolds,
 		RetroWakeHolds:            p.retroWakeHolds,
 		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
@@ -4053,6 +4053,14 @@ func ProjectRecords(project string) record.Store {
 
 func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	s.liveOnCommit(ctx)
+	return nil
+}
+
+func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
+	if err := s.Store.PutStanding(ctx, tx, issue, stands); err != nil {
 		return err
 	}
 	s.liveOnCommit(ctx)

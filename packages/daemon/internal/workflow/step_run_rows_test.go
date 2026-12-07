@@ -237,7 +237,7 @@ type runningAtRelease struct {
 // tester's step of a held issue, held from testing. One issue runs with no plan rows, in
 // implementing. After the migration each place's latest run names the full claim of the role that
 // works it, the issue with no plan rows has a plan of one task, default, of today's steps
-// (todaysSteps), not the project's two, and each issue goes on: its step's completion ends its
+// (record.TodaysSteps), not the project's two, and each issue goes on: its step's completion ends its
 // backfilled run, and the step it starts runs on the claim of its role, on the issue's branch and
 // its pull request. The held issue's retry releases its hold and relaunches its tester on the run
 // the migration backfilled, which goes on as it stood, as a retry of a held step starts no run of
@@ -352,9 +352,9 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		defaults, err = record.NewStore().Plan(t.Context(), tx, "LEGION-309", 1)
 		return err
 	})
-	if defaults == nil || len(defaults.Tasks) != 1 || defaults.Tasks[0].Task != defaultTask || !slices.Equal(stepsOfTask(defaults, defaultTask), stepsOfTask(&record.StoredPlan{Steps: map[string][]record.PlanStep{defaultTask: todaysSteps}}, defaultTask)) {
+	if defaults == nil || len(defaults.Tasks) != 1 || defaults.Tasks[0].Task != defaultTask || !slices.Equal(stepsOfTask(defaults, defaultTask), stepsOfTask(&record.StoredPlan{Steps: map[string][]record.PlanStep{defaultTask: record.TodaysSteps}}, defaultTask)) {
 		t.Fatalf("the plan of LEGION-309, which had no plan rows, after the migration = %+v, want one task default of today's steps %v, not the project's two",
-			defaults, todaysSteps)
+			defaults, record.TodaysSteps)
 	}
 	for _, issue := range issues {
 		ran := fmt.Sprintf("%s/%s/%d/1", task(issue), issue.place.Kind, issue.place.Position)

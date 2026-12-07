@@ -312,9 +312,10 @@ type stoppedStep struct {
 // strandedStep is the step of issue whose worker is of role, and whether there is one (Stranded):
 // a running step of the role (record.Issue.Running), held or not, the first in task id order, and
 // where none runs and a stop of its task holds the issue, the step that stop ended, read in tx on
-// s from the plan rows (record.Store.StoppedStep), since a stopped task's step is no running step;
-// such a step is held with its issue. stopped holds that read by issue key, so each issue's is
-// made once whatever number of its claims asks it.
+// s from the plan rows (record.Store.StoppedStep for task "": the first stopped task's, since the
+// claim names no task), since a stopped task's step is no running step; such a step is held with
+// its issue. stopped holds that read by issue key, so each issue's is made once whatever number of
+// its claims asks it.
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, role claim.Role,
 	stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
 	if step, ok := openStepIn(issue.Running, role); ok {
@@ -322,7 +323,7 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 	}
 	read, seen := stopped[issue.Key]
 	if !seen {
-		step, ok, err := s.StoppedStep(ctx, tx, issue)
+		step, ok, err := s.StoppedStep(ctx, tx, issue, "")
 		if err != nil {
 			return record.RunningStep{}, false, err
 		}

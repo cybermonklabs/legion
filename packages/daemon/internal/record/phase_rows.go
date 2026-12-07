@@ -99,8 +99,8 @@ func StepRowOf(rows []PhaseRow, role claim.Role, task string, place int) (PhaseR
 }
 
 // rolePlace is role's place nearest at (nearest), in line order, among its places in a task whose
-// steps are steps: its steps, and where merges is true the retro, the implementer's
-// (phase.RoleFor), and the merge, the merger's; from 1 for a step, 0 for the retro and the merge
+// steps are steps: its steps, and where merges is true the retro, the implementer's, and the
+// merge, the merger's (PlaceRole); from 1 for a step, 0 for the retro and the merge
 // (PhaseRow.StepPlace). ok is false, and the place 0, where the task gives the role no place.
 func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (int, bool) {
 	near := nearest{rank: at.Rank()}
@@ -110,10 +110,10 @@ func rolePlace(role claim.Role, at TaskPlace, steps []PlanStep, merges bool) (in
 		}
 	}
 	if merges {
-		if role == phase.RoleFor(phase.Retro) {
+		if role == PlaceRole(PlaceRetro, PlanStep{}) {
 			near.see(TaskPlace{Kind: PlaceRetro})
 		}
-		if role == phase.RoleFor(phase.Merging) {
+		if role == PlaceRole(PlaceMerge, PlanStep{}) {
 			near.see(TaskPlace{Kind: PlaceMerge})
 		}
 	}

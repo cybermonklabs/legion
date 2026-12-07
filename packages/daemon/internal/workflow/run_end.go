@@ -221,7 +221,7 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
-	running, err := e.store.RunningSteps(ctx, tx, s.issue)
+	running, err := e.running(ctx, tx, s)
 	if err != nil {
 		return err
 	}
@@ -270,16 +270,16 @@ func (runs *factRuns) named() []string {
 	return slices.Compact(keys)
 }
 
-// nameMoveEnd names the end of the run issue stands in on w, the walk of its run, that a move on
-// trigger into to, the place of the move's row, ends: the table's own result for the trigger, the
-// step the work returns to, and the report handoff names (endOfTransition). The move names it on
-// the issue as it stood, before the write that moves it.
-func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
-	step, ok := standingStep(w, issue)
+// nameMoveEnd names the end of the run s's task stands in on its walk that a move on trigger into
+// to, the place of the move's row, ends: the table's own result for the trigger, the step the work
+// returns to, and the report handoff names (endOfTransition). The move names it on the task as it
+// stood, before the write that moves it.
+func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
+	step, ok := standingStep(s)
 	if !ok {
 		return nil
 	}
-	return e.nameEnd(ctx, issue, step, endOfTransition(w, trigger, step.at, to, handoff))
+	return e.nameEnd(ctx, s.issue, step, endOfTransition(s.walk, trigger, step.at, to, handoff))
 }
 
 // nameEnd names end as the end of the run of step, the step issue stands in, which the fact's
@@ -429,14 +429,14 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 		}
 		// The run's own walk, at its generation, names the phase its place is the step of, so the
 		// end is written for the step of that run's plan, whichever run the issue stands in now:
-		// the walk of the run's task, read on its scope (scopeOrNoPlan).
+		// the walk of the run's task, read on its scope (scopeOrNoPlan), and the phase of the
+		// run's place on it (phaseAt), which the end's site names.
 		stood.Generation = run.generation
 		ran, onPlan := scopeOrNoPlan(stood, ranPlan, place.Task)
-		stood, w := ran.issue, ran.walk
-		stood.Hold = nil
+		var ranAt phase.Phase
 		var onWalk bool
 		if onPlan {
-			stood.Phase, onWalk = phaseAt(w, place)
+			ranAt, onWalk = phaseAt(ran.walk, place)
 		}
 		if !onWalk {
 			if err := e.endOffWalk(ctx, tx, row, runs.endOf(run)); err != nil {
@@ -444,8 +444,8 @@ func (e *Engine) settleRuns(ctx context.Context, tx pgx.Tx, runs *factRuns, keys
 			}
 			continue
 		}
-		site := placeNamed(record.TaskPlace{Kind: place.Kind, Position: place.Place}, stood.Phase)
-		if err := e.endStep(ctx, tx, row, stood, w, site, runs.endOf(run)); err != nil {
+		site := placeNamed(record.TaskPlace{Kind: place.Kind, Position: place.Place}, ranAt)
+		if err := e.endStep(ctx, tx, row, ran.issue, ran.walk, site, runs.endOf(run)); err != nil {
 			return err
 		}
 	}
@@ -515,20 +515,19 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 }
 
 // runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
-// generation, or the task of run stands at another place on the walk of its run, read on the copy
-// of now read for that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's
-// root lingers and run is no merge that can still land in that linger.
+// generation, or the task of run stands at another place on the walk of its run, read on the scope
+// of that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's root lingers
+// and run is no merge that can still land in that linger.
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
 	read issueReader) (bool, error) {
 	if now.Generation != run.generation {
 		return true, nil
 	}
 	s, onPlan := scopeOrNoPlan(now, stored, run.place.Task)
-	view, w := s.issue, s.walk
 	if !onPlan {
 		return true, nil
 	}
-	if step, ok := standingStep(w, view); !ok || step.place != run.place {
+	if step, ok := standingStep(s); !ok || step.place != run.place {
 		return true, nil
 	}
 	root := &now
@@ -541,21 +540,21 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if root == nil || !root.Lingers() {
 		return false, nil
 	}
-	if !awaitsMerge(view) {
+	if s.standsAt() != phase.Merging {
 		return true, nil
 	}
-	canLand, err := e.mergeCanLand(ctx, tx, runs, view, *root)
+	canLand, err := e.mergeCanLand(ctx, tx, runs, s.issue, *root)
 	return !canLand, err
 }
 
-// uncountedRunOpen is the boot's answer (OpenUncountedRuns) to whether s's copy, as read reads its
-// tree, stands in an open run that no start of this release counted, and that run: the copy stands
-// in a step whose runs are recorded on the walk of its task (standingStep), the end rule does not
-// hold that run over (runOver, on s's plan), its tree is not the operator's, which runs no step of
-// the workflow (record.OperatorHoldsTree), and its generation started a run (generationStarted).
+// uncountedRunOpen is the boot's answer (OpenUncountedRuns) to whether s's task, as read reads its
+// tree, stands in an open run that no start of this release counted, and that run: the task stands
+// in a step whose runs are recorded on its walk (standingStep), the end rule does not hold that run
+// over (runOver, on s's plan), its tree is not the operator's, which runs no step of the workflow
+// (record.OperatorHoldsTree), and its generation started a run (generationStarted).
 func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, runs *factRuns, s TaskScope, read issueReader) (runAt, bool, error) {
-	issue, w := s.issue, s.walk
-	step, ok := standingStep(w, issue)
+	issue := s.issue
+	step, ok := standingStep(s)
 	if !ok {
 		return runAt{}, false, nil
 	}

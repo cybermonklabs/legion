@@ -147,7 +147,7 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 // cutoverMergerRepair states.
 func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (bool, error) {
 	issue, w := owner.scope.issue, owner.scope.walk
-	if issue.Phase != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
+	if owner.scope.at() != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
 	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)

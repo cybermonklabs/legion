@@ -284,7 +284,7 @@ func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase)
 // though its phase was not complete (supervise's settle), and the round's end sends only what is
 // still pending, so the worker's new process gets its phase's task here, once it is ready, before
 // the silence sweep would give it. A worker whose phase is over is given nothing: the issue has left
-// the phase for one its role does not work (RoleFor), or the phase's terminating fact has come
+// the phase for one its role does not work (the step's own task stands elsewhere), or the phase's terminating fact has come
 // (PhaseFinished). The ready does not read a phase row's completion (record.PhaseRow.CompletedAt),
 // which the silence repair reads (PhaseWorkerOwedTurn): a merger that the boot relaunches with a
 // READY completion still on its row is owed its merging task at its ready (cutoverMergerRepair).
@@ -345,18 +345,19 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	role := step.Role
 	stood := issue.Phase
 	// The step's worker is given its task on the scope of its step's task (scopeOfStepOn), at the
-	// phase its step runs as.
+	// phase that task stands at (TaskScope.at), which every read below of the phase the worker works
+	// takes.
 	scope, err := scopeOfStepOn(issue, stored, step)
 	if err != nil {
 		return err
 	}
-	issue = scope.issue
+	issue, at := scope.issue, scope.at()
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || root.Lingers() {
 		return err
 	}
-	finished, err := e.phaseFinished(ctx, tx, issue)
-	if err != nil || finished {
+	finished, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, at)
+	if err != nil || finished != nil {
 		return err
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue, role)
@@ -376,7 +377,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 			return err
 		}
 	}
-	if queuedRowCovers(run, *root, issue.Phase) {
+	if queuedRowCovers(run, *root, at) {
 		return nil
 	}
 	row := phaseRowIn(rows, issue, scope.walk, role)
@@ -385,7 +386,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its phases row names is sent that entry's work",
-			"issue", issue.Key, "role", role, "phase", issue.Phase, "entry", row.Entry, "launch", fact.Launch)
+			"issue", issue.Key, "role", role, "phase", at, "entry", row.Entry, "launch", fact.Launch)
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
@@ -409,15 +410,15 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
-		"issue", issue.Key, "role", role, "phase", issue.Phase, "launch", fact.Launch)
+		"issue", issue.Key, "role", role, "phase", at, "launch", fact.Launch)
 	return nil
 }
 
 // readyStep is the first open step of issue whose role is role (OpenStepsOf, in task id order),
 // and false where none is: the step whose worker the ready of a claim of role gives its task
 // (readyWorkerTask), and the one each other reader of a role's open step takes. Each running
-// step's worker is given its own, at the phase its step runs as (IssueAtStep), whichever phase
-// the issue stands in.
+// step's worker is given its own, at the phase its step runs as (the scope of its task,
+// scopeOfStep, TaskScope.workPhase), whichever phase the issue stands in.
 func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 	for _, step := range issue.Running {
 		if issue.TakesWork(step) && step.Role == role {

@@ -271,7 +271,7 @@ type Delivery struct {
 	Ran bool
 	// NewsOnly says the task was queued for news of the approved design alone
 	// (RequestDeliver.NewsOnly, the daemon's news-only start). It names its member's phase and run,
-	// so that it is dropped once the issue has left that phase (phaseHolds), but it is no task of
+	// so that it is dropped once that step no longer stands (stepStands), but it is no task of
 	// that phase: it hands the worker no work of the phase, only the news. So no reader of a
 	// claim's pending delivery takes it for the phase's task (StillWorked, HoldsWork), and the start
 	// or repair that sends the phase's task still sends it to a claim that holds one. The mark is
@@ -1366,7 +1366,8 @@ const (
 	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record whose record no longer
 	// tells (EndedWork.Tells), whose sentence is all it carries; it names no phase either.
 	dropSpentRelaunch
-	// dropPhaseLeft is a task of a phase or a run its issue has left (phaseHolds).
+	// dropPhaseLeft is a task of a step that no longer stands: its run ended, its task is held or
+	// stopped, or its issue moved to another run (stepStands).
 	dropPhaseLeft
 	// dropLookEnded is the task of a production check look that no longer holds (lookHolds).
 	dropLookEnded
@@ -1393,7 +1394,7 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 	if p.Relaunch() && !m.claim.EndedWork.Tells() {
 		return dropSpentRelaunch, nil
 	}
-	holds, err := m.phaseHolds(ctx, p)
+	holds, err := m.stepStands(ctx, p)
 	if err != nil {
 		return keepsTask, err
 	}
@@ -1832,8 +1833,8 @@ var ErrTaskSending = wait.New("the task is on its way to the agent")
 // (internal/daemon's outbox).
 //
 // The task goes whether or not a turn has taken it. Unsent, every send already drops it while
-// the issue waits (sendPending asks PhaseHolds first), but the return puts the issue back in that
-// same phase at the same run, where PhaseHolds holds it again, and a task held back the whole
+// the issue waits (sendPending asks StepStands first), but the return puts the issue back in that
+// same phase at the same run, where the step stands again, and a task held back the whole
 // wait — behind a suspension, an answered update round, a paced launch, a stale plugin or a turn
 // that outlives the wait — would then reach the worker before the return's own start is given
 // its slot. Taken, the turn that took it runs on, and a death that takes it back marked
@@ -1998,20 +1999,21 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-// phaseHolds asks whether the issue is still in the phase and run this task was queued for. A delivery
-// that names no phase is nobody's to drop — an operator's own, an architect's — and is never put
-// to the answer at all, so the exemption this package documents is this package's own rather
-// than a promise every implementation has to keep. A daemon with no workflow configured supplies
-// no answer, and every delivery holds.
-func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
-	if m.deps.PhaseHolds == nil || d.Phase == "" {
+// stepStands asks whether the step this task was queued for still stands (Deps.StepStands): the
+// claim runs an open run of the issue at the task's phase and run whose task is not held. A
+// delivery that names no phase is nobody's to drop — an operator's own, an architect's — and is
+// never put to the answer at all, so the exemption this package documents is this package's own
+// rather than a promise every implementation has to keep. A daemon with no workflow configured
+// supplies no answer, and every delivery holds.
+func (m *Machine) stepStands(ctx context.Context, d Delivery) (bool, error) {
+	if m.deps.StepStands == nil || d.Phase == "" {
 		return true, nil
 	}
-	holds, err := m.deps.PhaseHolds(ctx, m.claim, d)
+	stands, err := m.deps.StepStands(ctx, m.claim, d)
 	if err != nil {
-		return false, fmt.Errorf("read the phase of %s: %w", m.claim.Token, err)
+		return false, fmt.Errorf("read whether the step of %s's task stands: %w", m.claim.Token, err)
 	}
-	return holds, nil
+	return stands, nil
 }
 
 // lookHolds asks whether the production check look this task was queued for still holds

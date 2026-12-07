@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -32,15 +33,25 @@ import (
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
 // pull request is that task's own row among the issue's rows (record.Store.TaskPullRequestRows),
 // which for the one task of a plan of one is the issue's merge pull request, and branch its branch
-// (record.PlanTask.BranchOf), and taskState its state; issue stands where the issue stands for that
-// task alone (record.StandingOfTask), whatever the plan's count of tasks. recorded is the issue
-// itself whatever its plan, the record a refusal about the issue reads (the done issue's,
-// CHECK_LOOK_NOT_SERVED). noStep says the completion is of no task of the plan, and of no phase of
-// it. Of an issue with no plan rows, task and taskState are "", issue is the issue itself, branch
-// the issue's own and the pull request the issue's own row, as before tasks.
+// (record.PlanTask.BranchOf), and taskState its state. phase and hold are where the completing
+// task stands alone (record.StandingOfTask), whatever the plan's count of tasks; of an issue with
+// no plan rows, and of a completion of no task of the plan (noStep), the issue's own phase and hold
+// as its record holds them, as before tasks. issue is the issue's own record whatever its plan,
+// which carries no task's standing: a refusal about the issue reads it (the done issue's,
+// CHECK_LOOK_NOT_SERVED), and every reading of where the completion stands reads phase and hold.
+// noStep says the completion is of no task of the plan, and of no phase of it. Of an issue with no
+// plan rows, task and taskState are "", branch the issue's own and the pull request the issue's
+// own row, as before tasks.
+//
+// completion is the phase of the run the claim completing runs, or last ran, at the issue's
+// generation (record.Store.RunPhase), and ran whether that claim runs or ran one there at all: the
+// phase a completion is of (answerCompletion).
 type completionPosition struct {
 	issue          *record.Issue
-	recorded       *record.Issue
+	phase          phase.Phase
+	hold           *record.Hold
+	completion     phase.Phase
+	ran            bool
 	taskState      record.TaskState
 	treeGeneration uint64
 	lingers        bool
@@ -59,7 +70,7 @@ type completionPosition struct {
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the issue stands in for that task, by the rule of record.RoleRowAt). The routes
+// and the phase the completing task stands in, by the rule of record.RoleRowAt). The routes
 // read from it the phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row
 // no start has stamped) and whether the start that raised it moved the issue back
 // (record.PhaseRow.EntryMovedBack), whether the row records its completion of that phase
@@ -67,7 +78,7 @@ type completionPosition struct {
 // of the implementer's row, the handoff record it last named for a file-backed phase
 // (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
-	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
+	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold))
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the
@@ -99,8 +110,8 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		if err != nil {
 			return err
 		}
-		pos := completionPosition{issue: issue, recorded: issue, treeGeneration: root.TreeRun(), lingers: root.Lingers(), branch: claim.IssueBranch(key),
-			rows: rows}
+		pos := completionPosition{issue: issue, phase: issue.Phase, hold: issue.Hold, treeGeneration: root.TreeRun(), lingers: root.Lingers(),
+			branch: claim.IssueBranch(key), rows: rows}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
 			task, ok, err := s.completingTask(ctx, tx, *issue, stored, completing)
@@ -114,20 +125,23 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
 				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
 				// A completion is keyed and judged where its task stands, whatever the plan's
-				// count of tasks, by the rule the workflow reads its copy of the issue for that
-				// task with (workflow's scopeStanding, over record.StandingOfTask), on the line
-				// that task walks, read from the plan as the workflow reads it (walkOfTask): a
-				// task whose agent runs no step, a late report, a step that waits or a stopped
-				// task among them, stands where its own place puts it. The merger's owed
-				// completion in verifying reaches the workflow rather than being refused as a
-				// finished task's, by the case of record.StandingOfTask that holds it.
-				standing := *issue
-				standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
-				pos.issue = &standing
+				// count of tasks, by the rule the workflow reads its task's standing with
+				// (workflow's TaskScope.standing, over record.StandingOfTask), on the line that
+				// task walks, read from the plan as the workflow reads it (walkOfTask): a task
+				// whose agent runs no step, a late report, a step that waits or a stopped task
+				// among them, stands where its own place puts it. The merger's owed completion in
+				// verifying reaches the workflow rather than being refused as a finished task's,
+				// by the case of record.StandingOfTask that holds it.
+				pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
 			}
 		}
 		pos.pass = counts.Pass
 		if !pos.noStep {
+			// The phase of the run the completing claim runs or last ran, read in this snapshot
+			// beside where its task stands: the phase its completion is of.
+			if pos.completion, pos.ran, err = s.records.RunPhase(ctx, tx, key, issue.Generation, completing); err != nil {
+				return err
+			}
 			prs, err := s.records.TaskPullRequestRows(ctx, tx, key)
 			if err != nil {
 				return err
@@ -137,7 +151,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				pos.pullRequest = &pr
 				// The worker a merge forward holds is the role of the open run of the pull
 				// request's task (record.MergeForwardWorker), so the runs are read where one is owed.
-				if _, owed := record.OwedMergeForward(pr, pos.issue.Phase); owed {
+				if _, owed := record.OwedMergeForward(pr, pos.phase); owed {
 					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
 						return err
 					}

@@ -126,10 +126,13 @@ export interface LegionDaemonClient {
   /** One issue's record, the value the whole state holds under `issues.<key>`, or `undefined`
    * for an issue the daemon records nothing of, which it answers 404 `RECORD_NOT_FOUND`. Every
    * other refusal throws, so a caller's `undefined` is the absent record and its `catch` is the
-   * read that failed. `signal` aborts the request, its answer's body included. */
+   * read that failed. `claim` names a claim by its token (`?claim=`), for which the record adds
+   * `completionPhase`, the phase that claim's completion is of; a daemon before the
+   * completion-phase entry ignores it and adds nothing. `signal` aborts the request, its answer's
+   * body included. */
   readonly record: (
     issue: string,
-    options?: { readonly signal?: AbortSignal }
+    options?: { readonly claim?: string; readonly signal?: AbortSignal }
   ) => Promise<LegionIssue | undefined>;
   /** That the daemon is serving, and the project it serves: one word for the controller's boot
    * check, which read the whole state for it before. */
@@ -888,10 +891,12 @@ export function createLegionDaemonClient(
   return {
     state: () => read("GET", "/legion/v1/state", LegionStateResponse),
     record: async (issue, reading) => {
+      const claim =
+        reading?.claim === undefined ? "" : `?claim=${encodeURIComponent(reading.claim)}`;
       try {
         return await read(
           "GET",
-          `/legion/v1/issues/${encodeURIComponent(issue)}/record`,
+          `/legion/v1/issues/${encodeURIComponent(issue)}/record${claim}`,
           LegionIssueRecordResponse,
           undefined,
           reading?.signal

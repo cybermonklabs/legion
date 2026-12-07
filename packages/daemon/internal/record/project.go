@@ -220,10 +220,16 @@ func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 // among them. A hold the record names no phase for answers phase.Held itself, which is all the
 // daemon knows of it.
 func StandsAt(issue Issue) phase.Phase {
-	if HeldForChildren(issue) {
+	return StandsAtOf(issue.Phase, issue.Hold)
+}
+
+// StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
+// standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries.
+func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if at == phase.Held && hold != nil && hold.Reason == HoldForChildren {
 		return phase.Retro
 	}
-	return PlacedAt(issue)
+	return PlacedAtOf(at, hold)
 }
 
 // PlacedAt is the phase of the place issue's task stands at on its walk (PhaseAt): the issue's own
@@ -240,10 +246,15 @@ func StandsAt(issue Issue) phase.Phase {
 // line of the retro beside the merge, and moves no task. Every reader that decides from where the
 // issue stands reads StandsAt.
 func PlacedAt(issue Issue) phase.Phase {
-	if issue.Phase == phase.Held && issue.Hold != nil {
-		return issue.Hold.From
+	return PlacedAtOf(issue.Phase, issue.Hold)
+}
+
+// PlacedAtOf is PlacedAt over a standing, at with hold, read for no issue (StandsAtOf).
+func PlacedAtOf(at phase.Phase, hold *Hold) phase.Phase {
+	if at == phase.Held && hold != nil {
+		return hold.From
 	}
-	return issue.Phase
+	return at
 }
 
 // StandsIn says whether the phase issue stands at (StandsAt) is one of phases. It is the one shape

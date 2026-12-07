@@ -1087,15 +1087,6 @@ func OpenRoleSteps(issue record.Issue) []record.RunningStep {
 	return steps
 }
 
-// IssueAtStep is issue as a reader that gives step its work reads it: the issue standing at the
-// phase step runs as, so what the reader queues for the step names that phase, and two steps of
-// one issue at two phases are two starts rather than one start of the issue's phase. For an
-// issue whose one task runs, that is the issue's own phase.
-func IssueAtStep(issue record.Issue, step record.RunningStep) record.Issue {
-	issue.Phase = step.Phase
-	return issue
-}
-
 // PromotedOwners is the roles a promotion brings back on a member's own work (admit's
 // startMidPhaseMembers): the role of each of its steps that take work (OpenStepsOf), in task id
 // order, each once. A held member and one at an architect's step (accepting) have none, and so

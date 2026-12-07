@@ -291,6 +291,27 @@ func ParseSteps(text string) ([]Step, error) {
 	return steps, nil
 }
 
+// DefaultStepWords is `default_steps` for a project that names none, as the file would write it:
+// today's line up to the owner's acceptance. With the retro and the merge Legion runs after them,
+// that is today's seven phases (phase.Order). It is the one definition of the default steps:
+// the configuration reads it for a project that names none (config's RunsByDefault), and the
+// record for the task default of a run with no plan rows (record.TodaysSteps).
+var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+
+// defaultSteps is DefaultStepWords read as steps, once.
+var defaultSteps = func() []Step {
+	steps, err := ParseSteps(strings.Join(DefaultStepWords, " "))
+	if err != nil {
+		panic("plan: the default steps are outside the plan's grammar: " + err.Error())
+	}
+	return steps
+}()
+
+// DefaultSteps is DefaultStepWords as steps. The answer is the caller's own.
+func DefaultSteps() []Step {
+	return slices.Clone(defaultSteps)
+}
+
 // StepsOf is the steps task t runs: its own when its block names any, the project's defaults
 // when it names neither steps nor a sub-owner, and none for the task of a sub-owner, whose
 // work is its parts. The answer is t's or defaults' own slice, which the caller does not change.

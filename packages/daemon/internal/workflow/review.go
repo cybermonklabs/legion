@@ -357,9 +357,9 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	issue, w := &s.issue, s.walk
+	issue, w, at := &s.issue, s.walk, s.at()
 	var reviewer record.PhaseRow
-	if issue.Phase == phase.Reviewing {
+	if at == phase.Reviewing {
 		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
@@ -373,7 +373,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			if why == record.ConflictCheckNotGreen {
 				checks = classify.RequiredWithNoPass(fact.Rules, green)
 			}
-			if err := e.mergeForward(ctx, tx, *issue, w, pr, why, checks); err != nil {
+			if err := e.mergeForward(ctx, tx, s, pr, why, checks); err != nil {
 				return intake.Result{}, err
 			}
 		} else {
@@ -388,22 +388,22 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 				required = fact.Rules.Required
 			}
 			e.logOnCommit(ctx, "workflow: a confirmed conflict needs no merge yet",
-				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "phase", issue.Phase,
+				"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "base", base, "phase", at,
 				"required", required, "green", green, "headChecks", pr.HeadChecks)
 		}
 		if err := e.tellConfirmedConflict(ctx, tx, *issue, pr); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	if issue.Phase != phase.Reviewing {
+	if at != phase.Reviewing {
 		return intake.Result{}, nil
 	}
 	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
 		if deferredReviewOf(reviewer, pr) != nil {
-			return intake.Result{}, e.finishDeferredReview(ctx, tx, *issue, reviewer, pr, byMergeState)
+			return intake.Result{}, e.finishDeferredReview(ctx, tx, *issue, at, reviewer, pr, byMergeState)
 		}
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pr, e.reviewRound(*issue, reviewer, &prior), byMergeState)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pr, e.reviewRound(at, reviewer, &prior), byMergeState)
 	return intake.Result{}, err
 }
 
@@ -790,7 +790,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	for _, step := range ownSteps(issue.RunningAt(at), task) {
 		roles = append(roles, step.Role)
 	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue)
+	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
 	if err != nil {
 		return err
 	}
@@ -1062,7 +1062,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
 	// changes how the round is stuck.
-	before, by := e.reviewRound(*issue, reviewer, pr), byOtherReview
+	before, by := e.reviewRound(s.at(), reviewer, pr), byOtherReview
 	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerSession)
 	if reviewerAnswered {
 		before, by = round{}, byAnswer
@@ -1152,15 +1152,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	// The decision belongs to the review round, not to the pull request's head: the round must
 	// still know, when the reviewer completes, what the review decided, on which head, and what
-	// it said for the next round's implementer. The round is open while the issue stands in
-	// reviewing, a hold from reviewing counted as standing there (record.StandsIn, the one shape
-	// every question about where an issue stands is written over), since the retry puts it back
-	// there with the reviewer's work kept. A review outside the round decides nothing and counts
-	// no round. An approval is judged against the head it names when the review ends
-	// (classify.ApprovalStands). Every review that gets here decides the round, and the only
+	// it said for the next round's implementer. The round is open while the task stands in
+	// reviewing, a hold from reviewing counted as standing there (TaskScope.standsAt), since the
+	// retry puts it back there with the reviewer's work kept. A review outside the round decides
+	// nothing and counts no round. An approval is judged against the head it names when the review
+	// ends (classify.ApprovalStands). Every review that gets here decides the round, and the only
 	// review-App review that does is the reviewer's own (RefusesRound), so a review the review App
 	// did not submit is a person's, whose approval waits for the reviewer's completion (reviewRound).
-	if !record.StandsIn(*issue, phase.Reviewing) {
+	if s.standsAt() != phase.Reviewing {
 		return intake.Result{}, nil
 	}
 	reviewer.Decision = &record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
@@ -1484,8 +1483,8 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 // head, since the decision it needs is of the head: no review decided it (stuckUndecided), or its
 // approval is of other code than the head's (stuckApprovedOtherCode). An approval of a head that
 // code is on its way from keeps the round open, and classify.CodeOnItsWay says when that is.
-func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record.PullRequest) round {
-	if issue.Phase != phase.Reviewing {
+func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pr *record.PullRequest) round {
+	if at != phase.Reviewing {
 		return round{}
 	}
 	completed := row.Completed()
@@ -1503,7 +1502,7 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record
 	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
 		if row.Decision.Person {
 			if !completed {
-				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(issue, row, pr)}
+				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, row, pr)}
 			}
 			if row.HandoffCommit != row.Decision.Head {
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: personApprovalUnreadReason(row, *pr)}
@@ -1524,7 +1523,7 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record
 		// approval of a head held in a confirmed conflict, which waits on no answer of GitHub's,
 		// since none changes until the base is merged forward: classify.RoundWaitsOnMergeState holds
 		// for neither, whatever the merge state of the second.
-		if !classify.RoundWaitsOnMergeState(issue, row, pr) {
+		if !classify.RoundWaitsOnMergeState(at, row, pr) {
 			return round{outcome: roundApproved}
 		}
 		// The round waits on GitHub's answer for the head, quietly or told as
@@ -1636,8 +1635,8 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 }
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, before round, by string, reviewerAnswered bool) (bool, error) {
-	issue := s.issue
-	r := e.reviewRound(issue, row, pr)
+	issue, at := s.issue, s.at()
+	r := e.reviewRound(at, row, pr)
 	switch r.outcome {
 	case roundRejected:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -1661,7 +1660,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 				}
 			}
 			if classify.ReviewedConflictingHead(&row, pr) {
-				if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
+				if _, owed := record.OwedMergeForward(*pr, at); owed {
 					return false, nil
 				}
 			}
@@ -1906,13 +1905,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if err != nil {
 		return false, issue, err
 	}
-	if e.technicalReviewReadOwed(*issue, reviewer, pr) {
+	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
 		return true, issue, nil
 	}
 	if cause == causeHeadSettled && settlementRedecidesConflict(*issue, s.walk.Line, &reviewer, *pr) {
 		return true, issue, nil
 	}
-	r := e.reviewRound(*issue, reviewer, pr)
+	r := e.reviewRound(s.at(), reviewer, pr)
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 

@@ -2948,8 +2948,11 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // Engine.handoff), which refuses a completion of an entry raised between the two reads. entry is
 // the entry the claim's worker is on (HandoffComplete.Entry), current the entry the role's phases
 // row names (record.PhaseRow.Entry), and movedBack whether the move that raised it was a move back
-// (record.PhaseRow.EntryMovedBack); issue is the record as the same read holds it, pr the pull
-// request it holds, and pending the claim's queued task, which only the route reads.
+// (record.PhaseRow.EntryMovedBack); issue is the record as the same read holds it, its running
+// steps among it, at the phase the completion's task stands at as that judge reads it (the
+// workflow's scope of the task, TaskScope.at; the route's position of it), never the copy of the
+// issue's phase the record keeps, pr the pull request it holds, and pending the claim's queued
+// task, which only the route reads.
 //
 // Like a completion of a run that is over (HANDOFF_STALE_GENERATION), a completion of a phase
 // entry the issue's phase has moved past is refused, and for the reason the run alone cannot
@@ -2968,8 +2971,8 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // for a task its owner or a failed step stopped, refuses it as the report of the step the stop
 // ended (workflow's lateReport).
 //
-// Where the two differ, the rule first asks whether the role works the phase the issue stands in,
-// a running step of the role standing there (record.Issue.RunsAt), because the entry it
+// Where the two differ, the rule first asks whether the role works at, the phase the task stands
+// at, a running step of the role standing there (record.Issue.RunsAt), because the entry it
 // compares is the role's own row's, which stays where the role's last phase
 // left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
 // taken completion always moves the phase on, so a behind completion taken here leaves its claim
@@ -2979,7 +2982,7 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // record, or one of an entry before the one the role was handed and left unreported — meets this
 // rule in another role's phase, where StaleEntry's words would tell the worker that the task of
 // the entry the phase is on is owed to it and comes by itself. That task is queued for the phase
-// the issue has left, and is dropped rather than sent (supervise's phaseHolds), so a worker that
+// the issue has left, and is dropped rather than sent (supervise's stepStands), so a worker that
 // obeyed would wait for a task nobody sends. Such a completion is answered
 // HANDOFF_NOT_CURRENT_PHASE instead (NotCurrentPhase), the code every worker's prompt names for a
 // completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
@@ -2993,21 +2996,20 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
 // entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
 // takes it.
-func EntryFence(issue record.Issue, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+func EntryFence(issue record.Issue, at phase.Phase, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
 	if !record.EntriesDiffer(entry, current) {
 		return nil
 	}
-	p := issue.Phase
-	if !issue.RunsAt(p, role) {
-		return NotCurrentPhase(role, p, issue.Key)
+	if !issue.RunsAt(at, role) {
+		return NotCurrentPhase(role, at, issue.Key)
 	}
 	if entry > current {
-		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, p, current, entry)}
+		return &Refusal{Status: 409, Code: StaleEntryCode, Message: unraisedEntry(issue.Key, role, at, current, entry)}
 	}
-	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
-	_, _, recordBacked := phase.Handoff(p)
+	// The role works at, so the record at ends with, if any, is this role's (phase.Handoff).
+	_, _, recordBacked := phase.Handoff(at)
 	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
-		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
+		return StaleEntry(issue.Key, role, at, current, entry, pending, clause)
 	}
 	return nil
 }

@@ -6,7 +6,7 @@
 // one place the daemon's internal packages can be imported from.
 //
 //	phase <role>             prints the phase the role's worker runs in, the first phase
-//	                         workflow.RoleFor gives to the role, then on a second line the word of
+//	                         workerPhases gives to the role, then on a second line the word of
 //	                         the handoff record that phase ends with (handoffWords), empty for a
 //	                         phase that ends with none
 //	pane                     reads a paneRequest (JSON) on stdin, writes the claim's gh bundle
@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const usage = "usage: daemon-pane phase <role> | pane < request.json | prompt <role> <root|child> <repository> <default branch>"
@@ -71,24 +70,33 @@ func main() {
 	}
 }
 
-// handoffWords is the word of the handoff each handoff phase ends with: this program's one
+// handoffWords is the word of the handoff each handoff phase ends with: this program's
 // restatement of the daemon, and its own copy rather than the daemon's phase table because one
 // program runs against each label's checkout of the daemon module, and that table has had more
 // than one name (phase.HandoffFile, then phase.Handoff). Every other answer here is the daemon's
-// own function (daemon-pane.ts).
+// own function (daemon-pane.ts), but for workerPhases.
 var handoffWords = map[phase.Phase]string{
 	phase.Planning: "plan", phase.Implementing: "implement", phase.Testing: "test", phase.Reviewing: "review",
 }
 
+// workerPhases is the phase each phase-worker role's worker runs in: this program's second
+// restatement of the daemon, for the reason handoffWords is one. The daemon's function of it
+// (phase.RoleFor, forwarded as workflow.RoleFor) was deleted when the role that works a step
+// became the step-run row's, and the read that replaced it (record.TodaysRole) is in no older
+// checkout this program runs against.
+var workerPhases = map[claim.Role]phase.Phase{
+	claim.RolePlanner: phase.Planning, claim.RoleImplementer: phase.Implementing, claim.RoleTester: phase.Testing,
+	claim.RoleReviewer: phase.Reviewing,
+}
+
 func printPhase(role claim.Role) error {
-	for _, p := range phase.All {
-		if workflow.RoleFor(p) == role {
-			fmt.Println(p)
-			fmt.Println(handoffWords[p])
-			return nil
-		}
+	p, ok := workerPhases[role]
+	if !ok {
+		return fmt.Errorf("%q works no phase", role)
 	}
-	return fmt.Errorf("%q works no phase", role)
+	fmt.Println(p)
+	fmt.Println(handoffWords[p])
+	return nil
 }
 
 // rigProject, rigRoot and rigChild are the claim `prompt` composes for: the rig's project, the

@@ -18,9 +18,10 @@ import (
 )
 
 // mergeForward is the daemon's act on a confirmed conflict that R0 found a reason to act on, why
-// (dispatch://INFRA-4374 R0, R1; classify.ConflictNeedsMerge): the issue keeps the phase it stands
-// in (record.StandsAt), no phase entry starts and no supervise row is written, so an issue past
-// its review takes no admission slot for the merge, and the role the phase asks
+// (dispatch://INFRA-4374 R0, R1; classify.ConflictNeedsMerge), on s, the scope of the task whose
+// pull request pr is: the task keeps the phase it stands in (TaskScope.standsAt), no phase entry
+// starts and no supervise row is written, so an issue past its review takes no admission slot for
+// the merge, and the role the phase asks
 // (record.MergeForwardAsker) is asked, on its own role topic, to merge the base forward onto the
 // head and push (record.MergeForwardAsk): the implementer before merging, and in merging the
 // merger, whose merge it is (cybermonklabs/legion#4979). Outside implementing it also tells the
@@ -55,11 +56,12 @@ import (
 // on a phase entry alike.
 //
 // The roles are addressed as every role message of the daemon is (addressRoles), each once, and
-// a pull request that is not open, an issue where no merge forward stands at the place its task
-// stands at on w's line (classify.MergeForwardStands of the place record.PlacedAt names there,
+// a pull request that is not open, an issue where no merge forward stands at the place s's task
+// stands at on its line (classify.MergeForwardStands of the place TaskScope.placedAt names there,
 // Walk.placeIn: the implementer's place or a place after it, read by the place, since every step
 // of a role the deployment defines runs as step), and a tree that lingers (record.TreeLingers,
-// where every role is suspended) are asked nothing.
+// where every role is suspended) are asked nothing. The phase the ask is of is the one s's task
+// stands at (TaskScope.standsAt).
 //
 // checks is the required checks with no pass on the head (classify.RequiredWithNoPass) where why
 // is record.ConflictCheckNotGreen, which mergeability gives, and nil for every other why: the
@@ -67,9 +69,9 @@ import (
 // them, as each row of the ask that states its reason does later (mergeForwardMessageOf), so the
 // role reads which checks the merge is asked for. The move into a phase
 // decides with no rules, which never answers that why, and passes none (mergeForwardOnEntry).
-func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, why record.ConflictWhy, checks []string) error {
-	at := record.StandsAt(issue)
-	place, _ := w.placeIn(record.PlacedAt(issue))
+func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, why record.ConflictWhy, checks []string) error {
+	issue, w, at := s.issue, s.walk, s.standsAt()
+	place, _ := w.placeIn(s.placedAt())
 	if pr.State != record.PullRequestOpen || !classify.MergeForwardStands(w.Line, place) {
 		return nil
 	}
@@ -115,10 +117,10 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	if at != phase.Implementing {
-		// A held issue stands in held, not in the phase its hold came from (StandsAt), such as an
-		// issue held from testing whose conflict a read confirms (mergeability).
+		// A held task stands in held, not in the phase its hold came from (TaskScope.standsAt),
+		// such as a task held from testing whose conflict a read confirms (mergeability).
 		stays := "stays in " + string(at)
-		if issue.Phase == phase.Held {
+		if s.at() == phase.Held {
 			stays = "stays held from " + string(at)
 		}
 		reason := fmt.Sprintf("the head %s conflicts with %s (%s): the %s is asked to merge %s forward, and the issue %s",
@@ -145,12 +147,12 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, issue record.Issue
 // asks the merger about a recorded conflict. An outstanding ask carried to another phase is
 // reconsidered with no fresh rules.
 func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-	issue, w := s.issue, s.walk
+	issue, at := s.issue, s.standsAt()
 	pr, err := e.store.PullRequestOfTask(ctx, tx, issue.Key, s.pullRequestTask())
 	if err != nil || pr == nil {
 		return err
 	}
-	if issue.Phase == phase.Implementing {
+	if s.at() == phase.Implementing {
 		if err := e.dropMergeForward(ctx, tx, pr); err != nil {
 			return err
 		}
@@ -166,7 +168,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 		return nil
 	}
 	asked, open := record.OpenMergeForward(*pr)
-	if open && record.MergeForwardOwedAt(asked, record.StandsAt(issue)) {
+	if open && record.MergeForwardOwedAt(asked, at) {
 		if asked.Asked() == claim.RoleMerger {
 			if err := e.askMergerAtEntry(ctx, tx, s); err != nil {
 				return err
@@ -174,11 +176,11 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		return e.holdStartedWorker(ctx, tx, issue, pr, nil)
 	}
-	if classify.ConflictRound(*pr) && (open || record.StandsIn(issue, phase.Merging)) {
+	if classify.ConflictRound(*pr) && (open || at == phase.Merging) {
 		// With no rules the decision never answers required-check-not-green, so the ask names no
 		// check.
-		if why := classify.ConflictNeedsMerge(issue, w.Line, pr, nil, nil, nil); why != "" {
-			if err := e.mergeForward(ctx, tx, issue, w, pr, why, nil); err != nil {
+		if why := classify.ConflictNeedsMerge(issue, s.walk.Line, pr, nil, nil, nil); why != "" {
+			if err := e.mergeForward(ctx, tx, s, pr, why, nil); err != nil {
 				return err
 			}
 		}
@@ -350,7 +352,7 @@ func (e *Engine) askMergerAtEntry(ctx context.Context, tx pgx.Tx, s TaskScope) e
 		return err
 	}
 	e.logOnCommit(ctx, mergerAskedAtEntryLine, "issue", issue.Key, "tree", issue.Tree, "role", claim.RoleMerger,
-		"launch", launch, "sentLaunch", pr.MergeForward.SentLaunch, "phase", record.StandsAt(issue), "pullRequest", pr.Number,
+		"launch", launch, "sentLaunch", pr.MergeForward.SentLaunch, "phase", s.standsAt(), "pullRequest", pr.Number,
 		"head", pr.MergeForward.Head, "askedIn", pr.MergeForward.Phase)
 	return nil
 }
@@ -647,7 +649,7 @@ func (e *Engine) owedAskClause(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	if err != nil || pr == nil {
 		return "", err
 	}
-	asked, owed := record.OwedMergeForward(*pr, record.StandsAt(issue))
+	asked, owed := record.OwedMergeForward(*pr, s.standsAt())
 	if !owed || asked.Asked() != role {
 		return "", nil
 	}
@@ -869,7 +871,7 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	at := record.StandsAt(issue)
+	at := s.standsAt()
 	var recipients []roleRecipient
 	// The landed reaches the role of the open run of pr's task where the issue stands
 	// (mergeForwardWorker).

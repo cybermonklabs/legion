@@ -172,7 +172,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 		if start.Runs, err = store.OpenRuns(ctx, tx, []string{root.Key}); err != nil {
 			return ArchitectStart{}, err
 		}
-		finishedBy, err := phaseFinishedBy(ctx, store, tx, root)
+		finishedBy, err := phaseFinishedBy(ctx, store, tx, root.Key, root.Phase)
 		if err != nil {
 			return ArchitectStart{}, err
 		}
@@ -381,7 +381,7 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // (merged, transition), so the sentence says what the merge's notice says of a root
 // (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that
 // a person closes the root. Otherwise it turns on the role that works the root at that phase
-// (record.Issue.RunWorkerAt over its open runs: phase.RoleFor's role, and at step the role of the
+// (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at step the role of the
 // open run of the root's step there, else of the step its plan names there): the worker of a step
 // a worker works is started by the daemon — by that promotion where the carry put the root there,
 // by the transition that moved it where it moved on — admitted and accepting are the architect's

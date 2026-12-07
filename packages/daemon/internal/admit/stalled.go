@@ -328,11 +328,12 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 		return err
 	}
 	// The step a stop ended is no running step, and the notice names its role all the same, read
-	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep).
+	// from the plan rows of each member its stopped task holds (record.Store.StoppedStep, for no
+	// named task: the first stopped task's step while a stop holds the member).
 	stoppedSteps := map[string]claim.Role{}
 	for _, root := range unsent {
 		for _, member := range members[root.Key] {
-			step, ok, err := a.store.StoppedStep(ctx, tx, member)
+			step, ok, err := a.store.StoppedStep(ctx, tx, member, "")
 			if err != nil {
 				return err
 			}

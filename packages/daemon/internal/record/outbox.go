@@ -3110,13 +3110,13 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 // there, task being the task of the pull request the merge forward is of (PullRequest.Task): the
 // role of the first running step of that task at at whose run is open among runs, the issue's open
 // runs, else of the first running step of that task the plan names there (Issue.RunWorkerAt),
-// which at step is the role the plan names, and the role phase.RoleFor gives at where no step of
+// which at step is the role the plan names, and the role that works at on today's line where no step of
 // that task runs there. It answers whether step of a merge forward, a hold or a landed, goes to
 // that worker (MergeForwardReaches). It is the one rule the workflow addresses the hold and the
 // landed by (workflow's mergeForward, heldWorker, which the start's hold and the completion fence
 // read, and mergeForwardLanded): each goes to the worker of the phase it names, and to no other
 // role. A row of either is validated against the phase it names alone (validateOutboxPayload),
-// which holds no issue and no run: phase.RoleFor's role outside step, and a role the deployment
+// which holds no issue and no run: the role of its phase on today's line (TodaysRole) outside step, and a role the deployment
 // defines at step.
 func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
 	worker := issue.RunWorkerAt(runs, task, at)
@@ -3426,14 +3426,15 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 }
 
 // tells is the worker of the phase a review names that the reviewer tells what it decided beside
-// the architect (Message): the role phase.RoleFor gives that phase, the planner, the tester, the
-// implementer in retro or the merger, and "" where that is the architect, in accepting, or the
-// reviewer itself. It is "" for every other step, which tells nobody.
+// the architect (Message): the role that works that phase on today's line (TodaysRole), since the
+// row names a phase and no run, the planner, the tester, the implementer in retro or the merger,
+// and "" where that is the architect, in accepting, the reviewer itself, or no role of the line. It
+// is "" for every other step, which tells nobody.
 func (p MergeForwardMessage) tells() claim.Role {
 	if p.Step != MergeForwardReview {
 		return ""
 	}
-	if worker := phase.RoleFor(p.Phase); worker != claim.RoleArchitect && worker != p.Role {
+	if worker := TodaysRole(p.Phase); worker != claim.RoleArchitect && worker != p.Role {
 		return worker
 	}
 	return ""
@@ -4255,9 +4256,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				if !claim.IsDeploymentRole(value.Role) {
 					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
-			} else if worker := phase.RoleFor(value.Phase); worker != value.Role {
-				// Outside step the worker of a phase is the role phase.RoleFor names, whichever run
-				// works it (MergeForwardWorker), so the row's phase alone says whom it goes to.
+			} else if worker := TodaysRole(value.Phase); worker != value.Role {
+				// Outside step the worker of a phase is the role of Legion's own step there, whichever
+				// run works it (MergeForwardWorker): the row holds no run and no plan, so its phase
+				// alone, on today's line (TodaysRole), says whom it goes to.
 				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)
 			}
 		}

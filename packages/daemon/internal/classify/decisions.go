@@ -1270,9 +1270,11 @@ func withoutDeletions(pushes []record.ClassifiedPush) []record.ClassifiedPush {
 // mergeStateOwed refuses a pull request that is not open, so the state the record holds is the
 // one it held before the merge. A closed one merges nothing until a reopen, and a reopen asks for
 // a read of the head again (the opened handler, then Apply's askMergeState). Projection's
-// mergeWaitView makes no state test of its own and relies on this one.
-func RoundWaitsOnMergeState(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) bool {
-	if issue.Phase != phase.Reviewing || pr == nil || reviewer.Decision == nil {
+// mergeWaitView makes no state test of its own and relies on this one. at is the phase the step of
+// the round stands at: the engine's the task's (workflow's TaskScope.at), the state build's the
+// issue's copy.
+func RoundWaitsOnMergeState(at phase.Phase, reviewer record.PhaseRow, pr *record.PullRequest) bool {
+	if at != phase.Reviewing || pr == nil || reviewer.Decision == nil {
 		return false
 	}
 	// The moment passed is the record's own read time, not a clock: only whether the round ends is

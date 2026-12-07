@@ -234,29 +234,28 @@ func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
 
-// StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
-// expressions of the issue's key and of its run's generation: the role of the plan_steps row at
-// the place of a task of the run whose place is a step (plan_tasks.running_kind 'step'), the first
-// in task id order that runs or is held there (a held task stands at its place as the running task
-// of a held issue does) and whose start was delivered, else the first that is stopped there, since
-// a stopped task keeps its place; and the empty string where the run has no plan rows or no such
-// task stands at a step: no act yet (a task that has not started, or that stopped before its first
-// step), its retro or its merge. A step that waits for its agent (plan_tasks.step_wait) is left
-// out, as the issue's running steps leave it out (RunningColumn): nothing of it has started, and
-// the role the state route serves is the role of the first running step at step, so a role read
-// from a step that waits would be one the route never served. The subquery finds one row at most
+// StepRoleSQL is the role of the step an issue stands at, over key and generation, SQL expressions
+// of the issue's key and of its run's generation, read from the issue's step-run rows
+// (step_starts): the role that works the run (RunRoleSQL) of the open run of a step (kind 'step')
+// of that generation, the first in task id order, since a held task's run stays open while its
+// hold stands; else the latest run of the step a stopped task stands at (plan_tasks.state
+// 'stopped', at its place), whose run its stop ended, since a stopped task keeps its place; and
+// the empty string where the generation holds no such run: no act yet, a step that waits for its
+// agent, whose run its delivered start opens (nothing of it has started, as the issue's running
+// steps leave it out, RunningColumn), its retro or its merge. The subquery finds one row at most
 // whatever the plan's count of tasks.
 //
-// It is the one statement of that rule, and its one reader embeds this text: the value each write
-// of an issue records in issues.observed_step_role (record.Postgres.PutIssue). The issue's own
-// record reads that stored value back (record.Issue.ObservedStepRole), the step role the state
-// route serves and the state events compare, and computes none; its running steps and the idle
-// view read each running step of the issue (RunningColumn).
+// It is the one function of that role, and both its readers embed this text: the issue's own read,
+// which computes the role the state route serves (record's observedStepRoleColumn,
+// record.Issue.ObservedStepRole), and each write of an issue, which records the same function's
+// answer in issues.observed_step_role (record.Postgres.PutIssue), the copy the state events
+// compare before and after a write, since a move writes the rows before the issue.
 func StepRoleSQL(key, generation string) string {
-	return `coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation
-		and s.task = t.task and s.position = t.position
-		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'
-		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+	return `coalesce((select ` + RunRoleSQL("r") + ` from step_starts r
+		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
+		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
+		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
 }
 
 // RunRoleSQL is the role that works a run of a step, over row, the SQL name of its step_starts

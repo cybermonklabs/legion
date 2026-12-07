@@ -154,9 +154,9 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 }
 
 // owedBy is what claim c owes with its issue's record standing at position, the roles that work
-// the issue's phase read from the issue (record.Issue.RunningAt of its phase: the role of each
-// running step there), and owner the architect that owns c
-// (owningArchitect), which every answer about a recorded issue names, owed or not.
+// the phase its completing task stands in read from the issue (record.Issue.RunningAt of that
+// phase, completionPosition.phase: the role of each running step there), and owner the architect
+// that owns c (owningArchitect), which every answer about a recorded issue names, owed or not.
 //
 // The answer reads the record one way (dispatch://INFRA-2746 R1). Every claim it tells it owes a
 // completion would have that completion taken by the completion route (answerCompletion), the
@@ -270,16 +270,17 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 			return OwedResponse{Owes: true, Work: "the " + record.RetroName(*issue, run) + " of " + issue.Key, Architect: owner}
 		}
 	}
-	works := issue.RunsAt(issue.Phase, c.Role)
+	at := position.phase
+	works := issue.RunsAt(at, c.Role)
 	if position.lingers || !works {
 		return nothing
 	}
-	serving, entry, _ := claimServes(c, *issue)
+	serving, entry, _ := claimServes(c, *issue, at)
 	row := position.roleRow(c.Role)
 	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
-		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, issue.Phase, c.Role),
-		record.MergedInMerging(position.pullRequest, issue.Phase)) {
+		record.MergeForwardHolds(position.pullRequest, *issue, position.runs, at, c.Role),
+		record.MergedInMerging(position.pullRequest, at)) {
 		return nothing
 	}
-	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", issue.Phase, issue.Key), Architect: owner}
+	return OwedResponse{Owes: true, Work: fmt.Sprintf("the %s phase of %s", at, issue.Key), Architect: owner}
 }

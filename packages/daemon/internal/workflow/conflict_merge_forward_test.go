@@ -133,7 +133,7 @@ func onTodaysLine(t *testing.T, pool *pgxpool.Pool, at phase.Phase) map[claim.Ro
 	}
 	seedDefaultPlan(t, pool, "LEGION-208", 1)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, plan.DefaultTask, stepPlace(places[RoleFor(at)]), record.TaskRunning)
+		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, plan.DefaultTask, stepPlace(places[record.TodaysRole(at)]), record.TaskRunning)
 	})
 	return places
 }

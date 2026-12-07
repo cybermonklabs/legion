@@ -541,13 +541,16 @@ export interface PhaseOpRuntime {
   readonly claim: ClaimCapability;
   /** The build this process loaded, which `read_build` answers with (`pluginBuildOf`). */
   readonly build: PluginBuild;
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed (save at
-   * the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
+  /** What a completion by `role` reports beside its summary, read from the daemon's record of the
+   * issue (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
+   * phase the daemon names for the claim's completion (`completionPhase`), or, from a daemon
+   * before that key, of the issue's phase where the role works it; or `@-` alone where that
+   * phase writes none, where the claim's run has left it and Dispatch holds none of it, or where
+   * the implementer's record of a phase it left names no head. Throws naming the remedy when the
+   * phase the role works has no handoff record, Dispatch does not answer, a daemon that names no
+   * phase leaves the role at a phase it does not work, or, while the issue stands in implementing,
+   * the implementer's record names no head, the commit its workspace stands on is not pushed (save
+   * at the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
    * that commit. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
@@ -581,9 +584,14 @@ export async function mintClaimGrant(
 /** One issue's record, read from the record route (`LegionDaemonClient.record`), which answers
  * about two kilobytes where the whole-project body answers megabytes. The words for an issue
  * the daemon records nothing of are the ones `read_record` answered while it read the project.
- * Every other refusal of the route throws as it came. */
-async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<LegionIssue> {
-  const record = await daemon.record(issue);
+ * `claim`, a claim token, asks the record for the phase that claim's completion is of
+ * (`completionPhase`). Every other refusal of the route throws as it came. */
+async function recordFrom(
+  daemon: LegionDaemonClient,
+  issue: string,
+  claim?: string
+): Promise<LegionIssue> {
+  const record = await daemon.record(issue, claim === undefined ? undefined : { claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -1037,7 +1045,9 @@ async function completeHandoff(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
     );
   }
-  const record = await recordFrom(daemon, claim.issue);
+  // The record is read for the claim, so it carries the phase the claim's completion is of
+  // (`completionPhase`), which the report below reads.
+  const record = await recordFrom(daemon, claim.issue, claim.claimToken);
   // A completion carrying a rating of the plan and no verdict is the report of a retro Legion runs
   // as a task of no phase: on a done issue, the retro after the close, and, from the implementer
   // while the issue stands in merging or is held from it, the retro beside the merge, which goes on
@@ -1059,7 +1069,7 @@ async function completeHandoff(
     });
   }
   // The record and the commit are found before the grant is minted.
-  const report = await runtime.handoffReport(record.phase, claim.role, record.pullRequest);
+  const report = await runtime.handoffReport(record, claim.role);
   return daemon.handoffComplete({
     grantId: await mintClaimGrant(daemon, claim),
     summary: args.summary,

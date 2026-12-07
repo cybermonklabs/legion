@@ -48,7 +48,7 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	role, owner := RoleFor(at), issue.Key
+	role, owner := record.TodaysRole(at), issue.Key
 	if role == "" || role == claim.RoleArchitect {
 		var err error
 		owner, err = e.owningArchitect(ctx, tx, issue)

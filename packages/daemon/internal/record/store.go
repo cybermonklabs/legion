@@ -151,9 +151,10 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
 // branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands, observed_step_role, the step role the issue's
-// last write recorded (Issue.ObservedStepRole), as it stands, and tree_generation, the tree's run
-// (Issue.TreeGeneration). The four issues.memory_*
+// branch has run (MarkBranchStarted), as it stands, the step role the issue stands at, computed
+// from its step-run rows as it is read (observedStepRoleColumn, Issue.ObservedStepRole), and not
+// the copy its last write recorded, the issue's own state (issues.issue_state, Issue.OwnState) as
+// it stands, and tree_generation, the tree's run (Issue.TreeGeneration). The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
@@ -166,13 +167,23 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
 // each statement that selects it is a package variable built once (issueByKeySQL and those beside
 // each reader below), never text built again at every call.
-var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = `key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + observedStepRoleColumn + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, claim_left, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
+
+// observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
+// computes it from the issue's step-run rows (pods.StepRoleSQL, the one function of it), where the
+// issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
+// Issue.ObservedStepRole, which the state route serves. PutIssue writes issues.observed_step_role
+// from the same function, the copy a state event compares, so the route and the events answer
+// with one value.
+var observedStepRoleColumn = `case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +
+	`' and issues.held_from = '` + string(phase.Step) + `' and coalesce(issues.hold_reason, '') <> '` + string(HoldForChildren) +
+	`' then ` + pods.StepRoleSQL("issues.key", "issues.generation") + ` else '' end`
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -403,29 +414,41 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (issueColumns) takes the document only while that moment is the answer's now standing. A
 // zero version and an empty document or step are written as null, as the migration leaves them.
 //
-// observed_step_role is no value of the issue handed in: where the issue stands at step ($54,
-// StandsAt), it is read from the plan rows as they stand when the issue is written
-// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a move of the task wrote
-// first, and it is empty at every other phase. So each write records in the column the role of
-// the step the issue stands at as that write left it.
+// The phase copy (phase $6, held_from $13, hold_reason $15 and observed_step_role) is written only
+// where the write carries one ($60): PutStanding's write, which only the workflow's one writer
+// makes (workflow's putStanding), with the standing the workflow's one function computed
+// (PhaseCopy), and never from a field of the issue handed in. PutIssue's write carries none: an
+// update leaves the four columns as they stand, and an insert writes the issue at admitted with no
+// hold, as a record no move has reached stands. issue_state ($59) is the issue's own state as given
+// (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
+// in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
+// step role over the issue's step-run rows as they stand when the issue is written
+// (pods.StepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
+// first, and it is empty at every other phase. So each write of the copy records in the column the
+// role of the step the issue stands at as that write left it, the copy a state event compares; the
+// issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
+// statement that writes the issue, since the checks of the issues table hold the waits' columns
+// to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
+// no check.
 var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
 		resolved_known, resolved_priority, priority_from,
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
-		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
+		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state)
+		values ($1, $2, $3, $4, $5, case when $60::boolean then $6::text else 'admitted' end, $7, $8, $9, $10, $11, $12, case when $60::boolean then $13::text end, $14,
+		case when $60::boolean then nullif($15::text, '') end, $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58)
+		case when $60::boolean and $54::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
-		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
+		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
 		linger_until = excluded.linger_until,
-		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
-		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
+		held_from = case when $60::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
+		hold_reason = case when $60::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
 		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
 		awaiting_artifact = excluded.awaiting_artifact,
 		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
@@ -445,16 +468,37 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
-		observed_step_role = excluded.observed_step_role,
+		observed_step_role = case when $60::boolean then excluded.observed_step_role else issues.observed_step_role end,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
-		children_wait_readmission = excluded.children_wait_readmission
+		children_wait_readmission = excluded.children_wait_readmission,
+		issue_state = excluded.issue_state
 		returning ` + observedIssueColumns + `, now()`
 
+// PutIssue records issue as it is handed in, with none of the copy of its phase and its hold
+// (issues.phase, held_from, hold_reason, observed_step_role), which only PutStanding writes: an
+// update leaves the copy as it stands, and a new record stands at admitted with no hold. No code of
+// the daemon writes an issue through it: the workflow and admission write every issue through the
+// workflow's one writer (workflow's putStanding), which writes the copy beside it.
 func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
+	return s.putIssue(ctx, tx, issue, nil)
+}
+
+// PutStanding records issue with stands, where the workflow's one function puts it, as the copy of
+// its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement:
+// the one write of issues.phase, held_from, hold_reason and observed_step_role, none of which a
+// field of issue gives. Its one caller is the workflow's one writer (workflow's putStanding).
+func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error {
+	if stands.Phase == "" {
+		return fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
+	}
+	return s.putIssue(ctx, tx, issue, &stands)
+}
+
+// putIssue is PutIssue's and PutStanding's one upsert (putIssueSQL): the copy of the issue's
+// phase and hold where stands is not nil, and none of it where it is nil.
+func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands *PhaseCopy) error {
 	switch {
-	case issue.ViewTask != "":
-		return fmt.Errorf("put issue %s: a copy read for task %s is written by the workflow's putScope, which derives the issue's phase", issue.Key, issue.ViewTask)
 	case issue.Repo == "":
 		return fmt.Errorf("record issue %s: repository is required", issue.Key)
 	case issue.DefaultBranch == "":
@@ -470,10 +514,17 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
+	copied := stands != nil
+	var standing PhaseCopy
+	if copied {
+		standing = *stands
+	} else {
+		standing.Phase = phase.Admitted
+	}
 	var heldFrom any
 	var holdReason HoldReason
-	if issue.Hold != nil {
-		heldFrom, holdReason = string(issue.Hold.From), issue.Hold.Reason
+	if standing.Hold != nil {
+		heldFrom, holdReason = string(standing.Hold.From), standing.Hold.Reason
 	}
 	var awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredDocumentAt, sinceSeq, since any
 	var answeredBy Answer
@@ -523,7 +574,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 	if len(issue.CloseWait) > 0 {
 		closeWait = []byte(issue.CloseWait)
 	}
-	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
+	args := []any{issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(standing.Phase), int64(issue.Generation), issue.Status,
 		issue.Rank, issue.HandedOver, issue.TakenBack, issue.LingerUntil, heldFrom, issue.LastDispatchSeq, string(holdReason), issue.DispatchStatus,
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, string(answeredBy), answeredDetail,
 		sinceSeq, since, issue.Ancestry, issue.HandedOverFrom, issue.ToldParent, answeredDocument.Version, answeredDocumentAt,
@@ -531,7 +582,8 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		childrenWaitStart, childrenWaitTask, childrenWaitReason, childrenWaitSince, childrenWaitChildren, issue.ChildrenWaitedAt,
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission}
+		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
+		string(issue.OwnState), copied}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -925,7 +977,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var bindingPR *int
 	var bindingAt *time.Time
 	var bindingOwed *bool
-	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &generation, &issue.Status,
+	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
 		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
@@ -1046,13 +1098,14 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.Generation = uint64(generation)
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
-	// so its column is not decoded.
+	// so its column is not decoded. The running steps are read where the copy of its standing the
+	// row holds puts it (PhaseCopy), the copy the workflow's one writer wrote with the rows.
 	if standsAtStep(PlacedAt(issue)) {
 		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
-		issue.Running = RunningOf(issue, planned, rows)
+		issue.Running = RunningOf(PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, planned, rows)
 	}
 	return &issue, nil
 }
@@ -1065,16 +1118,18 @@ var (
 )
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
-// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone and with
-// issue's own phase and hold (RunningOf): the read of an issue whose task the caller has just
-// changed (workflow's moveTask), or whose hold for children it has just set or cleared in hand
-// (workflow's readRunning), before its write of the issue.
-func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]RunningStep, error) {
+// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
+// issue standing where stands says (RunningOf), never at issue's copy of its phase and hold: the
+// read of an issue whose task the caller has just changed (workflow's moveTask), or whose hold for
+// children it has just set or cleared in hand (workflow's readRunning), before its write of the
+// issue, each at the standing that move leaves (workflow's runningAt), and a backstop's read at the
+// phase the store read (internal/daemon's outbox.getsBackstop).
+func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
 		return nil, err
 	}
-	return RunningOf(issue, planned, rows), nil
+	return RunningOf(stands, planned, rows), nil
 }
 
 // readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
@@ -1092,19 +1147,25 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query, what string, issue Issu
 	return rows, planned, nil
 }
 
-// StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
-// issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
-// read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
-// phase is the one the hold is from, and of a copy read for one task (Issue.ViewTask) that task's
-// own step there, so a copy of one stopped task reads no other stopped task's step. A
-// run with no plan rows walks the one task default on today's line, as its running steps are read
-// (RunningOf), so the step its stop ended is that task's step at the phase the hold is from, with
-// the role of that phase. A stopped task's step is no running step (Issue.Running), and its role
-// still answers for the step the stop ended: the role a stop stopped and that starts again only
-// with its task, and the role a late report, a failed claim and an operator's retry of that step
-// each meet the stop with. ok is false for any other issue, and for a stop at no act.
-func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
-	if !HeldFor(issue, HoldTaskStopped) {
+// StoppedStep is the step that the stop of task, a task of issue's run, ended, read in tx from the
+// plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
+// task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
+// do. For task "", the read of a reader that holds the issue and names no task of it (a start that
+// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
+// first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
+// task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
+// with, which the workflow's one function wrote: a stop holds the issue only while no task of it
+// runs). A run with no plan rows has no task row a stop holds, since a stop settles the plan of its
+// first step first (workflow's stopTask); for task "" such a run walks the one task default on
+// today's line, as its running steps are read (RunningOf), so the step its stop ended is that
+// task's step at the phase the hold is from. A stopped task's step is no running step
+// (Issue.Running), and its role still answers for the step the stop ended: the role a stop stopped
+// and that starts again only with its task, and the role a late report, a failed claim and an
+// operator's retry of that step each meet the stop with. ok is false for a task that is not
+// stopped, for a stop at no act, for task "" where no stop holds the issue, and for a named task of
+// a run with no plan rows.
+func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error) {
+	if task == "" && !HeldFor(issue, HoldTaskStopped) {
 		return RunningStep{}, false, nil
 	}
 	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
@@ -1112,32 +1173,38 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 		return RunningStep{}, false, err
 	}
 	if !planned {
-		standing := RunningOf(Issue{Key: issue.Key, Phase: issue.Hold.From}, false, nil)
+		if task != "" {
+			return RunningStep{}, false, nil
+		}
+		standing := RunningOf(PhaseCopy{Phase: issue.Hold.From}, false, nil)
 		if len(standing) == 0 {
 			return RunningStep{}, false, nil
 		}
 		return standing[0], true, nil
 	}
 	for _, row := range rows {
-		if step := stepOfRow(row); step.Phase == issue.Hold.From && (issue.ViewTask == "" || step.Task == issue.ViewTask) {
+		step := stepOfRow(row)
+		if task == "" && step.Phase == issue.Hold.From || task != "" && step.Task == task {
 			return step, true, nil
 		}
 	}
 	return RunningStep{}, false, nil
 }
 
-// WorkingRoles is the role of each step that works issue at p: each running step there, held or
-// not (Issue.RolesAt), and, where issue is held at p for its stopped task, the step the stop
-// ended (Store.StoppedStep, read in tx on s; the architect at accepting among them). A stopped
-// task's step is no running step, and its role still answers for the step the stop ended: a late
-// report of it, its claim's failure, an operator's retry of it and a CI settlement each meet that
-// stop rather than a phase another role works.
+// WorkingRoles is the role of each step that works issue at p, a reader's that holds the issue and
+// names no task of it (api's claim start, through WorksAt): each running step there, held or not
+// (Issue.RolesAt), and, where issue stands at p held for its stopped task, the step the stop ended
+// (Store.StoppedStep for no named task, read in tx on s; the architect at accepting among them),
+// both read with the issue as its record was read. A stopped task's step is no running step, and
+// its role still answers for the step the stop ended: a late report of it, its claim's failure, an
+// operator's retry of it and a CI settlement each meet that stop rather than a phase another role
+// works. The workflow reads the same for the task of a scope (workflow's workingRoles).
 func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
 	roles := issue.RolesAt(p)
 	if StandsAt(issue) != p {
 		return roles, nil
 	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
+	stopped, ok, err := s.StoppedStep(ctx, tx, issue, "")
 	if err != nil || !ok {
 		return roles, err
 	}

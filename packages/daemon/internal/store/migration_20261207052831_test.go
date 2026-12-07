@@ -121,7 +121,7 @@ func stepRunsMigrated(t *testing.T) *Store {
 // the plan step's role's for the held tester's step. A run of the issue's current generation takes
 // the entry of the phases row of its step, the plan in force at its generation, its task's branch
 // or the issue's, and the pull request of that branch. An issue whose generation has runs and no
-// plan rows gets a plan of one task, default, of today's steps (workflow's todaysSteps), standing
+// plan rows gets a plan of one task, default, of today's steps (record.TodaysSteps), standing
 // where the issue stands, with the counts of returns its implementer's row kept, the line of the
 // retro before the merge, and its phases rows of no step stamped with that task's steps; an issue
 // whose generation handed no work gets none. The held issue's task stays held at its step.

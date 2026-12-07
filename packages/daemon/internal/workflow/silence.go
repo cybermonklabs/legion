@@ -108,8 +108,9 @@ const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its a
 // do: no such issue, another run of it, a role that works none of its steps that take work
 // (OpenStepsOf), a worker owed no turn (PhaseWorkerOwedTurn), or a key that yields no claim token.
 // The two cheap refusals come before the other reads because the sweep cannot make them: a
-// supervise.Claim carries no phase. The issue it answers stands at the phase the worker's step runs
-// as (IssueAtStep), which for an issue of one task is the issue's own.
+// supervise.Claim carries no phase. The scope it answers is that of the worker's step's task,
+// which stands at the phase that step runs as (scopeOfStep), for an issue of one task the issue's
+// own.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
