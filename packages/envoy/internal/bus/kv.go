@@ -784,6 +784,9 @@ func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request
 			return zero, closedIfStopped(err)
 		}
 	}
+	if client.jetStreamWatchTaken != nil {
+		client.jetStreamWatchTaken()
+	}
 	watch, read := client.watchConnectionWithin(ctx)
 	if !read {
 		return zero, reconnectWaitEnded(ctx)
@@ -793,6 +796,7 @@ func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
+	requestCtx = context.WithValue(requestCtx, watchedRequestKey{}, true)
 	type answer struct {
 		value T
 		err   error
@@ -855,6 +859,9 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 	owner := clientOwning(conn)
 	if owner == nil {
 		return connWatch{}, false
+	}
+	if owner.jetStreamWatchTaken != nil {
+		owner.jetStreamWatchTaken()
 	}
 	watch := owner.watchConnection()
 	if watch.conn != conn {

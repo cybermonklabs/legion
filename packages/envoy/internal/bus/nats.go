@@ -54,6 +54,7 @@ type connectOpts struct {
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
+	jetStreamWatchTaken         func()
 	beforeStoredSend            func(resend bool)
 	beforeRequestFlush          func()
 	beforeRequestWait           func(loss <-chan struct{})
@@ -671,6 +672,9 @@ type Client struct {
 	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
 	// pending requests before its status report.
 	lifeEndGate func()
+	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
+	// Nothing outside a test sets it.
+	jetStreamWatchTaken func()
 	// beforeStoredSend runs after sendStored reads its first JetStream context (resend false),
 	// and before its closed-connection retry waits for a connection (resend true).
 	// Nothing outside a test sets it.
@@ -1180,6 +1184,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
 		lifeEndGate:                 opts.lifeEndGate,
+		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		beforeStoredSend:            opts.beforeStoredSend,
 		beforeRequestFlush:          opts.beforeRequestFlush,
 		beforeRequestWait:           opts.beforeRequestWait,
@@ -1323,7 +1328,7 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 		c.installing = nc
 		c.mu.Unlock()
 		ctx, cancel := c.untilStopped()
-		err := c.ensureStreamReported(ctx, ctx, nc, js, atStart)
+		err := c.ensureStreamReported(ctx, ctx, nc, unwatchedJetStream(js), atStart)
 		cancel()
 		c.mu.Lock()
 		c.installing = nil
@@ -1434,7 +1439,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
-		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, js), atReconnect)
+		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, unwatchedJetStream(js)), atReconnect)
 	}
 	if err != nil {
 		return fmt.Errorf("ensure stream %s: %w", Stream, err)
@@ -4145,8 +4150,11 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 		return nil, err
 	}
 	deadline, _ := ctx.Deadline()
-	conn := c.Connection()
-	life := lifeOf(conn).current()
+	watch, read := c.watchConnectionWithin(ctx)
+	if !read {
+		return nil, reconnectWaitEnded(ctx)
+	}
+	conn := watch.conn
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
@@ -4158,21 +4166,20 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 		Data:    data,
 		Header:  nats.Header{nats.MsgIdHdr: []string{msgID}},
 	}
-	err = c.publishConfirmed(ctx, conn, forward, conn.PublishMsg)
+	err = c.publishConfirmedOn(ctx, watch, forward)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, deadline: deadline, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, watch: watch, deadline: deadline, unconfirmed: err}, nil
 }
 
 // PendingForward is a forward StartRequestStoredTo published, whose replies Wait reads.
 type PendingForward struct {
 	// replies is the forward's reply inbox, which the stream answers on.
 	replies *nats.Subscription
-	// life is the life of the connection replies was subscribed in (connLife), which says where
-	// Wait ends replies (endReplies).
-	life     <-chan struct{}
+	// watch follows the connection the forward was published on and carries the inbox's life.
+	watch    connWatch
 	deadline time.Time
 	// unconfirmed is publishConfirmed's error for a publish it could not confirm, which the
 	// stream's acknowledgement may still overrule; nil when it confirmed the publish.
@@ -4194,21 +4201,34 @@ type PendingForward struct {
 // rather than wait out its window. Any other reply is not the stream's acknowledgement and is
 // passed over.
 //
+// A connection loss ends the wait with ErrRequestLostWithConnection on a running client, or
+// nats.ErrConnectionClosed on a stopped one. An acknowledgement already in the inbox wins over
+// that loss. The deadline still answers ErrForwardNotStored.
+//
 // Wait unsubscribes on its caller's goroutine only for a reply it took while the connection was
 // still in the life replies was subscribed in. Once nats.go reports the connection lost, a
 // reconnect's handshake can hold nats.go's connection lock, which the unsubscribe waits for. So a
 // reply taken then, also one that was waiting in the inbox, ends the inbox off that goroutine.
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
-	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
+	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
+	deadlineCtx, cancel := context.WithDeadline(context.Background(), f.deadline)
+	defer cancel()
+	bounded, stop := f.watch.bound(deadlineCtx)
+	defer stop()
 	for {
-		remaining := time.Until(f.deadline)
-		if remaining <= 0 {
-			break
-		}
-		response, err := f.replies.NextMsg(remaining)
-		if errors.Is(err, nats.ErrTimeout) {
-			break
+		response, err := f.replies.NextMsgWithContext(bounded)
+		if err != nil {
+			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
+				// A reply already in the inbox wins over a loss, as requestConfirmedOn's does.
+				response = readyReply(f.replies)
+				if response == nil {
+					return StoredAck{}, named
+				}
+				err = nil
+			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
+				break
+			}
 		}
 		if err != nil {
 			// The server's no-responders answer: nothing, not even a stream, took the forward.

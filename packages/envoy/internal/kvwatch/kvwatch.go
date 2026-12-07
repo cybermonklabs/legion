@@ -392,7 +392,7 @@ func (w *Watcher) Start() {
 // watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
 // not end with ctx (watch).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}

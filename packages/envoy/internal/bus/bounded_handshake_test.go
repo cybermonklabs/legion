@@ -396,38 +396,18 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	bare(t, "once the hold was released")
 }
 
-// A request already waiting for its reply when its connection drops and nats.go then holds the
-// reconnect's handshake answers at its end, within the attempt held, and its reply inbox ends off
-// its goroutine. A request through the bus's request helpers ends at the drop (R3): the listener's
-// connection probe (RequestCore) and a session consumer's request (requestConfirmed) answer the
-// loss, ErrRequestLostWithConnection, at nats.go's report of the drop. A role forward's wait for the
-// stream (PendingForward.Wait), which no loss of its connection ends, answers at its window's end.
-// Each inbox ends with the wait, and an unsubscribe waits for nats.go's connection lock, which
-// nats.go holds through the handshake. A wait that ends without a reply unsubscribes on a goroutine
-// of its own (endReplies). An unsubscribe on the caller's goroutine would answer each request only
-// when the handshake attempt ends, at the client's connect timeout (connectTimeout, 5 s), past its
-// end.
+// Three requests already waiting for their replies answer the loss while nats.go holds the
+// reconnect's handshake: RequestCore, requestConfirmed and PendingForward.Wait. Each answers
+// ErrRequestLostWithConnection within 1 s of nats.go's report of the drop, not at its own bound.
+// In particular, the forward must not wait out its 4 s window. An unsubscribe waits for nats.go's
+// connection lock, so each wait that ends without a reply ends its inbox on another goroutine.
 //
-// The row sends the three requests to a subject a silent subscriber takes and never answers, so no
-// reply and no no-responders answer comes. Once each has reached the subscriber, and the probe and
-// the consumer request have each begun their wait for the reply (the client's replyWaitBegins seam:
-// their publish and flush are confirmed then), it drops the connection and holds the reconnect's
-// handshake. The forward's window, 4 s from its send, runs out during the hold. Each answers within
-// 1 s of its end, within the attempt held then (no later attempt has reached the hold, and nats.go's
-// lock is still held): the probe and the consumer request with the loss, within 1 s of nats.go's
-// report of the drop, and the forward with ErrForwardNotStored, within 1 s of its window's end and
-// not before it.
-//
-// The probe's and the consumer request's end is the drop because the drop ends a request (R3). A
-// request that survived the drop and waited through the held handshake would have ended only at
-// its ctx, which the row used to cancel during the hold, wanting ctx's error, and for the consumer
-// request `bus: NATS is reconnecting` too. The row still reads what it read then: that a request
-// answers at its end without waiting for nats.go's lock.
-//
-// The controls: no request answers before the hold, so each was waiting for its reply when the
-// connection dropped; and once the hold is released, the connection holds as many subscriptions as
-// before the requests, so every unsubscribe left running has landed. The negative control
-// unsubscribes on the caller's goroutine: then no request answers within 1 s of its end.
+// A silent subscriber takes all three requests without answering them. Before the hold, all
+// three have reached it, the forward's send has confirmed its flush, and both other requests
+// have begun their reply waits (replyWaitBegins). None has answered. After all three answer,
+// no later handshake attempt has reached the hold and RequireLockHeld still finds the lock held.
+// Once released, the connection has its original subscription count: all inboxes were removed.
+// The negative control unsubscribes on the caller's goroutine and misses the 1 s bound.
 func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	const forwardWindow = 4 * time.Second
@@ -505,8 +485,8 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 	// The drop's end is nats.go's report of it, read by a listener of the row's own; the requests'
 	// watches read the same report, so an answer can come a moment before the row's reading of it.
 	dropped := testwait.Receive(t, "nats.go's report of the drop", reports.lost).at
-	ends := map[string]time.Time{"RequestCore": dropped, "requestConfirmed": dropped, "PendingForward.Wait": forward.deadline}
-	guard := time.NewTimer(time.Until(forward.deadline) + heldBound + heldMargin)
+	ends := map[string]time.Time{"RequestCore": dropped, "requestConfirmed": dropped, "PendingForward.Wait": dropped}
+	guard := time.NewTimer(heldBound + heldMargin)
 	defer guard.Stop()
 	got := map[string]answer{}
 	for range 3 {
@@ -526,16 +506,10 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 			t.Errorf("%s answered %s after its end, want within %s", what, late, heldBound+heldMargin)
 		}
 	}
-	for _, what := range []string{"RequestCore", "requestConfirmed"} {
+	for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
 		if err := got[what].err; !errors.Is(err, ErrRequestLostWithConnection) {
 			t.Errorf("%s answered %v at the drop, want ErrRequestLostWithConnection", what, err)
 		}
-	}
-	if a := got["PendingForward.Wait"]; a.at.Before(forward.deadline) {
-		t.Errorf("PendingForward.Wait answered %v %s before its end", a.err, forward.deadline.Sub(a.at))
-	}
-	if err := got["PendingForward.Wait"].err; !errors.Is(err, ErrForwardNotStored) {
-		t.Errorf("PendingForward.Wait answered %v, want ErrForwardNotStored", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)
@@ -855,7 +829,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 	case <-time.After(300 * time.Millisecond):
 	}
 	testnats.RequireLockHeld(t, conn)
-	if !lifeCurrent(forward.life) {
+	if !lifeCurrent(forward.watch.life) {
 		t.Fatal("control: the connection left the life the forward's inbox was subscribed in while the write held the lock")
 	}
 	thaw()
