@@ -30,6 +30,15 @@
 // reads the excerpts a document owes from the document's owed row (ExcerptsOwedByDocument,
 // migration 20261205112557), which a version write that owes its document reads
 // (ExcerptsOwedByRow).
+//
+// In the statement that writes its row (admit), a process of this build also writes its row in
+// server_process_block_spans (migration 20261202155453): it writes each block text to
+// document_block_spans as well as to document_block_texts. The block texts' contract migration C1,
+// which comes before the drop of document_block_texts, refuses while any server_processes row, live
+// or not yet pruned, has no such row (store/testdata/block_texts_contract_1_drained.sql). The fact
+// is a key-only table of its own, not a column of server_processes, so that its migration takes no
+// lock on server_processes, which every page reads. Deregister and the prune delete both rows in
+// one statement, server_processes first, the order admit writes them in.
 package processes
 
 import (
@@ -44,6 +53,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -511,6 +521,14 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // KeywordSpecVectors, whose default, 0, is an earlier build's (EarlierKeywordSpecVectors). And it
 // names ExcerptsOwedByDocument, which no Instance carries either: the column's default, null, is
 // an earlier build's, which a version that owes its document reads (ExcerptsOwedByRow).
+//
+// In the same statement, fed by the server_processes row, it writes id's row in
+// server_process_block_spans where it is not there already: this build writes each block text to
+// document_block_spans as well, and a server_processes row with no such row is an earlier build's,
+// beside which the block texts' contract migration C1 refuses
+// (store/testdata/block_texts_contract_1_drained.sql). The fact lives in a table of its own, not a
+// column of server_processes, so its migration takes no lock on server_processes, which every page
+// reads (migration 20261202155453).
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -526,11 +544,17 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		}
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake, keyword_spec_vectors, excerpts_owed_by_document, block_spans)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
-		on conflict (instance) do update set heartbeat_at = now()`,
+		with registered as (
+			insert into server_processes (instance, commit, dashboard_build, signing_keys,
+				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+				legion_state_intake, keyword_spec_vectors, excerpts_owed_by_document)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			on conflict (instance) do update set heartbeat_at = now()
+			returning instance
+		)
+		insert into server_process_block_spans (instance)
+		select instance from registered
+		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
 		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, ExcerptsOwedByDocument); err != nil {
@@ -716,20 +740,45 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the row and closes the registry's pool. It is called
-// once the process's HTTP drain has ended, and at most once.
+// Deregister stops the heartbeat, deletes the process's row and its registration row
+// (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
+// ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if _, err := r.pool.Exec(ctx, `delete from server_processes where instance = $1`, r.ID); err != nil {
+	if err := deregister(ctx, r.pool, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil
 }
 
+// execer is what deregister runs on: the registry's pool, or a transaction a test holds.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// deregister deletes process id's server_processes row and its server_process_block_spans row in
+// one statement (deregisterStatement).
+func deregister(ctx context.Context, db execer, id string) error {
+	_, err := db.Exec(ctx, deregisterStatement, id)
+	return err
+}
+
+// deregisterStatement deletes process $1's server_processes row first, then its row in
+// server_process_block_spans through the returning CTE, in one statement and so one transaction.
+// This matches admit's and pruneStatement's lock order: server_processes before the registration
+// table.
+const deregisterStatement = `
+	with removed as (
+		delete from server_processes where instance = $1
+		returning instance
+	)
+	delete from server_process_block_spans b using removed where b.instance = removed.instance`
+
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock: what processes that died without deregistering left behind.
+// PruneAge by the database's clock, each with its registration row (pruneStatement): what
+// processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
@@ -745,12 +794,25 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 	})
 }
 
-// prune is one pass of RunPrune.
-func prune(ctx context.Context, pool *store.Pool) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)`,
-		PruneAge.Seconds())
-	if err != nil {
+// pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
+// older than $1 seconds of the database's now(), and each pruned process's row in
+// server_process_block_spans, in one statement and so one transaction (deregisterStatement says
+// why), and answers how many processes it pruned.
+const pruneStatement = `
+	with pruned as (
+		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
+		returning instance
+	), block_spans as (
+		delete from server_process_block_spans b using pruned where b.instance = pruned.instance
+	)
+	select count(*) from pruned`
+
+// prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
+// holds.
+func prune(ctx context.Context, db RowQuerier) (int64, error) {
+	var pruned int64
+	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	return pruned, nil
 }

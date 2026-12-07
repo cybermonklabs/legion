@@ -263,7 +263,7 @@ const storeDeletes = [
 // pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where an
 // earlier scenario moved it, it would pass over every event of the next one below that id. The copy
 // of document_block_texts into document_block_spans keeps its state in one row (migration
-// 20261202155453), which the copy and the contract migration's constraint read, so the table is
+// 20261202155453), which the copy and the contract migration's constraints read, so the table is
 // never empty: its cursor and verification range name documents the reset deletes, and its
 // mismatches count their keys, so it is written back to what that migration seeds where
 // document_block_texts holds no row, as the reset leaves it. Each pass needs its row, so it is
@@ -299,6 +299,8 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_block_spans:
+    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261202155453), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:

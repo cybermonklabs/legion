@@ -3484,7 +3484,9 @@ Migrations `20261202155452_document_block_spans` and `20261202155453_document_bl
 `document_block_spans` stores each block text of a version once: a row whose text another row of the same version contains stores only the block id of a row that holds it (`held_in`) and where it stands in that row's text, in characters (`start` and `length`), and every other row stores its own `text` (`refs.HoldTexts`).
 `20261202155452` creates that table with its index `document_block_spans_held_in`, the view `document_block_history`, which every reader of a block text reads and which in this release reads `document_block_texts` alone, the table `document_block_spans_owed`, the function `write_legacy_block_texts`, and two statement triggers on `document_block_texts` that run `owe_block_texts_copy()`.
 Each of its statements is catalog-only, so its census answers `0` however large `document_block_texts` is.
-`20261202155453` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and adds `server_processes.block_spans`, `not null default false`, which this release registers `true`; its census answers `0`.
+`20261202155453` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and `server_process_block_spans`, a table keyed on a process's `instance` alone, in which a process of this release registers, in the statement that writes its `server_processes` row (`processes.Register`), that it writes `document_block_spans`.
+That table holds no foreign key to `server_processes` and is filled by no backfill, so the migration takes no lock on `server_processes`, which every page reads; its census answers `0`.
+Deregistration and the prune delete a process's two rows in one statement, `server_processes` first, the order the registration writes them in.
 
 This release writes each block text to both tables in one transaction: to `document_block_spans` in its stored form, and whole to `document_block_texts` through `write_legacy_block_texts`.
 It deletes no row of `document_block_texts`, so the release before reads every block text while the release rolls and after a rollback.
@@ -3499,25 +3501,33 @@ Where `document_block_texts` is gone, the copy does nothing and logs nothing.
 The copy runs only on PostgreSQL 17 or later, the first release with the `transaction_timeout` that each of its transactions sets first: on an earlier server it copies nothing and logs, each tick, `dispatch: block texts copy copies nothing: the server lacks transaction_timeout, which PostgreSQL 17 added and every transaction of the copy sets first, so the copy, and the contract migration C1 that waits for it, wait for PostgreSQL 17 or later` with the server's `server_version_num`.
 
 The release that drops `document_block_texts` carries two migrations, whose SQL is in `internal/dispatch/store/testdata/` and which this release's tests apply.
-The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated constraints on small tables, so it refuses while one fails:
+The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated constraints on two small tables, so it refuses while one fails:
 
 - `document_block_spans_owed_drained`, `check (false)` on `document_block_spans_owed`, refuses while any document is owed a copy.
   From its commit on, a write of `document_block_texts` by an earlier release fails, since its trigger's insert fails the constraint, so no text is written to the old table alone.
 
 - `document_block_spans_copy_done` refuses while `copied_at` or `verified_at` is null: while the copy's sweep or its verification sweep has not ended.
 
-- `server_processes_block_spans`, `check (block_spans)`, refuses while any row of `server_processes`, live or not yet pruned, is a process of an earlier release.
-  From its commit on, a process of an earlier release cannot register, so it ends before it serves.
+- `document_block_spans_copy_every_process_registered`, `check (block_texts_contract_unregistered_processes() = 0)` on the copy's one row, refuses while any row of `server_processes`, live or not yet pruned, has no `server_process_block_spans` row: a process of an earlier release.
+  C1 creates that function, which counts those rows, sets no setting and reads no catalog.
+  Postgres checks the constraint as C1 adds it, and again only when the copy row is written, which the copy no longer does once it has ended, so the constraint holds the precondition when C1 commits and no fence stands on `server_processes` after it.
 
-Its census (`block_texts_contract_1_drained.census.sql`) counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes` whose `block_spans` is false, so the pre-deploy census refuses the deploy until all three hold.
+C1 alters no table that every page reads.
+A process of a release before this one can therefore still register between C1's commit and C2's.
+From C1's commit on, that process's legacy write fails at `document_block_spans_owed_drained`, and once C2 has committed, each of its reads and writes of a block text fails, since `document_block_texts` is gone.
+That window is accepted, as is a rollback past two releases, to a release before this one, which fails the same way.
+The second release removes the old table once no process serves it, and the guard holds that when C1 commits; a standing fence after it would guard only against a build from before this change that starts after the contract, which is such a rollback, and the two-release rule does not support it.
+
+Its census (`block_texts_contract_1_drained.census.sql`) counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes`, live or not, with no `server_process_block_spans` row, which it counts itself since the function does not exist before C1; so the pre-deploy census refuses the deploy until all three hold.
 Boot applies a migration without its census, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
-The second, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`; each of its statements is catalog-only.
+The second, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`, and then drops C1's function `block_texts_contract_unregistered_processes()`; each of its statements is catalog-only, so the census exempts it from the table limit however large `document_block_texts` is, run alone or after C1 (`TestTheBlockSpansMigrationsAreExemptFromTheTableLimit`).
+C2 checks no process: the guard is C1's alone.
 
 A process of an earlier release reads `document_block_texts` by name, so the pull request that carries C1 and C2 merges only once three reads, made after this release serves, hold:
 
 1. C1's census query answers `0`.
 
-2. `server_processes` holds no row whose `block_spans` is false, live or not: a process whose heartbeats fail drops out of `processes.Live` while it still serves, but its row stays until it shuts down or the prune deletes it after `processes.PruneAge`, 10 minutes.
+2. `server_processes` holds no row, live or not, without a `server_process_block_spans` row: a process whose heartbeats fail drops out of `processes.Live` while it still serves, but its row stays until it shuts down or the prune deletes it after `processes.PruneAge`, 10 minutes.
 
 3. Every pod of the Dispatch namespace (`defaultDispatchNamespace`, `packages/envoy/infra/gcp/dispatch.go`) that runs the Dispatch server, a terminating one included, runs the image of a release that carries `20261202155452`:
    `kubectl -n dispatch get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} {.spec.containers[*].image}{"\n"}{end}'`.

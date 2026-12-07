@@ -29,15 +29,42 @@ const mainBlockTextsUpsert = `
 	select $1::uuid, t.id, $2, t.text from unnest($3::text[], $4::text[]) as t (id, text)
 	on conflict (artifact_id, block_id, version) do update set text = excluded.text`
 
+// mainBlockTextRead is an earlier release's read of block $2 of document $1 as version $3 records
+// it, the latest text at or before that version (main's refs.BlockTextAt), which that release runs
+// directly against document_block_texts.
+const mainBlockTextRead = `
+	select text from document_block_texts where artifact_id = $1::uuid and block_id = $2 and version <= $3
+	order by version desc limit 1`
+
 // mainProcessRegisterInsert is an earlier release's registration insert into server_processes. It
-// names no block_spans, so its row holds the column's default false, and C1's check (block_spans)
-// refuses it.
+// writes no server_process_block_spans row, so C1's census counts its row, live or not yet pruned,
+// and C1's guard (document_block_spans_copy_every_process_registered) refuses C1 beside it. Once C1
+// has committed, nothing refuses the insert.
 const mainProcessRegisterInsert = `
 	insert into server_processes (instance, commit, dashboard_build, signing_keys,
 		schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 		legion_state_intake)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	on conflict (instance) do update set heartbeat_at = now()`
+
+// thisBuildProcessRegisterInsert is a registration of this build, which processes.Register writes
+// as its admission does: the server_processes row and, in the same statement, its
+// server_process_block_spans row.
+const thisBuildProcessRegisterInsert = `
+	with registered as (
+		insert into server_processes (instance, commit, dashboard_build, signing_keys,
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+			legion_state_intake)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		on conflict (instance) do update set heartbeat_at = now()
+		returning instance
+	)
+	insert into server_process_block_spans (instance)
+	select instance from registered
+	on conflict (instance) do nothing`
+
+// guardFunction is C1's guard function, which C2 drops, as to_regprocedure names it.
+const guardFunction = "block_texts_contract_unregistered_processes()"
 
 func readBlockSpansTestdata(t *testing.T, name string) string {
 	t.Helper()
@@ -72,8 +99,8 @@ func seedBlockSpansDocument(t *testing.T, s *Store, slug string) string {
 	return artifactID
 }
 
-// seedLargeBlockTexts grows document_block_texts strictly larger than every small table touched by
-// Migration B and C1, and returns a TableLimit just below document_block_texts' total bytes.
+// seedLargeBlockTexts grows document_block_texts strictly larger than every small table Migration B
+// and C1 touch, and returns a TableLimit just below document_block_texts' total bytes.
 func seedLargeBlockTexts(t *testing.T, s *Store, artifactID string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -92,7 +119,7 @@ func seedLargeBlockTexts(t *testing.T, s *Store, artifactID string) int64 {
 		t.Fatalf("size document_block_texts: %v", err)
 	}
 	limit := blockTextsBytes - 1
-	for _, small := range []string{"server_processes", "document_block_spans_owed", "document_block_spans_copy"} {
+	for _, small := range []string{"server_process_block_spans", "document_block_spans_owed", "document_block_spans_copy"} {
 		var exists bool
 		if err := s.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, "public."+small).Scan(&exists); err != nil {
 			t.Fatalf("check %s: %v", small, err)
@@ -146,6 +173,34 @@ func requireConstraintError(t *testing.T, err error, wantConstraint string) {
 			}
 			return ""
 		}(), wantConstraint)
+	}
+}
+
+// requireSQLState fails t unless err is a Postgres error of SQLSTATE code, naming what failed.
+func requireSQLState(t *testing.T, err error, code, what string) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != code {
+		t.Fatalf("%s: error = %v, want SQLSTATE %s", what, err, code)
+	}
+}
+
+// requireContractDropped fails t for each of document_block_texts, document_block_spans_copy and
+// C1's guard function that s's catalog still holds after C2.
+func requireContractDropped(t *testing.T, s *Store) {
+	t.Helper()
+	var texts, copyRow, guard bool
+	if err := s.Pool.QueryRow(context.Background(), `
+		select to_regclass('public.document_block_texts') is not null,
+		       to_regclass('public.document_block_spans_copy') is not null,
+		       to_regprocedure($1) is not null
+	`, guardFunction).Scan(&texts, &copyRow, &guard); err != nil {
+		t.Fatalf("read whether the contract's tables and guard remain: %v", err)
+	}
+	for name, remains := range map[string]bool{"document_block_texts": texts, "document_block_spans_copy": copyRow, guardFunction: guard} {
+		if remains {
+			t.Errorf("%s is still there after C2", name)
+		}
 	}
 }
 
@@ -259,6 +314,64 @@ func TestTheBlockSpansMigrationsAreExemptFromTheTableLimit(t *testing.T) {
 			!strings.Contains(out, "from which the migration is exempt because its statements are only ") {
 			t.Errorf("unexpected C2 census report:\n%s", out)
 		}
+	})
+
+	t.Run("C1 and C2 pending together: C1 is admitted by size, C2 keeps its exemption, and both apply", func(t *testing.T) {
+		t.Parallel()
+		s := openMigratedTestStore(t, blockSpansCopyMigration)
+		doc := seedBlockSpansDocument(t, s, "spec")
+		limit := seedLargeBlockTexts(t, s, doc)
+		if _, err := s.Pool.Exec(ctx, `
+			delete from document_block_spans_owed;
+			update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now();
+		`); err != nil {
+			t.Fatalf("prepare drained state for the census of C1 and C2: %v", err)
+		}
+		if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
+			"77777777-7777-4777-8777-777777777777", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
+			t.Fatalf("register a process of this build: %v", err)
+		}
+
+		c1 := pgmigrate.Migration{
+			Version: blockSpansCopyMigration + 1,
+			Name:    fmt.Sprintf("%d_block_texts_contract_1_drained.up.sql", blockSpansCopyMigration+1),
+			SQL:     readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql"),
+			Census:  readBlockSpansTestdata(t, "block_texts_contract_1_drained.census.sql"),
+		}
+		c2 := pgmigrate.Migration{
+			Version: blockSpansCopyMigration + 2,
+			Name:    fmt.Sprintf("%d_block_texts_contract_2_drop.up.sql", blockSpansCopyMigration+2),
+			SQL:     readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql"),
+			Census:  "select 0;",
+		}
+		report := censusOfHandBuiltMigrations(t, s.Pool.Config().ConnString(), []pgmigrate.Migration{c1, c2}, pgmigrate.CensusOptions{TableLimit: limit})
+		t.Logf("census of C1 and C2 pending together:\n%s", reportText(report))
+		if report.Refused() {
+			t.Fatalf("the census refused C1 and C2: %v", refusals(report))
+		}
+		if len(report.Pending) != 2 {
+			t.Fatalf("pending = %+v, want C1 and C2", report.Pending)
+		}
+		first, second := report.Pending[0], report.Pending[1]
+		if first.Migration.Name != c1.Name || first.TableSizeExemption != "" || first.Count == nil || *first.Count != 0 {
+			t.Errorf("C1's entry = %s exempt %q count %v, want %s admitted by size with count 0",
+				first.Migration.Name, first.TableSizeExemption, first.Count, c1.Name)
+		}
+		if second.Migration.Name != c2.Name || second.TableSizeExemption == "" {
+			t.Errorf("C2's entry = %s exempt %q, want %s exempt as catalog-only", second.Migration.Name, second.TableSizeExemption, c2.Name)
+		}
+		if out := reportText(report); !strings.Contains(out, "touches document_block_texts: ") ||
+			!strings.Contains(out, "from which the migration is exempt because its statements are only ") {
+			t.Errorf("unexpected census report of C1 and C2:\n%s", out)
+		}
+
+		if err := execSQLTx(ctx, s, c1.SQL); err != nil {
+			t.Fatalf("apply C1: %v", err)
+		}
+		if err := execSQLTx(ctx, s, c2.SQL); err != nil {
+			t.Fatalf("apply C2: %v", err)
+		}
+		requireContractDropped(t, s)
 	})
 }
 
@@ -426,7 +539,7 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 			want: 1,
 		},
 		{
-			name: "server_processes row with block_spans false and fresh heartbeat",
+			name: "server_processes row with no registration row and a fresh heartbeat",
 			setup: func(t *testing.T, s *Store) {
 				if _, err := s.Pool.Exec(ctx, `update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now()`); err != nil {
 					t.Fatalf("mark copy done: %v", err)
@@ -439,7 +552,7 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 			want: 1,
 		},
 		{
-			name: "server_processes row with block_spans false and heartbeat older than LiveWindow",
+			name: "server_processes row with no registration row and a heartbeat older than LiveWindow",
 			setup: func(t *testing.T, s *Store) {
 				if _, err := s.Pool.Exec(ctx, `update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now()`); err != nil {
 					t.Fatalf("mark copy done: %v", err)
@@ -455,17 +568,13 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 			want: 1,
 		},
 		{
-			name: "copy row done, no owed document, and only block_spans true process",
+			name: "copy row done, no owed document, and only a process with its registration row",
 			setup: func(t *testing.T, s *Store) {
 				if _, err := s.Pool.Exec(ctx, `update document_block_spans_copy set sweeping = false, copied_at = now(), verified_at = now()`); err != nil {
 					t.Fatalf("mark copy done: %v", err)
 				}
-				if _, err := s.Pool.Exec(ctx, `
-					insert into server_processes (instance, commit, dashboard_build, signing_keys,
-						schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-						legion_state_intake, block_spans)
-					values ('33333333-3333-4333-8333-333333333333', 'c1', 'b1', array['k0'], 1, 1, '', false, $1, 1, true)
-				`, OwnerLockProtocol); err != nil {
+				if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
+					"33333333-3333-4333-8333-333333333333", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
 					t.Fatalf("insert new-build process: %v", err)
 				}
 			},
@@ -755,7 +864,11 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		}
 	})
 
-	// States 4–5: earlier-build process registration across C1 census and C1 commit.
+	// States 4–8: an earlier build's process across C1's census, C1's commit and C2's. C1's guard
+	// refuses beside its row, live or not yet pruned, and C1 commits once the row is gone. Nothing
+	// fences server_processes after C1, so an earlier build can still register in the window this
+	// change accepts: after C1 its legacy write fails at the owed table's constraint, and after C2
+	// its block-text read and write find no table.
 	sProc := openMigratedTestStore(t, blockSpansCopyMigration)
 	docProc := seedBlockSpansDocument(t, sProc, "spec")
 	if _, err := sProc.Pool.Exec(ctx, `select write_legacy_block_texts($1::uuid, 1, array['b1'], array['still here'])`, docProc); err != nil {
@@ -765,20 +878,24 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		t.Fatalf("mark copy done: %v", err)
 	}
 	const legacyProcID = "44444444-4444-4444-8444-444444444444"
+	earlierBuildRegisters := func(t *testing.T, id string) error {
+		t.Helper()
+		_, err := sProc.Pool.Exec(ctx, mainProcessRegisterInsert, id, "c0", "b0", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1)
+		return err
+	}
 
-	t.Run("earlier build process registers between census and C1, failing C1 and preserving document_block_texts", func(t *testing.T) {
+	t.Run("earlier build process registers between census and C1, failing C1 at its guard and preserving document_block_texts", func(t *testing.T) {
 		if got := runContractCensus(t, sProc); got != 0 {
 			t.Fatalf("initial census = %d, want 0", got)
 		}
-		if _, err := sProc.Pool.Exec(ctx, mainProcessRegisterInsert,
-			legacyProcID, "c0", "b0", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
+		if err := earlierBuildRegisters(t, legacyProcID); err != nil {
 			t.Fatalf("earlier build register: %v", err)
 		}
 		if got := runContractCensus(t, sProc); got != 1 {
 			t.Fatalf("census with earlier build = %d, want 1", got)
 		}
 		err := execSQLTx(ctx, sProc, c1SQL)
-		requireConstraintError(t, err, "server_processes_block_spans")
+		requireConstraintError(t, err, "document_block_spans_copy_every_process_registered")
 
 		var kept string
 		if err := sProc.Pool.QueryRow(ctx, `select text from document_block_texts where artifact_id = $1::uuid and block_id = 'b1' and version = 1`, docProc).Scan(&kept); err != nil {
@@ -789,24 +906,64 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		}
 	})
 
-	t.Run("earlier build deregisters, C1 commits, earlier build registration fails and this build succeeds", func(t *testing.T) {
+	t.Run("the earlier build's row past the live window and not yet pruned still fails C1 at its guard", func(t *testing.T) {
+		if _, err := sProc.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - interval '5 minutes' where instance = $1::uuid`, legacyProcID); err != nil {
+			t.Fatalf("age the earlier build's heartbeat: %v", err)
+		}
+		if got := runContractCensus(t, sProc); got != 1 {
+			t.Fatalf("census with the earlier build's stale row = %d, want 1", got)
+		}
+		err := execSQLTx(ctx, sProc, c1SQL)
+		requireConstraintError(t, err, "document_block_spans_copy_every_process_registered")
+	})
+
+	t.Run("once the earlier build's row is gone, C1 commits beside a registered process of this build", func(t *testing.T) {
+		if _, err := sProc.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
+			"66666666-6666-4666-8666-666666666666", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
+			t.Fatalf("register a process of this build: %v", err)
+		}
 		if _, err := sProc.Pool.Exec(ctx, `delete from server_processes where instance = $1::uuid`, legacyProcID); err != nil {
-			t.Fatalf("deregister earlier build: %v", err)
+			t.Fatalf("prune the earlier build's row: %v", err)
+		}
+		if got := runContractCensus(t, sProc); got != 0 {
+			t.Fatalf("census once the earlier build's row is gone = %d, want 0", got)
 		}
 		if err := execSQLTx(ctx, sProc, c1SQL); err != nil {
 			t.Fatalf("commit C1: %v", err)
 		}
-		_, err := sProc.Pool.Exec(ctx, mainProcessRegisterInsert,
-			"55555555-5555-4555-8555-555555555555", "c0", "b0", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1)
-		requireConstraintError(t, err, "server_processes_block_spans")
+	})
 
-		if _, err := sProc.Pool.Exec(ctx, `
-			insert into server_processes (instance, commit, dashboard_build, signing_keys,
-				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, block_spans)
-			values ('66666666-6666-4666-8666-666666666666', 'c1', 'b1', array['k0'], 1, 1, '', false, $1, 1, true)
-		`, OwnerLockProtocol); err != nil {
-			t.Fatalf("this build's registration after C1 failed: %v", err)
+	t.Run("after C1 an earlier build registers, reads the old table's text, and its legacy write fails at the owed table's constraint", func(t *testing.T) {
+		if err := earlierBuildRegisters(t, "55555555-5555-4555-8555-555555555555"); err != nil {
+			t.Fatalf("an earlier build's registration after C1: %v, want it to succeed, since nothing fences server_processes", err)
 		}
+		t.Log("after C1: an earlier build's registration succeeds; nothing fences server_processes")
+		var text string
+		if err := sProc.Pool.QueryRow(ctx, mainBlockTextRead, docProc, "b1", 1).Scan(&text); err != nil || text != "still here" {
+			t.Fatalf("after C1 the earlier build reads b1 at version 1 as %q (%v), want the old table's %q", text, err, "still here")
+		}
+		t.Logf("after C1: the earlier build's read of b1 at version 1 answers the old table's text %q", text)
+		_, err := sProc.Pool.Exec(ctx, mainBlockTextsUpsert, docProc, 2, []string{"b-legacy"}, []string{"blocked"})
+		requireConstraintError(t, err, "document_block_spans_owed_drained")
+		t.Logf("after C1: the earlier build's write of document_block_texts fails: %v", err)
+	})
+
+	t.Run("C2 commits beside the earlier build's row, and after it an earlier build registers and its block-text read and write fail with undefined_table", func(t *testing.T) {
+		if err := execSQLTx(ctx, sProc, c2SQL); err != nil {
+			t.Fatalf("commit C2 beside the earlier build's row: %v, want it to commit, since the guard is checked at C1 alone", err)
+		}
+		t.Log("C2 commits beside the earlier build's unregistered row: the guard is checked at C1 alone")
+		requireContractDropped(t, sProc)
+		if err := earlierBuildRegisters(t, "88888888-8888-4888-8888-888888888888"); err != nil {
+			t.Fatalf("an earlier build's registration after C2: %v, want it to succeed", err)
+		}
+		t.Log("after C2: an earlier build's registration succeeds")
+		var text string
+		err := sProc.Pool.QueryRow(ctx, mainBlockTextRead, docProc, "b1", 1).Scan(&text)
+		requireSQLState(t, err, "42P01", "the earlier build's read of b1 after C2")
+		t.Logf("after C2: the earlier build's read of a block text fails: %v", err)
+		_, err = sProc.Pool.Exec(ctx, mainBlockTextsUpsert, docProc, 2, []string{"b-legacy"}, []string{"gone"})
+		requireSQLState(t, err, "42P01", "the earlier build's write after C2")
+		t.Logf("after C2: the earlier build's write of a block text fails: %v", err)
 	})
 }

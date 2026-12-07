@@ -186,7 +186,10 @@ func TestTheCopyCopiesAgainWhatAnEarlierBuildWrote(t *testing.T) {
 	over := newCopyDocument(t, database, "over-the-cap")
 
 	t.Run("an earlier build's writes owe the document", func(t *testing.T) {
-		if live := copyCount(t, database, `select count(*) from server_processes where block_spans`); live != 0 {
+		if live := copyCount(t, database, `
+			select count(*) from server_processes p
+			where exists (select from server_process_block_spans b where b.instance = p.instance)
+		`); live != 0 {
 			t.Fatalf("%d processes of this build are registered, want none, as in a rollback with no overlap", live)
 		}
 		legacyWrite(t, database, typed.ID, version, []string{"rollback-new"}, []string{added})
