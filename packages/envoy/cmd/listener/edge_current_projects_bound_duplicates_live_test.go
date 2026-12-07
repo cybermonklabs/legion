@@ -83,6 +83,9 @@ func TestEdgeCurrentProjectsSessionBoundHoldsAgainstDuplicateFirstRegistrations(
 				}
 			default:
 				requireEdgeRefusalReason(t, got.status, got.body, http.StatusTooManyRequests, listenerwire.EdgeReasonSessionsAtBound, asked)
+				if got.retryAfter == "" {
+					t.Errorf("%s was refused %d %s with no Retry-After", asked, got.status, got.body)
+				}
 			}
 		}
 		entry, found := rig.record(t, sessionID)

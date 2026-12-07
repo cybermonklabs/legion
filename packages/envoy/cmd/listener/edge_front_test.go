@@ -281,8 +281,9 @@ func TestEdgeForwardFollowsNoRedirect(t *testing.T) {
 
 // silentNATSHub is a hub that takes each connection and never sends NATS's INFO, so a client's
 // connect to it waits out the client's own timeout (edgeSessionConnWait for an edge session's). It
-// answers its URL and the function that closes it and every connection it took.
-func silentNATSHub(t *testing.T) (string, func()) {
+// answers its URL, the function that closes it and every connection it took, and the function that
+// counts the connections it took.
+func silentNATSHub(t *testing.T) (string, func(), func() int) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -310,7 +311,12 @@ func silentNATSHub(t *testing.T) (string, func()) {
 		}
 	}
 	t.Cleanup(stop)
-	return "nats://" + listener.Addr().String(), stop
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(taken)
+	}
+	return "nats://" + listener.Addr().String(), stop, count
 }
 
 // TestEdgeSocketOpenAnswersAHubThatNeverAnswers503 holds a relay socket's open inside the edge's
@@ -318,7 +324,8 @@ func silentNATSHub(t *testing.T) (string, func()) {
 // the shared listener accepting the session's edge check, a hub of three servers that each take the
 // connection and never answer, a first connect of three times edgeSessionConnWait, gets the client
 // the upgrade's 503 with Retry-After 1, before the server's deadline, and not a connection the
-// deadline cut.
+// deadline cut. The pair's next socket, opened while that connect still runs, joins it and dials no
+// connect of its own: the three servers take one connection each in all.
 func TestEdgeSocketOpenAnswersAHubThatNeverAnswers503(t *testing.T) {
 	t.Parallel()
 	dispatch := newEdgeAgentDispatch(t)
@@ -336,9 +343,10 @@ func TestEdgeSocketOpenAnswersAHubThatNeverAnswers503(t *testing.T) {
 	logger := logging.NewWithWriter("edge-front", logs)
 	var hubs []string
 	var stops []func()
+	var counts []func() int
 	for range 3 {
-		hub, stop := silentNATSHub(t)
-		hubs, stops = append(hubs, hub), append(stops, stop)
+		hub, stop, taken := silentNATSHub(t)
+		hubs, stops, counts = append(hubs, hub), append(stops, stop), append(counts, taken)
 	}
 	tokens := agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL(), HTTPClient: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}})
 	forward := newEdgeForward(upstreamURL, relaySocketPlatformToken{}, logger)
@@ -360,7 +368,7 @@ func TestEdgeSocketOpenAnswersAHubThatNeverAnswers503(t *testing.T) {
 	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 30 * time.Second}
 	sent := time.Now()
 	ws, response, err := dialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath("ses_silent_hub"),
-		http.Header{"Authorization": {bearerPrefix + credential.token}})
+		upgradeHeader(credential))
 	elapsed := time.Since(sent)
 	if ws != nil {
 		_ = ws.Close()
@@ -377,5 +385,24 @@ func TestEdgeSocketOpenAnswersAHubThatNeverAnswers503(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "session connection did not open") {
 		t.Fatalf("the edge's log names no session connection that did not open:\n%s", logs.String())
+	}
+
+	// The first connect still runs (three servers of edgeSessionConnWait each): the pair's next
+	// socket waits for it and dials nothing of its own.
+	again, response, err := dialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(server.URL, "http")+relaySocketPath("ses_silent_hub"),
+		upgradeHeader(credential))
+	if again != nil {
+		_ = again.Close()
+		t.Fatalf("the pair's second relay socket opened on a hub that never answered a connect")
+	}
+	if response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("the pair's second relay socket's upgrade: %v, %v, want 503", response, err)
+	}
+	taken := 0
+	for _, count := range counts {
+		taken += count()
+	}
+	if taken > len(hubs) {
+		t.Errorf("the hub's servers took %d connections for one pair's two sockets, want at most %d: the second socket dialled a connect of its own beside the first's", taken, len(hubs))
 	}
 }

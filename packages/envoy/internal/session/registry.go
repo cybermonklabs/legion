@@ -1223,11 +1223,9 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 // and the write is never overwritten: the entry is read again and change asked again, by
 // writeEntryAt's stop rule. The leader read, never a direct get, carries the headers the stream
 // stored with the record, so a record the server wrote is never written back as a writer's. The
-// keys of the entry this build does not know are written back
-// as read (DecodeEntry). A key the stream holds no writer's record for - absent, a marker, a record
-// the server wrote, or one that does not bind to the key - is missing, the caller's error or nil,
-// so no such record is rewritten. A read that did not answer is the error; what names the change
-// in each.
+// keys of the entry this build does not know are written back as read (DecodeEntry). A key the stream holds no writer's record for - absent, a marker, a record
+// the server wrote, or one that does not bind to the key - is missing, so no such record is
+// rewritten. A read that did not answer is the error, named by what.
 func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, what string, missing error, change func(*SessionEntry) bool) error {
 	kv, epoch := r.watcher.Handle()
 	for range entryWriteLosses {

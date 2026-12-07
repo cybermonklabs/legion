@@ -197,10 +197,11 @@ func ParseNATSServices(raw string) ([]NATSService, error) {
 		}
 		account := entry.Account.Address
 		if entry.Kind != NATSEdgeListener {
-			if other, twice := named[account]; twice && (entry.Kind == NATSEdgeSession || other.Kind == NATSEdgeSession) {
+			other, twice := named[account]
+			if twice && (entry.Kind == NATSEdgeSession || other.Kind == NATSEdgeSession) {
 				return nil, fmt.Errorf("%s names the account %s in both %q and %q; an edge-session entry's account is the public edge's, whose platform token would connect as the other entry's service with its grant, which no agent token holds to its projects, so give the edge an account of its own", NATSServicesVariable, account, other.Text, text)
 			}
-			if _, twice := named[account]; !twice {
+			if !twice {
 				named[account] = entry
 			}
 		}

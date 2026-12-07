@@ -234,8 +234,8 @@ func writeListRefilling(w http.ResponseWriter) {
 // 503 with Retry-After: 1, whatever status the caller names, whose message is busUnansweredPrefix
 // followed by err. Deployed envoy-client reads a 503 as the bus not answering only when its error
 // opens with that prefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and any other
-// 503 of a registration as a refusal that
-// left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts), which a
+// 503 of a registration as a refusal that left the session no consumer (the refused kind of
+// inboundUnavailable, packages/envoy-client/src/inbound-outage.ts), which a
 // write another writer beat is not. A message the caller already opened with busUnansweredPrefix
 // (writeBusUnavailable) is kept whole. Any other failure is status with message. It returns the
 // status it wrote: a caller that also records the answer (requestRecord, request_record.go) reads

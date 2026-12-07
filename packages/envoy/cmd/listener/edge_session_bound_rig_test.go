@@ -141,13 +141,20 @@ func requireNotBound(t *testing.T, status int, body, asked string) {
 // session's registration fails the test, so no "left no record" row passes on a failed read.
 func (r *boundRig) record(t *testing.T, sessionID string) (session.SessionEntry, bool) {
 	t.Helper()
+	entry, _, found := r.recordAt(t, sessionID)
+	return entry, found
+}
+
+// recordAt is record with the revision the bucket holds the record at, both from one read.
+func (r *boundRig) recordAt(t *testing.T, sessionID string) (session.SessionEntry, uint64, bool) {
+	t.Helper()
 	kv, err := r.hub.js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket as the hub's admin: %v", err)
 	}
 	stored, err := kv.Get(sessionID)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return session.SessionEntry{}, false
+		return session.SessionEntry{}, 0, false
 	}
 	if err != nil {
 		t.Fatalf("read the record of %s as the hub's admin: %v", sessionID, err)
@@ -156,22 +163,18 @@ func (r *boundRig) record(t *testing.T, sessionID string) (session.SessionEntry,
 	if err != nil {
 		t.Fatalf("decode the record of %s as its registration: %v", sessionID, err)
 	}
-	return entry, true
+	return entry, stored.Revision(), true
 }
 
 // revisionOf is the revision the session bucket holds sessionID's newest record at, read by the
 // hub's admin; a key the bucket holds no record of fails the test.
 func (r *boundRig) revisionOf(t *testing.T, sessionID string) uint64 {
 	t.Helper()
-	kv, err := r.hub.js.KeyValue(bus.SessionBucket)
-	if err != nil {
-		t.Fatalf("open the session bucket as the hub's admin: %v", err)
+	_, revision, found := r.recordAt(t, sessionID)
+	if !found {
+		t.Fatalf("the session bucket holds no record of %s", sessionID)
 	}
-	stored, err := kv.Get(sessionID)
-	if err != nil {
-		t.Fatalf("read the record of %s as the hub's admin: %v", sessionID, err)
-	}
-	return stored.Revision()
+	return revision
 }
 
 // knownPrincipalOf is the principal sessionID's known-session record names, and whether it names

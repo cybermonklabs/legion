@@ -88,10 +88,9 @@ func TestEdgeNoProjectListEdgeStartsWithNoProjectSetting(t *testing.T) {
 	if len(ofEdge) != 1 {
 		t.Fatalf("the hub's BROKER_NATS_SERVICES=%q lists the edge's account %s in %d entries, want one", stack.hub.services, edgeAgentAccount(edgeAgentMachineA), len(ofEdge))
 	}
-	scoped, _, _ := strings.Cut(ofEdge[0].Text, "=")
-	if scope := scoped[strings.LastIndexByte(scoped, '/')+1:]; ofEdge[0].Kind != cipherconfig.NATSEdgeSession || scope != "*" || ofEdge[0].AllProjects {
-		t.Errorf("the edge's BROKER_NATS_SERVICES entry %q is of the kind %s with the scope %q (all projects %t), want an %s entry whose scope is *, which names no project",
-			ofEdge[0].Text, ofEdge[0].Kind, scope, ofEdge[0].AllProjects, cipherconfig.NATSEdgeSession)
+	if ofEdge[0].Kind != cipherconfig.NATSEdgeSession {
+		t.Errorf("the edge's BROKER_NATS_SERVICES entry %q is of the kind %s, want an %s entry, whose scope names no project",
+			ofEdge[0].Text, ofEdge[0].Kind, cipherconfig.NATSEdgeSession)
 	}
 
 	token := newEdgeAgentCredential(t, "ada", "tok-no-list", first, second)

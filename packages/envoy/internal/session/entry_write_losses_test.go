@@ -71,23 +71,6 @@ func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	}
 }
 
-// staleGetKV is a session bucket whose direct get of key answers stale, an entry the bucket has
-// since written over, as a copy of a replicated bucket that stays a write behind does; every other
-// call is the bucket's own, a read from the stream's leader (bus.KeyValue.GetLatestFromLeader)
-// among them, which does not go through this handle.
-type staleGetKV struct {
-	nats.KeyValue
-	key   string
-	stale nats.KeyValueEntry
-}
-
-func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
-	if key == kv.key {
-		return kv.stale, nil
-	}
-	return kv.KeyValue.Get(key)
-}
-
 // A write of an entry that lost to another write reads the entry again from the bucket stream's
 // leader, which holds every write the bucket took, so a copy that keeps answering its direct gets
 // a write behind cannot spend the write's bound of lost writes (entryWriteLosses): a
@@ -111,7 +94,7 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s's entry: %v", sessionID, err)
 	}
-	useKV(t, registry, staleGetKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, stale: stale})
+	useKV(t, registry, olderCopyKV{KeyValue: registry.watcher.KV().Legacy(), key: sessionID, older: stale})
 	registry.StopWatch()
 	bucket, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {

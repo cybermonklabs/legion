@@ -443,11 +443,10 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 	paused := proxyB.Withhold("$KV."+bus.InterestBucket+"."+sessionID, "")
 	winner := rig.registerAsync(t, b, t1, sessionID, "epoch-winner", winnerTopic)
 	awaitHeld(t, paused, "replica B's interest row write of "+sessionID+" for token "+t1.id)
-	entry, found := rig.record(t, sessionID)
+	entry, created, found := rig.recordAt(t, sessionID)
 	if !found || !entry.BoundTo(t1.id) || entry.Delivery != "" {
 		t.Fatalf("while B's registration is paused the record of %s (found %v) names token %q and delivery %q, want the binding of %s and no delivery", sessionID, found, entry.Edge.Token(), entry.Delivery, t1.id)
 	}
-	created := rig.revisionOf(t, sessionID)
 	for _, replica := range []*listenerProcess{a, b} {
 		if _, listed := rig.inHouse(t, replica, http.MethodGet, "/v1/sessions", ""); strings.Contains(listed, sessionID) {
 			t.Errorf("GET /v1/sessions on the replica at port %d lists %s while only its binding stands: %s", replica.port, sessionID, listed)
@@ -460,8 +459,8 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 	create.Release()
 	lost := awaitAnswer(t, loser, "token "+t2.id+"'s registration of "+sessionID+" through replica A")
 	requireNotBound(t, lost.status, lost.body, "token "+t2.id+"'s registration of "+sessionID+" through replica A, whose create was in flight beside T1's")
-	entry, found = rig.record(t, sessionID)
-	if revision := rig.revisionOf(t, sessionID); !found || revision != created || !entry.BoundTo(t1.id) || entry.Delivery != "" {
+	entry, revision, found := rig.recordAt(t, sessionID)
+	if !found || revision != created || !entry.BoundTo(t1.id) || entry.Delivery != "" {
 		t.Fatalf("after T2's refused registration the record of %s (found %v) stands at revision %d naming token %q and delivery %q, want T1's create at revision %d untouched",
 			sessionID, found, revision, entry.Edge.Token(), entry.Delivery, created)
 	}
@@ -475,22 +474,8 @@ func TestEdgeSessionBoundFirstRegistrationIsFencedAcrossReplicas(t *testing.T) {
 	if entry.Delivery != session.DeliveryConsumer {
 		t.Errorf("the record of %s names delivery %q after the winner's registration, want consumer", sessionID, entry.Delivery)
 	}
-	interests, err := rig.hub.js.KeyValue(bus.InterestBucket)
-	if err != nil {
-		t.Fatalf("open the interest bucket: %v", err)
-	}
-	row, err := interests.Get(sessionID)
-	if err != nil {
-		t.Fatalf("read %s's interest row: %v", sessionID, err)
-	}
-	var stored struct {
-		Topics []string `json:"topics"`
-	}
-	if err := json.Unmarshal(row.Value(), &stored); err != nil {
-		t.Fatalf("decode %s's interest row: %v", sessionID, err)
-	}
-	if !slices.Contains(stored.Topics, winnerTopic) || slices.Contains(stored.Topics, loserTopic) {
-		t.Errorf("the interest row of %s holds %v, want %s and not %s", sessionID, stored.Topics, winnerTopic, loserTopic)
+	if topics := rig.interestTopics(t, sessionID); !slices.Contains(topics, winnerTopic) || slices.Contains(topics, loserTopic) {
+		t.Errorf("the interest row of %s holds %v, want %s and not %s", sessionID, topics, winnerTopic, loserTopic)
 	}
 	filter := rig.hub.consumerOf(t, sessionID).Config.FilterSubjects
 	if !slices.Contains(filter, winnerTopic) || slices.Contains(filter, loserTopic) {

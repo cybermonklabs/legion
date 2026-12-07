@@ -500,8 +500,9 @@ func (g *edgeGate) wrap(next http.Handler) http.Handler {
 // status, the wait as Retry-After (ratelimit.RetryAfterSeconds), and listenerwire.EdgeRefusal of
 // reason, which names no session and no project.
 func writeEdgeGateRefusal(w http.ResponseWriter, status int, wait time.Duration, reason, message string) {
-	w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
-	writeJSON(w, status, listenerwire.EdgeRefusal{Error: message, Reason: reason})
+	refusal := refuseEdge(status, reason, message)
+	refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+	refusal.write(w)
 }
 
 // edgeForwardedPatterns are the routes the edge forwards to the shared listener (R4): the client's

@@ -81,7 +81,8 @@ var errEdgeConnsClosed = errors.New("the edge is stopping and opens no session c
 // waits no longer than its upgrade's answer may (edgeAdmitted.answerBy), whatever the connect's own
 // bound across the hub's servers (edgeSessionConnWait for each). A connection that did not open is
 // answered as an error and forgotten, so the next socket of the pair opens it anew; one every
-// asking socket gave up on is closed once it opens.
+// asking socket gave up on stays held while its connect runs, so the pair's next socket joins that
+// connect rather than dialling a second, and is closed once it opens if no socket holds it then.
 func (c *edgeSessionConns) acquire(ctx context.Context, pair edgePair, token string) (*edgeSessionConn, error) {
 	c.mu.Lock()
 	if c.closed {
@@ -127,12 +128,14 @@ func (c *edgeSessionConns) open(held *edgeSessionConn, token string) {
 }
 
 // release gives back held for one socket, and closes it with the pair's last. A connection still
-// opening when its last socket gives it back is closed once it opens (open).
+// opening when its last socket gives it back stays held, so the pair's next socket joins its
+// connect, and is forgotten and closed once it opens with no socket holding it (open).
 func (c *edgeSessionConns) release(held *edgeSessionConn) {
 	c.mu.Lock()
 	held.sockets--
 	last := held.sockets == 0
-	if last && c.held[held.pair] == held {
+	opening := held.nc == nil && held.err == nil
+	if last && !opening && c.held[held.pair] == held {
 		delete(c.held, held.pair)
 	}
 	nc := held.nc

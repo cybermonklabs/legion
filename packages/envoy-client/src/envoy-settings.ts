@@ -536,10 +536,9 @@ export async function envoySettings(
     }
   }
   let credential: RequestCredential | undefined;
-  // The listener's bearer, where one is set: the one credential the relay socket presents.
-  let bearer: BearerCredential | undefined;
-  // Why this machine has no broker credential, where it has none and no bearer either.
-  let noBrokerRoute = "";
+  // What the relay socket would open with: the listener's bearer where one is set, else this
+  // machine's broker credential, else why it has none.
+  let relayCredential: Parameters<typeof listenerInbound>[2] = { noBrokerRoute: "" };
   try {
     const source = await bearerSource(env, "ENVOY", () =>
       section.token === undefined
@@ -558,13 +557,18 @@ export async function envoySettings(
       // credential is unaffected — it reads the request's identity, or none, the same way, and a
       // trade that fails leaves its calls standing (`createEnvoyClient`, transport.ts).
       const route = brokerRouteConfigured(env);
-      credential = route.traded ? brokerCredential(env, options.session) : undefined;
-      if (!route.traded) noBrokerRoute = route.gap;
+      if (route.traded) {
+        credential = brokerCredential(env, options.session);
+        relayCredential = { broker: credential };
+      } else {
+        relayCredential = { noBrokerRoute: route.gap };
+      }
     } else {
-      bearer = bearerCredential(
+      const bearer = bearerCredential(
         source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
       );
       credential = bearer;
+      relayCredential = { bearer };
     }
   } catch (error) {
     return offWithError(messageFor(error));
@@ -576,16 +580,7 @@ export async function envoySettings(
     // Never echoed: a credential pasted into the wrong setting would be.
     inbound = { off: `${choice.source} is neither nats nor listener` };
   } else if (choice?.value === "listener") {
-    inbound = listenerInbound(
-      choice.source,
-      natsSetting,
-      bearer !== undefined
-        ? { bearer }
-        : credential !== undefined
-          ? { broker: credential }
-          : { noBrokerRoute },
-      options.session
-    );
+    inbound = listenerInbound(choice.source, natsSetting, relayCredential, options.session);
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };
   else {
     try {

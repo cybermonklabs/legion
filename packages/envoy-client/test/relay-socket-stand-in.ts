@@ -32,7 +32,6 @@
 // Nothing here registers a hook: a test file pushes the stand-in's `stop` onto its own cleanup.
 
 import { createPublicKey, type JsonWebKeyInput, randomBytes, verify } from "node:crypto";
-import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import type { ServerWebSocket } from "bun";
 
 /** The subprotocol a relay socket speaks. */
@@ -54,8 +53,6 @@ const PING_EVERY_MS = 20_000;
 export interface StandInToken {
   readonly value: string;
   readonly session: string;
-  readonly jkt: string;
-  readonly expiresAt: number;
 }
 
 /** One upgrade the stand-in was asked for, and how it answered. */
@@ -120,10 +117,7 @@ export interface RelaySocketStandIn {
   /** Every client frame whose members are not the wire's for its `op` (the file's header), as it
    *  was sent. */
   readonly malformed: string[];
-  /** How the broker answers a trade: `mint` (the default), or `refuse`, as a broker that says no
-   *  to the identity it was shown. */
-  trades: "mint" | "refuse";
-  /** How many trades the broker was asked, answered or refused. */
+  /** How many trades the broker was asked. */
   tradesAsked: number;
   /** How long each token the broker mints lives: an hour by default, past the token client's
    *  five-minute renewal window, so a token in hand is presented again rather than traded anew. */
@@ -175,9 +169,8 @@ interface ClientFrame {
   readonly data?: unknown;
 }
 
-/** The key a trade's DPoP proof embeds, verified with that key; undefined when the proof is not a
- *  compact JWS or its signature does not verify. */
-function verifiedProofKey(proof: string): JsonWebKeyInput["key"] | undefined {
+/** Whether a trade's DPoP proof is a compact JWS whose signature verifies with the key it embeds. */
+function verifiedProof(proof: string): boolean {
   const [header = "", claims = "", signature = ""] = proof.split(".");
   try {
     const read = JSON.parse(Buffer.from(header, "base64url").toString("utf8")) as ProofHeader;
@@ -186,10 +179,9 @@ function verifiedProofKey(proof: string): JsonWebKeyInput["key"] | undefined {
     const key = createPublicKey({ key: jwk, format: "jwk" });
     const signed = Buffer.from(`${header}.${claims}`);
     const raw = Buffer.from(signature, "base64url");
-    if (!verify("sha256", signed, { key, dsaEncoding: "ieee-p1363" }, raw)) return undefined;
-    return jwk;
+    return verify("sha256", signed, { key, dsaEncoding: "ieee-p1363" }, raw);
   } catch {
-    return undefined;
+    return false;
   }
 }
 
@@ -260,7 +252,6 @@ export function startRelaySocketStandIn(
     refusedPublishes: [],
     handled: [],
     malformed: [],
-    trades: "mint",
     tradesAsked: 0,
     tokenSeconds: 3600,
     refuseUpgrades: undefined,
@@ -317,29 +308,14 @@ export function startRelaySocketStandIn(
   const trade = async (request: Request): Promise<Response> => {
     const form = new URLSearchParams(await request.text());
     standIn.tradesAsked += 1;
-    if (standIn.trades === "refuse") {
-      return Response.json(
-        {
-          error: "invalid_grant",
-          error_description: "the broker refuses this identity a token",
-        },
-        { status: 400 }
-      );
-    }
-    const jwk = verifiedProofKey(request.headers.get("DPoP") ?? "");
-    if (jwk === undefined) {
+    if (!verifiedProof(request.headers.get("DPoP") ?? "")) {
       return Response.json(
         { error: "invalid_dpop_proof", error_description: "the request carries no DPoP proof" },
         { status: 400 }
       );
     }
     const value = `relay-standin-${randomBytes(16).toString("hex")}`;
-    minted.push({
-      value,
-      session: form.get("session") ?? "",
-      jkt: await thumbprintOf(jwk as Parameters<typeof thumbprintOf>[0]),
-      expiresAt: Date.now() + standIn.tokenSeconds * 1000,
-    });
+    minted.push({ value, session: form.get("session") ?? "" });
     return Response.json({
       access_token: value,
       issued_token_type: "urn:ietf:params:oauth:token-type:access_token",

@@ -514,11 +514,7 @@ func TestASessionsWindowIsItsConsumersMaxAckPendingAtEveryWrite(t *testing.T) {
 	ctx := context.Background()
 	requireWindow := func(t *testing.T, sessionID string, want int, after string) {
 		t.Helper()
-		info, err := consumers.Info(ctx, sessionID)
-		if err != nil {
-			t.Fatalf("%s: info of %s: %v", after, sessionID, err)
-		}
-		if info.Config.MaxAckPending != want {
+		if info := consumerInfo(t, consumers, sessionID); info.Config.MaxAckPending != want {
 			t.Errorf("%s: the consumer of %s carries max ack pending %d, want %d", after, sessionID, info.Config.MaxAckPending, want)
 		}
 	}
