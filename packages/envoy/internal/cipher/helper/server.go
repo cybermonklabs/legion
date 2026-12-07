@@ -46,11 +46,22 @@ type Server struct {
 	// bound, the renew cadence, a drain's bound, a broker-call op's bound and the timer that
 	// answers it (brokerCall), and each connection's deadline (connDeadline). Nil is clock.Real,
 	// and production (cmd/cipher-helper) leaves it nil: a fake set there holds every one of those
-	// still until something moves it, the 5 s read deadline and the first confirming renew's bound
-	// among them, which then never end a stuck read or a broker that does not answer. A test hands
-	// it a clocktest.Fake and moves it rather than waiting a cadence out. The Broker's own timers
-	// take the clock the Broker is given.
+	// still until something moves it, the exchange bound (ExchangeBound) and the first confirming
+	// renew's bound among them, which then never end a stuck read or a broker that does not
+	// answer. A test hands it a clocktest.Fake and moves it rather than waiting a cadence out. The
+	// Broker's own timers take the clock the Broker is given.
 	Clock clock.Clock
+	// ExchangeBound is how long a connection's exchange may take beside any wait its op has, on
+	// the server's clock (connDeadline): from the moment its handler starts, the read of the
+	// request, an op that waits on nothing and the write of its answer; after a register's
+	// wait_seconds, the write of that answer. A client that has sent no whole line by then is hung
+	// up on with no answer. Zero, which is what cmd/cipher-helper leaves it, means
+	// DefaultExchangeBound, the 5 s every release has set, so a deployment's helper does what it
+	// always did. A test's rig whose server keeps the wall clock sets the moment the test's waits
+	// give up (testwait.UntilGiveUp): a client of its own that the machine's load holds between its
+	// connect and its write is not what any row reads. A rig on a fake leaves it zero, since no
+	// stall of the host moves the fake.
+	ExchangeBound time.Duration
 	// calls counts the connections Serve accepted that may still owe a broker call's answer, and
 	// pending is the same count as a number, for the "connections" attribute of the line Serve
 	// logs while it waits on calls: each connection counts from its accept until its handler has
@@ -94,6 +105,15 @@ func (s *Server) clock() clock.Clock {
 	return s.Clock
 }
 
+// exchangeBound is this Server's bound on a connection's exchange beside its op's wait:
+// ExchangeBound when it is set, DefaultExchangeBound otherwise.
+func (s *Server) exchangeBound() time.Duration {
+	if s.ExchangeBound > 0 {
+		return s.ExchangeBound
+	}
+	return DefaultExchangeBound
+}
+
 // Serve accepts until ctx ends. Each connection carries one request.
 //
 // It returns only once every broker-call op it accepted has written its answer, so a helper that
@@ -104,8 +124,9 @@ func (s *Server) clock() clock.Clock {
 // an Add that moves a WaitGroup's count up from zero must come before the Wait it would hold, and
 // the handler gives the count back as soon as it has read a request that is not a broker call: no
 // other op holds the stop, whatever it waits on (a register's wait_seconds does not watch ctx). A
-// connection whose request is still being read holds it for at most that read's 5 s deadline, on
-// the server's clock (connDeadline).
+// connection whose request is still being read holds it for at most the Server's exchange bound
+// (ExchangeBound, DefaultExchangeBound's 5 s in a deployment), on the server's clock
+// (connDeadline).
 //
 // It then waits for the revokes it fired off (awaitRevokes), the one piece of work that outlives
 // the answer it belongs to (retire). A helper whose process exits when Serve returns would
@@ -180,7 +201,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 	defer conn.Close()
 	deadline := &connDeadline{clock: s.clock(), conn: conn}
 	defer deadline.stop()
-	deadline.set(5 * time.Second)
+	deadline.set(s.exchangeBound())
 	line, err := bufio.NewReaderSize(conn, maxLine).ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return
@@ -212,7 +233,7 @@ func (s *Server) handle(ctx context.Context, conn *net.UnixConn) {
 		// A new session keeps its pidfd; every other path closes it before returning.
 		wait := time.Duration(req.WaitSeconds) * time.Second
 		if wait > 0 {
-			deadline.set(wait + 5*time.Second)
+			deadline.set(wait + s.exchangeBound())
 		}
 		sessionID := ""
 		if req.SessionID != nil {
@@ -356,9 +377,9 @@ func (c *connDeadline) stop() {
 var brokerCallOps = map[string]func(cause string) Response{"login": loginUnknown, "enroll-session-key": enrollUnknown, "unenroll-session-key": unenrollUnknown}
 
 // brokerCallConnSpare is how long past brokerCall's timer (the bound plus DefaultBrokerCallSlack)
-// the connection of a broker-call op stays open: with the slack, the 5 s every op has for its read
-// and its write past the bound, so a late answer is still written before the connection's deadline
-// (connDeadline) ends it.
+// the connection of a broker-call op stays open: with the slack, DefaultExchangeBound's 5 s, what
+// every op has for its read and its write, past the bound, so a late answer is still written
+// before the connection's deadline (connDeadline) ends it.
 const brokerCallConnSpare = 4 * time.Second
 
 // brokerCall runs call, the broker-call op named op, under the bound B (DefaultBrokerCallBound),

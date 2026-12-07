@@ -133,6 +133,13 @@ func serveBroker(t *testing.T, broker *Broker, statePath string, log *slog.Logge
 	for _, apply := range tune {
 		apply(r.srv)
 	}
+	if r.srv.Clock == nil {
+		// The moment the test's waits give up, as sendCall's own deadline: a call this rig's
+		// client makes is not dropped because the machine held it between its connect and its
+		// write. A rig on a fake keeps DefaultExchangeBound, which only a move of the fake ends
+		// (registerWaits).
+		r.srv.ExchangeBound = testwait.UntilGiveUp(t)
+	}
 	r.sock = filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: r.sock, Net: "unix"})
 	if err != nil {
@@ -253,12 +260,14 @@ func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 }
 
 // registerWaits accepts the deadlines of a register's own waits on the server's clock, for a
-// register with a wait of wait sent when that clock stood at start: the connection's first
-// deadline, 5 s on (server.go:183), the register's wait (waitForRegister, server.go:873), and the
-// connection's deadline for a register with a wait, the wait and 5 s on (server.go:213-215). A row
-// fires none of them: the register answers once its session enrolls.
+// register with a wait of wait sent when that clock stood at start, on a rig on a fake, whose
+// server keeps DefaultExchangeBound (serveBroker, startContractHelper): the connection's first
+// deadline, DefaultExchangeBound on (server.go:204), the register's wait (waitForRegister,
+// server.go:894), and the connection's deadline for a register with a wait, the wait and
+// DefaultExchangeBound on (server.go:234-236). A row fires none of them: the register answers
+// once its session enrolls.
 func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool {
-	waits := []time.Time{start.Add(5 * time.Second), start.Add(wait), start.Add(wait + 5*time.Second)}
+	waits := []time.Time{start.Add(DefaultExchangeBound), start.Add(wait), start.Add(wait + DefaultExchangeBound)}
 	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
 }
 

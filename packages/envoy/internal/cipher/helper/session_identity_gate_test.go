@@ -761,14 +761,14 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	// sends the register, fires that retry once it is armed, and only then reads the answer.
 	// The first confirm's bound (DefaultFirstConfirmBound on the same fake) is no longer pending
 	// then: the first attempt cancels it as it returns, before the retry is armed
-	// (server.go:1681-1682, 1384).
+	// (server.go:1702-1703, 1405).
 	const waitSeconds = 5
 	wait := waitSeconds * time.Second
 	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: waitSeconds})
 	retry := start.Add(time.Second)
 	r.clock.AwaitArmedAt(t, "the inherited enrollment's confirming renew retried 1 s after the 503", retry)
 	before := moveTo(r.clock, retry)
-	// A retried renew that fails too arms the next retry 2 s on (server.go:1659, 1384-1385), which
+	// A retried renew that fails too arms the next retry 2 s on (server.go:1680, 1405-1406), which
 	// nothing in the row fires, and fails the row at once. The register's own waits run out on the
 	// fake: the connection's deadlines, armed before the register made its session
 	// (registerWaits), and its wait, armed from start, or from the retry where the register's

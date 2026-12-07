@@ -61,6 +61,12 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 	for _, apply := range tune {
 		apply(srv)
 	}
+	if srv.Clock == nil {
+		// Past every call this package's tests make of it (testwait.UntilGiveUp): a call is not
+		// dropped because the machine held its client between its connect and its write. A
+		// helper on a fake keeps helper.DefaultExchangeBound, which only a move of the fake ends.
+		srv.ExchangeBound = testwait.UntilGiveUp(t)
+	}
 	sock := filepath.Join(shortTempDir(t), "helper.sock")
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	if err != nil {

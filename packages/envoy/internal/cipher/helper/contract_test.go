@@ -125,6 +125,12 @@ func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile strin
 	for _, apply := range tune {
 		apply(cr.srv)
 	}
+	if cr.srv.Clock == nil {
+		// The moment the test's waits give up: a call the rig's client makes is not dropped
+		// because the machine held it between its connect and its write. A rig on a fake keeps
+		// DefaultExchangeBound, which only a move of the fake ends (registerWaits).
+		cr.srv.ExchangeBound = testwait.UntilGiveUp(t)
+	}
 	if err := cr.srv.Broker.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -191,9 +197,9 @@ func (cr *contractRig) fireFirstRenew(t *testing.T) []time.Time {
 // registerOnFake sends a register that waits up to wait seconds, for a rig built by
 // newContractRigOn whose Server's fake the row does not move while the register waits, and
 // returns its answer (replyOf). The session's enroll retries on that fake: an enroll that fails
-// waits a second there before the next (enrollLoop's retryUntilStop, server.go:1495, 1384), which
+// waits a second there before the next (enrollLoop's retryUntilStop, server.go:1516, 1405), which
 // nothing in the row fires, and the register then waits its whole wait on the same fake
-// (waitForRegister, server.go:828-833, 873). So the row waits until the register has answered or
+// (waitForRegister, server.go:849-854, 894). So the row waits until the register has answered or
 // a session reads enrolled (awaitOnFake), and fails at once on any other wait the code arms on the
 // fake than the register's own (registerWaits), each counted from the moment the register was
 // sent.
@@ -513,7 +519,7 @@ func TestContractRevokingTheMachineLoginEndsItsSessionsAndTheHelperDropsIt(t *te
 	// The refused renew sends the session to revoke its lapsed enrollment, which the broker
 	// refuses 401 LAUNCHER_INVALID. The helper logs that line as it drops the credential
 	// (clearOnInvalid) and only then arms the revoke's retry on the
-	// Server's fake (revokeLapsed, server.go:1794-1801, 1384), so the row expects no other wait on
+	// Server's fake (revokeLapsed, server.go:1815-1822, 1405), so the row expects no other wait on
 	// that fake: a renew that fails another way arms a wait nothing fires, and fails the row.
 	awaitOnFake(t, cr.clock, "the helper never logged its credential refused", before, nil, func() (string, bool) {
 		log := cr.logBuf.String()
