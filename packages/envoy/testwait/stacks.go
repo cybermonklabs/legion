@@ -4,13 +4,14 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 )
 
 // stackBound is the most text a give-up prints of goroutine stacks after the waiting goroutine's
@@ -83,7 +84,8 @@ func Diagnostics(t testing.TB, wait Wait) string {
 		if when == "" {
 			when = "as the wait gave up"
 		}
-		return dumpStacks(t.Name(), when, traces())
+		// runtime.Stack writes the calling goroutine's trace first, so the waiting one leads.
+		return dumpStacks(t.Name(), when, goroutinetest.Traces())
 	}
 
 	late := wait.Began.Sub(wait.End)
@@ -123,18 +125,6 @@ func Fail(t testing.TB, text string, wait Wait) {
 		}
 	}()
 	t.Fatalf("%s", text)
-}
-
-// traces is the trace of every goroutine, the calling one's first, from one dump of them all.
-func traces() []string {
-	dump := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(dump, true)
-		if n < len(dump) {
-			return strings.Split(strings.TrimRight(string(dump[:n]), "\n"), "\n\n")
-		}
-		dump = make([]byte, 2*len(dump))
-	}
 }
 
 // owner is whose goroutine a stack is, in the order a give-up prints them.
