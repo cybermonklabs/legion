@@ -233,7 +233,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 // is refused HANDOFF_NOT_CURRENT_PHASE, as a report of a phase no role works while the issue is
 // held, and never TASK_STOPPED, which answers only the report of a step the stop ended
 // (lateReport). Each report is of the phase of the run its role's claim last ran at the generation
-// (reportedPhase, record.Store.RunPhase): the merger's of merging and the implementer's of its
+// (reportedRun, record.Run.Phase): the merger's of merging and the implementer's of its
 // retro, each the phase the hold is from, so each reports the run the stop ended (pastReportOf),
 // and lateReport answers it nothing because neither the merge nor the retro is a step. The
 // implementer's completion of implementing is the fact the completion route applies, so its row

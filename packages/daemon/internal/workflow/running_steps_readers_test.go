@@ -46,7 +46,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 		if err := store.PutPlan(t.Context(), tx, v, tasks, steps); err != nil {
 			return err
 		}
-		return store.StopTask(t.Context(), tx, key, generation, "c", "the owner stopped it")
+		return store.StopTask(t.Context(), tx, storedTaskID(t, tx, store, key, generation, "c"), "the owner stopped it")
 	})
 	standAsRows(t, pool, key)
 	read := issueRecord(t, pool, key)

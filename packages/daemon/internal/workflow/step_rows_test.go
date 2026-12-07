@@ -47,6 +47,7 @@ func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, LastHandoff: "implement-of-the-generation-before"})
+	seedDefaultPlan(t, pool, root.Key, root.Generation-1)
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleImplementer), record.RunEntry{Entry: 4}, stepClock, false)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")

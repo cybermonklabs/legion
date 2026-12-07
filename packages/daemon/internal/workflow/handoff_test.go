@@ -158,9 +158,11 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "U"}, tc.at)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
 			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner, "")
-			// The planner's run of its step, the first of today's line, raised entry 1 with its task:
-			// the daemon started it. An issue at admitted holds no plan rows, so the run is seeded at
-			// that place by name.
+			// The planner's ended run keeps its stored task identity even where the task now
+			// waits at admitted with no open run.
+			if tc.at == phase.Admitted {
+				seedDefaultPlan(t, pool, "LEGION-208", 1)
+			}
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RolePlanner, Claim: token})
 			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 1}, token,
 				record.RunEntry{Entry: 1, Task: "plan this change"}, stepClock, false)

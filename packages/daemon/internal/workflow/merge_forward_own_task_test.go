@@ -59,7 +59,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 				return err
 			}
 		}
-		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
 	for i, agent := range []claim.Agent{"implementer-2", "test-c"}[:step] {
 		role := []claim.Role{claim.RoleImplementer, claim.RoleTester}[i]
@@ -90,7 +90,8 @@ func ownTaskPullRequest(t *testing.T, pool *pgxpool.Pool, task string) record.Pu
 	t.Helper()
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		pr, err = record.NewStore().PullRequestOfTask(t.Context(), tx, "LEGION-208", task)
+		records := record.NewStore()
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, task))
 		return err
 	})
 	if pr == nil {

@@ -156,7 +156,7 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		must(t, records.PutPullRequest(ctx, tx, alone))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, err := records.PullRequestOfTask(ctx, tx, planIssue, "a"); err != nil || got == nil || got.Number != a.Number {
+		if got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || got == nil || got.Number != a.Number {
 			t.Fatalf("the pull request of task a of %s = %+v, %v, want #%d", planIssue, got, err, a.Number)
 		}
 		got, err := records.MergePullRequest(ctx, tx, planIssue)

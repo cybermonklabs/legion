@@ -15,6 +15,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // The idle view reads the running steps of the issue as the issue's own record reads them
 // (record.Issue.Running): store and record import neither each other, so both read the one SQL of
 // the running steps (pods.RunningColumn) and record.RunningOf reads the view's rows, and this holds
@@ -65,7 +74,7 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 			return err
 		}
 		for i, position := range positions {
-			if err := records.MoveTask(ctx, tx, key, 1, string(rune('a'+i)), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, string(rune('a'+i))), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -128,8 +137,8 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 	const keyed, other = claim.Token("legion-legion-legion-208-k"), claim.Token("legion-legion-legion-208-implementer-b")
 	at := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
 	start := func(tx pgx.Tx, task string, position int, token claim.Token) (record.Run, error) {
-		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: position}
-		return records.StartRun(ctx, tx, "LEGION-208", place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+		return records.StartRun(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, task), place, record.RunStart{Claim: token, StartedAt: at,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}})
@@ -156,7 +165,7 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 			return err
 		}
 		for task, position := range map[string]int{"a": 2, "b": 1} {
-			if err := records.MoveTask(ctx, tx, "LEGION-208", 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, task), record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
 				return err
 			}
 		}

@@ -77,7 +77,8 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			if held {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().HoldTask(t.Context(), tx, root.Key, root.Generation, "c", "")
+					records := record.NewStore()
+					return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
 				})
 			}
 			before := planStandingOf(t, pool, engine, root.Key, root.Generation)

@@ -48,6 +48,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				if _, _, err := records.EndRun(ctx, tx, open.Ref); err != nil {
 					return err
 				}
+				task := storedTaskID(t, tx, records, root.Key, root.Generation, "a")
 				for i, raised := range []struct {
 					place int
 					entry int64
@@ -55,7 +56,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffTheRolesRowNow(t *testing.T) {
 				}{{place: 1, entry: 1}, {place: 2, entry: 3}, {place: 3, entry: 2, open: true}} {
 					at := stepClock.Add(time.Duration(i) * time.Minute)
 					place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: raised.place}
-					run, err := records.StartRun(ctx, tx, root.Key, place, record.RunStart{Claim: tester, Generation: root.Generation, StartedAt: at,
+					run, err := records.StartRun(ctx, tx, task, stepPlace(raised.place), record.RunStart{Claim: tester, StartedAt: at,
 						Entry: record.RunEntry{Entry: raised.entry, Task: "test this change"},
 						Record: func(ref record.StepRef) record.StepRecord {
 							return record.StepRecord{ID: StepID(root.Key, root.Generation, place, ref.Starts()), Task: "a", Step: raised.place,

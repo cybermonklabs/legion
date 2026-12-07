@@ -69,14 +69,20 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, want := range []PullRequest{a, b, alone} {
-			got, err := records.PullRequestOfTask(ctx, tx, want.Issue, want.Task)
+			var got *PullRequest
+			var err error
+			if want.Task == "" {
+				got, err = records.MergePullRequest(ctx, tx, want.Issue)
+			} else {
+				got, err = records.PullRequestOfTask(ctx, tx, taskOf(t, tx, want.Issue, issue.Generation, want.Task).ID)
+			}
 			must(t, err)
 			if got == nil || got.Number != want.Number || got.Branch != want.Branch || got.HeadSHA != want.HeadSHA || got.Task != want.Task {
 				t.Fatalf("the pull request of task %q of %s = %+v, want #%d on %s at %s: each task keeps its own row", want.Task, want.Issue, got, want.Number, want.Branch, want.HeadSHA)
 			}
 		}
-		if got, err := records.PullRequestOfTask(ctx, tx, planIssue, "c"); err != nil || got != nil {
-			t.Fatalf("the pull request of task c, which has none = %+v, %v, want none", got, err)
+		if got, err := records.PullRequestOfTask(ctx, tx, removedTask(t, tx, planIssue, issue.Generation, "c")); err != nil || got != nil {
+			t.Fatalf("the pull request of removed task c, which has none = %+v, %v, want none", got, err)
 		}
 		for _, want := range []PullRequest{b, alone} {
 			got, err := records.MergePullRequest(ctx, tx, want.Issue)
@@ -122,7 +128,13 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	read := func(what string, task string, want *PullRequest) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			got, err := records.PullRequestOfTask(ctx, tx, planIssue, task)
+			var got *PullRequest
+			var err error
+			if task == "" {
+				got, err = records.MergePullRequest(ctx, tx, planIssue)
+			} else {
+				got, err = records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, task).ID)
+			}
 			must(t, err)
 			if (got == nil) != (want == nil) || got != nil && (got.Number != want.Number || got.Task != task) {
 				t.Fatalf("%s: the pull request of task %q = %+v, want %+v under task %q", what, task, got, want, task)
@@ -240,8 +252,8 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 				t.Fatalf("give task %s its branch: %v", task, err)
 			}
 		}
-		must(t, records.MoveTask(ctx, tx, planIssue, issue.Generation, "a", TaskPlace{}, TaskDone))
-		must(t, records.MoveTask(ctx, tx, planIssue, issue.Generation, "b", TaskPlace{Kind: PlaceMerge}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID, TaskPlace{}, TaskDone))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "b").ID, TaskPlace{Kind: PlaceMerge}, TaskRunning))
 		seedAt(t, tx, issue, issue.Phase)
 		putPlan(t, tx, PlanVersion{Issue: single.Key, Generation: single.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}, []PlanTask{
@@ -317,7 +329,7 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		noticeOf := func(want PullRequest) *ConflictNoticeState {
 			t.Helper()
-			got, err := records.PullRequestOfTask(ctx, tx, planIssue, want.Task)
+			got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, want.Task).ID)
 			must(t, err)
 			if got == nil || got.Number != want.Number {
 				t.Fatalf("the pull request of task %s = %+v, want #%d", want.Task, got, want.Number)

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -404,11 +405,15 @@ func storedRuns(t *testing.T, started ...startedRun) []record.Run {
 					return err
 				}
 			}
-			place := record.TaskPlace{Kind: record.PlaceStep, Position: run.place}.StepPlace(run.task)
-			begun, err := records.StartRun(ctx, tx, run.key, place, record.RunStart{Claim: run.token, Generation: run.generation,
+			taskID, err := recordtest.TaskOf(ctx, tx, records, run.key, run.generation, run.task)
+			if err != nil {
+				return err
+			}
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: run.place}
+			begun, err := records.StartRun(ctx, tx, taskID, place, record.RunStart{Claim: run.token,
 				StartedAt: at, Entry: record.RunEntry{Entry: run.entry},
 				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(run.token),
+					return record.StepRecord{Task: run.task, Step: place.Position, Kind: place.Kind, Agent: string(run.token),
 						Generation: run.generation, StartedAt: &at}
 				}})
 			if err != nil {

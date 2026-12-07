@@ -12,11 +12,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
+func runFixtureTx(t *testing.T) pgx.Tx {
+	t.Helper()
+	st := migratedStore(t)
+	tx, err := st.Pool().BeginTx(t.Context(), pgx.TxOptions{})
+	must(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
 // openRun is an open run of issue's task t at the step place, run by token and worked by role, as
 // a read of the store answers one (Store.OpenRuns).
-func openRun(issue string, place int, role claim.Role, token claim.Token) Run {
-	return Run{Ref: StepRef{issue: issue, generation: 1, task: TaskID{"t"}, kind: PlaceStep, place: place, starts: 1},
-		Claim: token, Role: role, Mark: RunOpen}
+func openRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, token claim.Token) Run {
+	t.Helper()
+	run := start(t, tx, issue, StepPlace{Task: "t", Kind: PlaceStep, Place: place}, token, planGivenAt)
+	end(t, tx, run.Ref)
+	run.Role = role
+	return run
 }
 
 // The claim of a role's worker is the claim of the open run the role works: a keyed agent on its
@@ -26,6 +38,7 @@ func openRun(issue string, place int, role claim.Role, token claim.Token) Run {
 // another issue, has none: such a caller builds the role's own token (claim.NewToken).
 func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const keyed claim.Token = "legion-legion-infra-12-implementer"
 	for _, tc := range []struct {
 		name string
@@ -33,13 +46,13 @@ func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 		want claim.Token
 	}{
 		{name: "the open run of a step names its agent's claim", want: keyed,
-			runs: []Run{openRun("INFRA-12", 2, claim.RoleTester, keyed)}},
+			runs: []Run{openRun(t, tx, "INFRA-12", 2, claim.RoleTester, keyed)}},
 		{name: "a run naming another project's claim",
-			runs: []Run{openRun("INFRA-12", 2, claim.RoleTester, "legion-acme-infra-12-tester")}},
+			runs: []Run{openRun(t, tx, "INFRA-12", 2, claim.RoleTester, "legion-acme-infra-12-tester")}},
 		{name: "no open run of the role",
-			runs: []Run{openRun("INFRA-12", 1, claim.RoleImplementer, keyed)}},
+			runs: []Run{openRun(t, tx, "INFRA-12", 1, claim.RoleImplementer, keyed)}},
 		{name: "an open run of the role on another issue",
-			runs: []Run{openRun("INFRA-13", 2, claim.RoleTester, "legion-legion-infra-13-tester")}},
+			runs: []Run{openRun(t, tx, "INFRA-13", 2, claim.RoleTester, "legion-legion-infra-13-tester")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got claim.Token
@@ -55,9 +68,11 @@ func TestTheWorkerOfARoleIsTheClaimOfItsOpenRun(t *testing.T) {
 
 // entryRun is a run of issue's task t at the step place, worked by role, whose start raised entry,
 // as a read of the store answers one (Store.EntryRuns).
-func entryRun(issue string, place int, role claim.Role, entry int64) Run {
-	return Run{Ref: StepRef{issue: issue, generation: 1, task: TaskID{"t"}, kind: PlaceStep, place: place, starts: 1},
-		Claim: claim.Token("legion-legion-" + strings.ToLower(issue) + "-" + string(role)), Role: role, Entry: RunEntry{Entry: entry}, Mark: RunEnded}
+func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role, entry int64) Run {
+	t.Helper()
+	run := openRun(t, tx, issue, place, role, claim.Token("legion-legion-"+strings.ToLower(issue)+"-"+string(role)))
+	run.Entry, run.Mark = RunEntry{Entry: entry}, RunEnded
+	return run
 }
 
 // Rows that hold several of one role are read by every reader with no walk as one row, the role's
@@ -70,8 +85,11 @@ func entryRun(issue string, place int, role claim.Role, entry int64) Run {
 // them.
 func TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const first, second claim.Token = "legion-legion-infra-12-implementer", "legion-legion-infra-12-reviewer"
-	run := func(place int, entry int64) Run { return entryRun("INFRA-12", place, claim.RoleImplementer, entry) }
+	run := func(place int, entry int64) Run {
+		return entryRun(t, tx, "INFRA-12", place, claim.RoleImplementer, entry)
+	}
 	for _, tc := range []struct {
 		name  string
 		rows  []PhaseRow
@@ -140,14 +158,15 @@ func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*Pul
 // that do.
 func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	store := phaseRowsStore{rows: []PhaseRow{
 		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 1, HandoffRecord: "test-1"},
 		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 3},
 		{Issue: "INFRA-12", Role: claim.RoleTester, StepTask: "t", StepPlace: 2, HandoffRecord: "test-2"},
 	}, runs: []Run{
-		entryRun("INFRA-12", 1, claim.RoleTester, 1),
-		entryRun("INFRA-12", 3, claim.RoleTester, 3),
-		entryRun("INFRA-12", 2, claim.RoleTester, 2),
+		entryRun(t, tx, "INFRA-12", 1, claim.RoleTester, 1),
+		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
+		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
 	claims := []pods.IdleClaim{{Role: claim.RoleTester}}
 	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
@@ -163,11 +182,12 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 // a role works two, and none for an issue or a role the read holds no run of.
 func TestRunOfRoleReadsTheRuleOverABatchedRead(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	const keyed claim.Token = "legion-legion-infra-12-implementer"
 	runs := []Run{
-		openRun("INFRA-12", 2, claim.RoleTester, keyed),
-		openRun("INFRA-12", 3, claim.RoleTester, "legion-legion-infra-12-tester"),
-		openRun("INFRA-13", 2, claim.RoleTester, "legion-legion-infra-13-tester"),
+		openRun(t, tx, "INFRA-12", 2, claim.RoleTester, keyed),
+		openRun(t, tx, "INFRA-12", 3, claim.RoleTester, "legion-legion-infra-12-tester"),
+		openRun(t, tx, "INFRA-13", 2, claim.RoleTester, "legion-legion-infra-13-tester"),
 	}
 	for _, tc := range []struct {
 		issue string
@@ -192,11 +212,12 @@ func TestRunOfRoleReadsTheRuleOverABatchedRead(t *testing.T) {
 // run there is open yet; and the phase's own role where no step runs at it.
 func TestTheWorkerAtAPhaseIsTheRoleOfItsOpenRun(t *testing.T) {
 	t.Parallel()
+	tx := runFixtureTx(t)
 	issue := Issue{Key: "INFRA-12", Phase: phase.Step, Running: []RunningStep{
 		{Task: "s", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "linter", Phase: phase.Step},
 		{Task: "t", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step},
 	}}
-	open := []Run{openRun("INFRA-12", 2, "checker", "legion-legion-infra-12-checker")}
+	open := []Run{openRun(t, tx, "INFRA-12", 2, "checker", "legion-legion-infra-12-checker")}
 	for _, tc := range []struct {
 		name string
 		runs []Run

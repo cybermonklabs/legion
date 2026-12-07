@@ -47,7 +47,8 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 			if _, err := record.NewStore().AssignTaskBranch(t.Context(), tx, issue.Key, 1, id); err != nil {
 				return err
 			}
-			if err := record.NewStore().MoveTask(t.Context(), tx, issue.Key, 1, id, stepPlace(1), record.TaskRunning); err != nil {
+			records := record.NewStore()
+			if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, issue.Key, 1, id), stepPlace(1), record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -153,7 +154,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					if id == "a" {
 						place = stepPlace(1)
 					}
-					if err := records.MoveTask(t.Context(), tx, key, 1, id, place, record.TaskRunning); err != nil {
+					if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 1, id), place, record.TaskRunning); err != nil {
 						return err
 					}
 				}

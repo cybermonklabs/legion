@@ -85,7 +85,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 			}
 		}
 		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}
-		if _, err := records.StartRun(ctx, tx, issue.Key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: clock,
+		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, "b"), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: token, StartedAt: clock,
 			Entry: record.RunEntry{Entry: entry, Task: held},
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: workflow.StepID(issue.Key, issue.Generation, place, ref.Starts()), Task: "b", Step: 1,

@@ -118,7 +118,8 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().HoldTask(t.Context(), tx, key, generation, "b", "")
+		records := record.NewStore()
+		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "b"), "")
 	})
 	standAsRows(t, pool, key)
 }

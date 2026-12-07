@@ -76,7 +76,7 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 					}
 				}
 			}
-			if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+			if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, issue.Generation, step.Task), step.Place, record.RunStart{Claim: token, StartedAt: at,
 				Entry: record.RunEntry{Entry: entry},
 				Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}

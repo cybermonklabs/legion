@@ -118,7 +118,8 @@ func TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	seedTasks(t, pool, member, generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().HoldTask(t.Context(), tx, member, generation, "a", record.HoldEscalated)
+		records := record.NewStore()
+		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, member, generation, "a"), record.HoldEscalated)
 	})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)

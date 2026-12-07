@@ -327,10 +327,11 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			seedStepsPlan(t, pool, issue.key, 1, "planner", "implementer", "tester", "reviewer", "acceptance:owner")
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				records := record.NewStore()
-				if err := records.MoveTask(t.Context(), tx, issue.key, 1, "a", issue.place, record.TaskRunning); err != nil || !issue.held {
+				task := storedTaskID(t, tx, records, issue.key, 1, "a")
+				if err := records.MoveTask(t.Context(), tx, task, issue.place, record.TaskRunning); err != nil || !issue.held {
 					return err
 				}
-				return records.HoldTask(t.Context(), tx, issue.key, 1, "a", "")
+				return records.HoldTask(t.Context(), tx, task, "")
 			})
 		}
 		// The release before's rows of step_starts: the run of each place of the line before the

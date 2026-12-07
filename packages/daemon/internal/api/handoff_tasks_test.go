@@ -15,8 +15,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 // seedTwoTasks gives key, at generation 1, an owner's plan of two tasks, each with the steps
 // implementer and tester, each step its own agent's: task a's steps are of the agents implementer-2
@@ -49,7 +59,7 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 			task        string
 			place, pass int
 		}{{"a", 2, 3}, {"b", 1, 1}} {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, at.task), record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
 				return err
 			}
 			if err := records.PutReturnCounts(ctx, tx, key, 1, at.task, record.ReturnCounts{Pass: at.pass}); err != nil {
@@ -142,10 +152,10 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 			return err
 		}
-		return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -241,10 +251,10 @@ func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.Token, open bool) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	stepPlace := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place}
+	stepPlace := record.TaskPlace{Kind: record.PlaceStep, Position: place}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		run, err := records.StartRun(ctx, tx, key, stepPlace, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), stepPlace, record.RunStart{Claim: token, StartedAt: at,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
 			}})
@@ -281,7 +291,7 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	// Task a's tester's step ended: a moved back to its implementer's step, which runs, and the
 	// move ended the run of a's tester's step.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.MoveTask(ctx, tx, several, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, several, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
 		tested, found, err := records.LatestRun(ctx, tx, several, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2})
@@ -357,10 +367,10 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 			return err
 		}
 		return records.PutReturnCounts(ctx, tx, key, 1, "b", record.ReturnCounts{Pass: 2})
@@ -375,7 +385,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "b", StepPlace: 2}); err != nil {
 			return err
 		}
-		return records.StopTask(ctx, tx, key, 1, "b", "task b of "+key+" was stopped by its owner")
+		return records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), "task b of "+key+" was stopped by its owner")
 	}); err != nil {
 		t.Fatalf("seed the tester's row of %s and stop task b: %v", key, err)
 	}
@@ -428,10 +438,10 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskDone); err != nil {
 			return err
 		}
-		return records.MoveTask(ctx, tx, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

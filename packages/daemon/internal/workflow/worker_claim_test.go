@@ -46,7 +46,8 @@ func seedStepRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		_, err := records.StartRun(t.Context(), tx, key, task.Place.StepPlace("a"), record.RunStart{Claim: token, Generation: generation,
+		id := storedTaskID(t, tx, records, key, generation, task.Task)
+		_, err := records.StartRun(t.Context(), tx, id, task.Place, record.RunStart{Claim: token,
 			StartedAt: at, Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: "a", Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
 			}})
@@ -64,8 +65,8 @@ func seedRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, ta
 	at := stepClock
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: position}
-		run, err := records.StartRun(t.Context(), tx, key, place, record.RunStart{Claim: token, Generation: generation,
+		id := storedTaskID(t, tx, records, key, generation, task)
+		run, err := records.StartRun(t.Context(), tx, id, stepPlace(position), record.RunStart{Claim: token,
 			StartedAt: at, Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: generation, StartedAt: &at}
 			}})

@@ -52,7 +52,7 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 			place int
 			state record.TaskState
 		}{{"x", 1, record.TaskDone}, {"m", 2, record.TaskRunning}, {"a", 1, record.TaskRunning}} {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, at.task), record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, at.state); err != nil {
 				return err
 			}
 		}

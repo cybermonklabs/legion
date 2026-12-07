@@ -502,7 +502,8 @@ func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
 	line := record.Line([]record.PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}}, true)
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a", merge, record.TaskDone)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), merge, record.TaskDone)
 	})
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		running := TaskScope{issue: record.Issue{Key: root.Key, Generation: root.Generation, Phase: phase.Implementing},

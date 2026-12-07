@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -87,8 +88,12 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
+		taskID, err := recordtest.TaskOf(ctx, tx, records, stepping, 1, task.Task)
+		if err != nil {
+			return err
+		}
 		checker, place := claim.Token("legion-legion-legion-6-checker"), task.Place.StepPlace(task.Task)
-		if _, err := records.StartRun(ctx, tx, stepping, place, record.RunStart{Claim: checker, Generation: 1, StartedAt: now,
+		if _, err := records.StartRun(ctx, tx, taskID, task.Place, record.RunStart{Claim: checker, StartedAt: now,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Role: "checker", Agent: string(checker),
 					Generation: 1, StartedAt: &now}

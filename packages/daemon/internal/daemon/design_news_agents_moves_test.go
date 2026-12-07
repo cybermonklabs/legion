@@ -90,7 +90,8 @@ func (r *newsReconcileRig) stepToken(role claim.Role) claim.Token {
 func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, token claim.Token, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, task, record.TaskPlace{Kind: record.PlaceStep, Position: position},
+		taskID := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, task)
+		if err := r.records.MoveTask(r.ctx, tx, taskID, record.TaskPlace{Kind: record.PlaceStep, Position: position},
 			record.TaskRunning); err != nil {
 			return err
 		}
@@ -98,8 +99,8 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 			return err
 		}
 		at := time.Now().UTC()
-		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: position}
-		if _, err := r.records.StartRun(r.ctx, tx, reconcileRoot, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+		if _, err := r.records.StartRun(r.ctx, tx, taskID, place, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: entry, Task: "Work the step."},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
@@ -151,7 +152,7 @@ func (r *newsReconcileRig) endRunsOf(tx pgx.Tx, task string) error {
 func (r *newsReconcileRig) endTask(task string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+		if err := r.records.MoveTask(r.ctx, tx, storedTaskID(r.t, tx, r.records, reconcileRoot, 1, task), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
 			return err
 		}
 		return r.endRunsOf(tx, task)
@@ -406,7 +407,7 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	r.enter(reconcileRoot, "q", "ses-q", "")
 
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.StopTask(r.ctx, tx, reconcileRoot, 1, "a", "the owner stopped it")
+		return r.records.StopTask(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a"), "the owner stopped it")
 	})
 	r.takes("q")
 	r.runStep("a", 1, "checker", tokens["p"], 3)

@@ -56,7 +56,8 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			secondRun := stepClock.Add(time.Hour)
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "default", stepPlace(3), record.TaskRunning)
+				records := record.NewStore()
+				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "default"), stepPlace(3), record.TaskRunning)
 			})
 			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
 			rollForwardStepRecords(t, pool)
@@ -187,7 +188,8 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	// on the plan rows as this release does (record.Store.MoveTask).
 	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "default", record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "default"), record.TaskPlace{Kind: record.PlaceRetro}, record.TaskRunning)
 	})
 	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
 	rollForwardStepRecords(t, pool)

@@ -162,7 +162,11 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		SetModel: &model, Answers: &[]record.ModelCalls{{Model: "anthropic/claude-opus-5", Calls: 7}}}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		run, err := records.StartRun(ctx, tx, "LEGION-208", testing3, record.RunStart{Claim: agent.Token, Generation: 1, StartedAt: started,
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: "LEGION-208", Generation: 1, Source: record.PlanSourceDefault, GivenAt: started},
+			[]record.PlanTask{{Issue: "LEGION-208", Generation: 1, Task: "default", BlockText: "The project's default steps.", State: record.TaskWaiting, StepsByDefault: true}}, nil); err != nil {
+			return err
+		}
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "LEGION-208", 1, "default"), record.TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, record.RunStart{Claim: agent.Token, StartedAt: started,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: end.ID, Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing",
 					Agent: end.Agent, Generation: 1, StartedAt: &started}

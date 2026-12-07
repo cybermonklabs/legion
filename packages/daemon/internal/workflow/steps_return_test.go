@@ -141,7 +141,7 @@ func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reas
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.store.HoldTask(ctx, tx, key, issue.Generation, "a", reason)
+		return engine.store.HoldTask(ctx, tx, storedTaskID(t, tx, engine.store, key, issue.Generation, "a"), reason)
 	})
 }
 

@@ -64,7 +64,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 				return err
 			}
 		}
-		return records.MoveTask(t.Context(), tx, root.Key, root.Generation, "b", stepPlace(step), record.TaskRunning)
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(step), record.TaskRunning)
 	})
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester}[:step] {
 		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: i + 1}

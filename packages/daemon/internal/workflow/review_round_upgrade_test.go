@@ -125,6 +125,7 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 	// 20261207052831_step_runs), the run every reader of a worker's entry reads. Here it ran before
 	// the rows were written, so that run is seeded as it fills it, open at the reviewer's step of
 	// today's line, and the owed entry is sent from it.
+	seedDefaultPlan(t, pool, "LEGION-208", 1)
 	entry := seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4}, "legion-LEGION-208-reviewer",
 		record.RunEntry{Entry: reviewer.Entry, Task: reviewer.EntryTask}, stepClock, true)
 	issue := issueRecord(t, pool, "LEGION-208")

@@ -20,6 +20,16 @@ import (
 // a run of a place the test names, for a seed the role's place where the task stands does not reach
 // (an earlier generation's run, several runs of one role).
 
+// storedTaskID reads a task's identity in the caller's transaction and fails if the plan holds none.
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 // seedEntry seeds entry, raised at raised, as the entry role of key stands on, on the run the raise
 // of a worker's entry starts (recordtest.SeedEntry): the open run role works ends and its place
 // starts again with the entry, or, where role works none, the run of its step where key's task
@@ -68,7 +78,7 @@ func seedStandingEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 				if err != nil {
 					return err
 				}
-				run, err = records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: raised, Entry: entry,
+				run, err = records.StartRun(ctx, tx, task.ID, task.Place, record.RunStart{Claim: token, StartedAt: raised, Entry: entry,
 					Record: func(ref record.StepRef) record.StepRecord {
 						return record.StepRecord{ID: StepID(key, issue.Generation, place, ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind,
 							Role: string(role), Agent: string(token), Generation: issue.Generation, StartedAt: &raised}
@@ -160,7 +170,8 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 				return err
 			}
 		}
-		run, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: generation, StartedAt: started, Entry: entry,
+		task := storedTaskID(t, tx, records, key, generation, place.Task)
+		run, err := records.StartRun(ctx, tx, task, record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: token, StartedAt: started, Entry: entry,
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: StepID(key, generation, place, ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind,
 					Agent: string(token), Generation: generation, StartedAt: &started}

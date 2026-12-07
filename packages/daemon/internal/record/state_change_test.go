@@ -479,7 +479,7 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	moveTo := func(p phase.Phase, place record.TaskPlace, role string) func(context.Context, pgx.Tx) {
 		return func(ctx context.Context, tx pgx.Tx) {
 			t.Helper()
-			if err := r.records.MoveTask(ctx, tx, issue.Key, issue.Generation, "a", place, record.TaskRunning); err != nil {
+			if err := r.records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, record.TaskRunning); err != nil {
 				t.Fatalf("move the task of %s to %+v: %v", issue.Key, place, err)
 			}
 			endStep(t, ctx, tx, open)
@@ -542,7 +542,7 @@ func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) 
 
 	stop := func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		if err := r.records.StopTask(ctx, tx, issue.Key, issue.Generation, "a", "the owner stopped it"); err != nil {
+		if err := r.records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, "the owner stopped it"); err != nil {
 			t.Fatalf("stop the task of %s: %v", issue.Key, err)
 		}
 		endStep(t, ctx, tx, open)
@@ -564,7 +564,7 @@ func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue,
 	token := claim.Token("legion-legion-" + strings.ToLower(issue.Key) + "-" + role)
 	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	step := place.StepPlace("a")
-	run, err := record.NewStore().StartRun(ctx, tx, issue.Key, step, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+	run, err := record.NewStore().StartRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, record.RunStart{Claim: token, StartedAt: at,
 		Record: func(record.StepRef) record.StepRecord {
 			return record.StepRecord{Task: step.Task, Step: step.Place, Kind: step.Kind, Role: role, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
 		}})

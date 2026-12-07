@@ -66,8 +66,9 @@ func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
 		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "linter", Phase: phase.Step},
 		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step},
 	}}
-	open := Run{Ref: StepRef{issue: "LEGION-208", generation: 1, task: TaskID{"a"}, kind: PlaceStep, place: 1, starts: 1},
-		Claim: "legion-legion-legion-208-linter", Role: "linter", Mark: RunOpen}
+	tx := runFixtureTx(t)
+	open := start(t, tx, issue.Key, StepPlace{Task: "a", Kind: PlaceStep, Place: 1}, "legion-legion-legion-208-linter", planGivenAt)
+	open.Role = "linter"
 	for _, tc := range []struct {
 		task string
 		want claim.Role

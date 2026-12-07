@@ -118,7 +118,7 @@ func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy cla
 	if err := store.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
 		t.Fatalf("put the owner's plan of %s: %v", key, err)
 	}
-	if err := store.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning); err != nil {
+	if err := store.MoveTask(ctx, tx, storedTaskID(t, tx, store, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning); err != nil {
 		t.Fatalf("stand task a of %s at its acceptance: %v", key, err)
 	}
 }

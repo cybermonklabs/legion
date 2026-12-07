@@ -510,6 +510,13 @@ func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			tc.merged(t, rig)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				return record.NewStore().DeletePlan(t.Context(), tx, tc.issue, waitGeneration)
+			})
+			seedTasks(t, rig.pool, tc.issue, waitGeneration,
+				planTask{id: "t", steps: []string{"implementer", "tester", "acceptance:owner", "reviewer", "acceptance:owner"},
+					agents: []claim.Agent{"implementer", "tester", "owner", "reviewer", "owner"},
+					state:  record.TaskDone, place: record.TaskPlace{Kind: record.PlaceMerge}})
 			for _, row := range seeded {
 				row.Issue = tc.issue
 				seedPhase(t, rig.pool, row)

@@ -39,13 +39,11 @@ func runAtCheckerStep(t *testing.T, pool *pgxpool.Pool, key string, generation u
 			{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: key, Generation: generation, Task: "a", Position: 2, Role: string(checker), Type: "testing"},
 		}
-		for _, put := range []error{
-			records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps),
-			records.MoveTask(ctx, tx, key, generation, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning),
-		} {
-			if put != nil {
-				t.Fatalf("seed the checker's step of %s: %v", key, put)
-			}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			t.Fatalf("seed the checker's plan of %s: %v", key, err)
+		}
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			t.Fatalf("seed the checker's step of %s: %v", key, err)
 		}
 	})
 }

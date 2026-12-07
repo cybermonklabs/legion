@@ -67,15 +67,15 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 			t.Errorf("the tester's start of testing stands no longer once the copy of the issue's phase names reviewing; want it standing: the run stands at testing")
 		}
 
-		must(t, records.HoldTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask, ""))
+		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, plan.DefaultTask).ID, ""))
 		if stands(t, tx, tester, issue.Generation, phase.Testing) {
 			t.Errorf("the tester's start of testing stands while its task is held; want it standing no longer")
 		}
-		must(t, records.ReleaseTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask))
+		must(t, records.ReleaseTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, plan.DefaultTask).ID))
 		if !stands(t, tx, tester, issue.Generation, phase.Testing) {
 			t.Errorf("the tester's start of testing stands no longer after its task's release; want it standing again")
 		}
-		must(t, records.StopTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask, "task default of "+issue.Key+" was stopped by its owner"))
+		must(t, records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, plan.DefaultTask).ID, "task default of "+issue.Key+" was stopped by its owner"))
 		if stands(t, tx, tester, issue.Generation, phase.Testing) {
 			t.Errorf("the tester's start of testing stands while its task is stopped; want it standing no longer")
 		}

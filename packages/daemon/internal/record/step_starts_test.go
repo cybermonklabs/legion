@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// runStart is the start of a run of place by agent at at, at generation 1, raising no entry, whose
-// record names the run's count of starts as its id.
+// runStart is the start of a run of place by agent at at, raising no entry, whose record names
+// the run's count of starts as its id.
 func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
-	return RunStart{Claim: agent, Generation: 1, StartedAt: at, Record: func(ref StepRef) StepRecord {
-		return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: 1, StartedAt: &at}
+	return RunStart{Claim: agent, StartedAt: at, Record: func(ref StepRef) StepRecord {
+		return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: ref.Generation(), StartedAt: &at}
 	}}
 }
 
@@ -28,11 +28,37 @@ func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
 // run.
 func start(t *testing.T, tx pgx.Tx, issue string, place StepPlace, agent claim.Token, at time.Time) Run {
 	t.Helper()
-	run, err := NewStore().StartRun(t.Context(), tx, issue, place, runStart(place, agent, at))
+	run, err := NewStore().StartRun(t.Context(), tx, runTask(t, tx, issue, 1, place.Task), TaskPlace{Kind: place.Kind, Position: place.Place}, runStart(place, agent, at))
 	if err != nil {
 		t.Fatalf("StartRun of %s %+v: %v", issue, place, err)
 	}
 	return run
+}
+
+// runTask supplies a stored identity for run fixtures that need no steps in their plan.
+func runTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
+	t.Helper()
+	stored, err := NewStore().Plan(t.Context(), tx, issue, generation)
+	must(t, err)
+	if stored != nil {
+		if row, ok := stored.TaskOf(task); ok {
+			return row.ID
+		}
+	}
+	_, err = tx.Exec(t.Context(), `insert into issue_plans (issue, generation, version, source, given_at)
+		values ($1, $2, 0, 'default', now()) on conflict do nothing`, issue, int64(generation))
+	must(t, err)
+	_, err = tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		values ($1, $2, $3, (select max(version) from issue_plans where issue = $1 and generation = $2), $3, 'waiting')`,
+		issue, int64(generation), task)
+	must(t, err)
+	stored, err = NewStore().Plan(t.Context(), tx, issue, generation)
+	must(t, err)
+	row, ok := stored.TaskOf(task)
+	if !ok {
+		t.Fatalf("the seeded plan of %s at generation %d holds no task %s", issue, generation, task)
+	}
+	return row.ID
 }
 
 // end ends the open run ref names through EndRun, and fails unless it was open.
@@ -75,7 +101,7 @@ func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 	entry := RunEntry{Entry: 4, Task: "the text sent", Given: "the task composed", From: "implementing", MovedBack: true}
 	inTx(t, st, func(tx pgx.Tx) {
 		var write StepRecord
-		run, err := store.StartRun(t.Context(), tx, "LEGION-1", testing3, RunStart{Claim: tester, Generation: 2, StartedAt: at, Entry: entry,
+		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "default"), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, RunStart{Claim: tester, StartedAt: at, Entry: entry,
 			Record: func(ref StepRef) StepRecord {
 				write = StepRecord{ID: fmt.Sprintf("run %d", ref.Starts()), Task: "default", Step: 3, Kind: "step", Role: "tester", Type: "testing",
 					Agent: string(tester), Generation: ref.Generation(), StartedAt: &at}
@@ -150,9 +176,13 @@ func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
 			t.Fatalf("the runs of LEGION-1 = %q, want each start a run of its own: %q", got, want)
 		}
 		later := runStart(testing3, tester, first.Add(2*time.Hour))
-		later.Generation = 2
-		end(t, tx, StepRef{issue: "LEGION-1", generation: 1, task: TaskID{"default"}, kind: "step", place: 3, starts: 2})
-		run, err := store.StartRun(t.Context(), tx, "LEGION-1", testing3, later)
+		latest, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
+		must(t, err)
+		if !ran {
+			t.Fatal("the second run is missing")
+		}
+		end(t, tx, latest.Ref)
+		run, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "default"), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, later)
 		if err != nil || run.Ref.Starts() != 3 || run.Ref.Generation() != 2 {
 			t.Fatalf("a start at the next generation = %+v, %v; want the count 3 at generation 2", run.Ref, err)
 		}
@@ -166,7 +196,7 @@ func TestAStartWithNoClaimIsRefused(t *testing.T) {
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := store.StartRun(t.Context(), tx, "LEGION-1", testing3, runStart(testing3, "", time.Now()))
+		_, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "default"), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, "", time.Now()))
 		if err == nil || !strings.Contains(err.Error(), "names no claim") {
 			t.Fatalf("StartRun with no claim = %v, want it refused for its claim", err)
 		}
@@ -193,7 +223,7 @@ func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open a savepoint: %v", err)
 		}
-		_, err = store.StartRun(t.Context(), nested, "LEGION-1", testing3, runStart(testing3, tester, at.Add(time.Hour)))
+		_, err = store.StartRun(t.Context(), nested, first.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, at.Add(time.Hour)))
 		if rollback := nested.Rollback(t.Context()); rollback != nil {
 			t.Fatalf("roll the savepoint back: %v", rollback)
 		}
@@ -203,7 +233,7 @@ func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
 		if got := runsOf(t, tx, "LEGION-1"); !reflect.DeepEqual(got, []string{"step 3 1 open"}) || first.Ref.Starts() != 1 {
 			t.Fatalf("the runs after the refused start = %q, want the first alone, open", got)
 		}
-		if opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, runStart(testing3, tester, at)); err != nil || opened {
+		if opened, err := store.OpenUncountedStep(t.Context(), tx, first.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, at)); err != nil || opened {
 			t.Fatalf("the boot's open of the place's open run = %t, %v; want nothing opened", opened, err)
 		}
 		latest, ran, err := store.LatestRun(t.Context(), tx, "LEGION-1", testing3)
@@ -510,7 +540,7 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
 	open := func(tx pgx.Tx) bool {
 		t.Helper()
-		opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", accepting, RunStart{Claim: architect, Generation: 1,
+		opened, err := store.OpenUncountedStep(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "default"), TaskPlace{Kind: accepting.Kind, Position: accepting.Place}, RunStart{Claim: architect,
 			Record: func(ref StepRef) StepRecord {
 				return StepRecord{ID: fmt.Sprintf("run %d", ref.Starts()), Task: "default", Step: 5, Kind: "step", Role: "acceptance",
 					Agent: string(architect), Generation: 1}
@@ -521,7 +551,7 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 		return opened
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if _, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", accepting, runStart(accepting, "", at)); err == nil {
+		if _, err := store.OpenUncountedStep(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "default"), TaskPlace{Kind: accepting.Kind, Position: accepting.Place}, runStart(accepting, "", at)); err == nil {
 			t.Fatal("the boot's open of a run with no claim was taken, want it refused")
 		}
 		if !open(tx) {
@@ -658,7 +688,7 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 				if _, ended, err := store.EndRun(t.Context(), tx, second.Ref); err != nil || ended {
 					t.Fatalf("EndRun of the uncounted run before the boot = %t, %v; want no run ended", ended, err)
 				}
-				opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, runStart(testing3, tester, later))
+				opened, err := store.OpenUncountedStep(t.Context(), tx, second.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, runStart(testing3, tester, later))
 				if err != nil || !opened {
 					t.Fatalf("OpenUncountedStep of the uncounted place = %t, %v; want its run opened", opened, err)
 				}
@@ -714,25 +744,24 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 			t.Fatalf("give LEGION-1 a plan: %v", err)
 		}
 		at2 := runStart(StepPlace{}, "legion-legion-legion-1-implementer", at)
-		at2.Generation = 2
-		ofA, err := store.StartRun(t.Context(), tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 1}, at2)
+		ofA, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "a"), TaskPlace{Kind: PlaceStep, Position: 1}, at2)
 		if err != nil {
 			t.Fatalf("start task a: %v", err)
 		}
 		if ofA.PlanArtifact != "doc" || ofA.PlanVersion != 3 || ofA.Branch != "legion/LEGION-1.a" || ofA.PullRequest != nil {
 			t.Fatalf("the run of task a = %+v; want version 3 of doc, the task's branch and no pull request", ofA)
 		}
-		ofB, err := store.StartRun(t.Context(), tx, "LEGION-1", StepPlace{Task: "b", Kind: "step", Place: 1}, at2)
+		ofB, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 2, "b"), TaskPlace{Kind: PlaceStep, Position: 1}, at2)
 		if err != nil || ofB.Branch != "legion/LEGION-1" {
 			t.Fatalf("the run of task b = %+v, %v; want the issue's branch", ofB, err)
 		}
-		ended, err := store.StartRun(t.Context(), tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 2}, at2)
+		ended, err := store.StartRun(t.Context(), tx, ofA.Ref.Task(), TaskPlace{Kind: PlaceStep, Position: 2}, at2)
 		if err != nil {
 			t.Fatalf("start task a's second step: %v", err)
 		}
 		end(t, tx, ended.Ref)
 		earlier := runStart(StepPlace{}, "legion-legion-legion-1-implementer", at)
-		if _, err := store.StartRun(t.Context(), tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 3}, earlier); err != nil {
+		if _, err := store.StartRun(t.Context(), tx, runTask(t, tx, "LEGION-1", 1, "a"), TaskPlace{Kind: PlaceStep, Position: 3}, earlier); err != nil {
 			t.Fatalf("start a run of generation 1: %v", err)
 		}
 		put(tx, "legion/LEGION-1.a", 7)
@@ -748,7 +777,7 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 		if err := tx.QueryRow(t.Context(), `select pr_number from step_starts where issue = 'LEGION-1' and generation = 1`).Scan(&generation1); err != nil || generation1 != nil {
 			t.Fatalf("the run of generation 1 names #%v, %v; want none", generation1, err)
 		}
-		later, err := store.StartRun(t.Context(), tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 4}, at2)
+		later, err := store.StartRun(t.Context(), tx, ofA.Ref.Task(), TaskPlace{Kind: PlaceStep, Position: 4}, at2)
 		if err != nil || later.PullRequest == nil || later.PullRequest.Number != 7 {
 			t.Fatalf("a start on the branch of a stored pull request = %+v, %v; want #7", later, err)
 		}
@@ -759,8 +788,7 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 // order.
 func everyRun(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
-	rows, err := tx.Query(t.Context(), `select concat_ws(' ', issue, generation, task, kind, place, starts, claim, run,
-		coalesce(start_totals::text, '-'), owner_told_launch, owner_told_session, coalesce(owner_notice_ended_at::text, '-'))
+	rows, err := tx.Query(t.Context(), `select to_jsonb(step_starts)::text
 		from step_starts order by issue, generation, task, kind, place, starts`)
 	if err != nil {
 		t.Fatalf("read every run: %v", err)
@@ -772,15 +800,9 @@ func everyRun(t *testing.T, tx pgx.Tx) []string {
 	return runs
 }
 
-// A step reference comes only from a read of the store, so its zero value names no run, and
-// neither does a reference of the zero TaskID: each store write and read that takes a StepRef
-// (EndRun, KeepStartTotals, GiveRunTask) refuses both, naming no run (errNoRun), and changes no row. An open
-// run of the place stands beside them, so a write that took either as a key would have a row to
-// reach.
-//
-// The fault it catches is a store write that takes a reference no read gave and runs its
-// statement (its control: EndRun's `if ref.zero() {` read as `if false {`, under which the end of
-// the zero reference answers no refusal).
+// Every typed task and run operation refuses an identity no store read supplied, before SQL.
+// The control is an open run and its stored task, which remain unchanged after every refusal.
+// Removing an operation's zero-identity guard must fail its case, even for a read.
 func TestAZeroStepRefIsRefused(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -790,27 +812,107 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		open := start(t, tx, "LEGION-1", testing3, tester, at)
 		before := everyRun(t, tx)
-		noTask := open.Ref
-		noTask.task = TaskID{}
-		for _, tc := range []struct {
-			name string
-			ref  StepRef
-		}{
-			{"the zero StepRef", StepRef{}},
-			{"a StepRef of the zero TaskID", noTask},
-		} {
-			if run, ended, err := store.EndRun(t.Context(), tx, tc.ref); !errors.Is(err, errNoRun) || ended || run.Ref != (StepRef{}) {
-				t.Fatalf("EndRun of %s = %+v, %t, %v; want it refused, naming no run", tc.name, run.Ref, ended, err)
+		planned := readPlan(t, tx, "LEGION-1", 1)
+		unchanged := func(name string) {
+			t.Helper()
+			if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
+				t.Fatalf("%s changed runs:\n%s\nwant:\n%s", name, strings.Join(after, "\n"), strings.Join(before, "\n"))
 			}
-			if err := store.KeepStartTotals(t.Context(), tx, tc.ref, StartTotals{}); !errors.Is(err, errNoRun) {
-				t.Fatalf("KeepStartTotals of %s = %v; want it refused, naming no run", tc.name, err)
-			}
-			if err := store.GiveRunTask(t.Context(), tx, tc.ref, "given task"); !errors.Is(err, errNoRun) {
-				t.Fatalf("GiveRunTask of %s = %v; want it refused, naming no run", tc.name, err)
+			if after := readPlan(t, tx, "LEGION-1", 1); !reflect.DeepEqual(after, planned) {
+				t.Fatalf("%s changed the plan: %+v, want %+v", name, after, planned)
 			}
 		}
-		if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
-			t.Fatalf("the runs after the refused writes =\n%s\nwant them as they stood:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
+		place := TaskPlace{Kind: testing3.Kind, Position: testing3.Place}
+		for _, op := range []struct {
+			name string
+			call func(pgx.Tx) error
+		}{
+			{"StartRun", func(tx pgx.Tx) error {
+				_, err := store.StartRun(t.Context(), tx, TaskID{}, place, runStart(testing3, tester, at))
+				return err
+			}},
+			{"OpenUncountedStep", func(tx pgx.Tx) error {
+				_, err := store.OpenUncountedStep(t.Context(), tx, TaskID{}, place, runStart(testing3, tester, at))
+				return err
+			}},
+			{"MoveTask", func(tx pgx.Tx) error {
+				return store.MoveTask(t.Context(), tx, TaskID{}, place, TaskRunning)
+			}},
+			{"StopTask", func(tx pgx.Tx) error {
+				return store.StopTask(t.Context(), tx, TaskID{}, "stopped")
+			}},
+			{"HoldTask", func(tx pgx.Tx) error {
+				return store.HoldTask(t.Context(), tx, TaskID{}, HoldEscalated)
+			}},
+			{"ReleaseTask", func(tx pgx.Tx) error {
+				return store.ReleaseTask(t.Context(), tx, TaskID{})
+			}},
+			{"PullRequestOfTask", func(tx pgx.Tx) error {
+				_, err := store.PullRequestOfTask(t.Context(), tx, TaskID{})
+				return err
+			}},
+			{"PullRequestRowOfTask", func(tx pgx.Tx) error {
+				_, err := store.PullRequestRowOfTask(t.Context(), tx, TaskID{})
+				return err
+			}},
+		} {
+			// A nil transaction makes attempted SQL fail rather than counting a database error
+			// as a valid refusal.
+			if err := op.call(nil); !errors.Is(err, errNoTask) {
+				t.Fatalf("%s of the zero TaskID = %v, want the identity refused before SQL", op.name, err)
+			}
+			if err := op.call(tx); !errors.Is(err, errNoTask) {
+				t.Fatalf("%s of the zero TaskID = %v, want it refused", op.name, err)
+			}
+			unchanged(op.name)
+		}
+		noTask := open.Ref
+		noTask.task = TaskID{}
+		for _, ref := range []StepRef{{}, noTask} {
+			for _, op := range []struct {
+				name string
+				call func(pgx.Tx) error
+			}{
+				{"Run", func(tx pgx.Tx) error {
+					_, _, err := store.Run(t.Context(), tx, ref)
+					return err
+				}},
+				{"EndRun", func(tx pgx.Tx) error {
+					_, _, err := store.EndRun(t.Context(), tx, ref)
+					return err
+				}},
+				{"KeepStartTotals", func(tx pgx.Tx) error {
+					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
+				}},
+				{"GiveRunTask", func(tx pgx.Tx) error {
+					return store.GiveRunTask(t.Context(), tx, ref, "given task")
+				}},
+				{"PullRequestOfRun", func(tx pgx.Tx) error {
+					_, err := store.PullRequestOfRun(t.Context(), tx, ref)
+					return err
+				}},
+				{"PullRequestRowOfRun", func(tx pgx.Tx) error {
+					_, err := store.PullRequestRowOfRun(t.Context(), tx, ref)
+					return err
+				}},
+				{"MarkOwnerStepTold", func(tx pgx.Tx) error {
+					return store.MarkOwnerStepTold(t.Context(), tx, ref, OwnerTold{Launch: 1, Session: "owner-session"})
+				}},
+				{"MarkOwnerStepEnded", func(tx pgx.Tx) error {
+					return store.MarkOwnerStepEnded(t.Context(), tx, ref, at)
+				}},
+				{"ForgetOwnerStepTold", func(tx pgx.Tx) error {
+					return store.ForgetOwnerStepTold(t.Context(), tx, ref)
+				}},
+			} {
+				if err := op.call(nil); !errors.Is(err, errNoRun) {
+					t.Fatalf("%s of %+v = %v, want the reference refused before SQL", op.name, ref, err)
+				}
+				if err := op.call(tx); !errors.Is(err, errNoRun) {
+					t.Fatalf("%s of %+v = %v, want it refused", op.name, ref, err)
+				}
+				unchanged(op.name)
+			}
 		}
 		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
 			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the references alone", ended, err)

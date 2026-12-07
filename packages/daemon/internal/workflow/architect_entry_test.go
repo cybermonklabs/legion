@@ -84,7 +84,8 @@ func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *test
 	root := architectEntryRoot()
 	seedIssue(t, pool, root)
 	seedArchitectEntryRow(t, pool)
-	// The implementer's entry stands on its run of today's line, the root having no plan rows.
+	// The implementer's entry stands on an ended run of the stored default task's line.
+	seedDefaultPlan(t, pool, entryIssue, root.Generation)
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedRunAt(t, pool, entryIssue, root.Generation, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeToken(t, claim.RoleImplementer), record.RunEntry{Entry: seededEntry, Task: seededEntryTask, MovedBack: true}, seededRaisedAt, false)

@@ -71,7 +71,7 @@ func TestADroppedHandOverFenceEndsTheMergeItHeldOpen(t *testing.T) {
 				if err := records.PutHandover(ctx, tx, record.Handover{Issue: "LEGION-209", Tree: "LEGION-208", Generation: 1}); err != nil {
 					return err
 				}
-				_, err := records.StartRun(ctx, tx, "LEGION-209", merge, record.RunStart{Claim: merger, Generation: 1,
+				_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, "default"), record.TaskPlace{Kind: record.PlaceMerge}, record.RunStart{Claim: merger,
 					Record: func(ref record.StepRef) record.StepRecord {
 						return record.StepRecord{ID: workflow.StepID("LEGION-209", 1, merge, ref.Starts()), Task: "default", Kind: "merge", Role: "merger",
 							Agent: string(merger), Generation: 1}

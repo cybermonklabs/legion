@@ -282,9 +282,18 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 		t.Helper()
 		var run record.Run
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			steps := slices.Clone(record.TodaysSteps)
+			for i := range steps {
+				steps[i].Issue, steps[i].Generation = key, 1
+			}
+			if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: start},
+				[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}},
+				record.NameAgents(nil, steps, nil)); err != nil {
+				return err
+			}
 			var err error
-			run, err = records.StartRun(ctx, tx, key, acceptance, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
-				Generation: 1, StartedAt: start, Record: func(record.StepRef) record.StepRecord {
+			run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{Kind: acceptance.Kind, Position: acceptance.Place}, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
+				StartedAt: start, Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: "default", Step: 5, Kind: "step", Generation: 1}
 				}})
 			return err
@@ -472,7 +481,14 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	mark := func(r *acceptanceRig, told record.OwnerTold) {
 		t.Helper()
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.MarkOwnerStepTold(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1}, told)
+			run, found, err := r.records.RunOfNotice(ctx, tx, r.issue.Key, record.NoticeStep{Task: r.task, Kind: "step", Place: 5, Starts: 1})
+			if err != nil {
+				return err
+			}
+			if !found {
+				return fmt.Errorf("the store holds no run of the owner-step")
+			}
+			return r.records.MarkOwnerStepTold(ctx, tx, run.Ref, told)
 		}); err != nil {
 			t.Fatalf("mark the owner-step told: %v", err)
 		}
@@ -612,8 +628,14 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 		t.Fatalf("the pass after the boot queued %d owner-steps (%v), want one", told, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.MarkOwnerStepTold(ctx, tx, "LEGION-208", record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1},
-			record.OwnerTold{Launch: 1, Session: "ses-owner"})
+		run, found, err := records.RunOfNotice(ctx, tx, "LEGION-208", record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1})
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("the store holds no run of the owner-step")
+		}
+		return records.MarkOwnerStepTold(ctx, tx, run.Ref, record.OwnerTold{Launch: 1, Session: "ses-owner"})
 	}); err != nil {
 		t.Fatalf("mark the owner-step told on the migrated columns: %v", err)
 	}

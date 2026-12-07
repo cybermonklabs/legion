@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -202,7 +203,14 @@ type finishingStore struct {
 
 func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step record.NoticeStep) (bool, error) {
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, finish pgx.Tx) error {
-		return s.Store.MarkOwnerStepEnded(ctx, finish, issue, step, s.end)
+		run, ran, err := s.Store.RunOfNotice(ctx, finish, issue, step)
+		if err != nil {
+			return err
+		}
+		if !ran {
+			return fmt.Errorf("finish the owner-step of %s %+v: no stored run", issue, step)
+		}
+		return s.Store.MarkOwnerStepEnded(ctx, finish, run.Ref, s.end)
 	}); err != nil {
 		return false, err
 	}

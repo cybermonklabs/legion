@@ -505,7 +505,7 @@ func (run populatedRun) open(s *seeding) {
 	at := place.StepPlace(run.task)
 	started := run.started
 	s.in("the open run of "+run.key+" in "+string(run.stands), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := s.records.StartRun(ctx, tx, run.key, at, record.RunStart{Claim: token, Generation: run.generation, StartedAt: started,
+		_, err := s.records.StartRun(ctx, tx, storedTaskID(s.t, tx, s.records, run.key, run.generation, run.task), place, record.RunStart{Claim: token, StartedAt: started,
 			Entry: record.RunEntry{Entry: run.entry},
 			Record: func(ref record.StepRef) record.StepRecord {
 				return record.StepRecord{ID: workflow.StepID(run.key, run.generation, at, ref.Starts()), Task: run.task, Step: place.Position,

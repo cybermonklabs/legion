@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The boot pass these tests run before a fact (bootBefore) is the daemon's boot only the first
@@ -105,7 +106,11 @@ func moveToTestingUncounted(engine *Engine) func(ctx context.Context, tx pgx.Tx)
 		if err != nil {
 			return err
 		}
-		if err := engine.store.MoveTask(ctx, tx, issue.Key, issue.Generation, defaultTask, stepPlace(3), record.TaskRunning); err != nil {
+		task, err := recordtest.TaskOf(ctx, tx, engine.store, issue.Key, issue.Generation, defaultTask)
+		if err != nil {
+			return err
+		}
+		if err := engine.store.MoveTask(ctx, tx, task, stepPlace(3), record.TaskRunning); err != nil {
 			return err
 		}
 		issue.Status = "testing"

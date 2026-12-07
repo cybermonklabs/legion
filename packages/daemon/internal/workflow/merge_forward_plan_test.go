@@ -53,7 +53,8 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 	return seedConflictIssueOn(t, at, PhaseStatus(at), pr, func(pool *pgxpool.Pool) {
 		seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", place, record.TaskRunning)
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), place, record.TaskRunning)
 		})
 	})
 }

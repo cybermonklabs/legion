@@ -1661,21 +1661,31 @@ func (s *Postgres) PullRequestOnBranch(ctx context.Context, tx pgx.Tx, issue, br
 	return pr, nil
 }
 
-// pullRequestByTask reads the branch of a stored task at its own generation. A task with no
-// assigned branch uses its issue's branch, as PlanTask.BranchOf does.
-const pullRequestByTask = `select ` + pullRequestColumns + ` from pull_requests where issue = $1 and branch =
-	(select coalesce(nullif(branch, ''), $4) from plan_tasks where issue = $1 and generation = $2 and task = $3)`
-
 // pullRequestByRun reads the branch the run stored, not the branch its task may hold now.
 const pullRequestByRun = `select ` + pullRequestColumns + ` from pull_requests where issue = $1 and branch =
 	(select branch from step_starts where ` + runKey + `)`
+
+// pullRequestForTask reads the pull request of task, whole when readBy is "" and row-only otherwise,
+// by the one branch-ownership rule of StoredPlan.TaskOfBranch (pullRequestWhere). A task of another
+// generation than the issue's current one holds no pull request of the issue.
+func pullRequestForTask(ctx context.Context, tx pgx.Tx, task TaskID, readBy string) (*PullRequest, error) {
+	var current int64
+	err := tx.QueryRow(ctx, `select generation from issues where key = $1`, task.issue).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && uint64(current) != task.generation) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return pullRequestWhere(ctx, tx, task.issue, readBy, func(pr PullRequest) bool { return pr.Task == task.id })
+}
 
 // PullRequestOfTask reads the stored task's pull request whole, including its settled heads.
 func (s *Postgres) PullRequestOfTask(ctx context.Context, tx pgx.Tx, task TaskID) (*PullRequest, error) {
 	if task.zero() {
 		return nil, fmt.Errorf("read the pull request of task %q of %s: %w", task.id, task.issue, errNoTask)
 	}
-	pr, err := onePullRequest(ctx, tx, pullRequestByTask, task.issue, int64(task.generation), task.id, claim.IssueBranch(task.issue))
+	pr, err := pullRequestForTask(ctx, tx, task, "")
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request of task %q of %s at generation %d: %w", task.id, task.issue, task.generation, err)
 	}
@@ -1839,8 +1849,7 @@ func (s *Postgres) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task Tas
 	if task.zero() {
 		return nil, fmt.Errorf("read the pull request row of task %q of %s: %w", task.id, task.issue, errNoTask)
 	}
-	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRowOfTask", pullRequestByTask,
-		task.issue, int64(task.generation), task.id, claim.IssueBranch(task.issue))
+	pr, err := pullRequestForTask(ctx, tx, task, "PullRequestRowOfTask")
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request row of task %q of %s at generation %d: %w", task.id, task.issue, task.generation, err)
 	}

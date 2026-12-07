@@ -39,12 +39,12 @@ func seedTaskPlan(t *testing.T, h *harness, key string, s taskStanding) {
 			return err
 		}
 		if s.place > 0 {
-			if err := records.MoveTask(ctx, tx, key, 1, s.task, record.TaskPlace{Kind: record.PlaceStep, Position: s.place}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), record.TaskPlace{Kind: record.PlaceStep, Position: s.place}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
 		if s.state == record.TaskStopped {
-			if err := records.StopTask(ctx, tx, key, 1, s.task, "task "+s.task+" of "+key+" was stopped by its owner"); err != nil {
+			if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, s.task), "task "+s.task+" of "+key+" was stopped by its owner"); err != nil {
 				return err
 			}
 		}

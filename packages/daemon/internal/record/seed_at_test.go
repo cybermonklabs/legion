@@ -106,7 +106,8 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
 			return Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
-		started, err := seedStartEntryRun(ctx, tx, records, key, issue.Generation, run.Ref.Place(), run.Claim, run.Kept, entry, raisedAt)
+		place := TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
+		started, err := seedStartEntryRun(ctx, tx, records, run.Ref.Task(), place, run.Claim, run.Kept, entry, raisedAt)
 		if err != nil {
 			return Run{}, fmt.Errorf("%s: %w", describe, err)
 		}
@@ -149,7 +150,7 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 	}
 	step, _ := StepAt(steps, TaskPlace{Kind: place.Kind, Position: place.Place})
 	kept := StepRecord{Task: task.Task, Step: place.Place, Kind: place.Kind, Role: string(role), Type: string(step.Type), Agent: string(token)}
-	started, err := seedStartEntryRun(ctx, tx, records, key, issue.Generation, place, token, kept, entry, raisedAt)
+	started, err := seedStartEntryRun(ctx, tx, records, task.ID, TaskPlace{Kind: place.Kind, Position: place.Place}, token, kept, entry, raisedAt)
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -160,15 +161,14 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 	return ended, nil
 }
 
-// seedStartEntryRun opens the run of place on key at generation under token, raising entry at at,
-// with kept as the record its start keeps, under the workflow's id of that run (seedStepID), its
-// generation and its moment (recordtest's startEntryRun).
-func seedStartEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, generation uint64, place StepPlace, token claim.Token,
+// seedStartEntryRun opens the run of the stored task at place under token, raising entry at at,
+// with kept as the record its start keeps, under the workflow's id of that run (seedStepID).
+func seedStartEntryRun(ctx context.Context, tx pgx.Tx, records Store, task TaskID, place TaskPlace, token claim.Token,
 	kept StepRecord, entry RunEntry, at time.Time,
 ) (Run, error) {
-	return records.StartRun(ctx, tx, key, place, RunStart{Claim: token, Generation: generation, StartedAt: at, Entry: entry,
+	return records.StartRun(ctx, tx, task, place, RunStart{Claim: token, StartedAt: at, Entry: entry,
 		Record: func(ref StepRef) StepRecord {
-			kept.ID, kept.Generation, kept.StartedAt = seedStepID(key, generation, place, ref.Starts()), generation, &at
+			kept.ID, kept.Generation, kept.StartedAt = seedStepID(task.Issue(), task.Generation(), ref.Place(), ref.Starts()), task.Generation(), &at
 			return kept
 		}})
 }
@@ -282,7 +282,7 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, s see
 		if task.Task == merging {
 			place = TaskPlace{Kind: PlaceMerge}
 		}
-		if err := records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, TaskDone); err != nil {
+		if err := records.MoveTask(ctx, tx, task.ID, place, TaskDone); err != nil {
 			return err
 		}
 	}
@@ -326,7 +326,7 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 		}
 	}
 	if task.Place != place || task.State != moved {
-		if err := records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, moved); err != nil {
+		if err := records.MoveTask(ctx, tx, task.ID, place, moved); err != nil {
 			return err
 		}
 	}
@@ -337,22 +337,22 @@ func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored
 	}
 	switch s.state {
 	case TaskHeld:
-		if err := records.HoldTask(ctx, tx, issue.Key, issue.Generation, task.Task, s.reason); err != nil {
+		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
 			return err
 		}
 	case TaskStopped:
-		if err := records.StopTask(ctx, tx, issue.Key, issue.Generation, task.Task, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
+		if err := records.StopTask(ctx, tx, task.ID, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
 			return err
 		}
 	}
-	return seedRuns(ctx, tx, records, issue, task.Task, steps, merges, place, s)
+	return seedRuns(ctx, tx, records, issue, task.ID, steps, merges, place, s)
 }
 
 // seedRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
 // says: each open run of the generation ended but the open run of place where s keeps one, an
 // ended run of each place before place and of every place for a done task, an ended run of place
 // for a stop, and an open run of place where s opens one and none stands (recordtest's placeRuns).
-func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task string, steps []PlanStep, merges bool,
+func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task TaskID, steps []PlanStep, merges bool,
 	place TaskPlace, s seedStanding,
 ) error {
 	if !claim.IsIssueKey(issue.Key) {
@@ -368,7 +368,7 @@ func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task s
 	}
 	var keep StepPlace
 	if s.run == seedOpenRun {
-		keep = place.StepPlace(task)
+		keep = place.StepPlace(task.String())
 	}
 	kept, err := seedEndOpenRuns(ctx, tx, records, issue, keep)
 	if err != nil {
@@ -423,10 +423,10 @@ func seedEndOpenRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue,
 
 // seedEndedRunAt writes an ended run of place of task (seedStartRun, then Store.EndRun) where the
 // place has no run at issue's generation (recordtest's endedRunAt).
-func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens, task string, steps []PlanStep,
+func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens string, task TaskID, steps []PlanStep,
 	place TaskPlace, started time.Time,
 ) error {
-	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, place.StepPlace(task))
+	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, place.StepPlace(task.String()))
 	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
 		return err
 	}
@@ -445,7 +445,7 @@ func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, 
 // still open, which can only be an earlier generation's (seedRuns ends the generation's own first),
 // is ended first, as a start settles the run of its own place (workflow's settleStart): the store
 // holds one open run of a place (recordtest's startRun).
-func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens, task string, steps []PlanStep,
+func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens string, task TaskID, steps []PlanStep,
 	place TaskPlace, started time.Time,
 ) (Run, error) {
 	step, _ := StepAt(steps, place)
@@ -454,7 +454,7 @@ func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, to
 	if err != nil {
 		return Run{}, fmt.Errorf("the run of %s %s/%s/%d: %w", issue.Key, task, place.Kind, place.Position, err)
 	}
-	at := place.StepPlace(task)
+	at := place.StepPlace(task.String())
 	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, at)
 	if err != nil {
 		return Run{}, err
@@ -464,10 +464,10 @@ func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, to
 			return Run{}, err
 		}
 	}
-	return records.StartRun(ctx, tx, issue.Key, at, RunStart{Claim: token, Generation: issue.Generation, StartedAt: started,
+	return records.StartRun(ctx, tx, task, place, RunStart{Claim: token, StartedAt: started,
 		Record: func(ref StepRef) StepRecord {
-			return StepRecord{ID: seedStepID(issue.Key, issue.Generation, at, ref.Starts()), Task: task, Step: place.Position, Kind: place.Kind,
-				Role: string(role), Type: string(step.Type), Agent: string(token), Generation: issue.Generation, StartedAt: &started}
+			return StepRecord{ID: seedStepID(task.Issue(), task.Generation(), at, ref.Starts()), Task: task.String(), Step: place.Position, Kind: place.Kind,
+				Role: string(role), Type: string(step.Type), Agent: string(token), Generation: task.Generation(), StartedAt: &started}
 		}})
 }
 

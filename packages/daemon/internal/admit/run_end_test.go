@@ -252,7 +252,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 		return intake.Result{}, fmt.Errorf("%s at generation %d has no plan rows, which its seed writes", planning, child.Generation)
 	}
 	for _, task := range stored.Tasks {
-		if err := records.MoveTask(ctx, tx, planning, child.Generation, task.Task, task.Place, record.TaskLeft); err != nil {
+		if err := records.MoveTask(ctx, tx, task.ID, task.Place, record.TaskLeft); err != nil {
 			return intake.Result{}, err
 		}
 	}

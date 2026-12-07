@@ -28,6 +28,18 @@ func storedOf(v PlanVersion, tasks []PlanTask, steps []PlanStep) *StoredPlan {
 	return plan
 }
 
+// removedTask supplies the store-read identity of a task removed after its read.
+func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) TaskID {
+	t.Helper()
+	_, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
+		values ($1, $2, $3, (select max(version) from issue_plans where issue = $1 and generation = $2), $3, 'waiting')`,
+		issue, int64(generation), task)
+	must(t, err)
+	id := taskOf(t, tx, issue, generation, task).ID
+	must(t, NewStore().DeleteTasks(t.Context(), tx, issue, generation, []string{task}))
+	return id
+}
+
 // The plan of an issue is three tables keyed by the issue and its generation: one task and its two
 // steps read back as they were written, every column of each, and the generation beside it reads
 // no plan at all. A plan given before the daemon records its issue is written at generation 0, and
@@ -212,6 +224,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 		freshSteps = append(freshSteps, step)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		freshTask.ID = taskOf(t, tx, planIssue, 2, "c").ID
 		if got, want := readPlan(t, tx, planIssue, 2), storedOf(fresh, []PlanTask{freshTask}, freshSteps); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the plan of the new generation = %#v, want the owner's plan from its start: %#v", got, want)
 		}
@@ -246,6 +259,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 		carriedSteps = append(carriedSteps, step)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
+		carriedTask.ID = taskOf(t, tx, planIssue, 2, "a").ID
 		if got, want := readPlan(t, tx, planIssue, 2), storedOf(carried, []PlanTask{carriedTask}, carriedSteps); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the carried plan = %#v, want every task where it stood: %#v", got, want)
 		}
@@ -414,6 +428,7 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 	bStep := PlanStep{Issue: planIssue, Generation: 1, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, append(tasks, b), append(steps, bStep))
+		b.ID = taskOf(t, tx, planIssue, 1, "b").ID
 		must(t, NewStore().DeleteTasks(ctx, tx, planIssue, 1, []string{"a"}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -446,21 +461,21 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		return plan.Tasks[0]
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
 		if got := stands(tx); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its move = %s at %+v, want running at step 2", got.State, got.Place)
 		}
 		const why = "task a of LEGION-208 was stopped by its owner"
-		must(t, records.StopTask(ctx, tx, planIssue, 1, "a", why))
+		must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
 		if got := stands(tx); got.State != TaskStopped || got.StoppedReason != why || got.Place != (TaskPlace{Kind: PlaceStep, Position: 2}) {
 			t.Fatalf("task a after its stop = %s (%q) at %+v, want stopped at step 2 with its reason", got.State, got.StoppedReason, got.Place)
 		}
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		if got := stands(tx); got.State != TaskRunning || got.StoppedReason != "" || got.Place != (TaskPlace{Kind: PlaceStep, Position: 1}) {
 			t.Fatalf("task a after its start again at step 1 = %s (%q) at %+v, want running at step 1 with no reason", got.State, got.StoppedReason, got.Place)
 		}
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceRetro}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 2}, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro}, TaskRunning))
 		if got := stands(tx); got.State != TaskRunning || got.Place != (TaskPlace{Kind: PlaceRetro}) {
 			t.Fatalf("task a after its move to its retro = %s at %+v, want running at its retro", got.State, got.Place)
 		}
@@ -470,22 +485,22 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 		act  func(tx pgx.Tx) error
 	}{
 		{"a task the plan does not hold", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "z", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
+			return records.MoveTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
 		}},
 		{"a step at place 0", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep}, TaskRunning)
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep}, TaskRunning)
 		}},
 		{"a retro at a place", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceRetro, Position: 1}, TaskRunning)
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro, Position: 1}, TaskRunning)
 		}},
 		{"a stop by a move", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskStopped)
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskStopped)
 		}},
 		{"a stop without its reason", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, planIssue, 1, "a", "")
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "")
 		}},
 		{"a stop of a task the plan does not hold", func(tx pgx.Tx) error {
-			return records.StopTask(ctx, tx, planIssue, 1, "z", "stopped")
+			return records.StopTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "stopped")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -512,17 +527,21 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
 	})
 	acts := []struct {
 		name string
 		act  func(tx pgx.Tx) error
 	}{
-		{"a stop", func(tx pgx.Tx) error { return records.StopTask(ctx, tx, planIssue, 1, "a", "stopped by its owner") }},
-		{"a restart at its first step", func(tx pgx.Tx) error {
-			return records.MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
+		{"a stop", func(tx pgx.Tx) error {
+			return records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "stopped by its owner")
 		}},
-		{"a move to done", func(tx pgx.Tx) error { return records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskDone) }},
+		{"a restart at its first step", func(tx pgx.Tx) error {
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning)
+		}},
+		{"a move to done", func(tx pgx.Tx) error {
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskDone)
+		}},
 	}
 	try := func(t *testing.T, act func(tx pgx.Tx) error) error {
 		t.Helper()
@@ -537,7 +556,7 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskLeft))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskLeft))
 		if got := readPlan(t, tx, planIssue, 1).Tasks[0]; got.State != TaskLeft || got.Place != step2 {
 			t.Fatalf("task a after its issue left = %s at %+v, want left at step 2", got.State, got.Place)
 		}
@@ -573,11 +592,11 @@ func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
 			records := NewStore()
 			inTx(t, st, func(tx pgx.Tx) {
 				putPlan(t, tx, v, tasks, steps)
-				must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskRunning))
+				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskRunning))
 				if tc.stopped {
-					must(t, records.StopTask(ctx, tx, planIssue, 1, "a", why))
+					must(t, records.StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, why))
 				}
-				must(t, records.MoveTask(ctx, tx, planIssue, 1, "a", step2, TaskLeft))
+				must(t, records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, step2, TaskLeft))
 				if got := readPlan(t, tx, planIssue, 1).Tasks[0]; got.State != TaskLeft || got.StoppedReason != tc.want || got.Place != step2 {
 					t.Fatalf("task a after its issue left = %s (%q) at %+v, want left at step 2 with the reason %q", got.State, got.StoppedReason, got.Place, tc.want)
 				}
@@ -630,7 +649,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 			must(t, records.PutIssue(ctx, tx, issue))
 		}
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.MoveTask(ctx, tx, current.Key, current.Generation, "a", tasks[0].Place, TaskRunning))
+		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, current.Key, current.Generation, "a").ID, tasks[0].Place, TaskRunning))
 		must(t, records.PutReturnCounts(ctx, tx, current.Key, current.Generation, "a", tasks[0].Counts))
 		olderV, olderTasks, olderSteps := ownersPlan(older.Key, older.Generation-1, 2, planOwner, planGivenAt)
 		putPlan(t, tx, olderV, olderTasks, olderSteps)

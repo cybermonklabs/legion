@@ -74,7 +74,8 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(at), record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), stepPlace(at), record.TaskRunning)
 	})
 	standAsRows(t, pool, key)
 }

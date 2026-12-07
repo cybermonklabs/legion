@@ -92,6 +92,10 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
+		_, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, "a")
+		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, read := range []struct {
@@ -99,7 +103,9 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 			read func() (*PullRequest, error)
 		}{
 			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
-			{"PullRequestOfTask", func() (*PullRequest, error) { return records.PullRequestOfTask(ctx, tx, issue.Key, "") }},
+			{"PullRequestOfTask", func() (*PullRequest, error) {
+				return records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
+			}},
 			{"TaskPullRequests", func() (*PullRequest, error) {
 				prs, err := records.TaskPullRequests(ctx, tx, issue.Key)
 				if err != nil || len(prs) != 1 {

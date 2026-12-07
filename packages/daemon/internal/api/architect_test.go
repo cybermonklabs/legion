@@ -1811,11 +1811,11 @@ func seedOwnerActPlan(t *testing.T, h *harness, key string, seeds ...ownerActTas
 			if seed.place == 0 {
 				continue
 			}
-			if err := records.MoveTask(ctx, tx, key, 1, seed.id, record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, seed.id), record.TaskPlace{Kind: record.PlaceStep, Position: seed.place}, record.TaskRunning); err != nil {
 				return err
 			}
 			if seed.state == record.TaskHeld {
-				if err := records.HoldTask(ctx, tx, key, 1, seed.id, seed.hold); err != nil {
+				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, seed.id), seed.hold); err != nil {
 					return err
 				}
 			}
@@ -2208,7 +2208,8 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		h, _ := newActHarness(t, key, phase.Merging, nil,
 			ownerActTaskSeed{id: "a", steps: heldSteps("implementer", "reviewer"), state: record.TaskRunning, place: 1})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+			records := record.NewStore()
+			return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 		}); err != nil {
 			t.Fatalf("move task a to merge: %v", err)
 		}

@@ -817,7 +817,7 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 		}
 		place = record.TaskPlace{Kind: record.PlaceStep, Position: steps[at].Position}
 	}
-	return records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, state)
+	return records.MoveTask(ctx, tx, task.ID, place, state)
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes

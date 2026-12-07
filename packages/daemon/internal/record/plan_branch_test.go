@@ -40,7 +40,7 @@ func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 // removeTask stops task and deletes it, as a later version that removes a running task does.
 func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) {
 	t.Helper()
-	must(t, NewStore().StopTask(context.Background(), tx, issue, generation, task, "task "+task+" was removed by a later version"))
+	must(t, NewStore().StopTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, "task "+task+" was removed by a later version"))
 	must(t, NewStore().DeleteTasks(context.Background(), tx, issue, generation, []string{task}))
 }
 
@@ -266,7 +266,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
 		must(t, NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "a", []string{"c"}))
 		assign(t, tx, planIssue, 1, "b")
@@ -352,7 +352,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a")
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
 			t.Fatalf("task a, the one task of the plan, took %q, want the issue's branch", a)
 		}

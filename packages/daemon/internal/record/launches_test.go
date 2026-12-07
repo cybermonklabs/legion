@@ -338,7 +338,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		if _, err := tx.Exec(t.Context(), `update step_starts set run = 'uncounted' where issue = 'LEGION-1' and run = 'open'`); err != nil {
 			t.Fatalf("mark the place's latest run uncounted, as the roll forward of a rollback does: %v", err)
 		}
-		opened, err := store.OpenUncountedStep(t.Context(), tx, "LEGION-1", testing3, RunStart{Claim: tester, Generation: 1,
+		opened, err := store.OpenUncountedStep(t.Context(), tx, second.Ref.Task(), TaskPlace{Kind: testing3.Kind, Position: testing3.Place}, RunStart{Claim: tester,
 			Record: func(ref StepRef) StepRecord {
 				return StepRecord{ID: fmt.Sprint(ref.Starts()), Task: "default", Step: 3, Kind: "step", Role: "tester", Agent: tester, Generation: 1}
 			}})
@@ -347,7 +347,11 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 		}
 		sameStart("the boot's open of an uncounted run", startTotalsOf(tx), nil)
 
-		err = store.KeepStartTotals(t.Context(), tx, StepRef{issue: "LEGION-1", generation: 1, task: TaskID{"default"}, kind: "step", place: 4, starts: 1}, kept)
+		missing := start(t, tx, "LEGION-1", StepPlace{Task: "default", Kind: "step", Place: 4}, tester, at)
+		_, err = tx.Exec(t.Context(), `delete from step_starts where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+			missing.Ref.Issue(), int64(missing.Ref.Generation()), missing.Ref.Task().String(), missing.Ref.Kind(), missing.Ref.Position(), missing.Ref.Starts())
+		must(t, err)
+		err = store.KeepStartTotals(t.Context(), tx, missing.Ref, kept)
 		if err == nil || !strings.Contains(err.Error(), "no such run") {
 			t.Fatalf("KeepStartTotals of a run no start began = %v, want a refusal naming no such run", err)
 		}

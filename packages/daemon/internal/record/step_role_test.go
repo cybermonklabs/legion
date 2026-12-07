@@ -31,7 +31,7 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 	token, err := claim.AgentToken("legion", issue, agent)
 	must(t, err)
 	step, at := place.StepPlace(task), planGivenAt
-	run, err := NewStore().StartRun(context.Background(), tx, issue, step, RunStart{Claim: token, Generation: generation, StartedAt: at,
+	run, err := NewStore().StartRun(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, place, RunStart{Claim: token, StartedAt: at,
 		Record: func(StepRef) StepRecord {
 			return StepRecord{Task: task, Step: step.Place, Kind: step.Kind, Role: string(agent), Agent: string(token), Generation: generation, StartedAt: &at}
 		}})
@@ -75,13 +75,13 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		v, tasks, steps = checkerPlan(held.Key, held.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		stepRun(t, tx, held.Key, held.Generation, "a", atStep, "checker")
-		must(t, records.HoldTask(ctx, tx, held.Key, held.Generation, "a", held.Hold.Reason))
+		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, "a").ID, held.Hold.Reason))
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		v, tasks, steps = checkerPlan(stopped.Key, stopped.Generation, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
 		ended := stepRun(t, tx, stopped.Key, stopped.Generation, "a", atStep, "checker")
-		must(t, records.StopTask(ctx, tx, stopped.Key, stopped.Generation, "a", "the owner stopped it"))
+		must(t, records.StopTask(ctx, tx, taskOf(t, tx, stopped.Key, stopped.Generation, "a").ID, "the owner stopped it"))
 		if _, ok, err := records.EndRun(ctx, tx, ended.Ref); err != nil || !ok {
 			t.Fatalf("end the run the stop of %s ended = %t, %v", stopped.Key, ok, err)
 		}

@@ -16,9 +16,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, generation uint64, task string) record.TaskID {
+	t.Helper()
+	id, err := recordtest.TaskOf(t.Context(), tx, records, issue, generation, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 // putThreeTasks writes key's plan at generation 1 of three tasks, each with the steps `implementer
 // reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
@@ -53,7 +63,7 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
-		if err := records.StopTask(ctx, tx, key, 1, "c", "the owner stopped it"); err != nil {
+		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), "the owner stopped it"); err != nil {
 			t.Fatalf("stop task c of %s: %v", key, err)
 		}
 	})
@@ -202,8 +212,8 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 		// The open run of b's reviewer's step, under the claim of its agent, as its start wrote it,
 		// with the entry that start raised.
 		at := fixedNow
-		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}
-		if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), place, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: seededEntry},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}

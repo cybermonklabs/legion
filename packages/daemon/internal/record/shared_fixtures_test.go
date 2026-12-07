@@ -49,6 +49,14 @@ func putPlan(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []P
 	if err := NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 		t.Fatalf("put version %d of the plan of %s at generation %d: %v", v.Version, v.Issue, v.Generation, err)
 	}
+	stored := readPlan(t, tx, v.Issue, v.Generation)
+	for i := range tasks {
+		row, ok := stored.TaskOf(tasks[i].Task)
+		if !ok {
+			t.Fatalf("the written plan holds no task %s", tasks[i].Task)
+		}
+		tasks[i].ID = row.ID
+	}
 }
 
 func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredPlan {

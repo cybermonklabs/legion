@@ -53,7 +53,7 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			if _, err := records.AssignTaskBranch(ctx, tx, "CAPTURE-1", 1, id); err != nil {
 				return err
 			}
-			if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, id, record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
 				return err
 			}
 		}
@@ -276,7 +276,7 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.HoldTask(ctx, tx, "CAPTURE-1", 1, tc.task, record.HoldEscalated); err != nil || !tc.issueHeld {
+				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, "CAPTURE-1")

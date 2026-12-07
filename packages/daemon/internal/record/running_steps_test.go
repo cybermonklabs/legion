@@ -134,7 +134,7 @@ func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
 			v, tasks, steps := oneTaskPlan(issue.Key, issue.Generation, state, standing.place)
 			putPlan(t, tx, v, tasks, steps)
 			if standing.state == TaskHeld {
-				must(t, records.HoldTask(ctx, tx, issue.Key, issue.Generation, "a", standing.hold.Reason))
+				must(t, records.HoldTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, standing.hold.Reason))
 			}
 			seedAt(t, tx, issue, standing.phase)
 		}
@@ -221,7 +221,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 			putPlan(t, tx, v, tasks, steps)
 		}
 		for _, task := range []string{"a", "b"} {
-			must(t, records.HoldTask(ctx, tx, held.Key, held.Generation, task, held.Hold.Reason))
+			must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, task).ID, held.Hold.Reason))
 		}
 		for i, issue := range []Issue{planned, held, bare, admitted} {
 			seedAt(t, tx, issue, issue.Phase)
@@ -301,7 +301,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		at := planGivenAt
 		for _, step := range []RunningStep{a, b} {
 			agent, place := token(step.Agent), step.Place.StepPlace(step.Task)
-			_, err := records.StartRun(ctx, tx, planned.Key, place, RunStart{Claim: agent, Generation: planned.Generation, StartedAt: at,
+			_, err := records.StartRun(ctx, tx, taskOf(t, tx, planned.Key, planned.Generation, step.Task).ID, step.Place, RunStart{Claim: agent, StartedAt: at,
 				Record: func(StepRef) StepRecord {
 					return StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: planned.Generation, StartedAt: &at}
 				}})
@@ -368,7 +368,7 @@ func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
 			v, tasks, steps := oneTaskPlan(standing.issue.Key, standing.issue.Generation, state, standing.place)
 			putPlan(t, tx, v, tasks, steps)
 			if standing.state == TaskHeld {
-				must(t, records.HoldTask(ctx, tx, standing.issue.Key, standing.issue.Generation, "a", standing.issue.Hold.Reason))
+				must(t, records.HoldTask(ctx, tx, taskOf(t, tx, standing.issue.Key, standing.issue.Generation, "a").ID, standing.issue.Hold.Reason))
 			}
 			seedAt(t, tx, standing.issue, standing.issue.Phase)
 		}
@@ -468,7 +468,7 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 			v, tasks, steps := builtTask(issue.Key, issue.Generation, state, standing.place)
 			putPlan(t, tx, v, tasks, steps)
 			if standing.state == TaskHeld {
-				must(t, records.HoldTask(ctx, tx, issue.Key, issue.Generation, "a", standing.hold.Reason))
+				must(t, records.HoldTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, standing.hold.Reason))
 			}
 			seedAt(t, tx, issue, standing.phase)
 		}

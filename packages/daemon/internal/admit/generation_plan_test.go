@@ -571,7 +571,8 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	seedOwnersPlan(t, pool, pathsRoot, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
 		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}})
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().HoldTask(context.Background(), tx, pathsRoot, 1, "a", record.HoldEscalated); err != nil {
+		records := record.NewStore()
+		if err := records.HoldTask(context.Background(), tx, storedTaskID(t, tx, records, pathsRoot, 1, "a"), record.HoldEscalated); err != nil {
 			t.Fatalf("hold task a of %s at generation 1: %v", pathsRoot, err)
 		}
 	})

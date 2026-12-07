@@ -75,13 +75,13 @@ func heldTasksOfTwoRoles(t *testing.T, aRuns bool) (*harness, *factRecorder, cla
 			place int
 			held  bool
 		}{{"a", 1, !aRuns}, {"b", 2, true}} {
-			if err := records.MoveTask(ctx, tx, key, 1, at.task, record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, at.task), record.TaskPlace{Kind: record.PlaceStep, Position: at.place}, record.TaskRunning); err != nil {
 				return err
 			}
 			if !at.held {
 				continue
 			}
-			if err := records.HoldTask(ctx, tx, key, 1, at.task, ""); err != nil {
+			if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, at.task), ""); err != nil {
 				return err
 			}
 		}

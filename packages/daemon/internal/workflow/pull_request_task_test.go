@@ -86,7 +86,11 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 		var pr *record.PullRequest
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			pr, err = records.PullRequestOfTask(ctx, tx, want.issue, want.task)
+			if want.task == "" {
+				pr, err = records.PullRequestOnBranch(ctx, tx, want.issue, claim.IssueBranch(want.issue))
+			} else {
+				pr, err = records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, want.issue, 1, want.task))
+			}
 			return err
 		})
 		if pr == nil || pr.Number != want.number || pr.HeadSHA != want.head {

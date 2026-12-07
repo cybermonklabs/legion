@@ -97,7 +97,7 @@ func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agen
 				return err
 			}
 		}
-		_, err = records.StartRun(ctx, tx, issue, place, record.RunStart{Claim: agent, Generation: 1, StartedAt: at,
+		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, place.Task), record.TaskPlace{Kind: place.Kind, Position: place.Place}, record.RunStart{Claim: agent, StartedAt: at,
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), StartedAt: &at}
 			}})

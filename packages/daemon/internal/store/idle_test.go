@@ -1058,8 +1058,8 @@ func seedRootRuns(t *testing.T, st *Store, role claim.Role, runs ...rootRun) {
 			return err
 		}
 		for _, r := range runs {
-			place := record.StepPlace{Task: r.task, Kind: record.PlaceStep, Place: 1}
-			started, err := records.StartRun(ctx, tx, rootIssue, place, record.RunStart{Claim: r.claim, Generation: 1, StartedAt: at,
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+			started, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, rootIssue, 1, r.task), place, record.RunStart{Claim: r.claim, StartedAt: at,
 				Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: r.task, Step: 1, Kind: record.PlaceStep, Agent: string(r.claim), Generation: 1, StartedAt: &at}
 				}})

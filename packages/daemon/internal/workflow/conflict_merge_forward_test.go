@@ -339,9 +339,9 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		stepRoot(t, pool, phase.Reviewing)
 		seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
 		// The reviewer's run raised entry 2, which the claim, given none, is behind, and stores no
-		// task of it: the shape a start finished without acting leaves. The issue has no plan
-		// rows, so the run is of today's line, the reviewer's place on it, and the reviewer's
-		// entry is its run of its highest entry (entryRunIn). Its row names the commit it read.
+		// entry task: the shape a start finished without acting leaves. Its run is of the stored
+		// default task's line, and its row names the commit it read.
+		seedDefaultPlan(t, pool, "LEGION-208", 1)
 		seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 4},
 			seededClaim(t, claim.RoleReviewer), record.RunEntry{Entry: 2}, stepClock, false)
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, ReviewedHead: "reviewed"})
@@ -366,7 +366,8 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			root := stepRoot(t, pool, phase.Reviewing)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a",
+				records := record.NewStore()
+				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"),
 					record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 			})
 			standAsRows(t, pool, root.Key)

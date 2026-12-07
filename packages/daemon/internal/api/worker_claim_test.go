@@ -38,8 +38,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, steps); err != nil {
 			return err
 		}
-		stepPlace := planned.Place.StepPlace(task)
-		_, err := records.StartRun(ctx, tx, issue, stepPlace, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue, 1, task), planned.Place, record.RunStart{Claim: token, StartedAt: at,
 			Entry: record.RunEntry{Entry: entry},
 			Record: func(record.StepRef) record.StepRecord {
 				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}

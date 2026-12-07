@@ -55,7 +55,7 @@ func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token 
 		_, _, err := records.EndRun(ctx, tx, run.Ref)
 		must(t, err)
 	}
-	run, err := records.StartRun(ctx, tx, issue.Key, place, RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+	run, err := records.StartRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, place.Task).ID, TaskPlace{Kind: place.Kind, Position: place.Place}, RunStart{Claim: token, StartedAt: at,
 		Entry: RunEntry{Entry: entry}, Record: func(StepRef) StepRecord {
 			return StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
 		}})

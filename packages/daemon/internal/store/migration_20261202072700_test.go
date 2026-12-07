@@ -120,7 +120,10 @@ func TestMigrationPullRequestsByTaskKeysEachRowByItsBranch(t *testing.T) {
 			t.Fatalf("the merge pull request of %s after the migration = %+v, want its one row, of task %q", want.issue, merge, want.task)
 		}
 		own := read("the pull request of task "+want.task+" of "+want.issue, func(tx pgx.Tx) (*record.PullRequest, error) {
-			return records.PullRequestOfTask(ctx, tx, want.issue, want.task)
+			if want.task == "" {
+				return records.MergePullRequest(ctx, tx, want.issue)
+			}
+			return records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, want.issue, 1, want.task))
 		})
 		if own == nil || own.Number != merge.Number {
 			t.Fatalf("the pull request of task %q of %s after the migration = %+v, want #%d", want.task, want.issue, own, merge.Number)
