@@ -86,11 +86,12 @@ The decoder rejects unknown or mis-cased keys, values of the wrong type, and a `
 Only the type-node reads of `pmdoc/schemanodes` (`schemanodes.Read` and `schemanodes.StoreTypesIn`) can ignore unknown keys, when they read type nodes from a newer schema.
 
 `schemanodes.Read` decodes supertag and attribute nodes directly into `schemanodes.SupertagAttributes` and `schemanodes.AttributeAttributes`.
-It first reads the highest version among supertag nodes that are not gone and that declare a block type, the same nodes it then reads, in the same repeatable-read transaction as the nodes and their tuples.
+It first reads the highest version among supertag nodes that are not gone and that declare a block type.
+In the same repeatable-read transaction, it then decodes every supertag node and every attribute node, whatever its state and whether or not it declares a block type, with their tuples, and skips gone nodes and supertags that declare no block type only after the decode.
 If that version is higher than `pmdoc.BuiltSchemaVersion()`, only the type-node reads of `pmdoc/schemanodes` ignore unknown keys on those two kinds of nodes, and `schemanodes.InstallFromStore` installs at the built version.
 Those reads are `schemanodes.Read` and `schemanodes.StoreTypesIn`, which reads the version first in its one batch and applies the same rule (`schemaReadOptions`).
 An invalid value for a known field still fails, and an equal or lower version leaves the decode strict.
-A migration that adds a key to the schema's type nodes raises the block schema version, so a build that does not declare the key can still read them.
+A migration that adds a key to any supertag or attribute node, whether or not it declares a block type, raises the block schema version, so a build that does not declare the key can still read the nodes.
 Two migrations from before the type-node reads were strict added keys without a raise: `20261115130000_graph_supertags_element_versions` added `since` and `creatable_since`, and `20261203111020_graph_supertags_ask_waits_on_person` (below) added `waits_on_person` at version 15.
 Every build whose type-node reads are strict declares those keys, in `SupertagAttributes` and, for an attribute node, in the `pmdoc.BlockAttributeSchema` that `AttributeAttributes` embeds.
 
