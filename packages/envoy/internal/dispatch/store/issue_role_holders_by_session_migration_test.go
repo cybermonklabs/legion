@@ -72,8 +72,7 @@ func wayBackOf(t *testing.T, file string) string {
 // issue_role_session_holders.
 func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, roleHoldersBySessionVersion-1)
+	store := openMigratedTestStore(t, roleHoldersBySessionVersion-1)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
@@ -84,7 +83,7 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 		}
 	}
 
-	migrateThrough(t, store, roleHoldersBySessionVersion)
+	migrateAbove(t, store, roleHoldersBySessionVersion-1, roleHoldersBySessionVersion)
 
 	// The new table is filled from issue_role_holders, with no claim, works_step false, and the
 	// stored recorded_at carried over.
@@ -182,8 +181,7 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 // the roll forward runs the migration again. It leaves issue_role_holders untouched.
 func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, roleHoldersBySessionVersion)
+	store := openMigratedTestStore(t, roleHoldersBySessionVersion)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
@@ -217,7 +215,7 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
 		t.Fatalf("after the way back the release before's insert answered %v, want it taken", err)
 	}
-	migrateThrough(t, store, roleHoldersBySessionVersion)
+	migrateAbove(t, store, roleHoldersBySessionVersion-1, roleHoldersBySessionVersion)
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"reviewer"}, []string{"ses-r"}); err != nil {
 		t.Fatalf("after the roll forward the release before's insert answered %v, want it taken", err)
 	}
@@ -233,8 +231,7 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 // any size, as the previous additive role-holder migrations were; it is admitted because the tables
 // it reads are under the limit, as spec_writer_guard's fill is).
 func TestCensusOfTheBySessionMigrationAnswersZero(t *testing.T) {
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, roleHoldersBySessionVersion-1)
+	store := openMigratedTestStore(t, roleHoldersBySessionVersion-1)
 	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, roleHoldersBySessionVersion),
 		pgmigrate.CensusOptions{TableLimit: pgmigrate.CensusTableLimit})
 	if err != nil {
