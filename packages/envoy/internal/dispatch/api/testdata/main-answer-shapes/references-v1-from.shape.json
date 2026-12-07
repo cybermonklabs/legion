@@ -20,6 +20,8 @@
   { "path": "edges.[].node.parent_version", "type": "null" },
   { "path": "edges.[].node.project", "type": "string" },
   { "path": "edges.[].node.ref", "type": "string" },
+  { "path": "edges.[].node.state", "type": "string" },
+  { "path": "edges.[].node.visibility", "type": "string" },
   { "path": "edges.[].source_seq", "type": "null" },
   { "path": "node", "type": "object" },
   { "path": "node.changed_at", "type": "string" },
@@ -34,5 +36,7 @@
   { "path": "node.parent.ref", "type": "string" },
   { "path": "node.parent_version", "type": "null" },
   { "path": "node.project", "type": "string" },
-  { "path": "node.ref", "type": "string" }
+  { "path": "node.ref", "type": "string" },
+  { "path": "node.state", "type": "string" },
+  { "path": "node.visibility", "type": "string" }
 ]

@@ -20,6 +20,8 @@
   { "path": "items.[].node.parent_version", "type": "null" },
   { "path": "items.[].node.project", "type": "string" },
   { "path": "items.[].node.ref", "type": "string" },
+  { "path": "items.[].node.state", "type": "string" },
+  { "path": "items.[].node.visibility", "type": "string" },
   { "path": "items.[].source_seq", "type": "null" },
   { "path": "limit", "type": "number" },
   { "path": "node", "type": "object" },
@@ -36,6 +38,8 @@
   { "path": "node.parent_version", "type": "null" },
   { "path": "node.project", "type": "string" },
   { "path": "node.ref", "type": "string" },
+  { "path": "node.state", "type": "string" },
+  { "path": "node.visibility", "type": "string" },
   { "path": "offset", "type": "number" },
   { "path": "total", "type": "number" }
 ]

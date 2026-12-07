@@ -475,7 +475,9 @@ func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 // and then laid out by Biome's formatter (`bunx biome format --write`); a later capture remakes a
 // file with the same commands. Every path is kept, so a false, a null and an empty list or object
 // keep theirs. An array index is written [], and a key of a map that holds data rather than a field
-// name would be written {}; these answers hold no such key.
+// name would be written {}; these answers hold no such key. Main answers each node's state and
+// visibility from 5e25760c3 (#4193) on, so the merge of main 4bbfe19f added those two paths, at the
+// node and at each edge's node, to every references file, as a capture at that commit writes them.
 
 // mainAnswerShape is one entry of a shape file: a key path of an answer and the JSON type of the
 // value at it, as jq names the types.
