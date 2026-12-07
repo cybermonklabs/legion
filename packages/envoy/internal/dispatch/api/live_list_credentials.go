@@ -11,12 +11,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The credential_requests list view (INFRA-7334): the reader's own credential requests, as GET
+// The credential_requests list view: the reader's own credential requests, as GET
 // /api/v1/credential-requests answers them to that reader. No Dispatch event moves the list: the
 // secrets broker holds it, and a decision on the broker's own page reaches Dispatch only through
 // its next read of the list. So a process keeps one broker reader for each login that holds a
@@ -24,61 +27,81 @@ import (
 // broker's list as the login's first view starts, again credentialBrokerPeriod after each read
 // began, and again at once after the login decides or dismisses a request through Dispatch. That
 // last comes from the deciding process at once (credentialBrokerReaders.decided), and to every
-// other process as a notification on CredentialsDecidedChannel, which each process hears through
-// its shared listener hub (cmd/dispatch registers CredentialDecisions on it) and its broker
-// readers take while any of them runs. A read whose rows or whose answer moved marks every view of
-// its login (listHub.mark), and a view's read takes the rows its login's reader holds, so the
-// reader counts its broker reads itself (listHub.countRead). The kind has no floor: how often the
-// broker is read is the reader's rule.
+// other process as a notification on CredentialsDecidedChannel, sent on work of its own that the
+// decision's answer does not wait for, which each process hears through its shared listener hub
+// (cmd/dispatch registers CredentialDecisions on it) and its broker readers take while any of
+// them runs. A read whose rows or whose answer moved marks every view of its login
+// (listHub.mark), and a view's read takes the rows its login's reader holds, so the reader counts
+// its broker reads itself (listHub.countRead). The kind has no floor: how often the broker is read
+// is the reader's rule.
 
 const (
-	// credentialRequestsBound is how many rows a credential_requests view holds whole: INFRA-7695's
-	// largest page. The view's total counts every row the broker listed.
+	// credentialRequestsBound is how many rows a credential_requests view holds whole. The view's
+	// total counts every row the broker listed.
 	credentialRequestsBound = 200
 	// credentialBrokerPeriod is how long a broker reader waits from the start of one read of the
 	// broker's list to its next, when no decision asks for one sooner.
 	credentialBrokerPeriod = 15 * time.Second
-	// credentialsDecidedNotifyBound bounds the notification a decision sends, which runs past the
-	// request's own end, since the decision went through whether or not its page still waits.
+	// credentialsDecidedNotifyBound bounds the notification a decision sends, which runs on past
+	// the request, since the decision went through whether or not its page still waits.
 	credentialsDecidedNotifyBound = 5 * time.Second
 )
 
-// CredentialsDecidedChannel is the channel a decision through Dispatch names the deciding person's
-// canonical login on (credentialBrokerReaders.decided), which every process LISTENs on through its
-// shared listener hub, so the process that holds that login's broker reader reads the list again
-// at once.
+// CredentialsDecidedChannel is the channel a decision through Dispatch is announced on
+// (credentialBrokerReaders.decided), which every process with a broker LISTENs on through its
+// shared listener hub. A notification's payload is JSON (credentialsDecided): the deciding
+// person's canonical login, and the id of the process that sent it (CredentialDecisions.process).
+// The process that holds that login's broker reader reads the list again at once, unless it sent
+// the notification itself, whose decision read the list there already.
 const CredentialsDecidedChannel = "dispatch_credentials_decided"
 
+// credentialsDecided is a notification's payload on CredentialsDecidedChannel.
+type credentialsDecided struct {
+	Login   string `json:"login"`
+	Process string `json:"process"`
+}
+
 // CredentialDecisions is what a process heard on CredentialsDecidedChannel, kept for its broker
-// readers: cmd/dispatch's shared listener hub hands it each notification's login (Note) and each
+// readers: cmd/dispatch's shared listener hub hands it each notification's payload (Note) and each
 // LISTEN on a new connection (Connected), on the hub's own goroutine, which must not block, and the
-// broker readers take what it holds (take) as it wakes them. It counts the notifications of each
-// login heard before a take, since each is one decision, and the process that made a decision takes
-// its own notification back as one echo (credentialBrokerReader.echoes): nothing heard is dropped,
-// and neither side waits on the other. A nil one, as a process with no broker and every test that
-// wires no hub has, holds nothing, and a decision then reaches only the process that made it.
+// broker readers take what it holds (take) as it wakes them. It keeps each login a notification
+// named until a take, and whether any of them came from another process: those read the login's
+// list again, and the process's own read nothing more. Nothing heard is dropped, and neither side
+// waits on the other. A nil one, as a process with no broker and every test that wires no hub
+// has, holds nothing and announces nothing, and a decision then reaches only the process that made
+// it.
 type CredentialDecisions struct {
+	// process is this process's id on CredentialsDecidedChannel: the notifications it sends carry
+	// it (credentialBrokerReaders.decided), and Note tells them from another process's by it.
+	process string
 	// wake holds at most one pending signal: something was noted since the last take.
 	wake chan struct{}
 
 	mu sync.Mutex
-	// heard counts the notifications of each login since the last take.
-	heard map[string]int
+	// heard holds each login a notification named since the last take, true once one of them
+	// came from another process.
+	heard map[string]bool
 	// again is set by a LISTEN on a new connection: a notification sent while the hub had none
 	// reached nobody, so every broker reader reads again.
 	again bool
 }
 
-// NewCredentialDecisions is an empty CredentialDecisions.
+// NewCredentialDecisions is an empty CredentialDecisions, with a process id of its own.
 func NewCredentialDecisions() *CredentialDecisions {
-	return &CredentialDecisions{wake: make(chan struct{}, 1), heard: map[string]int{}}
+	return &CredentialDecisions{process: uuid.NewString(), wake: make(chan struct{}, 1), heard: map[string]bool{}}
 }
 
-// Note counts login, a notification's payload on CredentialsDecidedChannel, until the broker
-// readers take it. It never blocks.
-func (d *CredentialDecisions) Note(login string) {
+// Note keeps the login payload names, a notification on CredentialsDecidedChannel, and whether
+// another process sent it, until the broker readers take it; a payload that does not decode is
+// dropped with a WARN. It never blocks.
+func (d *CredentialDecisions) Note(payload string) {
+	var decided credentialsDecided
+	if err := json.Unmarshal([]byte(payload), &decided); err != nil || decided.Login == "" || decided.Process == "" {
+		slog.Warn("dispatch: drop a credential decision notification that does not decode", "payload", payload, "error", err)
+		return
+	}
 	d.mu.Lock()
-	d.heard[login]++
+	d.heard[decided.Login] = d.heard[decided.Login] || decided.Process != d.process
 	d.mu.Unlock()
 	signal(d.wake)
 }
@@ -92,13 +115,13 @@ func (d *CredentialDecisions) Connected() {
 	signal(d.wake)
 }
 
-// take answers how many notifications of each login came since the last take, nil when none did,
-// and whether a LISTEN came meanwhile, and forgets them.
-func (d *CredentialDecisions) take() (heard map[string]int, again bool) {
+// take answers each login a notification named since the last take, true where one came from
+// another process, nil when none came, and whether a LISTEN came meanwhile, and forgets them.
+func (d *CredentialDecisions) take() (heard map[string]bool, again bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if len(d.heard) > 0 {
-		heard, d.heard = d.heard, map[string]int{}
+		heard, d.heard = d.heard, map[string]bool{}
 	}
 	again, d.again = d.again, false
 	return heard, again
@@ -164,8 +187,6 @@ type credentialBrokerReaders struct {
 	moved chan struct{}
 	// stopIntake ends the intake of the decisions heard; nil while it does not run.
 	stopIntake context.CancelFunc
-	// connection counts the listener hub's LISTENs the intake has taken, each on a new connection.
-	connection int
 }
 
 // credentialBrokerReader reads one login's list from the broker for every view of that login on
@@ -184,12 +205,6 @@ type credentialBrokerReader struct {
 	kick chan struct{}
 
 	views int
-	// echoes counts the decisions this process made for login whose own notification it has not
-	// heard back yet, each of which read already (decided), so hearing one reads nothing more. A
-	// notification names its login alone, so each one heard while any echo is counted is taken for
-	// one (heard); another process's decision taken so is read once the echo it stood for comes all
-	// the same, or once that echo's notification fails (decided).
-	echoes int
 	// readOnce is set once a read has ended. rows are every row the last read that found an answer
 	// listed, in the view's order, and encoded their JSON, which the next read's rows are compared
 	// with; broker is what the last read found: answered or unavailable.
@@ -202,7 +217,7 @@ type credentialBrokerReader struct {
 // credentialReaderNote is one thing the broker readers did, for a test's observe: "read", one read
 // of the broker's list for login ended (failed when it found no answer) and marked what it moved;
 // "heard", the notifications of one or more decisions of login came, taken together (kicked when
-// they made a read).
+// one came from another process and made a read).
 type credentialReaderNote struct {
 	what           string
 	login          string
@@ -411,41 +426,32 @@ func (b *credentialBrokerReaders) takeDecisionsLocked() {
 			if again {
 				b.connected()
 			}
-			for login, count := range heard {
-				b.heard(login, count)
+			for login, elsewhere := range heard {
+				b.heard(login, elsewhere)
 			}
 		}
 	})
 }
 
-// connected takes a LISTEN of the listener hub on a new connection: no notification of the
-// connection before is coming any more, so no reader waits for its own echo, and each reads again,
-// since a decision announced while the hub had no connection reached nobody.
+// connected takes a LISTEN of the listener hub on a new connection, after which every reader reads
+// again, since a decision announced while the hub had no connection reached nobody.
 func (b *credentialBrokerReaders) connected() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.connection++
 	for _, reader := range b.readers {
-		reader.echoes = 0
 		signal(reader.kick)
 	}
 }
 
-// heard reads login's list again at once for count notifications of decisions that went through
-// Dispatch on any process (CredentialsDecidedChannel), unless each is the notification of a
-// decision this process made, which read already (decided): each notification takes back one echo
-// the reader counts, and any left over reads the list once, however many are left.
-func (b *credentialBrokerReaders) heard(login string, count int) {
+// heard reads login's list again at once when elsewhere, a notification of a decision that went
+// through Dispatch on another process came for it (CredentialsDecidedChannel). One this process
+// sent reads nothing more: its decision read the list here already (decided).
+func (b *credentialBrokerReaders) heard(login string, elsewhere bool) {
 	b.mu.Lock()
 	reader := b.readers[login]
-	kicked := false
-	if reader != nil {
-		echoes := min(count, reader.echoes)
-		reader.echoes -= echoes
-		if count > echoes {
-			signal(reader.kick)
-			kicked = true
-		}
+	kicked := elsewhere && reader != nil
+	if kicked {
+		signal(reader.kick)
 	}
 	b.mu.Unlock()
 	b.note(credentialReaderNote{what: "heard", login: login, kicked: kicked})
@@ -453,44 +459,35 @@ func (b *credentialBrokerReaders) heard(login string, count int) {
 
 // decided reads login's list again at once on this process, once a decision or a dismissal login
 // made through Dispatch has had the broker's answer, and tells every other process to read it again
-// too: a notification on CredentialsDecidedChannel, heard by the process that holds login's broker
-// reader. A process that hears the channel hears its own notification too, which reads nothing
-// more (heard). A server a test builds directly has no readers, and a nil one does nothing.
+// too: a notification on CredentialsDecidedChannel that names this process, heard by the process
+// that holds login's broker reader. The notification runs on the server's detached work, which the
+// request's answer does not wait for. A process that hears none announces none
+// (Deps.CredentialDecisions). A server a test builds directly has no readers, and a nil one does
+// nothing.
 func (b *credentialBrokerReaders) decided(ctx context.Context, login string) {
 	if b == nil {
 		return
 	}
-	database := b.server.deps.Store
-	hears := database != nil && b.server.deps.CredentialDecisions != nil
 	b.mu.Lock()
-	reader, connection := b.readers[login], b.connection
-	if reader != nil {
+	if reader := b.readers[login]; reader != nil {
 		signal(reader.kick)
-		if hears {
-			reader.echoes++
-		}
 	}
 	b.mu.Unlock()
-	if database == nil {
+	decisions, database := b.server.deps.CredentialDecisions, b.server.deps.Store
+	if decisions == nil || database == nil {
 		return
 	}
-	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialsDecidedNotifyBound)
-	defer cancel()
-	if _, err := database.Pool.Exec(notifyCtx, `select pg_notify($1, $2)`, CredentialsDecidedChannel, login); err != nil {
-		slog.Warn("dispatch: could not tell the other processes of a credential decision; their credential_requests views read it at their next period", "error", err)
-		b.mu.Lock()
-		// The echo it counted never comes; a LISTEN since has forgotten every echo already, and
-		// read again. Where no echo is left to forget, the notification of another process's
-		// decision was taken for this echo meanwhile (heard), so the reader reads that decision now.
-		if hears && reader != nil && b.connection == connection {
-			if reader.echoes > 0 {
-				reader.echoes--
-			} else {
-				signal(reader.kick)
-			}
+	// The hold mark is the goroutine's own: the request's may still hold a connection of the pool
+	// while the notification runs (store.ErrNestedAcquire).
+	notifying := store.ForConcurrentWorker(detachedFrom(ctx))
+	b.server.detached.goDetached(func() {
+		ctx, cancel := context.WithTimeout(notifying, credentialsDecidedNotifyBound)
+		defer cancel()
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, json_build_object('login', $2::text, 'process', $3::text)::text)`,
+			CredentialsDecidedChannel, login, decisions.process); err != nil {
+			slog.Warn("dispatch: could not tell the other processes of a credential decision; their credential_requests views read it at their next period", "error", err)
 		}
-		b.mu.Unlock()
-	}
+	})
 }
 
 // wait returns once every reader's loop and the intake have, after the lifetime ended.
