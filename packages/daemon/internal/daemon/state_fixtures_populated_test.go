@@ -419,9 +419,11 @@ func populatedRecord(s *seeding) {
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: populatedStepPlans[key], Source: record.PlanSourceOwner,
 				GivenBy: s.token("LEGION", key, claim.RoleArchitect), GivenAt: at(22, 7, 40, 0)}
 			task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget, then check it.", State: record.TaskWaiting}
+			// Each step holds the name record.NameAgents gives it before a version's steps are
+			// written, as every writer of a plan does: the first agent of a role takes its role's name.
 			steps := []record.PlanStep{
-				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
-				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(populatedChecker), Type: "testing"},
+				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
+				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(populatedChecker), Type: "testing", Agent: claim.Agent(populatedChecker)},
 			}
 			if err := s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 				return err

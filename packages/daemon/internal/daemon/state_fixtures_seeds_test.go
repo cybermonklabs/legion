@@ -338,6 +338,10 @@ func seedTaskState(s *seeding) composition {
 	})
 	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
 	s.must("the boot", err)
+	// Dispatch's delivery rank decision, which every seed with a waiting line records since main's
+	// delivery rank (INFRA-7240): LEGION-209 waits first, LEGION-208 holds its slot.
+	s.ranked(cfg.Project, now, single, []string{single}, []record.RankHolder{{Issue: key}},
+		record.RankBand{Band: "none", Starting: []string{single}})
 	s.published(cfg.Project, now)
 	return composition{cfg: cfg, now: now, startedAt: now.Add(-2 * time.Minute)}
 }
