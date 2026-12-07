@@ -35,7 +35,8 @@ interface ExpectedRow {
 }
 
 // This is the expected conversation, not a list of transcriptEvents or a copy of its switch.
-// Each key names the source entry in the committed rollout. Missing entries must publish no row.
+// Each key names the source entry in the committed rollout, and an entry with no id of its own,
+// such as a compaction checkpoint, by its type and ordinal. Missing entries must publish no row.
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [{ origin: "Codex instructions" }],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
@@ -57,13 +58,11 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   "orchestrator-skills": [{ origin: "Codex instructions" }],
   "model-switch": [{ origin: "Codex instructions changed", text: "" }],
   personality: [{ origin: "Codex instructions changed", text: "" }],
-  "base-instructions": [{ origin: "Codex instructions changed", text: "" }],
   "multi-mode": [{ origin: "Codex instructions" }],
   "multi-role": [{ origin: "Codex instructions" }],
   "multi-hint": [{ origin: "Codex instructions" }],
   "budget-window": [{ origin: "Codex instructions" }],
   "budget-guidance": [{ origin: "Codex instructions" }],
-  "budget-remaining": [{ origin: "Codex instructions" }],
   "budget-reminder": [{ origin: "Codex instructions" }],
   "auto-fallback": [{ origin: "Codex instructions" }],
   "current-time": [{ origin: "Codex instructions" }],
@@ -74,14 +73,10 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   "guardian-policy": [{ origin: "Codex instructions" }],
   "guardian-node-policy": [{ origin: "Codex instructions" }],
   "guardian-action": [{ origin: "Codex instructions" }],
-  "guardian-evidence": [
-    { origin: "Codex instructions", text: "Review evidence from [local path]." },
-  ],
   "guardian-followup": [{ origin: "Codex instructions" }],
   "approved-prefix": [{ origin: "Codex instructions" }],
   "network-rule": [{ origin: "Codex instructions" }],
   resize: [{ origin: "Codex instructions" }],
-  verification: [{ origin: "Codex instructions" }],
   persistent: [{ origin: "Codex instructions" }],
   managed: [{ origin: "Codex instructions" }],
   generic: [{ origin: "Codex instructions" }],
@@ -116,24 +111,30 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   "external-user": [{ origin: "Codex context" }],
   "internal-context": [{ origin: "Codex context" }],
   recommendations: [{ origin: "Codex context" }],
-  "apply-warning": [{ origin: "Codex context" }],
-  "model-warning": [{ origin: "Codex context" }],
-  "exec-warning": [{ origin: "Codex context" }],
-  "image-unsupported": [{ origin: "Codex context" }],
-  "audio-unsupported": [{ origin: "Codex context" }],
-  "realtime-delegation": [{ origin: "Codex context" }],
-  "node-evidence": [{ origin: "Codex context", text: "Node REPL evidence from [local path]." }],
-  "summary-fragment": [
-    { origin: "Codex compaction", text: "Compaction summary fragment for [local path]." },
-  ],
-  "unknown-context": [{ origin: "Codex context" }],
-  "inter-agent-fragment": [
+  "realtime-delegation": [
     {
-      origin: "Codex agent message",
-      text: "Message Type: MESSAGE\nTask name: parent\nSender: explorer\nPayload:\nFound [local path].",
+      origin: "Codex realtime delegation",
+      text: "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>",
     },
   ],
-  "inter-agent-completion": [{ origin: "Codex agent message" }],
+  "compacted#65": [{ id: "codex-line-65", origin: "Codex compaction", text: "" }],
+  "inter-agent-fragment": [
+    {
+      origin: "Codex agent message from /root/explorer",
+      text: "Message Type: MESSAGE\nTask name: /root\nSender: /root/explorer\nPayload:\nFound [local path].",
+    },
+  ],
+  "inter-agent-completion": [{ origin: "Codex agent message from /root/explorer" }],
+  "context-remaining": [
+    { role: "assistant", tool: "get_context_remaining", call: "context-remaining-call" },
+  ],
+  "context-remaining-output": [
+    {
+      tool: "get_context_remaining",
+      call: "context-remaining-call",
+      output: "You have 10000 tokens left in this context window.",
+    },
+  ],
   communication: [
     { origin: "Codex agent message from explorer", text: "Inter-agent words about [local path]." },
   ],
@@ -185,7 +186,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     { tool: "image_generation", call: "image-generation", output: PICTURE_PLACEHOLDER },
   ],
   "reasoning-summary": [{ role: "assistant", reasoning: "Check the result before replying." }],
-  compacted: [
+  "compacted#95": [
     {
       id: "codex-line-95",
       origin: "Codex compaction",
@@ -193,7 +194,6 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   compaction: [{ origin: "Codex compaction", text: "" }],
-  "compaction-alias": [{ origin: "Codex compaction", text: "" }],
   "context-compaction": [{ origin: "Codex compaction", text: "" }],
   configuration_update: [{ origin: "Codex configuration update", text: "Reasoning effort: high" }],
   final: [{ role: "assistant", text: "Finished the three turns." }],
@@ -205,7 +205,8 @@ const cases = rollout.map((line, index) => {
   const key = `${line.type}:${id}`
   const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds
   const label = `${index + 1}: ${line.type}/${payload.type ?? ""}/${payload.role ?? payload.item?.type ?? ""}${kinds ? ` (${kinds.join(", ")})` : ""}`
-  return { label, index, id, rows: expected[key] ?? expected[id] ?? [] }
+  const rows = expected[key] ?? expected[id] ?? expected[`${line.type}#${line.ordinal}`] ?? []
+  return { label, index, id, rows }
 })
 
 function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
@@ -467,6 +468,42 @@ test.each(legacyContexts)(
     })
   },
 )
+
+test("shows no row for an older rollout's unannotated words a person typed: its completed item is the visible copy", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "legacy-person-input",
+        role: "user",
+        content: [{ type: "input_text", text: "Unannotated person's words." }],
+      },
+    },
+  ])
+  expect(frames).toEqual([])
+})
+
+test("shows an older rollout's compaction_summary item as a compaction", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "compaction_summary",
+        id: "compaction-alias",
+        encrypted_content: "ENCRYPTED_PRIVATE",
+      },
+    },
+  ])
+  expect(frames).toHaveLength(1)
+  expect(frames[0]).toMatchObject({
+    message: {
+      id: "e:compaction-alias",
+      role: "user",
+      parts: [{ type: "text", text: `Codex compaction${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` }],
+    },
+  })
+})
 
 test("drops a hook Send's expected tag rather than tagging a later identical terminal message", async () => {
   const wrapper = inboxContext([{ content: "repeat", dispatchMessageId: "hook-send" }])

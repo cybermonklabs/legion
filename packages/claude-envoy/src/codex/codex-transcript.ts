@@ -14,9 +14,10 @@ import { threadIdShape } from "./codex-thread-id"
  * rollout-<time>-<session id>.jsonl`; every hook is handed its path as `transcript_path`). Each
  * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
  * messages and compaction summaries become conversation rows, including runtime instructions
- * and hook deliveries. A person's turn comes from a completed UserMessage that is no Envoy card,
- * or from a Dispatch message the plugin's hook delivered. Turn boundaries and settings update
- * session state; bookkeeping and the system prompt never become rows.
+ * and hook deliveries. A person's turn comes from a completed UserMessage that is neither an Envoy
+ * card nor a realtime delegation, or from a Dispatch message the plugin's hook delivered. Turn
+ * boundaries and settings update session state; bookkeeping and the system prompt never become
+ * rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
  */
 export type CodexTranscriptEvent =
@@ -174,6 +175,15 @@ function agentOrigin(author: unknown): string {
     : "Codex agent message"
 }
 
+/** Codex 0.154.0 submits a realtime conversation's handoff to the agent as typed user input
+ *  (core/src/session/turn_input.rs `route_realtime_text_input`), so its completed UserMessage is
+ *  the whole `RealtimeDelegation` block (core/src/context/realtime_delegation.rs), not the person's
+ *  words. */
+function isRealtimeDelegation(words: string): boolean {
+  const trimmed = words.trim()
+  return trimmed.startsWith("<realtime_delegation>") && trimmed.endsWith("</realtime_delegation>")
+}
+
 /** The Envoy card `card` that the words `words` hold, as the row it becomes. */
 function cardEvent(
   card: { readonly origin: string; readonly content: string | undefined },
@@ -242,6 +252,11 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
         if (item?.["type"] !== "UserMessage") return []
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
+        if (isRealtimeDelegation(words)) {
+          return [
+            { at, content: words, id: itemId, kind: "event", origin: "Codex realtime delegation" },
+          ]
+        }
         const card = envoyCardEvent(words)
         return card === undefined
           ? [{ at, id: itemId, kind: "user", text: words }]
@@ -297,8 +312,10 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
           )
         }
         if (role === "user") {
+          // Codex records a message with no typed fragment kind as `["unknown"]` (a hook prompt in
+          // 0.154.0), so that tells no more than a message with no kinds: its own matchers do.
           const origin =
-            kinds === undefined || kinds.length === 0
+            kinds === undefined || kinds.every((kind) => kind === "unknown")
               ? legacyContextOrigin(words)
               : contextOrigin(kinds[0])
           return origin === undefined ? [] : event(origin, words)
