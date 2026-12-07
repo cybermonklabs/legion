@@ -1,6 +1,7 @@
 """What a GitHub Actions workflow's path filters cover, read as GitHub and dorny/paths-filter read
-them: a walk of the repository's files, a path glob as a regex, an ordered pattern list where `!`
-negates, a dorny/paths-filter filter under its predicate quantifier, and a workflow's events; the
+them: a walk of the repository's files, a path glob as a regex, a path spelled as a glob that
+names it alone, an ordered pattern list where `!` negates, a dorny/paths-filter filter under its
+predicate quantifier, and a workflow's events; the
 YAML those filters are written in, read as strictly as those readers read it: a mapping's repeated
 keys, a loader that refuses a file holding one, and the composed-node readers (mapping_get,
 scalar) that rules 5 and 6 of check-workflow-files.sh use. Rule 7 (postgres_service_steps.py) and
@@ -75,9 +76,10 @@ def glob_regex(pattern: str) -> re.Pattern:
     matcher dorny/paths-filter runs (https://github.com/micromatch/picomatch#globbing-features):
     `**` spans directories, `*` and `?` stay inside one. `{` and `}` read as literal characters,
     where picomatch expands `{a,b}` and GitHub documents no meaning for them, so a check refuses
-    them in either (unread_patterns, unread_filter_patterns). GitHub's own `paths` agree except
-    for `?`, `+` and `\\`, which unread_patterns finds. A .dockerignore line and a COPY source read
-    the same: Docker matches them with Go's filepath.Match, where `{` is a literal character."""
+    them (unread_patterns, and unread_filter_patterns outside a bracket). GitHub's own `paths`
+    agree except for `?`, `+` and `\\`, which unread_patterns finds. A .dockerignore line and a COPY
+    source read the same: Docker matches them with Go's filepath.Match, where `{` is a literal
+    character."""
     out, index = "", 0
     while index < len(pattern):
         if pattern.startswith("**/", index):
@@ -100,6 +102,33 @@ def glob_regex(pattern: str) -> re.Pattern:
             out += re.escape(pattern[index])
             index += 1
     return re.compile(out)
+
+
+# The characters, beyond a path's letters, digits, `_`, `.`, `/`, space and `-`, that spelled
+# writes as a bracket expression of one character, `[{]` for `{`: glob_regex and picomatch 2.3.1,
+# with dorny/paths-filter's options, both read each such bracket as that one character. No bracket
+# spells `[`, `]`, `\` or `^` to both: glob_regex copies a bracket up to the first `]` after its `[`
+# into a Python regex, which reads `[]]`, `[\]` and `[^]` as no class of that one character and
+# warns of a nested set at `[[]`, and picomatch reads `[\]` and `[^]` as neither character either.
+# picomatch reads a bracket that holds none of its regex characters (`-*+?.^${}(|)[]`), `[@]` say,
+# as that character or the bracket's own text, and any pattern as the path that equals its text,
+# so it also selects a path that holds the bracket itself, `a[@]b`, which glob_regex does not: a
+# wider selection, never a narrower one. The writer of tests/models/reads.txt brackets this same
+# list, `tools/models/internal/manifest/reads.go#globBrackets`.
+BRACKETED = "!\"#$%&'()*+,:;<=>?@`{|}~"
+
+
+def spelled(path: str) -> str:
+    """A path as a glob that names it alone: each character of BRACKETED in a bracket of its own.
+    Any other character stays itself, so a caller first refuses a path that holds a `[`, `]` or
+    `\\`, which glob_regex and picomatch read as more than that character."""
+    return "".join(f"[{char}]" if char in BRACKETED else char for char in path)
+
+
+# A bracket expression that holds at least one character, as glob_regex reads one: a `[`, the
+# characters up to the next `]`, and that `]`. picomatch reads a brace in one as a member of its
+# class too.
+BRACKET = re.compile(r"\[[^\]]+\]")
 
 
 def dockerignore_filter(path: str | None):
@@ -309,9 +338,10 @@ def unread_patterns(patterns: list) -> list:
 
 def unread_filter_patterns(patterns: list) -> list:
     """The patterns glob_regex would misread as dorny/paths-filter reads them: picomatch expands a
-    brace (`{a,b}`, `{a..c}`), which glob_regex reads as literal characters. A check refuses these
-    rather than guess."""
-    return [p for p in patterns if any(char in str(p) for char in "{}")]
+    brace (`{a,b}`, `{a..c}`), which glob_regex reads as literal characters. A brace inside a
+    bracket expression, such as the `[{]` and `[}]` spelled writes, is one literal character to
+    both, so only a brace outside one is refused, rather than guessed."""
+    return [p for p in patterns if any(char in BRACKET.sub("", str(p)) for char in "{}")]
 
 
 # The tag a plain `<<` key resolves to: a YAML merge key, which hands its mapping's keys to the

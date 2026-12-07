@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Tests for `workflow_paths.py`, the path model the three path checks import: a path glob as a
-# regex (picomatch's `**`, `*`, `?` and `[...]`, with `{` and `}` as literal characters), a GitHub
-# `paths` list where the last match wins and `!` negates, a dorny/paths-filter filter under its
-# predicate quantifier, a workflow's events, the patterns the model refuses to read rather than
-# guess, and the walk of the repository's files.
+# regex (picomatch's `**`, `*`, `?` and `[...]`, with `{` and `}` as literal characters), a path
+# spelled as a glob that names it alone, a GitHub `paths` list where the last match wins and `!`
+# negates, a dorny/paths-filter filter under its predicate quantifier, a workflow's events, the
+# patterns the model refuses to read rather than guess, and the walk of the repository's files.
 #
 # Only what the model does. What each checker makes of it — its verdicts, its reading of a
 # workflow — stays in that checker's own suite: check-ci-filters.test.sh,
@@ -77,6 +77,8 @@ unread() { py 'print(" ".join(wp.unread_patterns(sys.argv[1:])))' "$@"; }
 
 unread_filter() { py 'print(" ".join(wp.unread_filter_patterns(sys.argv[1:])))' "$@"; }
 
+spelled() { py 'print(wp.spelled(sys.argv[1]))' "$1"; }
+
 walked() { py 'print(" ".join(sorted(wp.walk())))'; }
 
 echo "case: ** spans directories, * and ? stay inside one"
@@ -106,6 +108,13 @@ echo "case: a brace is a literal character, not an expansion"
 check "{a,b} matches the text it is" "$(matches '{docker/**,.dockerignore}' '{docker/**,.dockerignore}')"
 check "and no branch of it" "$(is "$(matches '{docker,.dockerignore}' 'docker')" false)"
 check "a closing brace alone is a literal too" "$(matches 'docker/}' 'docker/}')"
+
+echo "case: a spelled path names that path alone"
+route='api/route_{key}_fence+put.go'
+check "each brace and plus is a bracket of its own" "$(is "$(spelled "$route")" 'api/route_[{]key[}]_fence[+]put.go')"
+check "glob_regex reads the spelling as the path" "$(matches "$(spelled "$route")" "$route")"
+check "and not as the route beside it" "$(is "$(matches "$(spelled "$route")" 'api/route_{key}_fence+get.go')" false)"
+check "a plain path is its own spelling" "$(is "$(spelled 'packages/app/src/index.ts')" 'packages/app/src/index.ts')"
 
 echo "case: a GitHub paths list, where the last match wins and ! negates"
 check "a path a pattern matches is covered" "$(covers 'packages/app/src/index.ts' 'packages/app/**')"
@@ -191,6 +200,7 @@ check "+ is kept" "$(is "$(unread_filter 'docs/a+')" '')"
 check "a backslash is kept" "$(is "$(unread_filter 'docs/a\b')" '')"
 check "a brace picomatch expands is refused" "$(is "$(unread_filter '{a,b}/**')" '{a,b}/**')"
 check "a closing brace alone is refused" "$(is "$(unread_filter 'docker/}')" 'docker/}')"
+check "a brace inside a bracket, as spelled writes one, is kept" "$(is "$(unread_filter 'api/route_[{]key[}].go')" '')"
 
 echo "case: walk() lists every file of the tree, version control and dependencies apart"
 root="$work/tree"

@@ -281,8 +281,8 @@ func TestDerivedReadsMatchCodePathAfterRename(t *testing.T) {
 func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 	f := newFixture(t)
 	dir := "packages/example/api"
-	paths := []string{dir + "/routes/+layout.ts", dir + "/routes/{id}/file.ts",
-		dir + "/routes/@name.ts", dir + "/routes/%name.ts", dir + "/routes/ordinary.ts",
+	paths := []string{dir + "/routes/[slug].ts", dir + "/routes/close]bracket.ts",
+		dir + "/routes/^name.ts", dir + `/routes/back\slash.ts`, dir + "/routes/ordinary.ts",
 		dir + "/outside.ts", fixtureMain}
 	for _, path := range paths[:len(paths)-1] {
 		f.write(path, "")
@@ -294,6 +294,32 @@ func TestDerivedReadsUseNearestSafeDirectoryAndDropCoveredPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ".github/ci-tools.yaml\ngo.work\ngo.work.sum\n" + dir + "/outside.ts\n" + dir + "/routes/**\ntools/go.mod\n"
+	if got != want {
+		t.Fatalf("reads:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A name that holds a character a glob reads, as Dispatch's route files do, is
+// listed as that one file with the character in a bracket of its own, so its
+// sibling stays out of the list; a directory read keeps the same spelling, and
+// a name that holds a character no bracket spells still widens.
+func TestDerivedReadsSpellAGlobCharacterExactly(t *testing.T) {
+	f := newFixture(t)
+	dir := "packages/example/api"
+	route := dir + "/route_api_v2_projects_{key}_legion_fence+put.go"
+	unspelled := dir + "/wide/close]bracket.ts"
+	for _, path := range []string{route, dir + "/route_api_v2_projects_{key}_legion_fence+get.go",
+		dir + "/{id}/file.ts", unspelled, dir + "/wide/plain.ts"} {
+		f.write(path, "")
+	}
+	f.model["code"] = []string{route, dir + "/{id}/gone.ts", unspelled}
+	f.save()
+	got, err := DerivedReads(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ".github/ci-tools.yaml\ngo.work\ngo.work.sum\n" + dir + "/[{]id[}]/**\n" +
+		dir + "/route_api_v2_projects_[{]key[}]_legion_fence[+]put.go\n" + dir + "/wide/**\ntools/go.mod\n"
 	if got != want {
 		t.Fatalf("reads:\n%s\nwant:\n%s", got, want)
 	}

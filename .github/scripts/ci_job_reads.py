@@ -94,6 +94,7 @@ from bun_test_record import UPLOAD_ACTION, UPLOAD_ACTION_DIR, WRAPPER as BUN_TES
 from ci_filter_sources import excluded, load_directives, load_gate_files
 from go_build_tags import compiled, go_skips_dir, tag_sets
 import go_legs
+from workflow_paths import BRACKETED, spelled
 
 ENVOY = "packages/envoy"
 DAEMON = "packages/daemon"
@@ -3191,6 +3192,12 @@ def refgen_api_reads(why):
     return [Read(path, why) for directory in REFGEN_API for path in files_but_tests(directory)]
 
 
+# One component of a path tests/models/reads.txt names: letters, digits, `_`, `.`, space and `-`,
+# and brackets of one character of BRACKETED, as `tools/models/internal/manifest/reads.go#globSpelling`
+# writes them.
+SPELLED_NAME = re.compile(r"(?:[\w. -]|\[[" + re.escape(BRACKETED) + r"]\])+")
+
+
 def model_validation_reads(why):
     """Read the generated model inputs, including parents of deleted or renamed paths."""
     try:
@@ -3201,23 +3208,27 @@ def model_validation_reads(why):
         for glob in globs:
             if glob == "**":
                 return [Read("**", why)]
-            spelling = glob.removesuffix("/**")
-            parts = spelling.split("/")
+            parts = glob.removesuffix("/**").split("/")
             if any(part in ("", ".", "..") for part in parts):
                 raise ValueError("expected a repository-relative path or directory glob")
-            path = Path(spelling)
-            for i, part in enumerate(parts):
-                if not re.fullmatch(r"[\w. -]+", part):
-                    # A glob cannot spell this component. Keep its whole safe parent directory.
-                    path = Path(*parts[:i])
-                    if not path.is_dir():
-                        path = next(parent for parent in path.parents if parent.is_dir())
+            names = []
+            for part in parts:
+                if not SPELLED_NAME.fullmatch(part):
+                    # globSpelling writes no such component: it widens a name that holds a character
+                    # no bracket spells to every reader, and says which reader. Keep this one's whole
+                    # safe parent directory.
                     break
+                names.append(re.sub(r"\[(.)\]", r"\1", part))
+            # The path the spelling stands for, which is what exists on disk or does not.
+            path = Path(*names)
+            if len(names) < len(parts) and not path.is_dir():
+                path = next(parent for parent in path.parents if parent.is_dir())
             if not path.exists():
                 path = next(parent for parent in path.parents if parent.is_dir())
             if path == Path("."):
                 return [Read("**", why)]
-            found.append(Read(f"{path}/**" if path.is_dir() else path.as_posix(), why))
+            spelling = spelled(path.as_posix())
+            found.append(Read(f"{spelling}/**" if path.is_dir() else spelling, why))
     except (OSError, ValueError, StopIteration):
         # A malformed list must not hide any input. The Go test reports the stale list.
         return [Read("**", why)]

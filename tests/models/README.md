@@ -124,6 +124,8 @@ It does not run the model checkers.
 `list --json` validates the manifest and prints its data without adding defaults.
 `reads` prints the generated CI input globs for the manifest.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
+A name that holds a character a glob reads, such as the `{`, `}` and `+` of Dispatch's route files, is listed with each such character in a bracket of its own (`[{]`), so the CI gate selects validation for a change to that file and not for one to the file beside it.
+A name that holds `[`, `]`, `\`, `^` or another character no bracket spells to every reader of the list is covered by its nearest existing parent directory; `globSpelling` in `tools/models/internal/manifest/reads.go` says which reader refuses each.
 For Go tests, `reads` lists `go.work` and `go.work.sum`.
 It lists the `go.mod` and `go.sum` pins of workspace members and local replacements, even when a pin is absent.
 Until the pin exists, the CI gate covers its nearest existing parent directory.

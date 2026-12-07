@@ -52,7 +52,8 @@ import yaml
 from audited_scripts import Unreadable, reading_of
 from go_build_tags import constraint_names, decode_stream, go_files, go_skips_dir, is_tag, platforms
 from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, PathsFilter,
-                            UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, unread_filter_patterns)
+                            UniqueKeyLoader, events, glob_regex, merge_group_check_name, one_line, spelled,
+                            unread_filter_patterns)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go cache families WORKFLOW's jobs restore.
@@ -3847,9 +3848,11 @@ def negation_patterns(excluded: set, read: set, tests: list) -> list:
     return out
 
 
-# The characters a picomatch glob reads as more than themselves, which a path the generation
-# writes as itself may not hold: dorny/paths-filter would read such a pattern as a wider one.
-GLOB_SPECIAL = re.compile(r"[*?\[\]{}()!'\\\x00-\x1f]|^\s|\s$")
+# What a path the generation writes as a pattern may not hold: workflow_paths.spelled writes every
+# other character a picomatch glob reads as more than itself in a bracket of its own, but no
+# bracket spells `[`, `]` or `\` (workflow_paths.BRACKETED says why), and it spells no control
+# character and no white space at either end.
+UNSPELLABLE = re.compile(r"[\[\]\\\x00-\x1f]|^\s|\s$")
 
 
 class Tree:
@@ -3877,8 +3880,9 @@ def compressed(read: set, tree: Tree) -> list:
     there, which a filter must: the change that deletes a source of a package a job compiles
     starts that job. A Go test file the patterns select and `read` lacks is negation_patterns'
     to leave out. Sorted by the walk, a directory's own files before the directories under it,
-    so two runs over one tree write one text. A path holding a character a glob reads (GLOB_SPECIAL)
-    is a ValueError: no pattern of these forms says it alone."""
+    so two runs over one tree write one text. Each path is written as workflow_paths.spelled
+    writes it, a character a glob reads in a bracket of its own; a path holding a character no
+    bracket spells (UNSPELLABLE) is a ValueError: no pattern of these forms says it alone."""
     full: dict = {}  # directory -> whether every file of its tree but the Go test files is read
     touched: dict = {}  # directory -> whether its tree holds a file of `read`
 
@@ -3895,26 +3899,28 @@ def compressed(read: set, tree: Tree) -> list:
     walk("")
     out: list = []
 
+    def named(path: str) -> str:
+        if UNSPELLABLE.search(path):
+            raise ValueError(f"{path} holds a character a glob reads as more than itself and no bracket spells, so "
+                             f"no generated pattern names it alone")
+        return spelled(path)
+
     def emit(node: str) -> None:
         if node and full[node]:
-            out.append(f"{node}/**")
+            out.append(f"{named(node)}/**")
             return
         own = tree.direct.get(node, [])
         mine = sorted(f for f in own if f in read)
         if mine:
             if node and all(f in read for f in own if not f.endswith(TEST_SUFFIX)):
-                out.append(f"{node}/*")
+                out.append(f"{named(node)}/*")
             else:
-                out.extend(mine)
+                out.extend(named(f) for f in mine)
         for kid in sorted(tree.kids.get(node, ())):
             if touched[kid]:
                 emit(kid)
 
     emit("")
-    for pattern in out:
-        if GLOB_SPECIAL.search(pattern.removesuffix("/**").removesuffix("/*")):
-            raise ValueError(f"{pattern} holds a character a glob reads as more than itself, so no generated "
-                             f"pattern names it alone")
     return out
 
 

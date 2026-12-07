@@ -275,16 +275,52 @@ func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 	return inputs, nil
 }
 
-// A path's first unspellable component and everything below it are covered by
-// a directory glob for the nearest existing directory above that component.
-func globSpelling(root, path string) string {
-	for i, r := range path {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("_./ -", r) {
-			continue
-		}
-		return filepath.Join(nearestExistingParent(root, path[:i]), "**")
+// globBrackets lists the characters outside letters, digits and "_./ -" that
+// globSpelling writes as a bracket expression of one character, "[{]" for "{".
+// Every reader of tests/models/reads.txt takes each such bracket for that one
+// character: the router's dorny/paths-filter, through picomatch 2.3.1, and the
+// CI checks' glob_regex, through model_validation_reads
+// (.github/scripts/ci_job_reads.py), whose workflow_paths.BRACKETED is this
+// same list.
+const globBrackets = "!\"#$%&'()*+,:;<=>?@`{|}~"
+
+// globSpelling writes a read, a path or a directory's path and "/**", as a
+// glob that names that path alone. A path that holds a character no bracket
+// spells is covered, from its first component that holds one, by a directory
+// glob for the nearest existing directory above that component.
+func globSpelling(root, read string) string {
+	path, tree := strings.CutSuffix(read, "/**")
+	if path == "**" {
+		return read
 	}
-	return path
+	var glob strings.Builder
+	for i, r := range path {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsNumber(r) || strings.ContainsRune("_./ -", r):
+			glob.WriteRune(r)
+		case strings.ContainsRune(globBrackets, r):
+			glob.WriteByte('[')
+			glob.WriteRune(r)
+			glob.WriteByte(']')
+		default:
+			// glob_regex copies a bracket up to the first "]" after its "[" into a
+			// Python regex, which reads "[]]", "[\]" and "[^]" as no class of that
+			// one character and warns of a nested set at "[[]"; picomatch reads
+			// "[\]" and "[^]" as neither character either. No control character,
+			// and no character beyond ASCII but a letter or a number, is spelled:
+			// model_validation_reads splits this list with Python's splitlines,
+			// which also ends a line at \x0b, \x0c, \x1c to \x1e, \x85, \u2028 and
+			// \u2029; the generated filters are YAML, which holds no control
+			// character but a tab; and picomatch builds its RegExp without the u
+			// flag, so it reads a bracket of a character beyond the Basic
+			// Multilingual Plane as either half of that character.
+			return globSpelling(root, filepath.Join(nearestExistingParent(root, path[:i]), "**"))
+		}
+	}
+	if tree {
+		glob.WriteString("/**")
+	}
+	return glob.String()
 }
 
 // manifestReads reads just enough of the manifest to derive paths, without validation or output.
@@ -333,11 +369,7 @@ func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
 			default:
 				continue
 			}
-			spelling := strings.TrimSuffix(path, "/**")
-			if safe := globSpelling(root, spelling); safe != spelling {
-				path = safe
-			}
-			found = append(found, validationRead{path, id, p.role})
+			found = append(found, validationRead{globSpelling(root, path), id, p.role})
 		}
 	}
 	return found, nil

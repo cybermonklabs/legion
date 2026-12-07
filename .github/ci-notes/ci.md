@@ -932,7 +932,11 @@ The gate reads the model tree, the Go command and its module files, and the gene
 `tests/models/reads.txt` list the text checks also read. This list covers model directories,
 modelled code, fixed inputs, generators, and fault patches and their targets outside `tests/models`.
 If a listed path disappears, the gate reads its nearest existing parent so a deletion or
-rename still selects validation. The manifest names each Go comparison's package and build
+rename still selects validation. A listed name holding a character a glob reads, as Dispatch's
+route files hold `{`, `}` and `+`, keeps that character in a bracket of its own, `[{]`, which
+picomatch and glob_regex both read as that character
+(`.github/scripts/workflow_paths.py#BRACKETED`), so it selects validation alone and not its
+directory. The manifest names each Go comparison's package and build
 tags, so the computed test closure adds imports and test fixtures. The gate also covers the
 tool installers, Lean toolchain pin, PostgreSQL settings script and test-event upload.
 A pull request whose changes select it needs no label.
