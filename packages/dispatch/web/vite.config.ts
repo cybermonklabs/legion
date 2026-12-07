@@ -241,11 +241,11 @@ export default defineConfig({
   },
   define: {
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
-    // DISPATCH_BUILD wins over the run's GITHUB_SHA and the per-build clock. For source web builds,
-    // packages/envoy/scripts/build-dispatch-build.sh sets it to the commit being built. When that
-    // script copies published web bytes instead, they keep the image build's stamp (its clock).
-    // No script in packages/dispatch sets DISPATCH_BUILD: the two-process rows take B's web dist
-    // from the earlier build, not from a second build of this commit.
+    // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
+    // not always the one built, and over the clock, which differs per build. Its one caller,
+    // packages/envoy/scripts/build-dispatch-build.sh, sets it to the commit it builds, so one
+    // commit builds the same bytes in every run. No script in packages/dispatch sets it: the
+    // two-process rows take a B of their own from a release's web dist, not from this commit.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),

@@ -56,8 +56,6 @@ type decidedAsk struct {
 // prints none of the eight server-owned attributes on any block, and each answer in its trailer from
 // the asks member. Both reads print the same token.
 func TestThePreviousReleasesDocReadReadsWhichAsksAreDecided(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	fromTheServer := previousReadsAnswersFromTheServer(t, builds.build)
