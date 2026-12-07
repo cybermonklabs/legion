@@ -275,7 +275,8 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 // MigrateSet is Migrate over set, a directory laid out as the embedded one (its files under
 // migrations/), in place of the embedded set. Tests leave a store as a release whose migrations
 // differ from this tree's left it through it, and a later Migrate applies this tree's set over it,
-// as the next release's boot does over that deployment (storetest's OpenAtSendRequestKeyColumn).
+// as the next release's boot does over that deployment (storetest's OpenAtSendRequestKeyColumn,
+// OpenAtQuestionMapRevisionsPending and OpenAtQuestionMapRevisionsFirstText).
 func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
