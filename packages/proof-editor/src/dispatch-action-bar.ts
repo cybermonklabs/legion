@@ -40,6 +40,7 @@ import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
+import { createFrameRead } from "./frame-read";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
@@ -154,6 +155,17 @@ class ActionBarController {
   private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
   /** The buttons only an editable view offers. */
   private readonly editButtons: HTMLButtonElement[] = [];
+  private readonly positionRead = createFrameRead(() => {
+    if (
+      this.destroyed ||
+      this.bar.style.display === "none" ||
+      this.isTouchSelection() ||
+      !isRangeValid(this.view, this.lastRange)
+    ) {
+      return;
+    }
+    positionBar(this.bar, this.view, this.lastRange);
+  });
 
   private readonly handleSelectionChange = () => {
     const range = getSelectionRange(this.view);
@@ -238,6 +250,7 @@ class ActionBarController {
   }
 
   destroy(): void {
+    this.positionRead.cancel();
     this.destroyed = true;
     if (controllers.get(this.view) === this) controllers.delete(this.view);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
@@ -277,7 +290,7 @@ class ActionBarController {
     this.clearSelectionSettleTimer();
     delete this.bar.dataset.touch;
     this.bar.style.display = "flex";
-    positionBar(this.bar, view, range);
+    this.positionRead.schedule();
   }
 
   private isTouchSelection(): boolean {
@@ -333,6 +346,7 @@ class ActionBarController {
   }
 
   private hideBar(): void {
+    this.positionRead.cancel();
     this.clearSelectionSettleTimer();
     this.bar.style.display = "none";
   }
