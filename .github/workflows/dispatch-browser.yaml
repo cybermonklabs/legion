@@ -4,42 +4,18 @@ name: Dispatch browser suite
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
 on:
   workflow_call:
+    # why: .github/ci-notes/dispatch-browser.md#the-three-inputs-of-this-workflow
     inputs:
       lane:
-        description: >-
-          Which projects run, and over which rows: `pull-request` for `chromium`, `iphone`
-          and the two stubbed projects, held to the rows tagged `@pr`, and after them the
-          reference rows, `chromium` alone over the spec files the `references)` arm of
-          .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full`
-          for every project, the `-alone` ones and the two-process job among them, over every
-          row. Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job
-          `pull-request`, its dispatch-browser job and the nightly's `full`. The shard job reads
-          it for the browser step of its lane, and the jobs only one lane runs read it to skip
-          themselves; no job reads it to install a browser, since the image the shard and alone
-          jobs run in carries all three engines. In a call that passes ci-ok-changes, the shard
-          job's browser step runs the job's own unit whatever the value; in a call that passes
-          none, the value names the leg's target, and a value that names no target fails that
-          step before it starts a row.
+        description: The lane, `pull-request` or `full`.
         type: string
         required: true
       job:
-        description: >-
-          The id of the job that calls this file: dispatch-browser or dispatch-browser-pr of
-          ci.yaml, or dispatch-browser of the nightly. GitHub names each job of this file
-          `<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called
-          (`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs
-          under it; every artifact name starts with it, so callers that share a run upload and
-          download none of each other's; and the merge job's ci-ok report, where its caller asks
-          for one, names it.
+        description: The id of the job that calls this file.
         type: string
         required: true
       ci-ok-changes:
-        description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the merge job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends, for the job that calls
-          this file, and the units of that job ci.yaml's first job listed (outputs.bazel_units),
-          which decide the legs that run. Empty for the nightly workflow, which reports no check
-          and lists no unit, so every leg of its lane runs its target by name.
+        description: The caller's `toJSON(needs.changes)`, or empty.
         type: string
         default: ""
 
@@ -83,8 +59,6 @@ jobs:
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
           CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
         working-directory: packages/envoy
-      # The shard and alone jobs' containers have no Go, so e2e/harness-postgres.ts reads the
-      # stacks' connection limit from this output (DISPATCH_E2E_PG_CONNECTIONS) instead.
       - name: Read the connections each stack's Postgres must allow
         id: connections
         run: |
@@ -111,8 +85,6 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - name: Run bun install --frozen-lockfile
         run: .github/scripts/install-frozen-bun.sh 105
-      # The build writes dist/THIRD_PARTY_NOTICES.txt, failing on a bundled package whose license
-      # cannot be determined; the listing shows the build shipped it.
       - name: Build dispatch dashboard
         run: |
           bun run build:web
@@ -190,13 +162,7 @@ jobs:
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it
       - name: Place the binaries of the attempt that completed
-        env:
-          FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
+        run: .github/scripts/dispatch-browser-place-binaries.sh "${{ steps.binaries.outcome }}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-makes-the-downloaded-binaries-executable
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
@@ -221,20 +187,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome }}"
       # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
-      # The legs' data, built before the browser step so that step's budget is the rows' alone:
-      # :e2e_data for every lane, the reference rows' legs included.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
@@ -333,17 +291,14 @@ jobs:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: packages/dispatch/e2e/test-results
           if-no-files-found: ignore
-      # The reference rows, after the pull-request rows, in a run of their own on this machine
-      # (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
+      # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
       - name: Browser-test the reference rows (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         id: references
         if: ${{ !cancelled() && steps.file-store.outcome == 'success' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
-        # A red row fails this step and nothing else: merge-references below reads these rows.
         continue-on-error: true
         # 3 minutes: the step took 92 s at most, and 1.75 x its p90 of 90 s x 1.115 is 176 s.
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
-        # A bucket prefix of its own: the pull-request rows' four buckets are in the store already.
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
@@ -381,8 +336,6 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step
       - name: Check that no write grew the file store
         if: always() && steps.file-store.outcome == 'success'
-        # 2 minutes, past the check's own bounds (10 s for the master, 60 s for a weed shell), so a
-        # store that stops answering fails it by the request that hung, not by this step's end.
         timeout-minutes: 2
         run: packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"
 
@@ -437,13 +390,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
       - name: Place the binaries of the attempt that completed
-        env:
-          FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
+        run: .github/scripts/dispatch-browser-place-binaries.sh "${{ steps.binaries.outcome }}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-makes-the-downloaded-binaries-executable
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
@@ -468,19 +415,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
-      # No budget of its own, here and in the step below, as the shard job's two.
+        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome }}"
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
-      # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
@@ -499,7 +438,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
           leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
-          # LC_ALL and LANG: the image's locale, as the shard job's step says.
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
@@ -615,13 +553,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome }}"
       # why: .github/ci-notes/dispatch-browser.md#how-the-two-process-job-finds-the-retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
@@ -654,17 +586,12 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-reads-its-stacks-connection-limit-in-a-step-of-its-own
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        run: ../../.github/scripts/dispatch-browser-connections.sh
         working-directory: packages/envoy
-      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
-      # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-builds-step-runs-against
@@ -683,7 +610,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: multiprocess
-          # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
             --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
             --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=DISPATCH_E2E_RETENTION_BUILD
@@ -739,8 +665,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy, restored only, as the multiprocess job restores it and for the same reason:
-      # run-server.sh builds the Dispatch server, which the family's saving jobs do not.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -771,13 +695,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome }}"
       - name: Build the Dispatch server for the embedder lane
         # why: .github/ci-notes/dispatch-browser.md#why-the-embedder-jobs-server-build-carries-the-lane-in-its-name
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -794,17 +712,12 @@ jobs:
         # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-job-reads-its-stacks-connection-limit-in-a-step-of-its-own
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        run: ../../.github/scripts/dispatch-browser-connections.sh
         working-directory: packages/envoy
-      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
-      # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step
@@ -819,7 +732,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: embedder
-          # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
             --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
             --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
@@ -833,8 +745,6 @@ jobs:
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
-      # `if: failure()`, as the multiprocess job's upload is: the chromium project retries a
-      # failed row, but a row that fails after its retries fails this job and this upload runs.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
@@ -895,13 +805,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh "${{ steps.dashboard.outcome }}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-installs-no-browser
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#why-the-visual-job-pulls-the-pinned-playwright-copy-first
@@ -909,25 +813,16 @@ jobs:
       - name: Pull the stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#the-stacks-postgres-image-pulled-here-for-the-same-reason
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
-      # The stack's connection limit, read outside the browser step's budget, where
-      # e2e/harness-postgres.ts would otherwise compile it (DISPATCH_E2E_PG_CONNECTIONS).
       - name: Read the connections the visual stack's Postgres must allow
         id: connections
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        run: ../../.github/scripts/dispatch-browser-connections.sh
         working-directory: packages/envoy
-      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
-      # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_data
-      # The suite runs Playwright in the pinned copy pulled above, through the runner's Docker,
-      # whose configuration is under the runner's HOME.
       - name: Browser-test dispatch dashboard against its baselines
         if: inputs.ci-ok-changes != ''
         # 183 x 1.15 = 211 s -> 4 min: a lower bound would cut a run as slow as the 183 s one. A
@@ -940,7 +835,6 @@ jobs:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
           unit: visual
-          # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
             --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
             --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
@@ -1021,8 +915,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
-      # Reading two. Read from the merged JSON report with jq, and nowhere else: a flake is a row
-      # that failed and passed on its retry, which only the report of the whole run holds.
+      # why: .github/ci-notes/dispatch-browser.md#what-the-merged-reports-three-outputs-are-for
       - name: Reading two, the flake rate
         if: always()
         run: .github/scripts/dispatch-browser-reading-flake-rate.sh
@@ -1051,8 +944,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The reference rows' merge job, beside the pull-request lane's: a job of its own, so that a red
-  # row of theirs is a check of its own and no verdict of the lane's.
   # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
   merge-references:
     needs: [binaries, dashboard, shard]
@@ -1060,7 +951,6 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # The merge job's 240 + 37 = 277 s, 5 min, without its third reading.
     timeout-minutes: 5
-    # Gates nothing: GitHub shows a failure of it as this job's own red check and lets the run pass.
     continue-on-error: true
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait
@@ -1105,12 +995,9 @@ jobs:
       - name: Reading two, the flake rate of the reference rows
         if: always()
         run: .github/scripts/dispatch-browser-reading-flake-rate.sh
-      # No reading three: a leg's result is the pull-request rows', not these rows'.
       - name: Reading four, the row durations of the reference rows
         if: always()
         run: .github/scripts/dispatch-browser-reading-row-durations.sh
-      # The verdict script's third argument is the shard job's result: here `success`, since that
-      # result is the pull-request rows', which the merge job holds.
       - name: Fail when the merged report of the reference rows holds a failed row
         if: always()
         run: >-
