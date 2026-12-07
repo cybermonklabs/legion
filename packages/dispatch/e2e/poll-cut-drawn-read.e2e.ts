@@ -114,10 +114,10 @@ const CANDIDATES = `${SELECTORS.newThread} [role="listbox"]`;
  * attribute, or for which the page draws a state mark, outside the mention options' candidates.
  * A hidden element counts, since the page holds it and names what it holds: a live view lingers
  * hidden beside the routes after its route is left. What the page drew since its pathname last
- * changed is the set its states read may keep (spec v9, Agent states), so `since` starts again
- * where the pathname changes, as `AgentRegistryPoller` starts the page's set again. The record is
- * kept at every change rather than read at a step's end, so a session drawn for a moment between
- * two reads of the row counts as drawn.
+ * changed is the set its states read may keep, so `since` starts again where the pathname
+ * changes, as `AgentRegistryPoller` starts the page's set again. The record is kept at every
+ * change rather than read at a step's end, so a session drawn for a moment between two reads of
+ * the row counts as drawn.
  */
 async function watchDrawn(page: Page, seeded: readonly Seeded[]): Promise<void> {
   await page.addInitScript(
@@ -313,11 +313,10 @@ async function seedWalk() {
 }
 
 // The page's set of session ids grows while the page stays at its route and starts again at a
-// route change (spec v9, Agent states), so each step is judged on what the page drew since its
-// last route change. The steps change which reader names a session: a fold and an unfold with no
-// route change, a move inside one issue page, the mention options opened and closed with no
-// move, the active one of two workspace views closed while their host stays mounted, and moves
-// between issue pages.
+// route change, so each step is judged on what the page drew since its last route change. The
+// steps change which reader names a session: a fold and an unfold with no route change, a move
+// inside one issue page, the mention options opened and closed with no move, the active one of
+// two workspace views closed while their host stays mounted, and moves between issue pages.
 // SLOW(>=2s): seeds three issues and seven sessions, then walks ten steps, each followed by up to
 // two of the shell's 15 s polls moved on the page's clock.
 test("each states read after a step names every session the page draws and none it has not drawn since its last route change", async ({
