@@ -137,13 +137,14 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // pull request, by setting the issue done. Otherwise the defect ends with the reason, and the
 // stored wait names the withdrawal once, in the version close-wait.md writes for it; in verifying
 // that is the close's own judgement (judgeCloseNoting), and on an open next change the change's
-// (judgeOpenChange), since a withdrawal is an event each is judged on again. Each judgement reads
-// the newest read, which the withdrawn reason held: the production check opens only at a read with
-// no reason waiting (openCheckAtRead), and the change ends with no pull request only at a fresh
-// read of its checks (changeResolved). So a withdrawal where the issue waits in verifying or its
-// next change is open also asks for a read of the checks now (askCloseRead), whose landing judges
-// the close or the change again (closeChecksRead): the withdrawal of the last reason waits for no
-// other event to read the checks.
+// (judgeOpenChange), since a withdrawal is an event each is judged on again. That judgement still
+// reads the newest read of the checks, which was made while the withdrawn reason stood: the
+// production check opens only at a read made with no reason waiting (openCheckAtRead), and the
+// change ends with no pull request only at a fresh read (changeResolved). So where the checks are
+// judged (checksJudged), the withdrawal also asks for a read of them now (askCloseRead), whose
+// landing judges the close or the change again (closeChecksRead), and the withdrawal of the last
+// reason waits for no other event. An issue a person parked during its change is at done, which
+// works no change: its withdrawal asks for no read, and judgeOpenChange judges nothing (R2).
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
 	if err != nil || refusal != nil {

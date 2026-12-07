@@ -615,16 +615,14 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // result's event reach it. An issue at done works no change (worksOpenChange): a person's park
 // during the change leaves it there with the change still named open, and the judge leaves it as
 // the park left it, ending nothing and writing no status, until a request starts the next change
-// (StartRequestedChange). Each way in reaches this judge, a read queued before the park among them.
-// Otherwise a check now failed is recorded as a reason (recordCheckReasons) and
-// joins the change where the change has not passed its last step, so the change's work takes it;
-// one that comes later waits for the change after it. Where the change opened no pull request of
-// its own and each reason it carries is resolved, the change ends (endChange). Otherwise the
-// stored wait is written as the close in verifying writes it (storeWait): again, with the
-// withdrawals a version has still to say (waitOf carries them, and this one's are appended),
-// close-wait.md's row queued where it changed, and a read that did not decide read again on the
-// backoff, since the change ends only at a fresh read (changeResolved) and no other event need
-// come to read the checks, so without it a change whose last reason is resolved stays open.
+// (StartRequestedChange). Each way in reaches this judge, a read queued before the park among
+// them. Otherwise a check now failed is recorded as a reason (recordCheckReasons) and joins the
+// change where the change has not passed its last step, so the change's work takes it; one that
+// comes later waits for the change after it. Where the change opened no pull request of its own
+// and each reason it carries is resolved, the change ends (endChange). Otherwise its wait is
+// stored as the close's is (storeWait), which reads the checks again on the backoff after a read
+// that did not decide: the change ends only at a fresh read (changeResolved), and no other event
+// need come to read them.
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if !worksOpenChange(issue) {
 		e.logOnCommit(ctx, "workflow: the open change of an issue at done is not judged: a park left it", "issue", issue.Key,
