@@ -83,12 +83,12 @@ export function useAskCardMenu({
 }): AskCardMenu {
   const {
     answerRefusal,
+    answerWriting,
     changing,
     clarification,
     clarificationRefusal,
     displayedAsk,
     isApproval,
-    mutation,
     refusedWhileOut,
     refusing,
     setQuestionChoice,
@@ -246,13 +246,16 @@ export function useAskCardMenu({
         ],
       ];
   const actionLabel = askingBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
+  // Answer says "Answering…" only while the write itself is out, as the body's other sends do
+  // (`answerWriting`, `useAskAnswerForm`): an Inbox's hold of the answer before its write keeps
+  // the label standing.
   const actionBusy = askingBack
     ? clarification.isPending
       ? ASK_FORM_WORDS.sending
       : uploading
         ? ASK_FORM_WORDS.ask_back
         : undefined
-    : mutation.isPending
+    : refusing && answerWriting
       ? ASK_FORM_WORDS.answering
       : uploading
         ? ASK_FORM_WORDS.answer

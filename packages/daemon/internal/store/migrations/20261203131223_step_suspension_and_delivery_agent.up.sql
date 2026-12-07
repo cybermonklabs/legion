@@ -1,0 +1,62 @@
+-- 20261203131223_step_suspension_and_delivery_agent.up.sql — a claim's step-suspension mark, and
+-- the agent a delivery records.
+--
+-- claims.step_suspended is supervise.Claim.StepSuspended: whether the claim is suspended because the
+-- preparation of a step's start, or of the retro Legion runs after a close, suspended it as the
+-- daemon so its session — another agent's than the step's — can be left behind for the agent's own
+-- start (the daemon's prepareClaimForStep). A start that names no agent — a cancelled idle release's
+-- resume, or a retro wake — does not resume such a claim: it waits, suspended, for the start of its
+-- step's own agent, which leaves that session and begins a new one. The decision that brings the
+-- claim back clears it (supervise's revive). Every other suspension — a linger, a park, a hand-over,
+-- a close, a stopped task, an idle release — leaves it false, and a start that names no agent
+-- resumes those as before.
+--
+-- pending_task_deliveries.agent is supervise.Delivery.Agent: the agent of the step the start that
+-- queued the task is a run of (record.SuperviseRequest.Agent), carried onto the delivery so the
+-- agent's acknowledgement of its prompt can record it (supervise's acked): a running claim that
+-- records no agent of its session (claims.session_agent) takes this agent as that session's once the
+-- agent acknowledges the prompt, so a send refused before then records nothing, and a task the issue
+-- has left is dropped before it. A task of no step's
+-- agent, an operator's own and a resume among them, records the empty string.
+--
+-- The release before this one names each column it reads and writes (the claim store's claimSelect,
+-- upsertClaim and the delivery read and write), so it neither reads nor writes these, and every row
+-- it inserts takes the default: a claim records no step suspension, and a delivery no agent. A step
+-- suspension a daemon of that release meets reads as every other daemon suspension, and a start that
+-- names no agent resumes it, which is the behaviour this column exists to change; a delivery it reads
+-- records no agent, and a running claim that records none takes the next named start's agent as
+-- before this release numbered them.
+--
+-- This release also writes a new key of a supervise start, `releaseResume`, the mark a cancelled
+-- idle release's resume carries (record.SuperviseRequest.ReleaseResume), by which a start that names
+-- no agent finishes on a step-suspended claim. The release before refuses a row that carries it
+-- (DisallowUnknownFields), so the way back takes the key off each queued supervise row, and that
+-- release then resumes the claim as it did.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
+-- newest releases' ways back first, whatever their stamps: 20261203182606_release_suspends_claims,
+-- then 20261203182604_pod_resume_claim, then this one, where the rollback runs them.
+-- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
+-- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
+-- 20261204085751_cap_prompt, then the older releases, in that order.
+-- The update, the drops and the delete of this
+-- migration's row go together: the delete makes the version the store reports that release's own
+-- again, and the drops are owed to the roll-forward, which adds the columns again at their defaults;
+-- the update, which strips `releaseResume` from each queued supervise start, is owed to the release
+-- before, which refuses a row that carries the key (DisallowUnknownFields), not to the roll-forward.
+-- What the drops cost is the record of each claim's step suspension and each delivery's agent: after
+-- the roll-forward a claim records no step suspension, so a start that names no agent resumes one the step preparation
+-- had suspended, and a delivery records no agent, so a running claim that records none takes the next
+-- named start's agent, each as the release before had it.
+--
+-- begin;
+-- update outbox set payload = payload - 'releaseResume' where kind = 'supervise' and payload ? 'releaseResume';
+-- alter table pending_task_deliveries drop column if exists agent;
+-- alter table claims drop column if exists step_suspended;
+-- delete from schema_version where version = 20261203131223;
+-- commit;
+alter table claims add column step_suspended boolean not null default false;
+alter table pending_task_deliveries add column agent text not null default '';

@@ -29,6 +29,7 @@ go_test(
     name = "specform_test",
     srcs = [
         "boundary_test.go",
+        "check_attributes_test.go",
         "check_test.go",
         "counted_work_test.go",
         "extract_test.go",
@@ -58,5 +59,6 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "@com_github_reearth_ygo//crdt",
     ],
 )

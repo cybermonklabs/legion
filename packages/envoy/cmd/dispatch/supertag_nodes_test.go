@@ -281,6 +281,43 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
 }
 
+const (
+	askWaitsOnPersonMigration = 20261203111020
+	// The newest migration before this one. The release before this migration is the first that
+	// holds 20261202010918_pull_request_link_reads (see appliedBeforeLaterMigrations).
+	releaseBeforeAskWaitsOnPerson = 20261203101734
+)
+
+// TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the
+// migration to bounded writes over the release before and compares the resulting block
+// schema with blocks.json. Without the migration, schemaDrift reports the difference on ask.
+func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
+	t.Parallel()
+	database := openAtTheBackfill(t)
+	ctx := context.Background()
+	pool := database.Pool
+
+	writeRowsBeforeTheStore(t, ctx, pool)
+	runTheBackfill(t, ctx, database)
+	backfilled := backfilledRows(t, ctx, pool)
+	if err := database.MigrateThrough(ctx, releaseBeforeAskWaitsOnPerson); err != nil {
+		t.Fatalf("apply the migrations through %d over the backfilled store: %v", releaseBeforeAskWaitsOnPerson, err)
+	}
+	migrations, err := pgmigrate.Load(os.DirFS(storeMigrationsDir), "migrations")
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	judged := requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, migrations, askWaitsOnPersonMigration)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply %d and the migrations after it over the release before: %v", askWaitsOnPersonMigration, err)
+	}
+
+	requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t, ctx, pool, backfilled)
+	if judged != 1 {
+		t.Fatalf("the census judged %d type migrations numbered through %d; want that migration alone", judged, askWaitsOnPersonMigration)
+	}
+}
+
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
 const backfillComments = 20
@@ -501,8 +538,10 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // 20261202010918_pull_request_link_reads opens with a `create sequence` too, a statement off the
 // census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
 // pending migration after it, and a deployment applies it before any later migration that needs
-// them. A deployment meets each migration numbered above one of these over a store where it is
-// applied already, and the census judges it there
+// them: the release that holds the type migration 20261203111020_graph_supertags_ask_waits_on_person
+// follows the first release that holds it (the change entry typed-document-attributes of
+// packages/envoy says so). A deployment meets each migration numbered above one of these over a
+// store where it is applied already, and the census judges it there
 // (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
 var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 
@@ -1050,7 +1089,7 @@ func (d *schemaDrift) add(name string) {
 
 // compare records what the schema the store's nodes build and the file's differ on beyond their
 // attributes: the version, and each type only one of them declares, or whose content rule,
-// renderer, parents or place among the types differs. The attributes are the attribute nodes'
+// renderer, waiting rule, parents or place among the types differs. The attributes are the attribute nodes'
 // own, which requireAttributeNodesMatchTheFile has recorded field by field.
 func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 	if built.Version != file.Version {
@@ -1065,6 +1104,7 @@ func (d *schemaDrift) compare(built, file pmdoc.BlockSchema) {
 	for _, want := range file.Types {
 		index := slices.IndexFunc(built.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == want.Name })
 		if index < 0 || built.Types[index].Content != want.Content || built.Types[index].Render != want.Render ||
+			built.Types[index].WaitsOnPerson != want.WaitsOnPerson ||
 			!slices.Equal(built.Types[index].Parents, want.Parents) {
 			d.add(want.Name)
 		}
