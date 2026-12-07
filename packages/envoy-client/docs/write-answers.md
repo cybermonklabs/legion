@@ -202,7 +202,7 @@ When the asking runs out after such an answer, the write ends with it as `last`.
 ## Who a write reaches
 
 A write's optional `write_recipients` member names receiving people, sessions and addressed roles.
-It belongs to the write answer, not the row returned by a read.
+It belongs to the write answer, not the row returned by a read, nor the answer of a computation that stores nothing: a markdown or file round trip, a related-item check, a result's dry run, a machine-login lookup or the delivery rank.
 The existing `recipients` array of a broadcast still holds its delivery copies.
 
 `known: true` with an empty `items` list means nobody.
@@ -223,6 +223,9 @@ The audience is a routing snapshot at the time of the answer, not proof of deliv
 Claims, routes and subscriptions can change before publication.
 The published destinations and recorded mention deliveries remain the delivery record.
 A keyed replay reads the stored event identities against the present routing state without recording the write again or replacing its original advice.
+A replay of a stored answer changes only its `write_recipients` value, so it is the first answer byte for byte while the audience has not moved.
+A status change answered from its recovery point names the audience from the event identities of its stored first answer, and calls the audience unknown when the key kept no answer.
+A status change that finishes the steps of an earlier attempt calls its audience unknown, since that attempt's events are not its own.
 
 For an array or bodiless success, the client requests `Prefer: return=representation; include="dispatch-recipients"`.
 The answer is then an object with the original answer under `value` and optional `write_recipients` beside it.

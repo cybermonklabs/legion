@@ -1,11 +1,13 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -394,9 +396,10 @@ func (tour *routeTour) threadVersion(t *testing.T, root string) int64 {
 // page drew it"): a mark nobody wrote reads as its target's default; a mark written through PATCH
 // /api/v2/me/marks/{kind}/{id} answers, and reads back through GET of the same mark, its kind's own
 // fields as written (an issue's pinned items, a document's read version, an agent's pin, an ask's
-// snooze and its un-snooze, a thread's dismissal and its restore); an issue mark whose seq is not
-// above the stored one is 409 STATE_STALE carrying the stored mark and changes nothing; and GET
-// /api/v2/me/marks lists a mark under its kind and its id alone.
+// snooze and its un-snooze, a thread's dismissal and its restore), the write's answer being the
+// read's bytes with the write's recipients after its last member (write_recipients); an issue
+// mark whose seq is not above the stored one is 409 STATE_STALE carrying the stored mark and
+// changes nothing; and GET /api/v2/me/marks lists a mark under its kind and its id alone.
 func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -410,7 +413,9 @@ func TestV2MarksAnswerWhatEachKindStores(t *testing.T) {
 			t.Fatalf("write the %s mark on %s: %d %s", kind, id, response.Code, response.Body.String())
 		}
 		written := decodeBody[markV2](t, response)
-		if read := tour.send(t, get, tourRequest{Path: map[string]string{"kind": kind, "id": id}, As: alice}, ""); read.Body.String() != response.Body.String() {
+		recipients := decodeBody[map[string]json.RawMessage](t, response)["write_recipients"]
+		read := tour.send(t, get, tourRequest{Path: map[string]string{"kind": kind, "id": id}, As: alice}, "")
+		if want := strings.TrimSuffix(read.Body.String(), "}\n") + `,"write_recipients":` + string(recipients) + "}\n"; recipients == nil || response.Body.String() != want {
 			t.Fatalf("the %s mark on %s answered %s and reads back %d %s", kind, id, response.Body.String(), read.Code, read.Body.String())
 		}
 		return written

@@ -27,6 +27,7 @@ func observeArchitectureSync(ctx context.Context, process *Importer) <-chan obse
 }
 
 func TestArchitectureWriteRecipientsReachEachAcceptingWaiter(t *testing.T) {
+	t.Parallel()
 	for _, cancelStarter := range []bool{false, true} {
 		t.Run(map[bool]string{false: "two_waiters", true: "cancelled_starter"}[cancelStarter], func(t *testing.T) {
 			rig := newRefusersRig(t, 0)
@@ -69,6 +70,7 @@ func TestArchitectureWriteRecipientsReachEachAcceptingWaiter(t *testing.T) {
 }
 
 func TestArchitectureWriteRecipientsExcludeRefusedStaleFlight(t *testing.T) {
+	t.Parallel()
 	rig := newRefusersRig(t, 0)
 	first := rig.holdTheFirstFlight(t)
 	later := observeArchitectureSync(t.Context(), rig.process)
@@ -98,6 +100,7 @@ func TestArchitectureWriteRecipientsExcludeRefusedStaleFlight(t *testing.T) {
 }
 
 func TestArchitectureWriteRecipientsLeaveEventlessFlightsEmpty(t *testing.T) {
+	t.Parallel()
 	rig := newRefusersRig(t, 0)
 	if _, err := rig.process.Sync(t.Context(), "CORE", archRepo); err != nil {
 		t.Fatal(err)
@@ -109,6 +112,7 @@ func TestArchitectureWriteRecipientsLeaveEventlessFlightsEmpty(t *testing.T) {
 }
 
 func TestArchitectureWriteRecipientsObserveCommittedFailures(t *testing.T) {
+	t.Parallel()
 	rig := newRefusersRig(t, 0)
 	rig.branch.holdNextHeadLookupAnswering(http.StatusBadGateway)
 	answering := observeArchitectureSync(t.Context(), rig.process)

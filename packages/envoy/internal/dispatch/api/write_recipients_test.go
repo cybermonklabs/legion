@@ -228,6 +228,7 @@ func audienceOf(t *testing.T, response *httptest.ResponseRecorder) model.WriteRe
 
 // Each row drives the real v1 or v2 handler and then lets the publisher process the events.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, path string
 		body       func(*recipientFixture) any
@@ -431,6 +432,7 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 }
 
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	empty := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key": "EMPTY", "name": "Empty audience", "default_assignee": "alice",
@@ -448,6 +450,7 @@ func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 }
 
 func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	base := "notifications.dispatch.issue." + f.issue
 	f.mu.Lock()
@@ -478,6 +481,7 @@ func TestWriteRecipientsMatchActualEventSubscriptionsAndDeduplicateClaimant(t *t
 }
 
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	path := "/api/v1/issues/" + f.issue + "/comments"
 	key := uuid.NewString()
@@ -512,6 +516,7 @@ func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 }
 
 func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Route can move."}, false, uuid.NewString(), false))
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:changed' where key = $1`, f.issue); err != nil {
@@ -531,6 +536,7 @@ func TestWriteRecipientsRouteSnapshotIsNotAPublicationReceipt(t *testing.T) {
 }
 
 func TestWriteRecipientsIncludeRecordedRoleAndSessionMentions(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"session:recipient", "role:reviewer"} {
 		t.Run(target, func(t *testing.T) {
 			f := newRecipientFixture(t)
@@ -556,6 +562,7 @@ func TestWriteRecipientsIncludeRecordedRoleAndSessionMentions(t *testing.T) {
 }
 
 func TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = null where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
@@ -582,6 +589,7 @@ func TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody(t *testing.T) {
 }
 
 func TestWriteRecipientsCrossPreferenceReplayKeepsOld204(t *testing.T) {
+	t.Parallel()
 	for _, firstPrefers := range []bool{false, true} {
 		t.Run(fmt.Sprint(firstPrefers), func(t *testing.T) {
 			f := newRecipientFixture(t)
@@ -609,6 +617,7 @@ func TestWriteRecipientsCrossPreferenceReplayKeepsOld204(t *testing.T) {
 }
 
 func TestWriteRecipientsObserveDocumentCreatedAsks(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	response := f.request(t, http.MethodPost, "/api/v1/artifacts/"+f.projectDocument+"/approval-requests", map[string]any{
 		"actor": model.Actor{Kind: "session", ID: "recipient"},
@@ -627,6 +636,7 @@ func TestWriteRecipientsObserveDocumentCreatedAsks(t *testing.T) {
 }
 
 func TestReadRowsDoNotCarryWriteRecipients(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	for _, path := range []string{
 		"/api/v1/comments/" + f.comment,
@@ -644,6 +654,7 @@ func TestReadRowsDoNotCarryWriteRecipients(t *testing.T) {
 }
 
 func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	path := "/api/v1/issues/" + f.issue + "/comments"
 	f.mu.Lock()
@@ -664,6 +675,7 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 }
 
 func TestWriteRecipientsDeduplicateMentionedRoleHolderAndSession(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{
 		"body":     "Both addresses name one receiver.",
@@ -685,6 +697,7 @@ func TestWriteRecipientsDeduplicateMentionedRoleHolderAndSession(t *testing.T) {
 }
 
 func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
+	t.Parallel()
 	f := newRecipientFixture(t)
 	f.mu.Lock()
 	f.rolesUnavailable = true
@@ -698,6 +711,7 @@ func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
 }
 
 func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			f := newRecipientFixture(t)
