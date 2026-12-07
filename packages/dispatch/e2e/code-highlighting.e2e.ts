@@ -499,3 +499,95 @@ for (const surface of ["comment", "message"] as const) {
     }
   });
 }
+
+/** The block's sideways scroll once it has stopped moving: a key's scroll can animate, so this
+ *  reads it each frame until three frames in a row give the same value. */
+function settledScrollLeft(block: Locator): Promise<number> {
+  return block.evaluate(
+    (element) =>
+      new Promise<number>((resolve) => {
+        let last = -1;
+        let same = 0;
+        const read = () => {
+          const now = element.scrollLeft;
+          same = now === last ? same + 1 : 0;
+          last = now;
+          if (same >= 3) resolve(now);
+          else requestAnimationFrame(read);
+        };
+        requestAnimationFrame(read);
+      })
+  );
+}
+
+for (const surface of ["comment", "message"] as const) {
+  // SLOW(>=2s): opens a comment or a message, its highlighter held while the reader scrolls a wide block.
+  test(`a wide code block keeps the reader's sideways scroll in a ${surface} as its colours arrive`, async ({
+    page,
+    context,
+  }) => {
+    const releaseWorker = await holdHighlighterWorker(context);
+    try {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({
+        project: "CORE",
+        title: "Scroll wide code",
+        spec: "Spec.",
+      });
+      const scope = await openConversationBody(page, issue.key, surface, wideMarkdown);
+      const block = scope.locator('pre[data-language="python"]');
+      await expect(block.locator("code")).toHaveText(wideCode);
+      await expect(block.locator(".proof-code-token")).toHaveCount(0);
+      await scope.getByRole("link", { name: "the guide" }).focus();
+      await tabTo(page, block, "the wide code block", 1);
+      for (let press = 0; press < 8; press += 1) await page.keyboard.press("ArrowRight");
+      const scrolled = await settledScrollLeft(block);
+      expect(scrolled, "the arrow keys scrolled the wide block sideways").toBeGreaterThan(0);
+      releaseWorker();
+      await expect(block.locator(".proof-code-token").first()).toBeAttached();
+      expect(await settledScrollLeft(block), "the block's sideways scroll once coloured").toBe(
+        scrolled
+      );
+    } finally {
+      releaseWorker();
+    }
+  });
+}
+
+for (const surface of ["comment", "message"] as const) {
+  // SLOW(>=2s): opens a comment or a message, its highlighter held while the reader selects code.
+  test(`a reader's selection inside a code block in a ${surface} stays as its colours arrive`, async ({
+    page,
+    context,
+  }) => {
+    const releaseWorker = await holdHighlighterWorker(context);
+    try {
+      await createProject({ key: "CORE", name: "Core" });
+      const issue = await createIssue({ project: "CORE", title: "Select code", spec: "Spec." });
+      const scope = await openConversationBody(page, issue.key, surface, wideMarkdown);
+      const code = scope.locator('pre[data-language="python"] code');
+      await expect(code).toHaveText(wideCode);
+      await expect(code.locator(".proof-code-token")).toHaveCount(0);
+      await code.scrollIntoViewIfNeeded();
+      const box = await code.boundingBox();
+      if (box === null) throw new Error("the code block has no box");
+      await page.mouse.move(box.x + 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 120, box.y + box.height / 2, { steps: 5 });
+      await page.mouse.up();
+      const selected = await page.evaluate(() => window.getSelection()?.toString() ?? "");
+      expect(
+        wideCode.startsWith(selected) && selected.length > 0,
+        `"${selected}" starts the code`
+      ).toBe(true);
+      releaseWorker();
+      await expect(code.locator(".proof-code-token").first()).toBeAttached();
+      expect(
+        await page.evaluate(() => window.getSelection()?.toString() ?? ""),
+        "the reader's selection once the block is coloured"
+      ).toBe(selected);
+    } finally {
+      releaseWorker();
+    }
+  });
+}
