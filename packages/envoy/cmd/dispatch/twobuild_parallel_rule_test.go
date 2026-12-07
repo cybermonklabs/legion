@@ -37,11 +37,6 @@ func TestEveryTwoBuildTestCallsParallelOrSaysWhyNot(t *testing.T) {
 // this tree's own build at f3f6e061f920ef824361ed5f8a89dcd0a8d0f435 standing by beside itself,
 // which is the same-build pairing of the merge group's dispatch-two-builds-same job. capture.sh
 // names each file by the commit of the build that stood by.
-//
-// Over each file's text the matcher answers true for deliveryDurables. It answers false over a copy
-// with the delivery-events line removed, a copy whose lines name only legion-state-events, a copy
-// whose message is the bound line in place of the standby message, a copy whose delivery-events
-// line names delivery-events-other, and an empty output. It starts no process.
 func TestTheStandbyWaitReadsTheLinesEachBuildWrites(t *testing.T) {
 	t.Parallel()
 	const bound = "dispatch delivery: NATS consumer bound"
