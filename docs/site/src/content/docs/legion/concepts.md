@@ -415,9 +415,9 @@ Every issue that is not working now carries
 `blocked` and `unlisted` (the record holds it in the workflow and no list places it), with a
 `reason` sentence. An issue holding an admission slot carries no `why` unless it
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
-change's start waits for the head its last pull request merged: an
+change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
 not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
 does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
 work it out from the order.
@@ -869,7 +869,7 @@ A gap found before that goes back as any gap does, and in `accepting` by the own
 The retro's check gate does not change: a `before_merge` check with no pass at the head is a failed
 check, and the work goes back for it.
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
-Legion first moves to the head of the base that the last pull request merged into.
+Legion first moves to the head of the base of the merge the change starts from, the newest merge of the run in the issue's own repository; where the run merged nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub has none.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its
 first step, and it asks no person to approve the design again.
 Its own pull request needs its own pass of each `before_merge` check.

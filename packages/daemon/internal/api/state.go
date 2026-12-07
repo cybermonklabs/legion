@@ -2043,9 +2043,10 @@ type WhyState string
 
 // The four states WhyView.State carries: the issue's claim has stopped (WhyClaimStopped); it waits
 // (WhyWaiting): in the admission line, as a merged issue in verifying whose close waits, or as an
-// issue of `admission.active` whose next change's start waits for the head its last pull request
-// merged; something holds it where it stands (WhyBlocked); or it stands in neither the line nor
-// the work at all (WhyUnlisted).
+// issue of `admission.active` whose next change's start waits for the head of the merge that
+// change starts from, the newest merge of the run in the issue's own repository; something holds
+// it where it stands (WhyBlocked); or it stands in neither the line nor the work at all
+// (WhyUnlisted).
 const (
 	WhyClaimStopped WhyState = "claim_stopped"
 	WhyWaiting      WhyState = "waiting"

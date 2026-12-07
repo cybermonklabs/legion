@@ -128,10 +128,10 @@ fields: `priority` for a priority-first band, `part` and `kind`, `partPlace` of 
 within its band and part, `holdsSlot`, `since` for returned work or `ownRank` and `rootKey` for
 a new start, and `reason`. `why` on any issue of your tree that is not working now says the
 same in one word and one sentence: `claim_stopped`, a claim nothing will wake; `waiting`, this
-line, or a next change whose roles' start waits for the head its last pull request merged;
-`blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
-holds in the workflow that no admission list places. Your resume task says what answered the
-wait.
+line, or a next change whose roles' start waits for the head of the merge that change starts
+from, the newest merge of the run in the issue's own repository; `blocked`, a Dispatch link or
+an open child below it; `unlisted`, an issue the record holds in the workflow that no admission
+list places. Your resume task says what answered the wait.
 Act on neither the place nor the wait.
 A person's request after the approval becomes a requirement only in the spec, at a version they
 approve; its work goes in this tree's pull request.

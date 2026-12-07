@@ -235,10 +235,11 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 }
 
 // Every branch row is built by IssueBranchOf. A generation that is a next change of the issue
-// (Issue.NextChange) starts its branch at the base its last pull request merged into and names the
-// head that merged, from the merge snapshot. Any other generation carries no start: the first run
-// of the issue, a generation after a next change ended, and a next change of an issue with no
-// snapshot. A working copy's start on anything but a supervise start is refused.
+// (Issue.NextChange) starts its branch at the base of the merge the change starts from, the newest
+// merge of the run in the issue's own repository (Issue.NextChangeStart), and names that merge's
+// head. Any other generation carries no start: the first run of the issue, a generation after a
+// next change ended, and a next change whose start merge names no merge. A working copy's start
+// on anything but a supervise start is refused.
 func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
 	for _, tc := range []struct {
@@ -251,7 +252,7 @@ func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 		{"the first run", Issue{Key: "ACME-1", Generation: 1}, IssueBranch{Generation: 1}},
 		{"a generation after a next change", Issue{Key: "ACME-1", Generation: 5, NextChange: 4, Merge: merge}, IssueBranch{Generation: 5}},
 		{"a merged issue that runs no next change", Issue{Key: "ACME-1", Generation: 4, Merge: merge}, IssueBranch{Generation: 4}},
-		{"a next change with no snapshot", Issue{Key: "ACME-1", Generation: 4, NextChange: 4}, IssueBranch{Generation: 4}},
+		{"a next change whose start merge names no merge", Issue{Key: "ACME-1", Generation: 4, NextChange: 4}, IssueBranch{Generation: 4}},
 	} {
 		if got := IssueBranchOf(tc.issue); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: IssueBranchOf = %+v, want %+v", tc.name, got, tc.want)

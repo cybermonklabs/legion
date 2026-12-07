@@ -20,10 +20,11 @@ import (
 // raised the issue's own generation to this one.
 const changeGeneration = 2
 
-// changeBase is the branch the issue's last pull request merged into, as the merge its next change
-// starts from records it (record.Issue.NextChangeStart.Base). It is not the issue's default branch,
-// so a start that names it names that merge's base and not the default branch a start merge
-// without one falls back to (workflow's nextChangeStartAt).
+// changeBase is the branch the merge the issue's next change starts from went into (the newest
+// merge of the run in the issue's own repository), as that merge records it
+// (record.Issue.NextChangeStart.Base). It is not the issue's default branch, so a start that names
+// it names that merge's base and not the default branch a start merge without one falls back to
+// (workflow's nextChangeStartAt).
 const changeBase = "release"
 
 // firstEntryTask is the task the next change's first start handed key's worker, which that start
