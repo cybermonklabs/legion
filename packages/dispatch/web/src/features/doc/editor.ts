@@ -9,6 +9,7 @@ import type {
 
 import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
@@ -102,6 +103,7 @@ export const createEditor: CreateEditor = async (root, options) => {
       options.beforeBuild?.(view);
     },
     drawMermaid: requestMermaidDrawing,
+    highlightCode: requestCodeHighlighting,
   });
   options.onConstructed?.(construction);
   const handle = await construction.bind();
