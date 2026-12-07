@@ -1,4 +1,4 @@
-import { AGENT_STREAM_LIMITS } from "./agent-stream";
+import { AGENT_STREAM_HISTORY_CURSOR_BYTES, AGENT_STREAM_LIMITS } from "./agent-stream";
 import {
   DELIVERY_CAPABILITIES,
   ISSUE_TITLE_MAX,
@@ -1825,6 +1825,30 @@ export const dispatchRouteToolSpecs = [
     strict: true,
     routes: get("/api/v1/agents/{session_id}/artifacts/{slug}", {
       params: { session_id: "session", slug: "document" },
+    }),
+  },
+  {
+    name: "dispatch_read_agent_history",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the earlier conversation of the agent session {session}",
+      past: "Read the earlier conversation of the agent session {session}",
+    },
+    example: { session: "0190c7d2-1111-7222-8333-444444444444", before: "probe" },
+    description: `Read one page of an agent session's earlier conversation, oldest first, as its live view shows it. The running session answers the page, and Dispatch passes it on and keeps none of it. before is the cursor the page ends at. probe asks whether the session can answer and reads no turn. A page's earlier is the cursor of the page before it, and it is absent where nothing is older. The cursor of the newest page comes only from the session's live view: no other tool reads it. A session that does not answer, such as one that is not running, is 409 AGENT_HISTORY_NO_ANSWER. ${AS_DATA}`,
+    arguments: (z) => ({
+      session: z.string().describe("The agent session's id, a UUID."),
+      before: z
+        .string()
+        .describe(
+          `The cursor the page ends at: probe, a page's earlier, or the cursor the live view shows, at most ${AGENT_STREAM_HISTORY_CURSOR_BYTES} bytes.`
+        ),
+    }),
+    strict: true,
+    routes: get("/api/v1/agents/{session_id}/stream/history", {
+      params: { session_id: "session" },
+      query: ["before"],
     }),
   },
   {

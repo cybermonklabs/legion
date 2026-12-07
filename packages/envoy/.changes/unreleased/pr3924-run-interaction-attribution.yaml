@@ -4,8 +4,9 @@ body: |-
   Approved writes and History Undo record which turn changed a node, including
   plans approved hours later. Expired conversations mark their interactions gone
   without deleting graph history.
-  Graph reads require the author's person scope. Turn metadata excludes prompts
-  and frames. Graph backfill and census include these nodes.
+  Reading a turn's node or its attribution edges requires its author's person
+  scope. Turn metadata excludes prompts and frames. Graph backfill and census
+  include these nodes.
 time: 2026-12-07T18:40:45Z
 custom:
     Issue: pr3924

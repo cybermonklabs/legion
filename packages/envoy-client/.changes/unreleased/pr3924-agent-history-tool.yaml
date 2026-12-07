@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch read-agent-history --session <id> --before <cursor>` reads one page of an agent
+  session's earlier conversation; `--before probe` asks whether the session can answer.
+time: 2026-12-07T20:09:43Z
+custom:
+    Issue: pr3924

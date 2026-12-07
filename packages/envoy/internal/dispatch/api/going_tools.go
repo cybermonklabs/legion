@@ -1221,6 +1221,7 @@ var goingReadTools = map[string]goingReadTool{
 	"dispatch_list_agent_messages":               {},
 	"dispatch_list_agent_documents":              {},
 	"dispatch_read_agent_document":               {},
+	"dispatch_read_agent_history":                {},
 	"dispatch_read_known_sessions":               {},
 	"dispatch_list_broadcasts":                   {},
 	"dispatch_read_broadcast":                    {},

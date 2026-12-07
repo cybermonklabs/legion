@@ -895,6 +895,7 @@ var goingPostlessReads = map[string]goingPostlessRead{
 	"GET /api/v1/agents/{session_id}/artifacts":                          {reason: goingSessionFiles},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   {reason: goingSessionFiles},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {reason: goingSessionFiles},
+	"GET /api/v1/agents/{session_id}/stream/history":                     {reason: "a running session's own earlier conversation, which the session answers and Dispatch passes on and keeps none of, as a session's files are its own"},
 	"GET /api/v1/artifacts/{id}/asks":                                    {reason: goingNoCallPicks},
 	"GET /api/v1/artifacts/{id}/blocks":                                  {reason: goingDocumentText},
 	"GET /api/v1/artifacts/{id}/blocks/{block_id}":                       {reason: "one block of a document, and the links to it: a document's own text"},
