@@ -151,6 +151,9 @@ type rolePromptRuleLive struct {
 	// prompt file gives it, by the composition's name there.
 	ceilings map[string]int
 	sizes    map[string]composedSize
+	// github is the GitHub stand-in every boot of the daemon reads the repository's role files
+	// from (serveRoleFileGitHub).
+	github string
 	// failedAt is the assertion the running step failed at (fails), which step prints.
 	failedAt string
 }
@@ -285,6 +288,7 @@ func newRolePromptRuleLive(t *testing.T) *rolePromptRuleLive {
 	project.RoleProfile = config.RoleProfileRebuilt
 	r.cfg.Projects[r.cfg.Project] = project
 	r.cfg.DispatchURL = frontProjectListing(t, r.cfg.DispatchURL, r.cfg.Project)
+	r.github = serveRoleFileGitHub(t)
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
@@ -340,7 +344,7 @@ func (r *rolePromptRuleLive) token(issue string, role claim.Role) claim.Token {
 func (r *rolePromptRuleLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.githubAPI = serveRoleFileGitHub(r.t)
+	o.githubAPI = r.github
 	o.controllerFirstWake = 12 * time.Hour
 	return o
 }
@@ -440,12 +444,7 @@ func (r *rolePromptRuleLive) everyPaneIsReady() {
 		tokens = append(tokens, r.token(seeded.issue, seeded.role))
 	}
 	r.await(string(r.controller)+"'s claim, which the daemon makes at its keeper's first launch", paneReady, func() bool {
-		for _, held := range r.d.claims() {
-			if held.Token == r.controller {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(r.d.claims(), func(held api.OperatorClaim) bool { return held.Token == r.controller })
 	})
 	tokens = append(tokens, r.controller)
 	for _, token := range tokens {
@@ -475,7 +474,13 @@ func (r *rolePromptRuleLive) rootArchitectCarriesItsComposition() {
 func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 	t := r.t
 	t.Helper()
-	child := r.seededRoles()[2]
+	var child ruleRole
+	for _, seeded := range r.seededRoles() {
+		if seeded.role == claim.RoleArchitect && seeded.issue != r.issue {
+			child = seeded
+			break
+		}
+	}
 	at := r.carriesItsComposition(child)
 	sub, root := r.token(child.issue, claim.RoleArchitect), r.token(r.issue, claim.RoleArchitect)
 	read := r.launched[sub]
@@ -491,8 +496,10 @@ func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 // workersCarryTheirCompositions holds the implementer's, the tester's, the reviewer's and the
 // merger's compositions in the prompts their own Oh My Pi processes were launched with.
 func (r *rolePromptRuleLive) workersCarryTheirCompositions() {
-	for _, seeded := range r.seededRoles()[3:] {
-		r.carriesItsComposition(seeded)
+	for _, seeded := range r.seededRoles() {
+		if seeded.phase != phase.Planning {
+			r.carriesItsComposition(seeded)
+		}
 	}
 }
 
@@ -595,10 +602,9 @@ func (r *rolePromptRuleLive) holdsComposition(token claim.Token, composition str
 		t.Fatalf("%s (pid %d) started with the wrong role guidance or address: a prompt of %d bytes, where the %s composition and the launch's own parts after it are %d",
 			token, read.pid, len(read.prompt), composition, len(want))
 	}
-	tail := len(want) - len(guidance)
-	r.sizes[composition] = composedSize{pid: read.pid, file: len(read.prompt), composed: len(read.prompt) - tail, by: startedByDaemon}
+	r.sizes[composition] = composedSize{pid: read.pid, file: len(read.prompt), composed: len(guidance), by: startedByDaemon}
 	r.note("%s received its %s composition: a prompt file of %d bytes, %d of them the composed role text before the parts its launch puts after it",
-		token, composition, len(read.prompt), len(read.prompt)-tail)
+		token, composition, len(read.prompt), len(guidance))
 	return len(guidance) + len("\n\n")
 }
 
@@ -635,17 +641,19 @@ func (r *rolePromptRuleLive) operatorControllerRuns() {
 		r.cfg.Project, r.cfg.DaemonURL, r.cfg.OperatorTokenFile, r.rt.envoyURL, strings.Join(r.cfg.NatsURLs, ", "),
 		r.cfg.DispatchURL, r.cfg.DispatchTokenFile, filepath.Join(work, "state")))
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile, "LEGION_OMP_PATH=" + r.omp,
-		"LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=" + t.TempDir(), "PI_CONFIG_FILES=" + strings.Join(r.overlays[r.controller], ",")}
+		"LANG=C.UTF-8", "TERM=xterm-256color", "TMPDIR=" + t.TempDir(), "PI_CONFIG_FILES=" + strings.Join(r.overlays[r.controller], ":")}
 	if run := os.Getenv(rigRunEnv); run != "" {
 		env = append(env, rigRunEnv+"="+run)
 	}
 	terminal := filepath.Join(r.rt.paneLogs, "legion-controller-start.terminal.log")
-	start := startInTerminal(t, []string{r.legion, "controller", "start", "--config", file}, env, work, terminal)
+	start, ended := startInTerminal(t, []string{r.legion, "controller", "start", "--config", file}, env, work, terminal)
 	var pid int
 	r.await("the Oh My Pi `legion controller start` runs to carry a system prompt", paneReady, func() bool {
-		if exited(start) {
+		select {
+		case <-ended:
 			terminalOut, _ := os.ReadFile(terminal)
 			r.fails("controller-start", "legion controller start exited before its Oh My Pi ran; its terminal shows:\n%s", terminalOut)
+		default:
 		}
 		pid = descendantCarrying(start.Process.Pid, promptWord)
 		return pid != 0
@@ -722,8 +730,7 @@ func (r *rolePromptRuleLive) bareHome() string {
 	}
 	stand := newPaneStandin(t, "barepane")
 	writeProofFile(t, filepath.Join(agent, "models.yml"), "# Written by role_prompt_rule_live_test.go.\nproviders:\n"+
-		fmt.Sprintf("  barepane:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-			"    models:\n      - id: barepane%s\n        name: barepane\n        contextWindow: 200000\n        maxTokens: 8192\n", stand.url, standinModelID))
+		standinProviderEntry("barepane", stand.url, false))
 	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by role_prompt_rule_live_test.go.\nenabledModels:\n  - "+
 		standinModel("barepane")+"\nstartup:\n  setupWizard: false\n")
 	return home
@@ -758,8 +765,8 @@ func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt 
 // startInTerminal starts argv with env in dir at a pseudo-terminal of its own, as an operator's
 // terminal runs a command: its standard streams the terminal's, in a session of its own whose
 // controlling terminal that is. What it writes to the terminal goes to log. The test's end kills
-// its process group.
-func startInTerminal(t *testing.T, argv, env []string, dir, log string) *exec.Cmd {
+// its process group. It answers the command and a channel closed once the command has exited.
+func startInTerminal(t *testing.T, argv, env []string, dir, log string) (*exec.Cmd, <-chan struct{}) {
 	t.Helper()
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
@@ -812,27 +819,19 @@ func startInTerminal(t *testing.T, argv, env []string, dir, log string) *exec.Cm
 		case <-time.After(5 * time.Second):
 		}
 	})
-	return cmd
-}
-
-// exited is whether cmd's process has ended: a signal 0 to it fails, or /proc holds it as a zombie.
-func exited(cmd *exec.Cmd) bool {
-	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
-		return true
-	}
-	status, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/status")
-	return err != nil || strings.Contains(string(status), "State:\tZ")
+	return cmd, waited
 }
 
 // descendantCarrying is the pid of a live process below root, its child or a child of those, whose
-// own command line holds word, 0 for none.
+// own command line holds word, 0 for none: the first such in /proc's order. It reads every
+// process's parent first, and the command line of root's descendants alone.
 func descendantCarrying(root int, word string) int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return 0
 	}
 	parents := map[int]int{}
-	var carrying []int
+	var pids []int
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
@@ -843,16 +842,23 @@ func descendantCarrying(root int, word string) int {
 			continue
 		}
 		parents[pid] = parentOf(string(status))
-		raw, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
-		if err == nil && slices.Contains(strings.Split(string(raw), "\x00"), word) {
-			carrying = append(carrying, pid)
-		}
+		pids = append(pids, pid)
 	}
-	for _, pid := range carrying {
+	below := func(pid int) bool {
 		for at, depth := parents[pid], 0; at > 1 && depth < 16; at, depth = parents[at], depth+1 {
 			if at == root {
-				return pid
+				return true
 			}
+		}
+		return false
+	}
+	for _, pid := range pids {
+		if !below(pid) {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		if err == nil && slices.Contains(strings.Split(string(raw), "\x00"), word) {
+			return pid
 		}
 	}
 	return 0
@@ -1170,11 +1176,9 @@ func (r *rolePromptRuleLive) writeOmpProfile() {
 	}
 	var models, enabled strings.Builder
 	models.WriteString("# Written by packages/daemon/internal/daemon/role_prompt_rule_live_test.go.\nproviders:\n")
-	for token, stand := range r.paneProviders() {
-		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-			"    models:\n      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n",
-			token, stand.url, token+standinModelID, token)
-		fmt.Fprintf(&enabled, "  - %s\n", standinModel(token))
+	for _, provider := range r.paneProviders() {
+		models.WriteString(standinProviderEntry(provider.name, provider.url, false))
+		fmt.Fprintf(&enabled, "  - %s\n", standinModel(provider.name))
 	}
 	writeProofFile(t, filepath.Join(agent, "models.yml"), models.String())
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
@@ -1184,14 +1188,14 @@ func (r *rolePromptRuleLive) writeOmpProfile() {
 			"startup:\n  setupWizard: false\n")
 }
 
-// paneProviders is each pane's provider name with its stand-in: every seeded role's and the
-// controller's.
-func (r *rolePromptRuleLive) paneProviders() map[string]*paneStandin {
-	providers := map[string]*paneStandin{ruleControllerProvider: r.panes[r.controller]}
+// paneProviders is each pane's stand-in, named as its provider: every seeded role's, in the seed's
+// order, then the controller's.
+func (r *rolePromptRuleLive) paneProviders() []*paneStandin {
+	providers := make([]*paneStandin, 0, len(r.seededRoles())+1)
 	for _, seeded := range r.seededRoles() {
-		providers[seeded.provider] = r.panes[r.token(seeded.issue, seeded.role)]
+		providers = append(providers, r.panes[r.token(seeded.issue, seeded.role)])
 	}
-	return providers
+	return append(providers, r.panes[r.controller])
 }
 
 // writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES: the

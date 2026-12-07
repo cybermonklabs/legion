@@ -71,6 +71,30 @@ const (
 	roleProfileModelsPath  = "/home/legion/.omp/profiles/legion/agent/models.yml"
 )
 
+// kindRoutePod is the pod block of a kind proof's Kubernetes runtime: every pod told the overlay
+// in PI_CONFIG_FILES, and the ConfigMap configMap, which holds the pods' model route, mounted as
+// the volume volume at roleProfileModelsPath and roleProfileOverlayPath.
+func kindRoutePod(volume, configMap string) map[string]any {
+	return map[string]any{
+		"env": map[string]string{"PI_CONFIG_FILES": roleProfileOverlayPath},
+		"volumes": []any{map[string]any{
+			"name": volume,
+			"config_map": map[string]any{
+				"name":  configMap,
+				"items": []any{map[string]string{"key": "models.yml", "path": "models.yml"}, map[string]string{"key": "overlay.yml", "path": "overlay.yml"}},
+			},
+		}},
+		"volume_mounts": []any{
+			map[string]string{"volume": volume, "mount_path": roleProfileModelsPath, "sub_path": "models.yml"},
+			map[string]string{"volume": volume, "mount_path": roleProfileOverlayPath, "sub_path": "overlay.yml"},
+		},
+	}
+}
+
+// kindSmallResources are a kind proof's pod reservations: small, so every pod of a run fits one
+// kind node on a hosted runner, since the proof's agents answer a stand-in and run no build.
+var kindSmallResources = map[string]string{"cpu": "2", "cpu_request": "100m", "memory": "3Gi", "memory_request": "512Mi"}
+
 // writeRoleProfileConfig writes f's legion.yaml under f.Dir and answers its path.
 func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 	t.Helper()
@@ -125,23 +149,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 		}
 	case f.Kubernetes != nil:
 		k := f.Kubernetes
-		pod := map[string]any{
-			"env": map[string]string{"PI_CONFIG_FILES": roleProfileOverlayPath},
-			"volumes": []any{map[string]any{
-				"name": "role-profile-route",
-				"config_map": map[string]any{
-					"name":  k.RouteConfigMap,
-					"items": []any{map[string]string{"key": "models.yml", "path": "models.yml"}, map[string]string{"key": "overlay.yml", "path": "overlay.yml"}},
-				},
-			}},
-			"volume_mounts": []any{
-				map[string]string{"volume": "role-profile-route", "mount_path": roleProfileModelsPath, "sub_path": "models.yml"},
-				map[string]string{"volume": "role-profile-route", "mount_path": roleProfileOverlayPath, "sub_path": "overlay.yml"},
-			},
-		}
-		// Small reservations, so every pod of a run fits one kind node on a hosted runner: the
-		// proof's agents answer a stand-in and run no build.
-		small := map[string]string{"cpu": "2", "cpu_request": "100m", "memory": "3Gi", "memory_request": "512Mi"}
+		pod := kindRoutePod("role-profile-route", k.RouteConfigMap)
 		file["runtime"] = map[string]any{"kubernetes": map[string]any{
 			"namespace":          roleProfileNamespace,
 			"image":              k.Image,
@@ -150,7 +158,7 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 			"context":            k.Context,
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
-			"resources":          map[string]any{"issue": small, "controller": small},
+			"resources":          map[string]any{"issue": kindSmallResources, "controller": kindSmallResources},
 			"pod":                pod,
 		}}
 		file["leak_check"] = map[string]string{"repository": k.LeakCheckRepository, "manifest_sha256": k.LeakCheckDigest}

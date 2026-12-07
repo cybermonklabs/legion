@@ -198,7 +198,7 @@ func (w *archWorld) rcCheckers(token claim.Token, within time.Duration) map[stri
 	})
 	var started []string
 	for _, task := range session.tasks(-1) {
-		started = append(started, fmt.Sprintf("%s (%s)", task.agent, task.subagentName))
+		started = append(started, fmt.Sprintf("%s (%s)", task.agent, task.subagentName()))
 	}
 	w.note("the architect's task calls started %v", started)
 	if !ok {
@@ -211,7 +211,7 @@ func (w *archWorld) rcCheckers(token claim.Token, within time.Duration) map[stri
 		w.fails("checkers", "within %s the architect's session holds no ended report of %v: it started %v", within, missing, started)
 	}
 	for agent, task := range found {
-		w.note("%s (%s) was briefed:\n%s\nand read: %q\nIts report:\n%s", agent, task.subagentName, indentOutput(archHead(task.brief, 3000)),
+		w.note("%s (%s) was briefed:\n%s\nand read: %q\nIts report:\n%s", agent, task.subagentName(), indentOutput(archHead(task.brief, 3000)),
 			task.sub.readsOf(), indentOutput(archHead(task.sub.lastReply(), 6000)))
 	}
 	return found
@@ -222,7 +222,7 @@ func (w *archWorld) rcCheckers(token claim.Token, within time.Duration) map[stri
 func (w *archWorld) rcReport(issue archIssue, tasks map[string]archTask) map[string]any {
 	checkers := map[string]any{}
 	for agent, task := range tasks {
-		entry := map[string]any{"brief": task.brief, "subagent": task.subagentName}
+		entry := map[string]any{"brief": task.brief, "subagent": task.subagentName()}
 		if task.sub != nil {
 			entry["reads"], entry["report"], entry["transcript"] = task.sub.readsOf(), task.sub.lastReply(), task.sub.file
 		}

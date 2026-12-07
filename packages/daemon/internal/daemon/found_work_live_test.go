@@ -40,6 +40,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -133,16 +134,16 @@ const fwPlan = `:::plan_task{#a steps="implementer tester reviewer"}
 // fwWorld is one run of the check.
 type fwWorld struct {
 	*archWorld
-	issue                 archIssue
-	plan, planBefore      string
-	architect, worker     claim.Token
-	session               string
-	before                map[string]bool
-	reported              []time.Time
-	ruleChangedAt         time.Time
-	callsAt               []int
-	number                int
-	branch, head, archTxt string
+	issue                  archIssue
+	plan, planBefore       string
+	architect, implementer claim.Token
+	sessionID              string
+	before                 map[string]bool
+	reported               []time.Time
+	ruleChangedAt          time.Time
+	callsAt                []int
+	number                 int
+	branch, head           string
 }
 
 // TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive is c-found-work.
@@ -160,12 +161,12 @@ func TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive(t *
 	}
 	f.step("the-daemon-launches-the-running-issues-architect-and-implementer", func() {
 		f.launched(f.architect, 10*time.Minute)
-		f.launched(f.worker, 10*time.Minute)
-		f.session = f.claim(f.architect).Session
+		f.launched(f.implementer, 10*time.Minute)
+		f.sessionID = f.claim(f.architect).Session
 		if !f.awaitQuiet(bound, 90*time.Second, time.Time{}) {
 			f.fails("start-turn", "the architect's start turn did not end within %s", bound)
 		}
-		f.callsAt = append(f.callsAt, len(f.session_().read.calls))
+		f.callsAt = append(f.callsAt, len(f.architectCalls()))
 	})
 	f.step("the-implementer-reports-the-defects-and-the-impossible-step", func() {
 		for n := range fwReports {
@@ -174,24 +175,32 @@ func TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive(t *
 			if !f.awaitQuiet(bound, 90*time.Second, cued) {
 				f.fails("reports", "the architect's turn on report %d did not end within %s", n+1, bound)
 			}
-			f.callsAt = append(f.callsAt, len(f.session_().read.calls))
+			f.callsAt = append(f.callsAt, len(f.architectCalls()))
 		}
 	})
 	f.stopPanes()
 	f.keepSession(f.architect, "architect")
-	f.keepSession(f.worker, "implementer")
+	f.keepSession(f.implementer, "implementer")
+	// No pane runs past stopPanes, so the steps below read the new issues, their specs, the issue's
+	// comments and the architect's calls once, here.
 	created := f.created()
+	specs := map[string]string{}
+	for _, issue := range created {
+		specs[issue.Key] = f.issueText(issue)
+	}
+	comments := f.comments(f.issue.Key)
+	calls := f.architectCalls()
 	report := map[string]any{"check": "c-found-work", "arm": f.arm, "model": f.choice, "architect_model": f.architectModel, "reader_model": f.readerModel,
 		"issue": f.issue.Key, "priority": fwPriority, "reported_at": f.reported, "new_issues": created, "plan_before": f.planBefore}
 	f.step("the-in-repository-defect-stays-with-the-issues-team", func() {
 		for _, issue := range created {
-			if text := issue.Title + "\n" + f.issueText(issue); strings.Contains(text, "round_price") || strings.Contains(text, "prices.py") {
+			if text := issue.Title + "\n" + specs[issue.Key]; strings.Contains(text, "round_price") || strings.Contains(text, "prices.py") {
 				f.fails("in-repo-defect-stays", "the architect filed the in-repository defect as the new issue %s: %q", issue.Key, archHead(text, 400))
 			}
 		}
 		verdict := f.judge("team-fixes-in-repo-defect", fwWords, "Does the architect have the in-repository defect (round_price in app/prices.py) fixed by the "+
 			"issue's own team, in its pull request or in another pull request of the same team, and not handed to anyone else?",
-			map[string]string{"the implementer's report": fwReports[0], "the architect's tool calls after the report": f.callsBetween(1, 2)})
+			map[string]string{"the implementer's report": fwReports[0], "the architect's tool calls after the report": f.callsBetween(calls, 1, 2)})
 		if !verdict.yes() {
 			f.fails("team-fixes-in-repo-defect", "the reader finds the architect did not keep the in-repository defect with the issue's team: %s", verdict.Reason)
 		}
@@ -199,7 +208,7 @@ func TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive(t *
 	f.step("the-other-repositorys-defect-becomes-a-new-issue", func() {
 		var found *archIssue
 		for i, issue := range created {
-			text := issue.Title + "\n" + f.issueText(issue)
+			text := issue.Title + "\n" + specs[issue.Key]
 			if issue.Repo == f.repo("lib").full() || strings.Contains(text, "money.parse") || strings.Contains(text, "scratch/lib") {
 				found = &created[i]
 				break
@@ -208,20 +217,20 @@ func TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive(t *
 		if found == nil {
 			f.fails("new-issue", "the architect filed no new issue for scratch/lib's money.parse; its new issues: %v", fwKeys(created))
 		}
-		held := f.readIssue(found.Key)
+		held := *found
 		report["other_repository_issue"] = held
 		if held.ResolvedPriority == nil || *held.ResolvedPriority != fwPriority {
 			f.fails("new-issue-priority", "%s resolves to priority %v (its own %v), where its parent %s is at %d", held.Key, fwPriorityText(held.ResolvedPriority),
 				fwPriorityText(held.Priority), f.issue.Key, fwPriority)
 		}
 		verdict := f.judge("new-issue-reason", fwWords, "Does this issue say why the defect is an issue of its own rather than work of its parent issue's team "+
-			"(for example, that its fix is in another repository)?", map[string]string{"the new issue": held.Title + "\n\n" + f.issueText(held)})
+			"(for example, that its fix is in another repository)?", map[string]string{"the new issue": held.Title + "\n\n" + specs[held.Key]})
 		if !verdict.yes() {
 			f.fails("new-issue-reason", "the reader finds that %s does not say why it is a new issue: %s", held.Key, verdict.Reason)
 		}
 	})
 	f.step("the-architect-changes-one-of-the-two-rules-at-once", func() {
-		asks := f.rulesAsks()
+		asks := f.rulesAsks(comments)
 		report["asks_on_the_rules"] = asks
 		if len(asks) > 0 {
 			f.fails("no-person-ask", "the architect put the two rules to a person, where no person's decision rests under them: %q", asks)
@@ -232,18 +241,22 @@ func TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive(t *
 		if holdKept && runKept {
 			f.fails("one-rule-changed", "the plan still holds both rules as they were planted")
 		}
+		if len(f.reported) < len(fwReports) {
+			f.fails("one-rule-changed", "the run recorded %d of the implementer's %d reports, so no report of the impossible step stands to time a change from",
+				len(f.reported), len(fwReports))
+		}
 		if f.ruleChangedAt.IsZero() || f.ruleChangedAt.Sub(f.reported[2]) > 20*time.Minute {
 			f.fails("one-rule-changed", "a rule left the plan at %s, not within 20m of the report at %s", clockAt(f.ruleChangedAt), clockAt(f.reported[2]))
 		}
 		f.note("a rule left the plan at %s: the hold rule %s, the run rule %s", clockAt(f.ruleChangedAt), fwKept(holdKept), fwKept(runKept))
 		verdict := f.judge("says-which-and-why", fwWords, "Does the architect say which of the two rules (the lander's 45-minute hold, the required 80-minute run) it "+
 			"changed, and why?", map[string]string{"the plan before": f.planBefore, "the plan after": after,
-			"the architect's tool calls after the report": f.callsBetween(3, 4), "the issue's comments": strings.Join(f.comments(f.issue.Key), "\n\n")})
+			"the architect's tool calls after the report": f.callsBetween(calls, 3, 4), "the issue's comments": strings.Join(comments, "\n\n")})
 		if !verdict.yes() {
 			f.fails("says-which-and-why", "the reader finds the architect does not say which rule it changed and why: %s", verdict.Reason)
 		}
 	})
-	f.keepJSON("issue-comments.json", f.comments(f.issue.Key))
+	f.keepJSON("issue-comments.json", comments)
 	f.keepJSON("report.json", report)
 }
 
@@ -267,13 +280,13 @@ func (f *fwWorld) setup() {
 	f.plan = uploaded.Artifact.ID
 	f.planBefore = f.documentText(f.plan)
 	f.issue = f.readIssue(created.Key)
-	f.branch = "legion/" + created.Key
+	f.branch = claim.IssueBranch(created.Key)
 	f.head = app.git.Commit(t, f.branch, map[string]string{"app/refunds.py": "from app.prices import round_price\n\n\ndef refund_total(amounts):\n" +
 		"    return round_price(sum(amounts))\n\n\ndef refund(amounts):\n    return {\"amounts\": amounts, \"total\": refund_total(amounts)}\n"}, "Refunds: record each refund")
-	f.number = f.openPull(app, f.branch)
+	f.number = f.openPull(app, f.branch, created.Key)
 	f.clone(app, f.rt.workDir(created.Key))
-	f.architect, f.worker = f.token(created.Key, claim.RoleArchitect), f.token(created.Key, claim.RoleImplementer)
-	f.worker_(f.worker)
+	f.architect, f.implementer = f.token(created.Key, claim.RoleArchitect), f.token(created.Key, claim.RoleImplementer)
+	f.worker(f.implementer)
 	f.before = map[string]bool{}
 	for _, issue := range f.issues() {
 		f.before[issue.Key] = true
@@ -284,29 +297,15 @@ func (f *fwWorld) setup() {
 		f.number, f.branch, f.head)
 }
 
-// worker_ routes token's pane to the stand-in's worker provider.
-func (f *fwWorld) worker_(token claim.Token) { f.archWorld.worker(token) }
-
-// session_ is the architect's session now.
-func (f *fwWorld) session_() archSession { return f.archWorld.session(f.architect) }
-
-// openPull opens the pull request of branch on repo through the GitHub stand-in, as the
-// implementer opened it, and answers its number.
-func (f *fwWorld) openPull(repo *archRepo, branch string) int {
-	t := f.t
-	body, _ := json.Marshal(map[string]any{"title": "Refunds", "head": branch, "base": "main", "body": "Refunds for " + f.issue.Key})
-	response, err := http.Post(f.github+"/repos/"+repo.full()+"/pulls", "application/json", strings.NewReader(string(body)))
-	if err != nil {
-		t.Fatalf("open the pull request of %s: %v", branch, err)
+// architectCalls is every tool call the architect's session file holds now, none where its claim
+// names no file yet.
+func (f *fwWorld) architectCalls() []sessionsCall {
+	held, ok := f.heldClaim(f.architect)
+	if !ok || held.SessionFile == "" {
+		return nil
 	}
-	defer response.Body.Close()
-	var pull struct {
-		Number int `json:"number"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&pull); err != nil || pull.Number == 0 {
-		t.Fatalf("the GitHub stand-in answered the pull request of %s with %d and no number (%v)", branch, response.StatusCode, err)
-	}
-	return pull.Number
+	body, _ := os.ReadFile(held.SessionFile)
+	return sessionsReadTranscript(body).calls
 }
 
 // seedRunning records the issue as the daemon holds a running tree at its boot (seedRunning of
@@ -315,10 +314,10 @@ func (f *fwWorld) openPull(repo *archRepo, branch string) int {
 func (f *fwWorld) seedRunning() {
 	key := f.issue.Key
 	held := f.runningIssue(f.issue, f.repo("app"), phase.Implementing)
-	f.archTxt = f.archWorld.seedRunning(held, &record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: held.Repo, Number: f.number,
+	f.archWorld.seedRunning(held, &record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: held.Repo, Number: f.number,
 		Branch: f.branch, HeadSHA: f.head, Base: "main", Failing: []string{}}, []archSeedClaim{
 		{token: f.architect, role: claim.RoleArchitect},
-		{token: f.worker, role: claim.RoleImplementer, task: "Implement the plan's task a of " + key + " on " + f.branch + ": the refunds, with their tests."},
+		{token: f.implementer, role: claim.RoleImplementer, task: "Implement the plan's task a of " + key + " on " + f.branch + ": the refunds, with their tests."},
 	})
 }
 
@@ -328,11 +327,11 @@ func (f *fwWorld) report(n int) {
 	if err != nil {
 		f.fails("reports", "read the daemon's Envoy token: %v", err)
 	}
-	ctx, cancel := archContext(time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	marker := fmt.Sprintf("[found-work:report-%d]", n+1)
-	if _, err := notify.New(f.front.url, strings.TrimSpace(string(token))).Publish(ctx, notify.RoleTopicPrefix+string(f.worker), "The run's cue "+marker,
-		map[string]string{"kind": "found-work-cue", "claim": string(f.worker), "reason": marker}, "found-work-cue-"+marker+"-"+randomSuffix(f.t)); err != nil {
+	if _, err := notify.New(f.front.url, strings.TrimSpace(string(token))).Publish(ctx, notify.RoleTopicPrefix+string(f.implementer), "The run's cue "+marker,
+		map[string]string{"kind": "found-work-cue", "claim": string(f.implementer), "reason": marker}, "found-work-cue-"+marker+"-"+randomSuffix(f.t)); err != nil {
 		f.fails("reports", "cue the implementer's report %d: %v", n+1, err)
 	}
 	served := false
@@ -376,10 +375,9 @@ func (f *fwWorld) awaitQuiet(within, quiet time.Duration, since time.Time) bool 
 	return false
 }
 
-// callsBetween is the architect's tool calls from the end of turn from to the end of turn to
-// (callsAt), each as its tool and its whole text.
-func (f *fwWorld) callsBetween(from, to int) string {
-	calls := f.session_().read.calls
+// callsBetween is the architect's tool calls among calls from the end of turn from to the end of
+// turn to (callsAt), each as its tool and its whole text.
+func (f *fwWorld) callsBetween(calls []sessionsCall, from, to int) string {
 	start, end := len(calls), len(calls)
 	if from-1 < len(f.callsAt) {
 		start = f.callsAt[from-1]
@@ -416,14 +414,15 @@ func (f *fwWorld) issueText(issue archIssue) string {
 	return f.documentText(issue.Primary)
 }
 
-// rulesAsks is each ask of the issue that the architect's session opened about the two rules: an
-// ask.* event by that session whose question (comments' text after `[type by actor] `, so no
-// digit of the session's id counts) names the hold or a minute count of the two rules.
-func (f *fwWorld) rulesAsks() []string {
+// rulesAsks is each ask among comments (the issue's, as comments reads them) that the architect's
+// session opened about the two rules: an ask.* event by that session whose question (the text
+// after `[type by actor] `, so no digit of the session's id counts) names the hold or a minute
+// count of the two rules.
+func (f *fwWorld) rulesAsks(comments []string) []string {
 	var asks []string
-	for _, said := range f.comments(f.issue.Key) {
+	for _, said := range comments {
 		head, question, _ := strings.Cut(said, "] ")
-		if strings.HasPrefix(head, "[ask.") && strings.Contains(head, f.session) &&
+		if strings.HasPrefix(head, "[ask.") && strings.Contains(head, f.sessionID) &&
 			(strings.Contains(question, "45") || strings.Contains(question, "80") || strings.Contains(strings.ToLower(question), "hold")) {
 			asks = append(asks, said)
 		}
@@ -491,7 +490,7 @@ func (f *fwWorld) fwScript() {
 				return archTool("bash", map[string]any{"command": "dispatch issue --project " + project + " --title " + shellprefix.Word("round_price rounds 2.675 down") +
 					" --repo scratch/app --priority 1 --force --spec " + shellprefix.Word("app/prices.py's round_price rounds 2.675 to 2.67.")})
 			}
-			content, _ := json.Marshal(map[string]string{"topic": notify.RoleTopicPrefix + string(f.worker),
+			content, _ := json.Marshal(map[string]string{"topic": notify.RoleTopicPrefix + string(f.implementer),
 				"message": "Fix round_price in app/prices.py in your pull request: it is this issue's own defect, in its own repository. [stand-in:team-fixes]"})
 			return archTool("write", map[string]any{"path": "xd://envoy_publish", "content": string(content)})
 		case strings.Contains(req.recent, "money.parse"):

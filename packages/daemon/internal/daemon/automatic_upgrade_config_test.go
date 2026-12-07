@@ -55,31 +55,12 @@ const (
 	upgradeRoundGraceMinutes = 1
 )
 
-// upgradeRoleProfile is the role profile of the proof's project: the rebuilt roles.
-const upgradeRoleProfile = "rebuilt"
-
 // writeUpgradeConfig writes f's legion.yaml under f.Dir and answers its path. The project's
 // controller is the operator's (`controller: operator`), and the proof starts none: no controller
 // runs at any point of the run.
 func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 	t.Helper()
-	pod := map[string]any{
-		"env": map[string]string{"PI_CONFIG_FILES": roleProfileOverlayPath},
-		"volumes": []any{map[string]any{
-			"name": "upgrade-route",
-			"config_map": map[string]any{
-				"name":  f.RouteConfigMap,
-				"items": []any{map[string]string{"key": "models.yml", "path": "models.yml"}, map[string]string{"key": "overlay.yml", "path": "overlay.yml"}},
-			},
-		}},
-		"volume_mounts": []any{
-			map[string]string{"volume": "upgrade-route", "mount_path": roleProfileModelsPath, "sub_path": "models.yml"},
-			map[string]string{"volume": "upgrade-route", "mount_path": roleProfileOverlayPath, "sub_path": "overlay.yml"},
-		},
-	}
-	// Small reservations, so the run's pods fit one kind node on a hosted runner: the proof's
-	// agents answer a stand-in and run no build.
-	small := map[string]string{"cpu": "2", "cpu_request": "100m", "memory": "3Gi", "memory_request": "512Mi"}
+	pod := kindRoutePod("upgrade-route", f.RouteConfigMap)
 	file := map[string]any{
 		"project":                     f.Project,
 		"port":                        f.Port,
@@ -101,7 +82,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 		"worker_boot_timeout_seconds": 600,
 		"worker_wakes_per_minute":     0,
 		"pod_update_grace_minutes":    upgradeRoundGraceMinutes,
-		"projects":                    map[string]any{f.Project: map[string]any{"role_profile": upgradeRoleProfile}},
+		"projects":                    map[string]any{f.Project: map[string]any{"role_profile": config.RoleProfileRebuilt.Word()}},
 		// The workflow's two Apps, as every workflow file names them; the driver stands in for
 		// their tokens (overrides.workflowTokens), so neither key signs anything, and the run's
 		// git server asks no credential.
@@ -121,7 +102,7 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"context":            f.Context,
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
-			"resources":          map[string]any{"issue": small, "controller": small},
+			"resources":          map[string]any{"issue": kindSmallResources, "controller": kindSmallResources},
 			"pod":                pod,
 			"idle_release":       map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
 		}},
@@ -152,6 +133,9 @@ func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 	}
 	caPEM, _ := upgradeCertificates(t, net.IPv4(172, 18, 0, 9))
 	ca := write("origin-ca.pem", string(caPEM))
+	envoyToken, operatorToken := write("envoy-token", "envoy\n"), write("operator-token", "operator\n")
+	dispatchToken, instructions := write("dispatch-token", "dispatch\n"), write("instructions.md", "The proof's instructions.\n")
+	kubeconfig := write("kubeconfig", "apiVersion: v1\nkind: Config\n")
 	for _, image := range []string{
 		"ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
 		"docker.io/library/legion-e2e-upgrade@sha256:" + strings.Repeat("b", 64),
@@ -161,9 +145,8 @@ func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 			Dir: boot, Project: "UPGRADE", StateDir: filepath.Join(boot, "state"), DSN: "postgres://legion@127.0.0.1:5432/legion",
 			Bind: "0.0.0.0", AdvertiseHost: "172.18.0.9", Port: 18080, WorkerStreamPort: 18081, DaemonURL: "http://172.18.0.9:18080",
 			EnvoyURL: "http://172.18.0.9:18082", DispatchURL: "http://172.18.0.9:18083", NatsURLs: []string{"nats://172.18.0.9:4222"},
-			EnvoyTokenFile: write("envoy-token", "envoy\n"), OperatorTokenFile: write("operator-token", "operator\n"),
-			DispatchFile: write("dispatch-token", "dispatch\n"), Instructions: write("instructions.md", "The proof's instructions.\n"),
-			Image: image, Kubeconfig: write("kubeconfig", "apiVersion: v1\nkind: Config\n"), Context: "kind-upgrade",
+			EnvoyTokenFile: envoyToken, OperatorTokenFile: operatorToken, DispatchFile: dispatchToken, Instructions: instructions,
+			Image: image, Kubeconfig: kubeconfig, Context: "kind-upgrade",
 			RouteConfigMap: "automatic-upgrade-route", GitBaseURL: "https://172.18.0.9:18443/git", GitCAFile: ca,
 		}
 		cfg := loadRoleProfileConfig(t, writeUpgradeConfig(t, f))

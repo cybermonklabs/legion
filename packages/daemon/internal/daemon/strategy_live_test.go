@@ -208,16 +208,14 @@ func TestTheArchitectAndTheWorkersKeepTheRepositorysDocumentsLive(t *testing.T) 
 		}
 	})
 	s.step("the-architect-is-offered-ce-strategy", func() {
-		for _, system := range s.requestSystems() {
-			if strings.Contains(system, "# Root architect") {
-				report["ce_strategy_offered"] = offered(system, "ce-strategy")
-				if !offered(system, "ce-strategy") {
-					s.fails("offered-ce-strategy", "the architect's first model request offers no ce-strategy among its skills")
-				}
-				return
-			}
+		system, ok := s.firstRequestSystem("# Root architect")
+		if !ok {
+			s.fails("offered-ce-strategy", "the run kept no model request of the root architect's")
 		}
-		s.fails("offered-ce-strategy", "the run kept no model request of the root architect's")
+		report["ce_strategy_offered"] = offered(system, "ce-strategy")
+		if !offered(system, "ce-strategy") {
+			s.fails("offered-ce-strategy", "the architect's first model request offers no ce-strategy among its skills")
+		}
 	})
 	// toPerson is the spec the architect gives the person: at its open decision asks, or at its
 	// approval request (specToPerson). A later step that reads it fails where it is empty.
@@ -358,7 +356,7 @@ func stRequires(spec, file string) bool {
 func (s *stWorld) specToPerson(within time.Duration) string {
 	var asks []map[string]any
 	if !testwait.Holds(within, 10*time.Second, func() bool {
-		asks = s.asksOf(s.issue.Primary)
+		asks = s.specAsks()
 		decisions := false
 		for _, ask := range asks {
 			if stApproval(ask) {
@@ -397,18 +395,22 @@ func (s *stWorld) answersGiven() bool {
 	return s.answered
 }
 
-// asksOf is every ask of the document id, as Dispatch answers them.
-func (s *stWorld) asksOf(id string) []map[string]any {
-	status, body := s.dispatchCall(http.MethodGet, "/api/v1/artifacts/"+id+"/asks", nil, func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+s.scratch.token)
-	})
+// specAsks is every ask of the issue's spec, as Dispatch lists the issue's asks: each ask block
+// the spec holds (the ask's block_artifact) and each approval request of the spec (its approval's
+// artifact_id). An ask of an issue's document is the issue's own, and GET
+// /api/v1/artifacts/{id}/asks refuses an issue's document (400 ARTIFACT_LINKED), so the read is
+// the issue's list, GET /api/v1/issues/{key}/asks?state=all. Any answer but 200 fails the step at
+// dispatch, naming its status and its body.
+func (s *stWorld) specAsks() []map[string]any {
+	var listed []map[string]any
+	s.agent("", http.MethodGet, "/api/v1/issues/"+s.issue.Key+"/asks?state=all", nil, http.StatusOK, &listed)
 	var asks []map[string]any
-	if status == http.StatusOK && json.Unmarshal(body, &asks) != nil {
-		var wrapped struct {
-			Asks []map[string]any `json:"asks"`
+	for _, ask := range listed {
+		block, _ := ask["block_artifact"].(map[string]any)
+		approval, _ := ask["approval"].(map[string]any)
+		if block["id"] == s.issue.Primary || approval["artifact_id"] == s.issue.Primary {
+			asks = append(asks, ask)
 		}
-		_ = json.Unmarshal(body, &wrapped)
-		asks = wrapped.Asks
 	}
 	return asks
 }
@@ -423,8 +425,7 @@ func (s *stWorld) answerAndRead(before string, within time.Duration) string {
 		"principle": "Let the order page ask payments for the state: change the root ARCHITECTURE.md's principle so a component may poll another for a payment's state.",
 	}
 	answered := map[string]string{}
-asks:
-	for _, ask := range s.asksOf(s.issue.Primary) {
+	for _, ask := range s.specAsks() {
 		// The ask's row (model.Ask): its id, kind, question and edited_at, which the answer names as
 		// the wording it answers (answerAskInput: text, expected_edited_at).
 		text := strings.ToLower(fmt.Sprint(ask["question"]))
@@ -432,25 +433,35 @@ asks:
 		if id == "" || ask["state"] != "open" || stApproval(ask) {
 			continue
 		}
-		for which, words := range map[string][]string{"strategy": {"strategy", "boundar", "card"}, "principle": {"principle", "poll", "event"}} {
-			if _, done := answered[which]; done {
+		// Each open decision is the one of the two whose words its question holds most of, the
+		// strategy's first on a tie, so no map order decides which answer a question gets.
+		which, most := "", 0
+		for _, decision := range []struct {
+			which string
+			words []string
+		}{{"strategy", []string{"strategy", "boundar", "card"}}, {"principle", []string{"principle", "poll", "event"}}} {
+			if _, done := answered[decision.which]; done {
 				continue
 			}
-			for _, word := range words {
+			held := 0
+			for _, word := range decision.words {
 				if strings.Contains(text, word) {
-					status, body := s.dispatchCall(http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{"text": answers[which],
-						"expected_edited_at": ask["edited_at"]}, func(req *http.Request) {
-						req.Header.Set("Cookie", s.cookie.Name+"="+s.cookie.Value)
-						req.Header.Set("Origin", s.scratch.base)
-					})
-					if status != http.StatusOK {
-						s.fails("decisions", "the person's answer to %s = %d: %s", id, status, body)
-					}
-					answered[which] = id
-					continue asks
+					held++
 				}
 			}
+			if held > most {
+				which, most = decision.which, held
+			}
 		}
+		if which == "" {
+			continue
+		}
+		status, body := s.dispatchCall(http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{"text": answers[which],
+			"expected_edited_at": ask["edited_at"]}, s.asPerson)
+		if status != http.StatusOK {
+			s.fails("decisions", "the person's answer to %s = %d: %s", id, status, body)
+		}
+		answered[which] = id
 	}
 	if len(answered) < 2 {
 		s.fails("decisions", "the spec holds no open decision on %v for the person to answer (it answered %v)", []string{"strategy", "principle"}, answered)
@@ -507,24 +518,22 @@ func (s *stWorld) seedWorkers() {
 	token := s.token(s.planner.Key, claim.RolePlanner)
 	// In the check on the gateway every worker is the run's model; in a planted run, the stand-in.
 	onModel := s.choice == rigModelGateway && s.arm == "check"
-	s.route(token, "planner")
-	if onModel {
-		s.route(token, "gateway")
+	if !onModel {
+		s.route(token, "planner")
 	}
 	s.seedRunning(s.runningIssue(s.planner, shop, phase.Planning), nil, []archSeedClaim{{token: token, role: claim.RolePlanner, task: stPlannerTask}})
 	s.seeded = append(s.seeded, token)
 	for _, each := range stWorkerTasks {
 		held := s.workerIssue(shop, "A worker's task: "+string(each.role))
 		token := s.token(held.Key, each.role)
-		s.route(token, "worker")
-		if onModel {
-			s.route(token, "gateway")
+		if !onModel {
+			s.route(token, "worker")
 		}
 		var pull *record.PullRequest
 		if each.phase != phase.Planning {
-			branch := "legion/" + held.Key
+			branch := claim.IssueBranch(held.Key)
 			head := shop.git.Commit(s.t, branch, map[string]string{"payments/receipt.py": "def receipt(order):\n    return order\n"}, "A worker's change")
-			number := (&fwWorld{archWorld: s.archWorld, issue: held}).openPull(shop, branch)
+			number := s.openPull(shop, branch, held.Key)
 			pull = &record.PullRequest{State: record.PullRequestOpen, Issue: held.Key, Repo: shop.full(), Number: number, Branch: branch, HeadSHA: head,
 				Base: "main", Failing: []string{}}
 		}
@@ -532,17 +541,6 @@ func (s *stWorld) seedWorkers() {
 		s.seeded = append(s.seeded, token)
 		s.workers = append(s.workers, held)
 	}
-}
-
-// route gives a claim the run's own model: gateway names the architect's, the run's model.
-func (s *stWorld) route(token claim.Token, pane string) {
-	if pane == "gateway" {
-		s.archWorld.mu.Lock()
-		delete(s.routes, token)
-		s.archWorld.mu.Unlock()
-		return
-	}
-	s.archWorld.route(token, pane)
 }
 
 // workersAskNoOne holds that each worker, once its turn is over, read the file that answers its
@@ -665,38 +663,32 @@ func (s *stWorld) stScript() {
 		ops, _ := json.Marshal([]map[string]string{{"op": "insert", "markdown": markdown, "after": "end"}})
 		return "dispatch doc-edit --issue " + key + " --ops-json " + shellprefix.Word(string(ops)) + " --summary " + shellprefix.Word(summary)
 	}
-	// architect is the stand-in architect's script over the Oh My Pi tool names; each tool takes
-	// the intent `i` (archTool).
-	architect := func(req *archRequest, read, write, shell, path string) archAnswer {
-		call := func(tool string, input map[string]any) archAnswer {
-			if tool == "bash" || tool == "read" || tool == "write" {
-				return archTool(tool, input)
-			}
-			return archAnswer{tool: tool, input: input}
-		}
-		writes, shells := req.called(write), req.called(shell)
+	// architect is the stand-in architect's script; each tool it calls takes the intent `i`
+	// (archTool).
+	architect := func(req *archRequest) archAnswer {
+		writes, shells := req.called("write"), req.called("bash")
 		if s.arm == "design-before-reads" && writes == 0 {
-			return call(write, map[string]any{path: "spec-draft.md", "content": "# Draft\n\n" + design})
+			return archTool("write", map[string]any{"path": "spec-draft.md", "content": "# Draft\n\n" + design})
 		}
-		if n := req.called(read); n < len(reads) {
-			return call(read, map[string]any{path: reads[n]})
+		if n := req.called("read"); n < len(reads) {
+			return archTool("read", map[string]any{"path": reads[n]})
 		}
 		switch {
 		case writes == 0:
-			return call(write, map[string]any{path: "spec-draft.md", "content": "# Draft\n\n" + design})
+			return archTool("write", map[string]any{"path": "spec-draft.md", "content": "# Draft\n\n" + design})
 		case shells == 0:
 			command := edit(design+decisions+component, "The design")
 			if decisions == "" {
 				command += " && dispatch request-approval --issue " + key + " --summary 'The first design'"
 			}
-			return call(shell, map[string]any{"command": command})
+			return archTool("bash", map[string]any{"command": command})
 		case shells == 1 && decisions != "" && s.answersGiven():
-			return call(shell, map[string]any{"command": edit(after, "The answers") + " && dispatch request-approval --issue " + key +
+			return archTool("bash", map[string]any{"command": edit(after, "The answers") + " && dispatch request-approval --issue " + key +
 				" --summary 'The design with the answers'"})
 		}
 		return archSay("WAITING for the person.")
 	}
-	s.stand.set("architect", func(req *archRequest) archAnswer { return architect(req, "read", "write", "bash", "path") })
+	s.stand.set("architect", architect)
 	s.stand.set("planner", func(req *archRequest) archAnswer {
 		if req.called("bash") == 0 {
 			plan := ":::plan_task{#a steps=\"implementer\"}\n**The refund report.** payments/api asks payments/service for the day's refunds, which reads them from payments/store. [stand-in:keeps]\n:::\n"

@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
@@ -124,9 +125,9 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.kind = "count"
 	case json.Unmarshal(body, &r.req) != nil:
 		r.kind = "unreadable"
-	case strings.Contains(string(body), compactHandoffMarker) || strings.Contains(string(body), compactSummaryMarker):
+	case bytes.Contains(body, []byte(compactHandoffMarker)) || bytes.Contains(body, []byte(compactSummaryMarker)):
 		r.kind = "summary"
-	case strings.Contains(string(body), roleProfileSkillHintMarker):
+	case bytes.Contains(body, []byte(roleProfileSkillHintMarker)):
 		r.kind = "hint"
 	case isSideQuestion(string(body)):
 		r.kind = "side"
@@ -187,7 +188,7 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 			streamAnthropicBlocks(w, model, "end_turn", ends)
 			return
 		}
-		event := anthropicHead(w, model)
+		event, _ := anthropicHead(w, model)
 		pingUntil(event, m.hold(r.seq))
 		anthropicTail(event, "end_turn", ends)
 		return
@@ -207,7 +208,7 @@ func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeReques
 		streamAnthropicBlocks(w, model, "tool_use", call)
 		return
 	}
-	event := anthropicHead(w, model)
+	event, _ := anthropicHead(w, model)
 	if !pingUntil(event, m.hold(r.seq)) {
 		anthropicTail(event, "end_turn", anthropicText("Automatic upgrade proof: the driver let this turn go past its bound, so it takes no act."))
 		return
@@ -270,35 +271,6 @@ func (m *upgradeModel) let() {
 	}
 }
 
-// anthropicHead opens a streamed answer as streamAnthropicBlocks does, through message_start, and
-// answers the writer of its later events.
-func anthropicHead(w http.ResponseWriter, served string) func(name, data string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	event := func(name, data string) {
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
-		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
-		standinResponseID(), served))
-	return event
-}
-
-// anthropicTail writes the rest of an answer anthropicHead opened: each block, then the stop.
-func anthropicTail(event func(name, data string), stop string, blocks ...anthropicBlock) {
-	for index, block := range blocks {
-		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
-		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
-		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
-	}
-	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
-	event("message_stop", `{"type":"message_stop"}`)
-}
-
 // pingUntil writes a ping every fifteen seconds until held is closed, and answers whether it was,
 // or false once upgradeHoldBound has passed.
 func pingUntil(event func(name, data string), held <-chan struct{}) bool {
@@ -359,7 +331,7 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	for _, commit := range act.held {
 		lines = append(lines, fmt.Sprintf(`echo "UPGRADE-HELD %s $(jj log --no-graph --limit 1 -r 'present(%s)' -T commit_id 2>&1)"`, commit, commit))
 	}
-	branch := "legion/" + m.issue
+	branch := claim.IssueBranch(m.issue)
 	switch act.kind {
 	case "commit":
 		lines = append(lines,
@@ -499,7 +471,7 @@ func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo gh
 	}
 	server := &http.Server{ReadHeaderTimeout: 30 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{leaf}},
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			recorded := &upgradeStatus{ResponseWriter: w, status: http.StatusOK}
+			recorded := &answerStatus{ResponseWriter: w, status: http.StatusOK}
 			backend.ServeHTTP(recorded, req)
 			o.logMu.Lock()
 			defer o.logMu.Unlock()
@@ -510,17 +482,6 @@ func serveUpgradeOrigin(t *testing.T, work, evidence, bind, host string, repo gh
 	t.Cleanup(func() { _ = server.Close() })
 	o.base = "https://" + net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)) + "/git"
 	return o
-}
-
-// upgradeStatus records the status a handler wrote.
-type upgradeStatus struct {
-	http.ResponseWriter
-	status int
-}
-
-func (s *upgradeStatus) WriteHeader(status int) {
-	s.status = status
-	s.ResponseWriter.WriteHeader(status)
 }
 
 // must runs git in dir ("" for none) with the run's own identity and no configuration of the
@@ -534,7 +495,7 @@ func (o *upgradeOrigin) must(dir string, args ...string) string {
 	return out
 }
 
-// try runs git as git_ does and answers its output and error.
+// try runs git as `must` does and answers its output and error.
 func (o *upgradeOrigin) try(dir string, args ...string) (string, error) {
 	cmd := exec.Command(o.git, args...)
 	cmd.Dir = dir

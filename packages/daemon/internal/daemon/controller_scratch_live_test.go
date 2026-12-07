@@ -558,10 +558,9 @@ func (c *controllerScratch) alertRoute() {
 	c.note("the daemon's alert route publishes to %s through the scratch Pub/Sub's proxy %s, as the run's own service account", topic, ready.Proxy)
 }
 
+// provider is the models.yml entry of the provider name at the stand-in's path.
 func (s *csStandin) provider(name, path string) string {
-	return fmt.Sprintf("  %s:\n    baseUrl: %s/%s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-		"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
-		name, s.url, path, name+standinModelID, name)
+	return standinProviderEntry(name, s.url+"/"+path, true)
 }
 
 // ---- setup -----------------------------------------------------------------------------------------

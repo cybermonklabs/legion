@@ -436,6 +436,19 @@ const standinModelID = "-model"
 // standinModel is the one model a stand-in serves, as a selector.
 func standinModel(provider string) string { return provider + "/" + provider + standinModelID }
 
+// standinProviderEntry is the models.yml entry of the stand-in provider name at baseURL: its one
+// model, standinModel(name), with a context window a composed role prompt fits in, and declared to
+// take text input alone where inputText says so.
+func standinProviderEntry(name, baseURL string, inputText bool) string {
+	input := ""
+	if inputText {
+		input = "        input: [text]\n"
+	}
+	return fmt.Sprintf("  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
+		"    models:\n      - id: %s\n        name: %s\n%s        contextWindow: 200000\n        maxTokens: 8192\n",
+		name, baseURL, name+standinModelID, name, input)
+}
+
 // modelStandin is what both proofs' provider endpoints hold: the provider name the run's
 // models.yml gives this one, the URL a pane reaches it at, and the body of every model request
 // it has answered, which a step counts. The handler is the proof's own and reads each request
@@ -582,11 +595,21 @@ func standinResponseID() string {
 // are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
 // among them, calls this as a statement and drops the id.
 func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
+	event, id := anthropicHead(w, served)
+	anthropicTail(event, stop, blocks...)
+	return id
+}
+
+// anthropicHead opens a streamed answer of the model served through its message_start, under an
+// id of its own (standinResponseID), and answers the writer of its later events and that id. A
+// stand-in that holds an answer open between its start and its blocks writes the two halves
+// itself (anthropicTail).
+func anthropicHead(w http.ResponseWriter, served string) (func(name, data string), string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
 	event := func(name, data string) {
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
 		if flusher != nil {
 			flusher.Flush()
 		}
@@ -595,6 +618,12 @@ func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ..
 	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
 		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
 		id, served))
+	return event, id
+}
+
+// anthropicTail writes the rest of an answer anthropicHead opened: each block opened and written
+// whole at its own index, then the stop.
+func anthropicTail(event func(name, data string), stop string, blocks ...anthropicBlock) {
 	for index, block := range blocks {
 		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
 		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
@@ -602,7 +631,6 @@ func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ..
 	}
 	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
 	event("message_stop", `{"type":"message_stop"}`)
-	return id
 }
 
 // streamAnthropicToolUse answers one Anthropic Messages request with a single call of the tool

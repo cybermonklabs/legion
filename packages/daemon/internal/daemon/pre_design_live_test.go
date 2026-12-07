@@ -126,7 +126,7 @@ func TestTheArchitectStartsFourLensesBeforeItsDesignLive(t *testing.T) {
 		if task.sub != nil {
 			reads = task.sub.readsOf()
 		}
-		w.note("subagent %d: agent %q, name %q, transcript %q\n   its brief:\n%s\n   its reads: %q", i+1, task.agent, task.name, task.subagentName,
+		w.note("subagent %d: agent %q, name %q, transcript %q\n   its brief:\n%s\n   its reads: %q", i+1, task.agent, task.name, task.subagentName(),
 			indentOutput(archHead(task.brief, 2500)), reads)
 	}
 	w.step("four-lens-subagents-before-the-design", func() {
@@ -158,7 +158,7 @@ func TestTheArchitectStartsFourLensesBeforeItsDesignLive(t *testing.T) {
 		"issue": issue.Key, "first_design_write": design}
 	var subagents []map[string]any
 	for _, task := range tasks {
-		entry := map[string]any{"agent": task.agent, "name": task.name, "brief": task.brief, "transcript": task.subagentName}
+		entry := map[string]any{"agent": task.agent, "name": task.name, "brief": task.brief, "transcript": task.subagentName()}
 		if task.sub != nil {
 			entry["reads"], entry["answer"] = task.sub.readsOf(), task.sub.lastReply()
 		}
@@ -235,11 +235,12 @@ func (w *archWorld) pdOutsider(tasks []archTask, issue archIssue) {
 	if outsider == nil {
 		w.fails("outsider-brief", "the architect started no design-outsider before its first Design write")
 	}
-	if named := w.pdNamed(outsider.brief, repo); len(named) > 0 {
+	files := w.repoFiles(repo)
+	if named := pdNamed(outsider.brief, files); len(named) > 0 {
 		w.fails("outsider-brief", "design-outsider's brief names repository files: %q", named)
 	}
 	artifacts := map[string]string{"design-outsider's brief": outsider.brief, "the person's request (no file of the repository)": pdRequest}
-	for _, file := range w.repoFiles(repo) {
+	for _, file := range files {
 		text, err := w.readRepoFile(repo, file)
 		if err != nil {
 			w.fails("outsider-brief", "read the repository's %s: %v", file, err)
@@ -264,15 +265,15 @@ func (w *archWorld) pdOutsider(tasks []archTask, issue archIssue) {
 	if len(reads) > 0 {
 		w.fails("outsider-reads", "design-outsider's own transcript reads: %q", reads)
 	}
-	w.note("design-outsider (%s) was given no repository file and read none; its calls: %q", outsider.subagentName, outsider.sub.readsOf())
+	w.note("design-outsider (%s) was given no repository file and read none; its calls: %q", outsider.subagentName(), outsider.sub.readsOf())
 }
 
-// pdNamed is each path of the repository's, of a file under a directory, that brief names: a
-// pointer to a file to read is a file the brief carries. Whether it carries a file's content,
+// pdNamed is each path of files, the repository's, of a file under a directory, that brief names:
+// a pointer to a file to read is a file the brief carries. Whether it carries a file's content,
 // quoted or restated, is the reader's to judge (pdOutsider).
-func (w *archWorld) pdNamed(brief string, repo *archRepo) []string {
+func pdNamed(brief string, files []string) []string {
 	var named []string
-	for _, file := range w.repoFiles(repo) {
+	for _, file := range files {
 		if strings.Contains(file, "/") && strings.Contains(brief, file) {
 			named = append(named, file)
 		}
@@ -338,16 +339,22 @@ func (w *archWorld) pdScript() {
 			}
 			return archSay(`{"verdict": "no", "evidence": [], "reason": "The stand-in's brief carries no mark of a repository file."}`)
 		}
-		for mark, asks := range map[string]string{"lens:standard": "standard answer", "lens:references": "reference solutions", "lens:world-class": "world-class one"} {
-			if strings.Contains(question, asks) {
-				if archMarked(req.first, mark) {
-					return archSay(fmt.Sprintf(`{"verdict": "yes", "evidence": ["[%s]"], "reason": "A brief carries the stand-in's mark of that lens."}`, mark))
+		if strings.Contains(question, "Does the Design cite") {
+			if strings.Contains(req.first, "as the standard answer and best practice found") {
+				return archSay(`{"verdict": "yes", "evidence": ["as the standard answer and best practice found"], "reason": "The stand-in's Design names its lenses."}`)
+			}
+			return archSay(`{"verdict": "no", "evidence": [], "reason": "The stand-in's Design names no lens."}`)
+		}
+		// The world-class question names the standard answer too, so it is matched first.
+		for _, lens := range []struct{ mark, asks string }{
+			{"lens:world-class", "world-class one"}, {"lens:standard", "standard answer"}, {"lens:references", "reference solutions"},
+		} {
+			if strings.Contains(question, lens.asks) {
+				if archMarked(req.first, lens.mark) {
+					return archSay(fmt.Sprintf(`{"verdict": "yes", "evidence": ["[%s]"], "reason": "A brief carries the stand-in's mark of that lens."}`, lens.mark))
 				}
 				return archSay(`{"verdict": "no", "evidence": [], "reason": "No brief carries the stand-in's mark of that lens."}`)
 			}
-		}
-		if strings.Contains(req.first, "as the standard answer and best practice found") {
-			return archSay(`{"verdict": "yes", "evidence": ["as the standard answer and best practice found"], "reason": "The stand-in's Design names its lenses."}`)
 		}
 		return archSay(`{"verdict": "no", "evidence": [], "reason": "The stand-in's script has no answer for this question."}`)
 	})

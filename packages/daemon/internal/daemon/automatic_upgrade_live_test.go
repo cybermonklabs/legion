@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -148,8 +149,8 @@ type upgradeRun struct {
 	// host is the driver container's address on the kind network, which every pod reaches the
 	// run's services at, and bind the address they listen on.
 	host, bind string
-	// tools is the role-profile proof's run, used for its NATS server, its listener and its writes
-	// to the cluster alone.
+	// tools is the role-profile proof's run, used for its secret files, its NATS server, its
+	// listener and its writes to the cluster alone.
 	tools       *roleProfileRun
 	dsn         string
 	st          *store.Store
@@ -242,8 +243,8 @@ type upgradePod struct {
 	Deleting   bool      `json:"deleting"`
 	Images     []string  `json:"images"`
 	Containers []string  `json:"containers"`
-	// spec is the pod's spec as JSON, which the slot read searches.
-	spec string
+	// spec is the pod's spec, which the slot read searches as JSON.
+	spec corev1.PodSpec
 }
 
 // upgradeDecline is the issue's row of idle_release_declines: the idle release's refusal, or an
@@ -261,6 +262,12 @@ type upgradeDecline struct {
 
 // work is whether the row names work origin does not hold.
 func (d *upgradeDecline) work() bool { return d != nil && (d.Commits > 0 || d.Changed) }
+
+// keeps is whether the row keeps the pod uid over work origin does not hold, checked at or after
+// since.
+func (d *upgradeDecline) keeps(uid string, since time.Time) bool {
+	return d.work() && d.PodUID == uid && !d.CheckedAt.Before(since)
+}
 
 // upgradeRound is the implementer's claim's update round as the claims row holds it.
 type upgradeRound struct {
@@ -313,10 +320,11 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.controller = claim.ControllerToken(r.ptoken)
 	r.ask = "00000000-0000-4000-8000-" + upgradeHex(t, 6)
 	r.stateDir = shortTempDir(t)
-	r.operatorTokenFile = r.secretFile("operator-token", testOperatorToken)
 	envoyToken := "automatic-upgrade-" + upgradeHex(t, 8)
-	r.envoyTokenFile = r.secretFile("envoy-token", envoyToken)
-	r.dispatchTokenFile = r.secretFile("dispatch-token", "automatic-upgrade-dispatch-"+upgradeHex(t, 8))
+	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", evidence: r.evidence, work: r.work, host: r.host, bind: r.bind, envoyToken: envoyToken}
+	r.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
+	r.envoyTokenFile = r.tools.secretFile("envoy-token", envoyToken)
+	r.dispatchTokenFile = r.tools.secretFile("dispatch-token", "automatic-upgrade-dispatch-"+upgradeHex(t, 8))
 	r.instructions = filepath.Join(r.work, "instructions.md")
 	writeProofFile(t, r.instructions, "Automatic upgrade proof: these are the deployment's instructions.\n")
 	r.report = upgradeReport{Control: r.control, Project: r.project, Issue: r.issue, Implementer: string(r.implementer), Ask: r.ask,
@@ -337,7 +345,6 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.front = &roleProfileDispatch{log: evidenceFile(t, filepath.Join(r.evidence, "dispatch-pane-calls.log")), repo: upgradeRepository.String()}
 	r.front.url = serveRoleProfileHTTP(t, r.bind, r.host, r.front)
 	r.front.use(r.board, r.project)
-	r.tools = &roleProfileRun{t: t, runtime: "kubernetes", evidence: r.evidence, work: r.work, host: r.host, bind: r.bind, envoyToken: envoyToken}
 	r.natsURL = r.tools.startNATS()
 	r.tools.natsURL = r.natsURL
 	r.tools.startListener()
@@ -378,13 +385,6 @@ func upgradeHex(t *testing.T, n int) string {
 		t.Fatal(err)
 	}
 	return hex.EncodeToString(raw)
-}
-
-// secretFile writes body into a 0600 file of the run's work directory and answers its path.
-func (r *upgradeRun) secretFile(name, body string) string {
-	path := filepath.Join(r.work, name)
-	writeProofFile(r.t, path, body+"\n")
-	return path
 }
 
 // holdSocket holds a listening socket on a port of the bind address for the whole run and answers
@@ -452,17 +452,15 @@ func (s *upgradeStep) fail(format string, args ...any) {
 // await reads met every two seconds until it answers true, and fails the step once bound has
 // passed, naming what did not happen and the last read. It answers met's last read.
 func (s *upgradeStep) await(bound time.Duration, what string, met func() (bool, string)) string {
-	deadline := time.Now().Add(bound)
-	for {
-		done, read := met()
-		if done {
-			return read
-		}
-		if time.Now().After(deadline) {
-			s.fail("%s did not happen within %s; the last read: %s", what, bound, read)
-		}
-		time.Sleep(2 * time.Second)
+	var read string
+	if !testwait.Holds(bound, 2*time.Second, func() bool {
+		var done bool
+		done, read = met()
+		return done
+	}) {
+		s.fail("%s did not happen within %s; the last read: %s", what, bound, read)
 	}
+	return read
 }
 
 // writeReport writes report.json into the evidence.
@@ -666,7 +664,7 @@ func (r *upgradeRun) refusedRelease(s *upgradeStep) {
 	read := s.await(10*time.Minute, "the idle release's refusal of the pod, whose workspace holds work origin does not", func() (bool, string) {
 		r.noRound(s)
 		decline := r.decline()
-		return decline.work() && decline.PodUID == r.pod1.UID && !decline.CheckedAt.Before(r.part1Since), fmt.Sprintf("%+v", decline)
+		return decline.keeps(r.pod1.UID, r.part1Since), fmt.Sprintf("%+v", decline)
 	})
 	s.note("the release is refused: %s", read)
 	r.awaitHeldTurn(s, "the turn the refusal's message opens")
@@ -692,11 +690,7 @@ func (r *upgradeRun) refusedRelease(s *upgradeStep) {
 // refusal was on record. A turn the daemon's own message does not open within three minutes is
 // opened by a task the operator delivers, which the report records as a person's act.
 func (r *upgradeRun) awaitHeldTurn(s *upgradeStep, what string) {
-	deadline := time.Now().Add(3 * time.Minute)
-	for r.model.holding() == 0 && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Second)
-	}
-	if r.model.holding() == 0 {
+	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool { return r.model.holding() != 0 }) {
 		r.deliver(s, "Automatic upgrade proof: push the work your workspace holds to your issue's branch.")
 	}
 	s.await(5*time.Minute, what, func() (bool, string) {
@@ -729,8 +723,9 @@ func (r *upgradeRun) released(s *upgradeStep) {
 		r.noRound(s)
 		pods := r.livePods(s)
 		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
-		state, _ := r.listed(r.implementer)["state"].(string)
-		return gone && state == string(supervise.StateSuspended), fmt.Sprintf("pods %+v, implementer %s", pods, r.claimLine())
+		listed := r.listed(r.implementer)
+		state, _ := listed["state"].(string)
+		return gone && state == string(supervise.StateSuspended), fmt.Sprintf("pods %+v, implementer %s", pods, upgradeClaimLine(listed))
 	})
 	r.releaseMark = r.model.last()
 	// Part 2's reads of the decline count from here, before the implementer's first turn back
@@ -738,8 +733,8 @@ func (r *upgradeRun) released(s *upgradeStep) {
 	// microsecond before the turn's start (keptMoment), so a moment taken once the turn is open
 	// is later than the keep's.
 	r.part2Since = time.Now()
-	r.snapshot(s, "released")
-	s.note("the pod %s is gone and the implementer is released: %s", r.pod1.UID, r.claimLine())
+	released := r.snapshot(s, "released")
+	s.note("the pod %s is gone and the implementer is released: %s", r.pod1.UID, upgradeClaimLine(released.Claim))
 	switch r.control {
 	case "discard-work":
 		r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
@@ -884,7 +879,7 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 func (r *upgradeRun) firstRoundKeeps(s *upgradeStep) {
 	read := s.await(8*time.Minute, "the first round's read and its keep of the pod", func() (bool, string) {
 		decline, round := r.decline(), r.round()
-		kept := decline.work() && decline.PodUID == r.pod2.UID && !decline.CheckedAt.Before(r.part2Since)
+		kept := decline.keeps(r.pod2.UID, r.part2Since)
 		return kept && round.Round == "", fmt.Sprintf("decline %+v, round %+v", decline, round)
 	})
 	pods := r.livePods(s)
@@ -944,7 +939,8 @@ func (r *upgradeRun) secondRoundReplaces(s *upgradeStep) {
 	r.pod3 = replacement
 	r.report.Rounds = append(r.report.Rounds, second)
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	if !strings.Contains(r.pod3.spec, string(agent)) {
+	spec, _ := json.Marshal(r.pod3.spec)
+	if !strings.Contains(string(spec), string(agent)) {
 		s.fail("the pod %s that replaced %s is built without the slot %s", r.pod3.UID, r.pod2.UID, agent)
 	}
 	r.snapshot(s, "the-second-round-replaces-the-pod")
@@ -966,11 +962,7 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 		}
 		return nil
 	}
-	deadline := time.Now().Add(8 * time.Minute)
-	for find() == nil && time.Now().Before(deadline) {
-		time.Sleep(2 * time.Second)
-	}
-	if find() == nil {
+	if !testwait.Holds(8*time.Minute, 2*time.Second, func() bool { return find() != nil }) {
 		r.deliver(s, "Automatic upgrade proof: go on with the task.")
 	}
 	var turn *upgradeRequest
@@ -1027,8 +1019,7 @@ func (r *upgradeRun) noRound(s *upgradeStep) {
 // opened (released).
 func (r *upgradeRun) declinedIn(uid string, since *time.Time) func() bool {
 	return func() bool {
-		decline := r.decline()
-		return decline.work() && decline.PodUID == uid && !decline.CheckedAt.Before(*since)
+		return r.decline().keeps(uid, *since)
 	}
 }
 
@@ -1076,8 +1067,7 @@ func upgradePodOf(pod corev1.Pod) upgradePod {
 		}
 		p.Containers = append(p.Containers, fmt.Sprintf("%s %s started %s", status.Name, status.ContainerID, started))
 	}
-	spec, _ := json.Marshal(pod.Spec)
-	p.spec = string(spec)
+	p.spec = pod.Spec
 	return p
 }
 
@@ -1151,8 +1141,10 @@ func (r *upgradeRun) listed(token claim.Token) map[string]any {
 }
 
 // claimLine is the implementer as the operator's listing shows it, in one line.
-func (r *upgradeRun) claimLine() string {
-	listed := r.listed(r.implementer)
+func (r *upgradeRun) claimLine() string { return upgradeClaimLine(r.listed(r.implementer)) }
+
+// upgradeClaimLine is a claim as one read of the operator's listing shows it, in one line.
+func upgradeClaimLine(listed map[string]any) string {
 	return fmt.Sprintf("state %v, session %v", listed["state"], listed["session"])
 }
 
@@ -1173,20 +1165,22 @@ func (r *upgradeRun) deliver(s *upgradeStep, task string) {
 }
 
 // snapshot records the task, its session, its pods, the decline and the round on record, the open
-// question and origin's branches at the moment named moment.
-func (r *upgradeRun) snapshot(s *upgradeStep, moment string) {
+// question and origin's branches at the moment named moment, and answers what it recorded.
+func (r *upgradeRun) snapshot(s *upgradeStep, moment string) upgradeSnapshot {
 	issue, _ := r.issueRecord()
 	issueFields := map[string]any{}
 	if issue != nil {
 		issueFields = map[string]any{"phase": issue.Phase, "status": issue.Status, "generation": issue.Generation}
 	}
 	ask, _ := r.rootAsk()
-	r.report.Snapshots = append(r.report.Snapshots, upgradeSnapshot{
+	recorded := upgradeSnapshot{
 		Moment: moment, At: time.Now().UTC(), Claim: r.listed(r.implementer), Pods: r.livePods(s), Decline: r.decline(),
 		Round: r.round(), Ask: ask, Issue: issueFields,
 		Origin: map[string]string{
 			r.origin.branch:            r.origin.head(r.origin.branch),
 			claim.IssueBranch(r.issue): r.origin.head(claim.IssueBranch(r.issue)),
 		},
-	})
+	}
+	r.report.Snapshots = append(r.report.Snapshots, recorded)
+	return recorded
 }

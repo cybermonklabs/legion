@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -52,7 +53,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -246,7 +246,7 @@ func (w *archWorld) serveContents(rw http.ResponseWriter, req *http.Request, rep
 	if ref == "" {
 		ref = "main"
 	}
-	out, err := exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file).Output()
+	out, err := repoShow(repo, ref, file)
 	if err != nil {
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(http.StatusNotFound)
@@ -276,6 +276,25 @@ func (w *archWorld) clone(repo *archRepo, dir string) {
 	if _, err := exec.LookPath("jj"); err == nil {
 		run("jj", "git", "init", "--colocate", dir)
 	}
+}
+
+// openPull opens the pull request of branch on repo through the GitHub stand-in, as the
+// implementer of the issue key opened it, and answers its number.
+func (w *archWorld) openPull(repo *archRepo, branch, key string) int {
+	t := w.t
+	body, _ := json.Marshal(map[string]any{"title": "Refunds", "head": branch, "base": "main", "body": "Refunds for " + key})
+	response, err := http.Post(w.github+"/repos/"+repo.full()+"/pulls", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatalf("open the pull request of %s: %v", branch, err)
+	}
+	defer response.Body.Close()
+	var pull struct {
+		Number int `json:"number"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&pull); err != nil || pull.Number == 0 {
+		t.Fatalf("the GitHub stand-in answered the pull request of %s with %d and no number (%v)", branch, response.StatusCode, err)
+	}
+	return pull.Number
 }
 
 // ---- Dispatch and its person ---------------------------------------------------------------------
@@ -400,11 +419,15 @@ func (w *archWorld) signIn() {
 // running step at the assertion dispatch on any answer but want.
 func (w *archWorld) person(method, path string, body any, want int, into any) {
 	w.t.Helper()
-	status, answer := w.dispatchCall(method, path, body, func(req *http.Request) {
-		req.Header.Set("Cookie", w.cookie.Name+"="+w.cookie.Value)
-		req.Header.Set("Origin", w.scratch.base)
-	})
+	status, answer := w.dispatchCall(method, path, body, w.asPerson)
 	w.decodeAnswer(method, path, status, want, answer, into)
+}
+
+// asPerson identifies a request to the scratch Dispatch as the signed-in person: the session
+// cookie the sign-in gave, sent from the scratch Dispatch's own origin.
+func (w *archWorld) asPerson(req *http.Request) {
+	req.Header.Set("Cookie", w.cookie.Name+"="+w.cookie.Value)
+	req.Header.Set("Origin", w.scratch.base)
 }
 
 // agent is one call of the scratch Dispatch's API as session, an agent's session on the shared
@@ -418,9 +441,7 @@ func (w *archWorld) agent(session, method, path string, body map[string]any, wan
 	if body != nil {
 		sent = body
 	}
-	status, answer := w.dispatchCall(method, path, sent, func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+w.scratch.token)
-	})
+	status, answer := w.dispatchCall(method, path, sent, bearing(w.scratch.token))
 	w.decodeAnswer(method, path, status, want, answer, into)
 }
 
@@ -508,9 +529,7 @@ func (w *archWorld) issues() []archIssue {
 // documentText is the current text of the document id.
 func (w *archWorld) documentText(id string) string {
 	w.t.Helper()
-	status, body := w.dispatchCall(http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(id)+"/text", nil, func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+w.scratch.token)
-	})
+	status, body := w.dispatchCall(http.MethodGet, "/api/v1/artifacts/"+url.PathEscape(id)+"/text", nil, bearing(w.scratch.token))
 	if status != http.StatusOK {
 		w.fails("dispatch", "GET the text of %s = %d: %s", id, status, body)
 	}
@@ -537,9 +556,7 @@ func (w *archWorld) comments(key string) []string {
 			Question string `json:"question"`
 		} `json:"payload"`
 	}
-	status, body := w.dispatchCall(http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?limit=200", nil, func(req *http.Request) {
-		req.Header.Set("Authorization", "Bearer "+w.scratch.token)
-	})
+	status, body := w.dispatchCall(http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?limit=200", nil, bearing(w.scratch.token))
 	if status != http.StatusOK || json.Unmarshal(body, &events) != nil {
 		w.fails("dispatch", "GET the events of %s = %d: %s", key, status, body)
 	}
@@ -679,7 +696,7 @@ func (w *archWorld) launched(token claim.Token, within time.Duration) *localPane
 }
 
 // promptOf is the system prompt token's current pane was launched with: the file its command line
-// names after --append-system-prompt.
+// names after promptWord.
 func (w *archWorld) promptOf(token claim.Token) string {
 	w.t.Helper()
 	pane := w.rt.current(token)
@@ -688,7 +705,7 @@ func (w *archWorld) promptOf(token claim.Token) string {
 	}
 	args := pane.cmd.Args
 	for i, arg := range args {
-		if arg == "--append-system-prompt" && i+1 < len(args) {
+		if arg == promptWord && i+1 < len(args) {
 			body, err := os.ReadFile(args[i+1])
 			if err != nil {
 				w.fails("prompt", "read %s's prompt file %s: %v", token, args[i+1], err)
@@ -696,7 +713,7 @@ func (w *archWorld) promptOf(token claim.Token) string {
 			return string(body)
 		}
 	}
-	w.fails("prompt", "%s's command line names no --append-system-prompt: %q", token, args)
+	w.fails("prompt", "%s's command line names no %s: %q", token, promptWord, args)
 	return ""
 }
 
@@ -771,10 +788,11 @@ func (w *archWorld) keepSession(token claim.Token, label string) {
 		w.t.Errorf("keep the transcript of %s from %s: %v", token, held.SessionFile, err)
 	}
 	dir := strings.TrimSuffix(held.SessionFile, ".jsonl")
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		return
-	}
 	if err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		// A session that started no subagent has no directory of them.
+		if path == dir && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		if err != nil || info.IsDir() {
 			return err
 		}
@@ -800,12 +818,19 @@ func (w *archWorld) keepSession(token claim.Token, label string) {
 // agent), its name, its brief (the call's shared context and the item's own task), and its
 // subagent's transcript where one is found.
 type archTask struct {
-	call         sessionsCall
-	index        int
-	agent, name  string
-	brief, task  string
-	sub          *archSubagent
-	subagentName string
+	call        sessionsCall
+	index       int
+	agent, name string
+	brief, task string
+	sub         *archSubagent
+}
+
+// subagentName is the name of the task's subagent, "" where no transcript of it was found.
+func (task archTask) subagentName() string {
+	if task.sub == nil {
+		return ""
+	}
+	return task.sub.name
 }
 
 // tasks is every subagent the session's `task` calls started among its first n calls (all of
@@ -831,7 +856,7 @@ func (s archSession) tasks(n int) []archTask {
 			for j := range s.subagents {
 				sub := &s.subagents[j]
 				if (each.name != "" && sub.name == each.name) || (each.task != "" && strings.Contains(sub.assignment, archHead(each.task, 300))) {
-					each.sub, each.subagentName = sub, sub.name
+					each.sub = sub
 					break
 				}
 			}
@@ -864,12 +889,7 @@ func archCallBody(call sessionsCall) string {
 				walk(each)
 			}
 		case map[string]any:
-			keys := make([]string, 0, len(v))
-			for key := range v {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
-			for _, key := range keys {
+			for _, key := range slices.Sorted(maps.Keys(v)) {
 				walk(v[key])
 			}
 		}
@@ -924,20 +944,15 @@ func (sub archSubagent) readsOf() []string {
 // lastReply is sub's last reply: its report to its caller.
 func (sub archSubagent) lastReply() string { return sub.read.lastReply() }
 
-// awaitSession waits up to within, at the pace of every, for done to hold of token's session, and
+// awaitSession waits up to within for done to hold of token's session, read every 10 seconds, and
 // answers the session as it stood when it held, or as it stands at the bound with false.
 func (w *archWorld) awaitSession(token claim.Token, within time.Duration, done func(archSession) bool) (archSession, bool) {
-	deadline := time.Now().Add(within)
-	for {
-		s := w.session(token)
-		if done(s) {
-			return s, true
-		}
-		if time.Now().After(deadline) {
-			return s, false
-		}
-		time.Sleep(10 * time.Second)
-	}
+	var s archSession
+	held := testwait.Holds(within, 10*time.Second, func() bool {
+		s = w.session(token)
+		return done(s)
+	})
+	return s, held
 }
 
 // ---- the reader ----------------------------------------------------------------------------------
@@ -962,14 +977,9 @@ const archReaderMark = "You are a fresh reader of one artifact of a scratch run.
 // running step at the assertion reader where no reader answers, or its answer holds no verdict.
 func (w *archWorld) judge(name, words, question string, artifacts map[string]string) archVerdict {
 	w.t.Helper()
-	names := make([]string, 0, len(artifacts))
-	for each := range artifacts {
-		names = append(names, each)
-	}
-	sort.Strings(names)
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "The check's words:\n\n<check>\n%s\n</check>\n\n", words)
-	for _, each := range names {
+	for _, each := range slices.Sorted(maps.Keys(artifacts)) {
 		fmt.Fprintf(&prompt, "<artifact name=%q>\n%s\n</artifact>\n\n", each, artifacts[each])
 	}
 	fmt.Fprintf(&prompt, "The question: %s\n\nAnswer with one JSON object and nothing else: "+
@@ -1056,8 +1066,8 @@ func (w *archWorld) ask(body []byte) (string, error) {
 // ---- the stand-in --------------------------------------------------------------------------------
 
 // archRequest is one Messages request a pane or the reader sent the stand-in, as a policy reads
-// it: its pane (the provider's path), its kind, its system prompt, its user text, and every tool
-// call the conversation holds with each call's result.
+// it: its pane (the provider's path), its kind, its body's size in bytes, its system prompt, its
+// user text, and every tool call the conversation holds with each call's result.
 //
 // first is the conversation's opening, every user message before its first assistant message:
 // Oh My Pi sends a session's reminder as a user message of its own, so a pane's task or a
@@ -1070,7 +1080,7 @@ type archRequest struct {
 	pane   string
 	kind   string
 	at     time.Time
-	body   []byte
+	bytes  int
 	system string
 	first  string
 	last   string
@@ -1156,9 +1166,7 @@ func newArchStandin(t *testing.T, dir string) *archStandin {
 
 // provider is the models.yml entry of the provider name at the stand-in's path.
 func (s *archStandin) provider(name, path string) string {
-	return fmt.Sprintf("  %s:\n    baseUrl: %s/%s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-		"    models:\n      - id: %s\n        name: %s\n        input: [text]\n        contextWindow: 200000\n        maxTokens: 8192\n",
-		name, s.url, path, name+standinModelID, name)
+	return standinProviderEntry(name, s.url+"/"+path, true)
 }
 
 // set makes policy the answer of every turn of pane.
@@ -1227,7 +1235,7 @@ func (s *archStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // parseArchRequest reads one Messages request's body.
 func parseArchRequest(pane string, body []byte) *archRequest {
-	got := &archRequest{pane: pane, at: time.Now(), body: body, kind: "turn"}
+	got := &archRequest{pane: pane, at: time.Now(), bytes: len(body), kind: "turn"}
 	switch {
 	case bytes.Contains(body, []byte(compactHandoffMarker)) || bytes.Contains(body, []byte(compactSummaryMarker)):
 		got.kind = "summary"
@@ -1322,7 +1330,7 @@ func (s *archStandin) writeIndex() {
 	var lines bytes.Buffer
 	for _, got := range s.seen {
 		line, _ := json.Marshal(map[string]any{"n": got.n, "pane": got.pane, "kind": got.kind, "at": got.at.UTC().Format(time.RFC3339Nano),
-			"bytes": len(got.body), "first": archHead(got.first, 200), "last": archHead(got.last, 300), "answer": archHead(got.answer, 300)})
+			"bytes": got.bytes, "first": archHead(got.first, 200), "last": archHead(got.last, 300), "answer": archHead(got.answer, 300)})
 		lines.Write(append(line, '\n'))
 	}
 	if err := os.WriteFile(filepath.Join(s.dir, "index.jsonl"), lines.Bytes(), 0o600); err != nil {
@@ -1333,14 +1341,16 @@ func (s *archStandin) writeIndex() {
 // archMarked is whether text carries the stand-in's mark of a brief it wrote ([mark]).
 func archMarked(text, mark string) bool { return strings.Contains(text, "["+mark+"]") }
 
-// errArchNoFile is a read of a file the stand-in's run does not hold.
-var errArchNoFile = errors.New("no such file")
+// repoShow is file's bytes in repo at ref, as `git show <ref>:<file>` prints them.
+func repoShow(repo *archRepo, ref, file string) ([]byte, error) {
+	return exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file).Output()
+}
 
 // readRepoFile is file's text in repo at main.
 func (w *archWorld) readRepoFile(repo *archRepo, file string) (string, error) {
-	out, err := exec.Command("git", "--git-dir", repo.git.Dir(), "show", "main:"+file).Output()
+	out, err := repoShow(repo, "main", file)
 	if err != nil {
-		return "", fmt.Errorf("%s in %s: %w", file, repo.full(), errArchNoFile)
+		return "", fmt.Errorf("%s in %s: no such file", file, repo.full())
 	}
 	return string(out), nil
 }
@@ -1352,11 +1362,6 @@ func (w *archWorld) repoFiles(repo *archRepo) []string {
 		w.t.Fatalf("list %s's files: %v", repo.full(), err)
 	}
 	return strings.Fields(string(out))
-}
-
-// archContext is a context for a call the world makes of its own.
-func archContext(within time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), within)
 }
 
 // ---- a running issue, the gateway's requests -----------------------------------------------------
@@ -1373,9 +1378,10 @@ type archSeedClaim struct {
 // seedRunning records held as the daemon holds an issue of a running tree at its boot (rig.seed's
 // shape, over the scratch Dispatch): the issue in its phase, holding its admission slot with its
 // lifecycle open, its pull request where pull names one, and each of claims mid-launch with its
-// pending task, which the pane the boot relaunches is sent once it reports ready. It answers the
-// architect's start task, "" where no architect is seeded.
-func (w *archWorld) seedRunning(held record.Issue, pull *record.PullRequest, claims []archSeedClaim) string {
+// pending task, which the pane the boot relaunches is sent once it reports ready. It writes no role
+// prompt file below the state directory, which a launch would give its pane in place of the
+// composed prompt (specs.rolePromptPaths), so each pane launches on its composed prompt.
+func (w *archWorld) seedRunning(held record.Issue, pull *record.PullRequest, claims []archSeedClaim) {
 	t := w.t
 	ctx := context.Background()
 	var start string
@@ -1403,11 +1409,10 @@ func (w *archWorld) seedRunning(held record.Issue, pull *record.PullRequest, cla
 	if _, err := w.st.OpenTreeLifecycle(ctx, w.project, held.Tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", held.Tree, err)
 	}
-	architect := ""
 	for _, seeded := range claims {
 		task := seeded.task
 		if seeded.role == claim.RoleArchitect && task == "" {
-			task, architect = start, start
+			task = start
 		}
 		if _, err := w.st.AdmitClaim(ctx, supervise.Claim{Token: seeded.token, Project: w.project, Tree: held.Tree, Issue: held.Key, Role: seeded.role,
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
@@ -1419,10 +1424,8 @@ func (w *archWorld) seedRunning(held record.Issue, pull *record.PullRequest, cla
 				t.Fatalf("record the task %s's start left pending: %v", seeded.token, err)
 			}
 		}
-		writePrompt(t, w.cfg, seeded.token)
 		w.note("seeded %s (%s), its claim %s mid-launch, its pending task: %q", held.Key, held.Phase, seeded.token, archHead(task, 300))
 	}
-	return architect
 }
 
 // runningIssue is the record of Dispatch's issue as a running tree's member at ph: handed over, of
@@ -1475,12 +1478,12 @@ func (w *archWorld) recordGateway(base string) string {
 	return "http://" + listener.Addr().String()
 }
 
-// requestSystems is the system prompt of each model request the run kept (model-requests/), in
-// the order they were sent, the stand-in's and the gateway recorder's alike.
-func (w *archWorld) requestSystems() []string {
+// firstRequestSystem is the system prompt of the first model request the run kept
+// (model-requests/, the stand-in's and the gateway recorder's alike) whose system prompt holds
+// holds, walking the requests by file name, and false where none holds it.
+func (w *archWorld) firstRequestSystem(holds string) (string, bool) {
 	dir := filepath.Join(w.evidence, "model-requests")
 	entries, _ := os.ReadDir(dir)
-	var systems []string
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -1495,11 +1498,11 @@ func (w *archWorld) requestSystems() []string {
 		if json.Unmarshal(body, &request) != nil {
 			continue
 		}
-		if system, _ := contentText(request.System); system != "" {
-			systems = append(systems, system)
+		if system, _ := contentText(request.System); system != "" && strings.Contains(system, holds) {
+			return system, true
 		}
 	}
-	return systems
+	return "", false
 }
 
 // archSkillsBlock is the list of skills Oh My Pi offers a session, in its system prompt.
