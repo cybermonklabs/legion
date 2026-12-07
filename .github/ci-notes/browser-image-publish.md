@@ -40,7 +40,8 @@ Older rules run without a helper. A base rule that requires a missing helper fai
 A current recipe label passes.
 A stale label qualifies only when readable and nonempty, the recipe changes, and the row retains the single valid base digest.
 Missing labels, unreadable bases or pins, unchanged recipes and replacement or rollback digests do not qualify.
-Retaining a base pin proves no new publication. Package mode does not verify provenance.
+Retaining a base pin proves no new publication.
+The package check's rule 12 still verifies the retained pin's attestation, with the identity `pin-built` asks for.
 Every requested package check without a recipe delta refuses a stale pin until the trusted update merges.
 
 The daily CI run requests this check without cache reuse.
@@ -77,7 +78,10 @@ gh attestation verify "oci://ghcr.io/cybermonklabs/legion/ci@$digest" \
 Approve the pin only if this command verifies the exact proposed digest.
 Do not run scripts or import modules from the change under review to obtain this verdict.
 
-The image gate's package mode checks the recipe label, not provenance.
+Rule 12 of `.github/scripts/check-ci-images.sh`, in the package check, also verifies the attestation of each `built` row the package holds, with the identity, source ref and runner flag of the command above, and refuses a row without one at once.
+Rule 12 and `pin-built` take those arguments from `.github/scripts/ci_images.py#browser_attestation_verify_args`.
+A pull request runs its own copy of rule 12, so the verdict on a pin does not rest on it: the command above, run from a trusted checkout, stays that verdict.
+The package check's rule 10 reads the recipe label, which is not provenance.
 The router's `changes` job also holds package write access to copy upstream images and tool assets.
 The attestation distinguishes the browser image built on `main` from other images in the package.
 
@@ -119,7 +123,5 @@ A push to `main` that does not match the publisher's path filter does not restar
 The `attest` job is a job of this workflow, not of the build it calls: the Sigstore certificate of
 an attestation names the workflow file whose job made it and the ref the run carried, so its
 identity is `https://github.com/<repository>/.github/workflows/browser-image-publish.yaml@refs/heads/main`.
-That is the identity the pin tool asks `gh attestation verify` for, with `--source-ref
-refs/heads/main` and `--deny-self-hosted-runners`. The job holds `id-token: write` and
-`attestations: write`, runs only `actions/attest-build-provenance`, and attests the digest the build
-recorded and the push checked.
+That is the identity the pin tool asks `gh attestation verify` for, and rule 12 of `.github/scripts/check-ci-images.sh` asks for it of each `built` row the package holds, each with `--source-ref refs/heads/main` and `--deny-self-hosted-runners`.
+The job holds `id-token: write` and `attestations: write`, runs only `actions/attest-build-provenance`, and attests the digest the build recorded and the push checked.

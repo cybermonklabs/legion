@@ -48,8 +48,11 @@
 # the recipe on main, pushes its OCI archive and attests the digest.
 # From a trusted checkout, run `.github/scripts/mirror-ci-images.sh pin-built <Dockerfile>` in
 # a later pull request. It verifies main-publisher provenance, then updates the row and every
-# matching .github consumer. Verify the proposed digest independently before approving it
-# (.github/ci-notes/browser-image-publish.md).
+# matching .github consumer. Rule 12 of the gate's package mode verifies the same attestation,
+# with the same `gh attestation verify` call, for every `built` row the package holds. Still
+# verify the proposed digest independently from a trusted checkout before approving it
+# (.github/ci-notes/browser-image-publish.md), because a pull request runs its own copy of
+# rule 12.
 # Rule 10 permits a changed recipe to retain only its declared base's valid digest.
 # Until the pin update merges, a change with no recipe delta fails package admission,
 # including the daily audit. Retaining the base pin does not prove publication.

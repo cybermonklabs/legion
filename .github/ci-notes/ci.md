@@ -140,6 +140,9 @@ In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
+Of the three jobs, only shard holds `attestations: read`, for `//.github/scripts:check_ci_images_package`, which runs in an arm64 shard entry (#what-the-changes-job-copies-and-why-the-order-is-the-point).
+That target's rule 12 runs `gh attestation verify` of each `built` row of .github/ci-images.yaml the package holds, and GitHub answers that read only for a token holding `attestations: read`.
+
 The shared `.github/actions/setup-bazel` action alone enables unprivileged user namespaces for every shard entry before its configuration groups run.
 The shard caller leaves `restore-cache` and `restore-disk-cache` at their `true` defaults, so the action runs its namespace step.
 The machine watch needs its own user, mount and PID namespaces and a private tmpfs mount.
@@ -533,6 +536,7 @@ Each job's block holds the scopes its own steps use, and the line of each scope 
 - shard, browser, lint and browser-report: `id-token: write`, the OIDC token setup-bazel trades for the remote cache's reader role (#the-remote-cache-each-bazel-job-reads), and the two scopes of the ci-ok-report step each of them ends with.
   `actions: read` reads the run's jobs, which that step names in the check it posts, and `checks: write` posts ci-ok.
   lint's quality-report step posts its own check run with that `checks: write` too (#the-quality-report-in-the-lint-job).
+  shard also holds `attestations: read`, for the package check's rule 12 (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 
 - changes: the ghcr.io push its copy makes (#why-the-changes-job-holds-packages-write), and setup-bazel's `id-token: write`.
 
@@ -1025,6 +1029,8 @@ It runs on a pull request, a merge group and a dispatch, which is every event th
 The immutable commit is part of this target's native key, not a global environment input for unrelated targets.
 The script invokes `edited-migrations-base.sh` in keyed mode at that same working path.
 It fetches the declared object when absent and exports it as `RECIPE_BASE`, without reading the event or choosing another base.
+Its rule 12 also reads GitHub's attestations: one `gh attestation verify` of each `built` row the package holds, with the arguments `.github/scripts/ci_images.py#browser_attestation_verify_args` gives, which `mirror-ci-images.sh pin-built` calls gh with too.
+The shard job holds `attestations: read` for that read (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 The [browser publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines rule 10's recipe comparison and retained-base-pin exception.
 It also defines independent pinning and the stale-pin interval for requested package checks.
 
