@@ -50,7 +50,7 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 		t.Fatal("a refused writers-only read returned no error")
 	}
 	p := windowFactsOf(t, r, 7)
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA, Unread: p.Facts.Unread}, []string{"ci-ok"})
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA, Unread: p.Facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	if ready.Ready || ready.Unread != "the reviews of #7" {
 		t.Fatalf("Ready(#7) after a refused read = %+v, want not ready with its reviews unread", ready)
 	}

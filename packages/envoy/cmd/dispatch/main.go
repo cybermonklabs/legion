@@ -180,7 +180,12 @@ type bootConfig struct {
 	// most entries its merge queue holds before the window's evaluator frees no more pull requests
 	// (mergeWindowQueueCaps); a repository it does not name has no cap.
 	MergeWindowQueueCaps mergewindow.QueueCaps
-	IdentityHeader       string
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -1610,17 +1615,19 @@ func main() {
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks.
 		evaluator := &mergewindow.Evaluator{
-			Pool:      database.Pool,
-			GitHub:    appCtx.GitHub(),
-			Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
-			Repos:     mergeWindow,
-			QueueCaps: boot.MergeWindowQueueCaps,
-			Log:       slog.Default(),
+			Pool:          database.Pool,
+			GitHub:        appCtx.GitHub(),
+			Worker:        conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Repos:         mergeWindow,
+			QueueCaps:     boot.MergeWindowQueueCaps,
+			ApprovalCheck: boot.MergeWindowApprovalCheck,
+			Log:           slog.Default(),
 			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 			},
 		}
-		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps, "worker", redact.URL(boot.MergeWindowWorkerURL))
+		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
+			"approval_check", boot.MergeWindowApprovalCheck.Name, "approval_app_id", boot.MergeWindowApprovalCheck.AppID, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
@@ -2329,6 +2336,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {

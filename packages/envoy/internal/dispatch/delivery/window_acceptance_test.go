@@ -52,7 +52,7 @@ func TestABotReviewerIsOneRowWhicheverPathWroteIt(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: "head-7", FactsHead: "head-7", ChecksHead: "head-7", Approvals: approvals}, []string{"ci-ok"})
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: "head-7", FactsHead: "head-7", ChecksHead: "head-7", Approvals: approvals}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	if len(got) != 1 || !strings.Contains(got[0], "CHANGES_REQUESTED") || ready.Ready {
 		t.Fatalf("#7's reviews = %q and Ready = %+v; want the bot's one row, CHANGES_REQUESTED, and #7 not ready", got, ready)
 	}
@@ -90,7 +90,7 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 8`).Scan(&reviews); err != nil || reviews != 0 {
 		t.Fatalf("#8 keeps %d reviews (%v), want none: an authorless review is no opinion", reviews, err)
 	}
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: "head-8", ChecksHead: "head-8"}, []string{"ci-ok"})
+	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: "head-8", ChecksHead: "head-8"}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
 	if ready.Ready || ready.Unread != "" {
 		t.Fatalf("Ready(#8) = %+v, want not ready with nothing unread", ready)
 	}
@@ -126,7 +126,7 @@ func TestASettlementsRunningChecksAreNoFailedChecks(t *testing.T) {
 	for j := range pr.Approvals {
 		pr.Approvals[j].Proof = mergewindow.Readiness{Ready: pr.Approvals[j].Commit == pr.Head}
 	}
-	if ready := mergewindow.Ready(pr, []string{"ci-ok"}); ready.Ready || ready.Reason != "the required check ci-ok is still running at h1" {
+	if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok is still running at h1" {
 		t.Fatalf("Ready(#7) = %+v, want not ready while its required ci-ok runs", ready)
 	}
 }

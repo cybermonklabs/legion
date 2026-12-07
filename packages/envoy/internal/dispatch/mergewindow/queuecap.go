@@ -44,6 +44,32 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
+// ParseApprovalCheck reads the approval check's setting: name, the check run's name, and appID,
+// the GitHub App whose run of it counts, each trimmed, with repos, the window's repository list.
+// Both blank is no approval check, review mode in every repository (ApprovalCheck{}). Otherwise
+// both are set, appID is a positive whole number, name is not CheckRunName, the window's own
+// check run, and repos names a repository; anything else is refused, saying which.
+func ParseApprovalCheck(name, appID string, repos []string) (ApprovalCheck, error) {
+	name, appID = strings.TrimSpace(name), strings.TrimSpace(appID)
+	if name == "" && appID == "" {
+		return ApprovalCheck{}, nil
+	}
+	id, err := strconv.ParseInt(appID, 10, 64)
+	switch {
+	case appID == "":
+		return ApprovalCheck{}, fmt.Errorf("the approval check %q has no App id: set both or neither", name)
+	case name == "":
+		return ApprovalCheck{}, fmt.Errorf("the App id %q has no approval check: set both or neither", appID)
+	case err != nil || id < 1:
+		return ApprovalCheck{}, fmt.Errorf("the App id %q is not a positive whole number", appID)
+	case name == CheckRunName:
+		return ApprovalCheck{}, fmt.Errorf("the approval check %q is the merge window's own check run", name)
+	case len(repos) == 0:
+		return ApprovalCheck{}, fmt.Errorf("set while the merge window serves no repository")
+	}
+	return ApprovalCheck{Name: name, AppID: id}, nil
+}
+
 // Apply is s with its repository's cap. It is the one place a cap enters a snapshot, so the
 // evaluator's pass and the tail removal's command read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {

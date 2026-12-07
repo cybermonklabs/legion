@@ -208,6 +208,46 @@ func TestApprovalCarry(t *testing.T) {
 			t.Fatalf("an older approval bypassed its unavailable clean-suffix proof: calls=%d verdict=%+v", calls.Load(), got)
 		}
 	})
+	// In check mode approval is the approval check alone, so the evaluator asks the conflict worker
+	// for no approval proof: a review of an earlier head, which review mode carries only on the
+	// worker's proof, asks nothing, and the passing run of the check at the head makes the pull
+	// request ready. The same snapshot with no approval check configured asks for that proof.
+	t.Run("in check mode the evaluator asks for no approval proof", func(t *testing.T) {
+		var calls atomic.Int64
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		t.Cleanup(server.Close)
+		worker := h.Evaluator.Worker
+		h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+		h.Evaluator.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+		defer func() { h.Evaluator.Worker, h.Evaluator.ApprovalCheck = worker, mergewindow.ApprovalCheck{} }()
+		reads := h.GitHub.CommitAccountReads()
+		p := pull(400, issueRank(2, "ACME", "A"), atHead(resolved))
+		p.Approvals = []mergewindow.Approval{approve("alice", same)}
+		p.FirstApproved, p.ApprovalReads = same, slices.Clone(p.Approvals)
+		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: resolved, AppID: 7, ID: 1, Conclusion: "success"}
+		s := window(p)
+		s.Repo, s.BaseSHA, s.RequiredChecks = mergewindowtest.Repo, nextBase, append(s.RequiredChecks, "dispatch-approval")
+		h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+		h.Pass()
+		posts := h.Posted()
+		got := posts[len(posts)-1]
+		if got.Head != resolved || got.Conclusion != "success" || !strings.Contains(got.Summary, "; approval check dispatch-approval passed at "+resolved[:7]+")") {
+			t.Fatalf("check mode did not judge #400 ready by its approval check: %+v", got)
+		}
+		if calls.Load() != 0 || h.GitHub.CommitAccountReads() != reads {
+			t.Fatalf("check mode asked for approval proof: worker calls=%d, account reads=%d -> %d", calls.Load(), reads, h.GitHub.CommitAccountReads())
+		}
+		h.Evaluator.ApprovalCheck = mergewindow.ApprovalCheck{}
+		h.Pass()
+		posts = h.Posted()
+		got = posts[len(posts)-1]
+		if calls.Load() == 0 || got.Conclusion != "failure" || !strings.Contains(got.Summary, "the approval carry of #400") {
+			t.Fatalf("review mode asked no approval proof of a review of an earlier head: calls=%d verdict=%+v", calls.Load(), got)
+		}
+	})
 	t.Run("different reviewers can read each others merges", func(t *testing.T) {
 		x := mergewindowtest.NewHarness(t, storetest.Open(t))
 		x.Evaluator.Worker = h.Evaluator.Worker

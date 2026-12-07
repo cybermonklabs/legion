@@ -17,13 +17,16 @@ const CheckRunName = "merge-window"
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
-// an event carries it again. Approval.Proof holds the evaluator's derived proof separately.
+// an event carries it again. Approval.Proof holds the evaluator's derived proof separately. Which
+// approval fact holds readiness depends on the repository's mode (Ready): an unread reviews fact
+// in review mode alone, an unread approval check in check mode alone.
 const (
-	UnreadState   = "state"   // the head the facts were read at and its draft flag
-	UnreadReviews = "reviews" // the reviewers' opinions
-	UnreadChecks  = "checks"  // the checks at the head
-	UnreadStack   = "stack"   // the GitHub stack the pull request is in
-	UnreadQueue   = "queue"   // whether it is in the merge queue
+	UnreadState         = "state"          // the head the facts were read at and its draft flag
+	UnreadReviews       = "reviews"        // the reviewers' opinions
+	UnreadChecks        = "checks"         // the checks at the head
+	UnreadStack         = "stack"          // the GitHub stack the pull request is in
+	UnreadQueue         = "queue"          // whether it is in the merge queue
+	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
 
 // DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
@@ -53,6 +56,24 @@ type Approval struct {
 	Proof            Readiness `json:"-"`
 }
 
+// ApprovalCheck is the deployment's approval check: the check run's name and the GitHub App
+// whose run of it counts. Name "" means none is configured, and every repository is in review
+// mode. A repository is in check mode while its required checks name Name (Ready).
+type ApprovalCheck struct {
+	Name  string
+	AppID int64
+}
+
+// ApprovalCheckRun is GitHub's newest run of the approval check by the trusted App at a commit,
+// as the loader read it from GitHub's check run.
+type ApprovalCheckRun struct {
+	Head        string    // the commit GitHub's run is at
+	AppID       int64     // the App GitHub's run names
+	ID          int64     // GitHub's check run id
+	Conclusion  string    // GitHub's conclusion word, "" while the run has not completed
+	CompletedAt time.Time // zero while the run has not completed
+}
+
 // conflictMerge is a merge the base lacks with at least one parent the base holds, at any position.
 // It has more than two parents, or its clean re-merge conflicts or writes another tree.
 // Commit names the merge. Author and Committer are its linked GitHub logins as GitHub gives them,
@@ -74,6 +95,10 @@ type StackPlace struct {
 // the historical writer approvals that still record independent reads, including reviews made
 // stale by later commits. Nil means that history was not read. Those reads do not establish
 // readiness: an approval in Approvals must stand at Head or carry through clean base merges.
+// Approvals, FirstApproved and ApprovalReads are the approval evidence of a repository in review
+// mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest run of the configured
+// approval check by the trusted App at FactsHead, nil where the loader's read at FactsHead found
+// none. Each mode reads only its own evidence.
 // FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
 // check run and commit status there passed, and RunningChecks every name with a check run or a
 // status there still running and none failed: delivery derives the three from one view of the
@@ -100,6 +125,7 @@ type PullRequest struct {
 	Approvals                         []Approval
 	FirstApproved                     string
 	ApprovalReads                     []Approval
+	ApprovalCheck                     *ApprovalCheckRun
 	FailedChecks                      []string
 	PassedChecks                      []string
 	RunningChecks                     []string
@@ -112,14 +138,17 @@ type PullRequest struct {
 	Conflicting                       bool
 }
 
-// Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued",
-// "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for an approval
-// of an earlier head that Head carries), or, when a fact Ready needs was not read, which one.
-// Reason explains a settled refusal: a conflict with the base, a resolution with no independent
-// read when no approval makes the pull request ready, or a required check that failed, still runs
-// or has no run at the head. Basis is for ready only. Since is when a pull request ready on its
-// approval became ready: the time of the earliest standing approval whose proof makes it ready,
-// zero on the queued basis or where no such approval's time is recorded.
+// Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
+// review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
+// an approval of an earlier head that Head carries; in check mode "approval check <name> passed
+// at <sha7>"), or, when a fact Ready needs was not read, which one. Reason explains a settled
+// refusal: a conflict with the base; in review mode a resolution with no independent read when
+// no approval makes the pull request ready; in check mode no run of the approval check by its
+// App at the head, or one still running or concluded otherwise than success; or a required check
+// that failed, still runs or has no run at the head. Basis is for ready only. Since is when a
+// pull request ready on its approval became ready: in review mode the time of the earliest
+// standing approval whose proof makes it ready, in check mode the time the approval check's run
+// completed; zero on the queued basis or where no such time is recorded.
 type Readiness struct {
 	Ready                 bool
 	Basis, Unread, Reason string

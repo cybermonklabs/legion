@@ -34,14 +34,16 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the repository's last complete read
 // (ReadAt, nil before the first), its default branch and that branch's head, the checks its
-// rules require, the heads of its open merge groups, its merge queue as the last recorded read of
-// it found it, front first, and when that read began (QueueReadAt, nil before the first), its pull
-// requests, and the issues they name.
+// rules require, the deployment's approval check (Snapshot.ApprovalCheck), the heads of its open
+// merge groups, its merge queue as the last recorded read of it found it, front first, and when
+// that read began (QueueReadAt, nil before the first), its pull requests, and the issues they
+// name.
 type SnapshotInput struct {
 	Repo                   string
 	ReadAt                 *time.Time
 	DefaultBranch, BaseSHA string
 	RequiredChecks         []string
+	ApprovalCheck          ApprovalCheck
 	MergeGroups            []string
 	Queue                  []QueueEntry
 	QueueReadAt            *time.Time
@@ -65,7 +67,7 @@ type SnapshotInput struct {
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, MergeGroups: in.MergeGroups, Queue: in.Queue,
+		RequiredChecks: in.RequiredChecks, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue,
 		PullRequests: make([]PullRequest, len(in.PullRequests)),
 	}
 	switch {

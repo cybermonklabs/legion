@@ -48,12 +48,12 @@ const (
 	askTimeout = 5 * time.Minute
 	// verdictRowLife is how long a posted verdict of a head the window no longer judges is kept.
 	verdictRowLife = 7 * 24 * time.Hour
-	// verdictRules names the rules a pass judges and posts by: Evaluate, Ready, CompareRank,
-	// BuildSnapshot, the queue cap and the check run's copy. Raise it on any change to them. A
-	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
-	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
-	// to tell it apart.
-	verdictRules = 5
+	// verdictRules names the rules a pass judges and posts by: Evaluate, Ready and its approval
+	// source by repository (review or check mode), CompareRank, BuildSnapshot, the queue cap and
+	// the check run's copy. Raise it on any change to them. A stamped build is a new identity at
+	// each release on its own (Evaluator.Build); an unstamped one, a test's or a build from a
+	// changed checkout, has only this and conflicts.MethodVersion to tell it apart.
+	verdictRules = 6
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -72,7 +72,11 @@ type Evaluator struct {
 	// judged (QueueCaps.Apply): the setting's value, so a change of it changes the next pass's
 	// verdicts.
 	QueueCaps QueueCaps
-	Log       *slog.Logger
+	// ApprovalCheck is the deployment's approval check, set on each snapshot Load answers before it
+	// is judged (Snapshot.ApprovalCheck), beside its cap: the setting's value, so a change of it
+	// judges every head again (fingerprintOf). Name "" puts every repository in review mode.
+	ApprovalCheck ApprovalCheck
+	Log           *slog.Logger
 	// Clock is the evaluator's time: clock.Real when nil. A test sets a clocktest.Fake.
 	Clock clock.Clock
 	// Build names the build whose rules judge, which each pass's completed input is of
@@ -209,12 +213,14 @@ func admissionLog(admissions []Admission) []string {
 }
 
 // snapshot is the snapshot one repository's pass judges at now: Load's answer with the cap
-// QueueCaps gives the repository, the one place the setting's value reaches a pass.
+// QueueCaps gives the repository and the deployment's ApprovalCheck, the one place each setting's
+// value reaches a pass.
 func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (Snapshot, error) {
 	s, err := e.Load(ctx, repo, now)
 	if err != nil {
 		return Snapshot{}, err
 	}
+	s.ApprovalCheck = e.ApprovalCheck
 	return e.QueueCaps.Apply(s), nil
 }
 
@@ -415,9 +421,11 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// needsCarry excludes a known refusal and a read queue place: neither needs approval proof.
-func needsCarry(p PullRequest) bool {
-	return !queuedAndRead(p) && !p.Draft && !p.Conflicting && len(p.Approvals) > 0
+// needsCarry excludes a known refusal, a read queue place and a repository in check mode
+// (checkMode, with required and approval, its snapshot's): none needs approval proof, so the
+// worker is asked for none.
+func needsCarry(p PullRequest, required []string, approval ApprovalCheck) bool {
+	return !checkMode(required, approval) && !queuedAndRead(p) && !p.Draft && !p.Conflicting && len(p.Approvals) > 0
 }
 
 // approvalPairs reads the head's conflict merges, the first approved boundary, and each
@@ -488,7 +496,7 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	var keys []carryKey
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
-		if !needsCarry(*p) {
+		if !needsCarry(*p, s.RequiredChecks, s.ApprovalCheck) {
 			continue
 		}
 		p.Approvals = slices.Clone(p.Approvals)
@@ -573,7 +581,7 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	exactByPull := make([]bool, len(s.PullRequests))
 	var commits []string
 	for i, p := range s.PullRequests {
-		if !needsCarry(p) || unknown[i] {
+		if !needsCarry(p, s.RequiredChecks, s.ApprovalCheck) || unknown[i] {
 			continue
 		}
 		mergesByPull[i], exactByPull[i] = approvalMerges(p, bases[i], carried[bases[i]])
@@ -588,7 +596,7 @@ func (e *Evaluator) carry(ctx context.Context, repo, token string, s *Snapshot, 
 	for i := range s.PullRequests {
 		p := &s.PullRequests[i]
 		switch {
-		case !needsCarry(*p):
+		case !needsCarry(*p, s.RequiredChecks, s.ApprovalCheck):
 		case unknown[i]:
 			proveBaseUnknown(p)
 		default:

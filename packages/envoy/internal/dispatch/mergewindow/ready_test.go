@@ -134,7 +134,7 @@ func TestReadyPullRequest(t *testing.T) {
 			p := approved
 			p.Approvals = append([]Approval(nil), approved.Approvals...)
 			row.change(&p)
-			got := Ready(p, required)
+			got := Ready(p, required, ApprovalCheck{})
 			if got.Ready != row.ready || got.Unread != row.unread {
 				t.Fatalf("Ready = %+v, want ready=%v unread=%q", got, row.ready, row.unread)
 			}
@@ -261,7 +261,7 @@ func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
 			if row.reads != nil {
 				p.FirstApproved = row.reads[0].Commit
 			}
-			got := Ready(p, nil)
+			got := Ready(p, nil, ApprovalCheck{})
 			if !got.Ready || !got.Since.Equal(row.want) {
 				t.Fatalf("Ready = %+v, want ready since %v", got, row.want)
 			}

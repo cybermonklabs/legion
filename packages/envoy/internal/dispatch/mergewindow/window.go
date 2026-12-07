@@ -13,13 +13,16 @@ import (
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
-// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), and, in Unread, why its
-// GitHub facts cannot be trusted as a whole ("" when they can). Published is, of the heads of the
-// pull requests whose queue move waits for a read, those at which a merge-window run is published
-// (merge_window_verdicts), which a keep needs (keptAsRecorded); the evaluator fills it.
+// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), the deployment's approval
+// check (Evaluator.ApprovalCheck; Name "" for none), which with RequiredChecks decides the
+// repository's approval source (Ready), and, in Unread, why its GitHub facts cannot be trusted as
+// a whole ("" when they can). Published is, of the heads of the pull requests whose queue move
+// waits for a read, those at which a merge-window run is published (merge_window_verdicts), which
+// a keep needs (keptAsRecorded); the evaluator fills it.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
+	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
@@ -186,7 +189,7 @@ func newWindow(s Snapshot) *window {
 		delete(byHeadRef, ref)
 	}
 	for i, p := range prs {
-		w.readiness[i] = Ready(p, s.RequiredChecks)
+		w.readiness[i] = Ready(p, s.RequiredChecks, s.ApprovalCheck)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
@@ -302,14 +305,26 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 	return layers, reach
 }
 
-// subject is whether pull request i gets a verdict: open, not a draft, with a standing approval
-// at any commit or a place in the queue, and landing on the default branch or a trunk not read.
+// subject is whether pull request i gets a verdict: open, not a draft, with the approval evidence
+// its repository's mode reads (in review mode a standing approval at any commit, in check mode
+// checkEvidence) or a place in the queue, and landing on the default branch or a trunk not read.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || len(p.Approvals) == 0) {
+	approved := len(p.Approvals) > 0
+	if checkMode(w.s.RequiredChecks, w.s.ApprovalCheck) {
+		approved = checkEvidence(p)
+	}
+	if !p.Queued && (p.Draft || !approved) {
 		return false
 	}
 	return w.mayLandOnDefault(i)
+}
+
+// checkEvidence is the approval evidence of a pull request in check mode, as a standing approval
+// at any commit is in review mode: a run of the approval check read at its facts' head
+// (PullRequest.ApprovalCheck), whatever its head, App or conclusion, or that check not read.
+func checkEvidence(p PullRequest) bool {
+	return p.ApprovalCheck != nil || slices.Contains(p.Unread, UnreadApprovalCheck)
 }
 
 // mayLandOnDefault is whether pull request i lands on the default branch or a trunk not read.
@@ -328,11 +343,17 @@ func (w *window) holder(i int) bool {
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one, or it is ready on a trunk not read. A pull request with no standing
-// approval and no queue place, neither of them unread, cannot be ready, whatever else is unread.
+// its readiness names one, or it is ready on a trunk not read. A pull request with no queue place
+// and no approval evidence of its repository's mode (in review mode a standing approval, in check
+// mode a run of the approval check), neither of them unread, cannot be ready, whatever else is
+// unread.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	maybe := p.Queued || len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews) || queuePlaceUnread(p)
+	approval := len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
+	if checkMode(w.s.RequiredChecks, w.s.ApprovalCheck) {
+		approval = checkEvidence(p)
+	}
+	maybe := p.Queued || approval || queuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" || w.readiness[i].Ready && !w.trunkKnown[i])
 }
 

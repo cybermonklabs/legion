@@ -176,6 +176,37 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		verdicts := mergewindow.Evaluate(s, answer(s)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
 	})
+	// In a repository whose rules require the deployment's approval check (check mode), approval
+	// is a passing run of that check, not a review: a pull request with one at its head and no
+	// review is ready, gets its own verdict and holds a lower one, and one whose approval check was
+	// not read, with no review, may be ready, so the lower one it may hold is not judged.
+	checkMode := func(s mergewindow.Snapshot) mergewindow.Snapshot {
+		s.RequiredChecks = append(s.RequiredChecks, "dispatch-approval")
+		s.ApprovalCheck = mergewindow.ApprovalCheck{Name: "dispatch-approval", AppID: 7}
+		return s
+	}
+	checked := func(p *mergewindow.PullRequest) {
+		p.Approvals = nil
+		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: 7, ID: 1, Conclusion: "success"}
+	}
+	t.Run("in check mode a passing approval check with no review gets its own verdict", func(t *testing.T) {
+		s := checkMode(window(pull(1, issueRank(2, "ACME", "M"), checked), pull(2, issueRank(1, "ACME", "Z"), checked)))
+		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
+		requireKind(t, verdicts, 2, mergewindow.Free, freeTitle(2))
+		if _, v := verdictOf(t, verdicts, 2); !strings.Contains(v.Line, "; approval check dispatch-approval passed at h2)") {
+			t.Fatalf("#2's line does not name its approval check: %s", v.Line)
+		}
+		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
+	})
+	t.Run("in check mode an unread approval check with no review is unread", func(t *testing.T) {
+		unread := func(p *mergewindow.PullRequest) {
+			p.Approvals, p.Unread = nil, []string{mergewindow.UnreadApprovalCheck}
+		}
+		s := checkMode(window(pull(1, issueRank(2, "ACME", "M"), checked), pull(2, issueRank(1, "ACME", "Z"), unread)))
+		verdicts := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads
+		requireKind(t, verdicts, 1, mergewindow.NotJudged, "Not judged: the state of #2")
+		requireKind(t, verdicts, 2, mergewindow.NotJudged, "Not judged: the approval check of #2 at h2")
+	})
 }
 
 func TestQueuedPullRequestLands(t *testing.T) {
