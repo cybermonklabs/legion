@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1796,8 +1797,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // issue's first step will run, as taken and writes nothing, but where that version names another
 // giver, whom it adds (record.Store.AddPlanGiver); it stores the plan (workflow's planGiven) where
 // its task has not started, and applies the rules of a later version. It answers PLAN_REFUSED
-// (plan.RunningChange; MergeMovedFromRunningTask; or StartedBeforePlans for an issue that ran before
-// Legion took plans),
+// (plan.RunningChange; MergeMovedFromRunningTask; StartedBeforePlans for an issue that ran before
+// Legion took plans; or HeldPlanChanged for a plan in force that is no longer the one Held read),
 // PLAN_VERSION_OLD, PLAN_DOCUMENT_CHANGED, TASK_DONE (FinishedTask, ChangeOfTask),
 // PLAN_STALE_GENERATION, ISSUE_OUTSIDE_TREE, PLAN_NOT_TAKEN (a plan of an issue whose experiment's
 // group runs the project's default steps, but a version that changes nothing but the text of its
@@ -1808,14 +1809,72 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // the store, so a version refused while its task ran is judged again when the owner gives it after
 // stop_task, and so is a version a first step passed over since it was taken. The id is still
 // marked, and a refusal still left unspent, for a release before, which decides by the id alone.
+//
+// Held is the plan in force at Generation as the route read it before the fact (HeldPlan). A
+// later version is compared with the plan in force (workflow's heldPlan), and the part, the parent
+// and the owner of each of its tasks are its document's alone, which no row of the record stores.
+// The workflow compares under the fact lock, in a transaction that performs no I/O of its own
+// (record's readChildWaits states the rule), so the route reads them first, and the workflow
+// refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
+//
+// No release encodes a PlanGiven or reads one another release made: the route makes it and
+// applies it at once, in its own process (ApplyFact records its id alone), so Held changes
+// no fact a release before reads.
 type PlanGiven struct {
 	Issue      string
 	Generation uint64
 	Plan       plan.Plan
 	GivenBy    claim.Token
+	Held       HeldPlan
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
+
+// HeldPlan is the plan in force of a PlanGiven's issue at its generation as register_plan read it
+// before the fact (api's registerPlan): the version in force, the issue_plans row of that
+// generation (record.StoredPlan.Version), by its document and its number, and, where the version
+// given is a later version of that document, each of its tasks as that version's blocks give them
+// (plan.FromBlocks) and no row stores them (HeldBlock). The zero HeldPlan is the read of no version
+// that names a document: no plan in force, or version 0 of the project's default steps, whose
+// tasks have no part, no parent and no owner.
+type HeldPlan struct {
+	ArtifactID string
+	Version    int
+	Tasks      []HeldBlock
+}
+
+// HeldBlock is one task of the plan in force as its document gives it and no row stores it: its
+// id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
+// and its owner (plan.Task.Owner).
+type HeldBlock struct {
+	ID, PartOf, ParentRef, Owner string
+}
+
+// HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
+// (plan.FromBlocks), as a PlanGiven carries it.
+func HeldPlanOf(read plan.Plan) HeldPlan {
+	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
+	for i, task := range read.Tasks {
+		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+	}
+	return held
+}
+
+// Reads says whether h is a read of version, the plan in force as the fact's transaction reads it:
+// the same version of the same document. A version that names no document, version 0 of the
+// project's default steps, has no part, parent or owner to read, so every read is a read of it.
+func (h HeldPlan) Reads(version record.PlanVersion) bool {
+	return version.ArtifactID == "" || h.ArtifactID == version.ArtifactID && h.Version == version.Version
+}
+
+// TaskOf is the task of h whose id is id, and whether h holds one.
+func (h HeldPlan) TaskOf(id string) (HeldBlock, bool) {
+	at := slices.IndexFunc(h.Tasks, func(task HeldBlock) bool { return task.ID == id })
+	if at < 0 {
+		return HeldBlock{}, false
+	}
+	return h.Tasks[at], true
+}
 
 // TaskStopped is the owner's stop_task of one task of a recorded issue (api's stopTask), by the
 // claim of the architect whose grant asked for it, at Generation, the issue's generation the route
@@ -2588,6 +2647,23 @@ func TaskNotStopped(issue string, group record.Assignment) *Refusal {
 func StartedBeforePlans(issue string) plan.Refusal {
 	return plan.Refusal{Reason: fmt.Sprintf(
 		"%s started its work before Legion took plans, so it runs the steps it started with to their end. This plan changed nothing.", issue)}
+}
+
+// HeldPlanChanged is the reason a later version of issue's plan is refused where the plan in force
+// as the fact's transaction reads it, now, is a version of a document that is not the one
+// register_plan read before the fact, read (HeldPlan.Reads): another version was taken, or the
+// version read was set aside, between that read and the fact, so the version given would be
+// compared with the part, the parent and the owner of tasks that are no longer in force. It names
+// no task. The route reads the plan in force again at the next give, so the same registration
+// given again is compared with the plan in force then.
+func HeldPlanChanged(issue string, read HeldPlan, now record.PlanVersion) plan.Refusal {
+	was := "no version of a document"
+	if read.ArtifactID != "" {
+		was = fmt.Sprintf("version %d of document %s", read.Version, read.ArtifactID)
+	}
+	return plan.Refusal{Reason: fmt.Sprintf(
+		"the plan in force of %s changed while register_plan read it: it read %s, and the plan in force is version %d of document %s now. Give the plan again. This plan changed nothing.",
+		issue, was, now.Version, now.ArtifactID)}
 }
 
 // PlanStaleGeneration is the 409 PLAN_STALE_GENERATION refusal of a plan given at generation given

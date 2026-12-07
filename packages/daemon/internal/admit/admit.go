@@ -2060,7 +2060,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
 			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
 		}
-		stored.Phase, stored.Hold, stored.Awaiting, stored.ChildrenWait = phase.Admitted, nil, nil, nil
+		stored.SetChildrenWait(nil)
+		stored.Phase, stored.Hold, stored.Awaiting = phase.Admitted, nil, nil
 		// Another tree's work arriving without its run: the run it had was that tree's.
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
 			stored.TakenBack = false

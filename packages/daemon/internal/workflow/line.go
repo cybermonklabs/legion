@@ -75,10 +75,6 @@ type Walk struct {
 	// HoldReason is why a held task is held (record.PlanTask.HoldReason): "" for a failed claim,
 	// record.HoldEscalated or record.HoldForChildren; "" for a task that is not held.
 	HoldReason record.HoldReason
-	// HeldStart is the start of the task that the open Dispatch children of its issue hold, where
-	// the plan holds several tasks (record.PlanTask.HeldStart); zero where the task holds none and
-	// where the run has no plan rows.
-	HeldStart record.HeldStart
 	// Wait and WaitSince are what the step at the task's place waits for before its start is
 	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
 	// start was delivered, and its agent for a step whose agent does a step of another task
@@ -155,7 +151,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
+		HoldReason: task.HoldReason, Wait: task.StepWait, WaitSince: task.StepWaitSince,
 		Version: stored.Version}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
@@ -482,9 +478,8 @@ func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.I
 // a write in which they disagree: a run with plan rows stands where its tasks put it, whatever the
 // plan's count of tasks (derivedStanding: issuePhaseOfTasks; a root that waits on a person before
 // its first step in awaiting_person over admitted; a parent that waits on its open Dispatch
-// children in awaiting_children over the phase of the start it holds of a running task, that
-// task's own start where the tasks hold starts of their own (Walk.HeldStart) and else
-// record.ChildrenWait.Start; an issue whose task that merges is done at its merge in verifying,
+// children in awaiting_children over the phase of the start it holds of a running task
+// (record.ChildrenWait.Start); an issue whose task that merges is done at its merge in verifying,
 // waiting for its close, over the done its tasks derive; and a hold the release before wrote on
 // the issue alone, where a task runs and none is held or stopped, heldBeforeOver), a hold from the
 // phase its tasks' hold is from, the phase of the place its task stands at (record.PlacedAt). No

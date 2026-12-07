@@ -74,9 +74,11 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // (plan.ChangedTasks), but a running task whose text alone it changes (plan.RunningChange), which
 // keeps its steps and where it stands, as a task the version leaves as it was does. Those running
 // tasks are textOnly, which the log of the version names. It also holds whether the version is
-// the one in force (taken), which planGiven writes nothing of but its giver, and the version in
-// force that only earlier owners gave, which planGiven deletes before it writes (passedOver, nil
-// for none). source is the source the version is stored with (givenRows): the owner's, but for
+// the one in force (taken), which planGiven writes nothing of but its giver, the version in force
+// that only earlier owners gave, which planGiven deletes before it writes (passedOver, nil for
+// none), and whether the plan in force is a version the route did not read before the fact
+// (unread, intake.HeldPlan.Reads), which compareVersion refuses before it compares anything.
+// source is the source the version is stored with (givenRows): the owner's, but for
 // an issue whose group runs the project's default steps (takesNoPlan), whose one version taken
 // changes nothing but the text of the task default and keeps the source default, as the steps it
 // runs are still the project's.
@@ -89,6 +91,7 @@ type givenVersion struct {
 	source     string
 	taken      bool
 	passedOver *record.PlanVersion
+	unread     bool
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
@@ -127,9 +130,13 @@ func (g givenVersion) retakesDefault() bool {
 // 0 is judged as it stands, and its first step judges the givers once the issue is recorded.
 //
 // A later version is compared, task by task, with the version in force as its owner gave it
-// (heldPlan, plan.ChangedTasks). A version of another document than the one the version in force
-// was read from is refused, but over version 0 of the default steps, which no document wrote, and
-// so is a version below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
+// (heldPlan, plan.ChangedTasks): its stored rows, with the part, the parent and the owner of each
+// task as the route read them from its document before the fact (intake.PlanGiven.Held). A give
+// whose plan in force names a document and is no longer the version the route read is refused,
+// naming both (intake.HeldPlanChanged), so the same registration given again is read and compared
+// again. A version of another document than the one the version in force was read from is
+// refused, but over version 0 of the default steps, which no document wrote, and so is a version
+// below it (laterVersionRefusal). Whatever the plan's count of tasks, a task the
 // version adds waits, and each task it changes or removes must wait or be stopped, but for a
 // running task whose text alone it changes, which it takes (plan.RunningChange): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
@@ -150,8 +157,10 @@ func (g givenVersion) retakesDefault() bool {
 // for an issue the daemon recorded meanwhile among them, and no plan of it is stored. The group
 // never changes, and the refusal writes nothing, so the same registration sent again gets the
 // same answer, never the answer of a registration applied, which the route gives as the plan
-// taken. An issue the daemon has not recorded has no draw yet; its plan waits at generation 0, and
-// its first step passes it over where the issue's group takes none (planFirstStep).
+// taken. A give whose plan in force the route did not read is compared with nothing (unread), so it
+// keeps its own refusal (intake.HeldPlanChanged), and given again it is judged as any give of the
+// group is. An issue the daemon has not recorded has no draw yet; its plan waits at generation 0,
+// and its first step passes it over where the issue's group takes none (planFirstStep).
 func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven) (givenVersion, *intake.Refusal, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -170,7 +179,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
-	if issue != nil {
+	if issue != nil && !given.unread {
 		group, err := e.groupOf(ctx, tx, issue.Key)
 		if err != nil {
 			return givenVersion{}, nil, err
@@ -199,6 +208,8 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // comparison makes, nil for none. Before the generation's first step, a version in force that only
 // earlier owners gave is passed over (passedOver), and the version is judged as the generation's
 // first plan; a give of the version in force itself is taken (sameVersion), and compares nothing.
+// A later version is compared with the plan in force only where the route read that version before
+// the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -225,7 +236,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
 		return refusal, nil
 	}
-	held := heldPlan(given.stored)
+	if given.unread = !fact.Held.Reads(given.stored.Version); given.unread {
+		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
+	}
+	held := heldPlan(given.stored, fact.Held)
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
 		task, ok := given.stored.TaskOf(id)
@@ -586,15 +600,21 @@ func laterVersionRefusal(issue string, held record.PlanVersion, next plan.Plan) 
 }
 
 // heldPlan is the plan in force of stored as its owner's blocks gave it, which a later version is
-// compared with (plan.ChangedTasks): each task's block, with the parent it names
-// (record.PlanTask.ParentRef) and the steps it names. Those are its stored steps, but for a block
-// that named none (record.PlanTask.StepsByDefault), whose stored steps are the default steps it
-// runs, which a block naming them would differ from.
-func heldPlan(stored *record.StoredPlan) plan.Plan {
+// compared with (plan.ChangedTasks): each task's block as its row stores it (record.PlanTask.Block),
+// with the part, the parent and the owner read, the task of read of its id (intake.HeldPlan, the
+// version the route read from its document before the fact, which compareVersion holds to be the
+// version of stored), and the steps it names. A task read holds none of has no part, no parent and
+// no owner, as a task of version 0 of the default steps has. Its steps are its stored steps, but
+// for a block that named none (record.PlanTask.StepsByDefault), whose stored steps are the default
+// steps it runs, which a block naming them would differ from.
+func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 	held := plan.Plan{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	for i := range stored.Tasks {
 		task := &stored.Tasks[i]
 		block := task.Block()
+		if tree, ok := read.TaskOf(task.Task); ok {
+			block.PartOf, block.ParentRef, block.Owner = tree.PartOf, tree.ParentRef, tree.Owner
+		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
 		}
@@ -618,7 +638,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, PartOf: task.PartOf, ParentRef: task.ParentRef, OwnerRole: task.Owner, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if given.stored != nil && !slices.Contains(given.changed, task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

@@ -134,10 +134,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
 // (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
 // next. An issue of a tree that lingers starts nothing, as no move does there. An issue in
-// awaiting_children hands agents on to the tasks that hold no start of the wait: where the plan's
-// tasks hold starts of their own (record.StoredPlan.HoldsStarts), a running task that holds none
-// works on at its own place while the issue waits on another task's start (record.StandingOfTask).
-// Only a waiting step whose own start the wait holds is skipped (handOn): the return out of
+// awaiting_children hands agents on to the tasks whose start the wait does not hold: the wait is
+// the issue's (record.ChildrenWait), and a running task that stands at another phase than the start
+// it holds works on at its own place while the issue waits (record.StandingOfTask).
+// Only a waiting step whose start the wait holds is skipped (handOn): the return out of
 // awaiting_children starts it then (ReturnFromChildren, Engine.start), and the settle of that
 // return hands any freed agent on.
 func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
@@ -187,13 +187,13 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // are read again, since each start before it in the same settle changed the issue's running steps.
 // The running steps are read on s.issue, the copy of the issue standing at the task's own place
 // (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
-// stored issue stands in awaiting_children holding another task's start, record.RunningOf answers
-// no steps for it, whereas s.issue stands at its task's step and reads every running step of the
-// issue. A running step of another task whose own start the children wait holds
-// (record.StartHeldByChildren, on the stored issue and s.plan) has no start under way, so it does
-// not hold its agent busy (agentBusyIn). A waiting step whose own start the children wait holds, by
-// that same rule at the phase of its place (Walk.placePhase), as waitForAgent's scan of the waiters
-// skips it, is skipped here, so its wait settles at the return. The step
+// stored issue stands in awaiting_children holding the start of another task's phase,
+// record.RunningOf answers no steps for it, whereas s.issue stands at its task's step and reads
+// every running step of the issue. A running step of another task whose start the children wait
+// holds (record.StartHeldByChildren, on the stored issue and s.plan) has no start under way, so it
+// does not hold its agent busy (agentBusyIn). A waiting step whose start the children wait holds,
+// by that same rule at the phase of its place (Walk.placePhase), as waitForAgent's scan of the
+// waiters skips it, is skipped here, so its wait settles at the return. The step
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):

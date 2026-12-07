@@ -416,8 +416,9 @@ func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 }
 
 // sameBlock says whether two tasks of one id say the same thing: their needs are compared as the
-// tasks they name. Neither side holds a word that names no task: the held plan is read from stored
-// rows, and a later version passed Validate, which refuses each such word.
+// tasks they name. Neither side holds a word that names no task: the held plan's needs are read
+// from stored rows, which hold task ids, and a later version passed Validate, which refuses each
+// such word.
 func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
@@ -428,9 +429,10 @@ func sameBlock(a, b Task) bool {
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that
-// holds a word of the last three before the workflow compares it, and a held plan, read from
-// stored rows, holds none, so in Legion the three compare empty with empty; a caller of
-// RunningChange on two versions FromBlocks read sees all four.
+// holds a word of the last three before the workflow compares it, and a held plan, whose needs are
+// read from stored rows and whose part, parent and owner alone from the blocks of its version
+// (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
+// of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&

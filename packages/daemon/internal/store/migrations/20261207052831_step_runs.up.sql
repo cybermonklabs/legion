@@ -79,10 +79,30 @@
 -- (merging, verifying, done after a merge), since its one row is then the retro's
 -- (record.RoleRowAt). The architect's row runs no step and keeps none.
 --
+-- No second copy of the plan's task tree, and no start held on a task. plan_tasks.part_of,
+-- owner_role and parent_ref, the part, the owner's role and the `parent` of each task's block,
+-- go: the plan document is their one source, which register_plan reads at the version in force
+-- before a later version's fact (intake.PlanGiven.Held), and the workflow compares the later
+-- version with what it read (workflow's heldPlan). plan_tasks.children_wait_start,
+-- children_wait_task, children_wait_reason and children_wait_readmission, the start of one task of
+-- a plan of several that its issue's open Dispatch children held (20261204000100_task_held,
+-- 20261205212853_claim_launch_failure_times), go with their checks: every wait is the issue's
+-- (issues.children_wait_start and the columns beside it, which stay), as a plan of one task kept
+-- it. register_plan takes plans of one task (plan.Supported), whose task names no owner, is part
+-- of no task and never held a start of its own, so no row holds any of these but a parent. A task
+-- that holds a start of its own stops the migration, naming the row, before any column is
+-- dropped: with the release before running, let its issue's open children finish, so the return
+-- sends that start, or take the issue out of the workflow with a person's Dispatch status, such
+-- as backlog, which its project's daemon writes done; either clears the task's start, and the
+-- upgrade then runs again.
+--
 -- The release before names each column of step_starts it reads and writes and writes one row for
 -- each place with an upsert on (issue, task, kind, place), so a daemon of it fails each start on
 -- this table until the way back runs: every daemon of the database moves past this migration
--- together, in either direction. It reads plan rows as this file writes them: the default plans
+-- together, in either direction. It names the seven columns of plan_tasks this file drops in every
+-- statement on that table (its record's PutPlan, CarryPlan, planTaskColumns, SetHeldStart,
+-- MoveTask and StopTask), so it fails each read and write of a plan task too until the way back
+-- adds them again. It reads plan rows as this file writes them: the default plans
 -- are the rows its own first step writes for the default steps (version 0, source default, the
 -- task default with steps_by_default), so they stay after the way back, and so do the stamped
 -- phases rows, which the release before reads as rows of their step.
@@ -94,13 +114,24 @@
 -- each (the highest starts), drops the index of the open runs, renames claim back to agent and its
 -- index back to step_starts_running_agent, writes the key (issue, task, kind, place) again, drops
 -- every column this file adds, writes claim_agent_from_steps back as
--- 20261203110224_claim_session_agent wrote it, and deletes this migration's version row, so the
+-- 20261203110224_claim_session_agent wrote it, adds again the seven columns of plan_tasks this
+-- file drops, with the checks 20261204000100_task_held wrote, empty on every task ('' and, for
+-- children_wait_readmission, null), as the release before writes a task that holds no start, and
+-- deletes this migration's version row, so the
 -- roll forward runs this file again. 20261117064152_step_starts_roll_forward, which a later
 -- rollback's way back re-arms, then reads the table it was written for. What the fold costs is the
 -- earlier runs of each place, which the release before keeps no row of: Dispatch keeps their step
--- records, and the roll forward writes one row for each place again. Each statement runs again
--- with no error, so a second rollback before any roll forward leaves the store as the first left
--- it: the rename runs only while the column is claim, and every other statement names what it
+-- records, and the roll forward writes one row for each place again. What the columns cost is the
+-- parent each task's block names, which the way back does not restore, since no row of this
+-- release holds it: the release before reads parent_ref only to refuse a later version that
+-- changes a running task's parent (its heldPlan, plan.RunningChange), so it reads each task as one
+-- whose block names no parent, and a later version that keeps the parent of a running task is
+-- refused as one that adds a parent, until its owner stops the task (stop_task) and gives the
+-- version again; a waiting or stopped task takes it as any change. The part and the owner's role
+-- were '' on every row, and so was each task's held start, which the migration refused to drop. Each
+-- statement runs again with no error, so a second rollback before any roll forward leaves the
+-- store as the first left it: the rename runs only while the column is claim, a column is added
+-- only where it is missing and a check after its drop, and every other statement names what it
 -- drops with if exists, or writes what stands already.
 --
 -- begin;
@@ -133,6 +164,17 @@
 --   order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
 --   limit 1
 -- $$;
+-- alter table plan_tasks add column if not exists part_of text not null default '',
+--   add column if not exists owner_role text not null default '', add column if not exists parent_ref text not null default '',
+--   add column if not exists children_wait_start text not null default '', add column if not exists children_wait_task text not null default '',
+--   add column if not exists children_wait_reason text not null default '', add column if not exists children_wait_readmission jsonb;
+-- alter table plan_tasks drop constraint if exists plan_tasks_children_wait_start_check,
+--   add constraint plan_tasks_children_wait_start_check
+--     check (children_wait_start in ('', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting')),
+--   drop constraint if exists plan_tasks_children_wait_task_check,
+--   add constraint plan_tasks_children_wait_task_check check ((children_wait_start = '') = (children_wait_task = '')),
+--   drop constraint if exists plan_tasks_children_wait_reason_check,
+--   add constraint plan_tasks_children_wait_reason_check check ((children_wait_start = '') = (children_wait_reason = ''));
 -- delete from schema_version where version = 20261207052831;
 -- commit;
 create temporary table step_runs_unplanned on commit drop as
@@ -281,3 +323,30 @@ create or replace function claim_agent_from_steps(claim_issue text, claim_token 
   order by s.place is not null desc, p.generation desc, p.task desc, p.position desc
   limit 1
 $$;
+
+-- No start held on a task, and no second copy of the plan's task tree. A task that still holds a
+-- start of its own stops the migration, naming it, before any column is dropped.
+do $$
+declare
+  found_issue text;
+  found_generation bigint;
+  found_task text;
+  found_start text;
+begin
+  select issue, generation, task, children_wait_start into found_issue, found_generation, found_task, found_start
+    from plan_tasks where children_wait_start <> '' order by issue, generation, task limit 1;
+  if found then
+    raise exception 'task % of % at generation % holds the start of % that its issue''s open Dispatch children hold (plan_tasks.children_wait_start), and this release keeps every such start on the issue alone: with the release before running, let the issue''s open children finish, so the return sends that start, or take the issue out of the workflow with a person''s Dispatch status, such as backlog, which its project''s daemon writes done; either clears the task''s start. Then upgrade again',
+      found_task, found_issue, found_generation, found_start;
+  end if;
+end
+$$;
+
+alter table plan_tasks
+  drop column part_of,
+  drop column owner_role,
+  drop column parent_ref,
+  drop column children_wait_start,
+  drop column children_wait_task,
+  drop column children_wait_reason,
+  drop column children_wait_readmission;

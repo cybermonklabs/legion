@@ -352,7 +352,8 @@ func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.
 	if err := e.endTasks(ctx, tx, issue, phase.Done, status); err != nil {
 		return err
 	}
-	issue.Phase, issue.Hold, issue.Awaiting, issue.ChildrenWait = phase.Done, nil, nil, nil
+	issue.SetChildrenWait(nil)
+	issue.Phase, issue.Hold, issue.Awaiting = phase.Done, nil, nil
 	return e.WriteIssue(ctx, tx, *issue)
 }
 

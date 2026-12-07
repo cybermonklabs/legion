@@ -76,6 +76,40 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	})
 }
 
+// SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
+// that stands outside awaiting_children is a move into it, so the mark that outlives the phase
+// takes the wait's moment; a wait written while the parent waits already, which adds a child, and
+// a clear leave the mark as it stands. The faults it catches are a move that leaves the mark of
+// an earlier wait (its control: the mark written only where none stood before), and a child added
+// or a clear that moves the mark, which would let leftItsPhase take a completion of a phase the
+// wait stopped (its control: the mark written at every write of a wait).
+func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
+	t.Parallel()
+	earlier := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	moved := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	issue := issueFixture("LEGION-222")
+	issue.Phase, issue.ChildrenWaitedAt = phase.Implementing, &earlier
+
+	wait := ChildrenWait{Start: phase.Implementing, Task: "finish it", Reason: "a child of it is open", Since: moved, Children: []string{"LEGION-230"}}
+	issue.SetChildrenWait(&wait)
+	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
+		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
+	}
+	issue.Phase = phase.AwaitingChildren
+
+	kept := wait
+	kept.Since, kept.Children = moved.Add(time.Hour), []string{"LEGION-230", "LEGION-231"}
+	issue.SetChildrenWait(&kept)
+	if issue.ChildrenWait != &kept || !issue.ChildrenWaitedAt.Equal(moved) {
+		t.Fatalf("after a child was added: wait %+v, waited at %v; want the wait with both children, still at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
+	}
+
+	issue.SetChildrenWait(nil)
+	if issue.ChildrenWait != nil || !issue.ChildrenWaitedAt.Equal(moved) {
+		t.Fatalf("after the clear: wait %+v, waited at %v; want none, still at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
+	}
+}
+
 // A parent in awaiting_children holds none of the cap's slots, reads as not at work, and carries
 // its run. The three reads are what admit's releaseSlots, blockers.waitsOf and the engine's close
 // read of the phase, and the one thing that must be true of each is stated here.

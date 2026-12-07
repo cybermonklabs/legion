@@ -109,9 +109,9 @@ func TestMigrationWaitedStarts(t *testing.T) {
 	}
 	standsBefore := rowsAsText(t, st, waitedStartsStands)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through what a waited start keeps: %v", err)
-	}
+	// The migrate stops before 20261207052831_step_runs, which drops the columns of the task tree
+	// the write of a task below this migration names (waitedStartsTaskBelow).
+	migrateThrough(t, st, stepRunsVersion-1)
 	if got := rowsAsText(t, st, waitedStartsStands); !slices.Equal(got, standsBefore) {
 		t.Fatalf("the tasks after the migration stand %v, want %v, where they stood", got, standsBefore)
 	}
@@ -154,9 +154,7 @@ func TestMigrationWaitedStarts(t *testing.T) {
 		t.Fatalf("the write of task e in the columns below the migration, after the way back = %v, want it written", err)
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	if got, want := rowsAsText(t, st, waitedStartsKept), append(slices.Clone(nothingKept), "e from '', report '', task '', moved back false"); !slices.Equal(got, want) {
 		t.Fatalf("the starts after the roll forward kept %v, want %v: the way back drops what the release before neither writes nor clears", got, want)
 	}

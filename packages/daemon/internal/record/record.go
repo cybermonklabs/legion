@@ -487,14 +487,14 @@ func (i Issue) TreeRun() uint64 {
 // once, where it is newer than every re-admission of its issue the claim took, which starts the hour
 // of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions).
 // A start the re-admission leaves to a later fact keeps it on the wait
-// that holds it (ChildrenWait.Readmission, HeldStart.Readmission, WaitedStart.Readmission).
+// that holds it (ChildrenWait.Readmission, WaitedStart.Readmission).
 type Readmission struct {
 	Issue string `json:"issue"`
 	Seq   int64  `json:"seq"`
 }
 
-// readmissionColumn is r as a wait's jsonb column holds it (issues.children_wait_readmission,
-// plan_tasks.children_wait_readmission and plan_tasks.start_readmission), SQL null for none. The
+// readmissionColumn is r as a wait's jsonb column holds it (issues.children_wait_readmission and
+// plan_tasks.start_readmission), SQL null for none. The
 // encoding of a string and an integer does not fail.
 func readmissionColumn(r *Readmission) []byte {
 	if r == nil {
@@ -820,16 +820,14 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 // StandingOfTask is where the copy of issue read for task alone, a task of stored, the plan of
 // issue's run, stands, task's place on line, the line of phases it walks (Line), deriving its
 // phase (PhaseAt): the task's own phase and hold (TaskStanding), with four readings of the issue's
-// own standing kept over it. It reads task's state (PlanTask.State), place (PlanTask.Place), hold
-// reason (PlanTask.HoldReason) and held start (PlanTask.HeldStart), whether line holds the merge
-// (phase.Merging), and of the other tasks of stored their state alone.
+// own standing kept over it. It reads task's state (PlanTask.State), place (PlanTask.Place) and
+// hold reason (PlanTask.HoldReason), whether line holds the merge (phase.Merging), and of the other
+// tasks of stored their state alone.
 //   - A running task whose issue stands at that task's phase (issueStandsAt) stands where the
 //     issue does: held, with the issue's hold, where the release before wrote a hold on the issue
 //     alone beside its running task, which RunningOf reads as that step held; and in
-//     awaiting_children where the issue waits there holding the start of that phase of that task
-//     (heldStartOf), its task at the place of that start (workflow's awaitChildren). Where the
-//     tasks hold starts of their own, a running task that holds none stands at its own place while
-//     its issue waits on another task's start.
+//     awaiting_children where the issue waits there holding the start of that phase
+//     (ChildrenWait.Start), its task at the place of that start (workflow's awaitChildren).
 //   - A root that waits on a person before its first step stands in awaiting_person over the
 //     admitted of a task at no act.
 //   - A task waiting at no act while no other task of the plan has started stands where the issue
@@ -854,7 +852,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
 	switch {
-	case task.State == TaskRunning && issueStandsAt(issue, task, stored) == at:
+	case task.State == TaskRunning && issueStandsAt(issue) == at:
 		return issue.Phase, issue.Hold
 	case at == phase.Admitted && issue.Phase == phase.AwaitingPerson:
 		return issue.Phase, issue.Hold
@@ -903,50 +901,34 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	return held
 }
 
-// issueStandsAt is the phase of the step issue stands at for task, of stored: where it is held,
-// the phase the hold is from (StandsAt), and where it waits in awaiting_children, the phase of the
-// start the wait holds of that task (heldStartOf), where the task stands (workflow's
-// awaitChildren), "" for a task whose start it holds none of.
-func issueStandsAt(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
+// issueStandsAt is the phase of the step issue stands at: where it is held, the phase the hold is
+// from (StandsAt), and where it waits in awaiting_children, the phase of the start its wait holds
+// (ChildrenWait.Start), where its running task stands (workflow's awaitChildren).
+func issueStandsAt(issue Issue) phase.Phase {
 	if issue.Phase == phase.AwaitingChildren && issue.ChildrenWait != nil {
-		return heldStartOf(issue, task, stored)
+		return issue.ChildrenWait.Start
 	}
 	return StandsAt(issue)
 }
 
-// heldStartOf is the phase of the start that issue's wait on its children holds of task, of
-// stored, the plan of issue's run: the task's own start (PlanTask.HeldStart), "" for a task that
-// holds none, where the plan's tasks hold starts of their own (StoredPlan.HoldsStarts), which a
-// parent of several tasks writes (workflow's waitsByTask); and the issue's start
-// (ChildrenWait.Start) where none does, which is the wait of a plan of one task and a wait the
-// release before wrote, read as before tasks held starts of their own. issue waits in
-// awaiting_children.
-func heldStartOf(issue Issue, task PlanTask, stored *StoredPlan) phase.Phase {
-	if stored.HoldsStarts() {
-		return task.HeldStart.Start
-	}
-	return issue.ChildrenWait.Start
-}
-
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
 // held by issue's wait on its open Dispatch children: issue waits in awaiting_children holding a
-// wait (the gate issueStandsAt uses), and the phase of the start that wait holds of task
-// (heldStartOf) is at. Where stored is non-nil, only a running task of stored holds a start, as
-// StandingOfTask reads it; a task the plan does not hold, a task that is not running and the empty
-// phase are never held. Where stored is nil, a run with no plan rows, ChildrenWait.Start is held.
+// wait (the gate issueStandsAt uses), and the phase of the start that wait holds
+// (ChildrenWait.Start) is at. Where stored is non-nil, only a running task of stored holds a start,
+// as StandingOfTask reads it; a task the plan does not hold, a task that is not running and the
+// empty phase are never held. Where stored is nil, a run with no plan rows, ChildrenWait.Start is
+// held.
 func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.Phase) bool {
-	if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || at == "" {
+	if !issue.WaitsOnChildren() || at == "" {
 		return false
 	}
-	var row PlanTask
 	if stored != nil {
-		var ok bool
-		row, ok = stored.TaskOf(task)
+		row, ok := stored.TaskOf(task)
 		if !ok || row.State != TaskRunning {
 			return false
 		}
 	}
-	return heldStartOf(issue, row, stored) == at
+	return issue.ChildrenWait.Start == at
 }
 
 // otherTaskStarted says whether a task of stored other than task has left its wait: running,
@@ -1077,27 +1059,30 @@ type ChildrenWait struct {
 	Readmission *Readmission
 }
 
-// HeldStart is the start of one task that the open Dispatch children of its issue hold, where the
-// issue's plan holds several tasks (PlanTask.HeldStart, plan_tasks.children_wait_start,
-// children_wait_task, children_wait_reason and children_wait_readmission): Start, Task, Reason and
-// Readmission as ChildrenWait names them, of that one task. The task stands running at the place of
-// Start through the wait. The issue keeps its one ChildrenWait beside them, which the move into
-// awaiting_children writes from them in the same transaction (workflow's awaitChildren), and the
-// return out of awaiting_children sends each task's own start to that task's agent and clears it
-// (workflow's ReturnFromChildren). A plan of one task and a run with no plan rows keep their start
-// on the issue alone. The zero HeldStart holds none.
-type HeldStart struct {
-	Start       phase.Phase
-	Task        string
-	Reason      string
-	Readmission *Readmission
+// SetChildrenWait writes wait as i's wait on its open Dispatch children (ChildrenWait), nil for
+// none. It is the one writer of the field, and no other code assigns it: the store's read of the
+// row writes the wait it reads here (scanIssue), the move into awaiting_children sets it (the
+// workflow's awaitChildren), a child a later admission pass finds open under the waiting parent
+// keeps it with that child added (KeepWaitChildren), and the return out of awaiting_children
+// (goBack), a re-admission (admit's readmit), a leave (endTaskWithLeave) and a next change's start
+// and end (StartNextChange, endChange) clear it. A wait written while i stands outside
+// awaiting_children is a move into it, so it begins there: ChildrenWaitedAt takes the wait's
+// moment (ChildrenWait.Since) and outlives the wait (the workflow's leftItsPhase); beside this, only
+// the store's read writes that mark, the one its row holds, after the wait. A wait written while i
+// waits already, and a clear, leave ChildrenWaitedAt as it stands. The caller writes the phase
+// after the wait, as awaitChildren moves i into awaiting_children once the wait is written.
+func (i *Issue) SetChildrenWait(wait *ChildrenWait) {
+	if wait != nil && i.Phase != phase.AwaitingChildren {
+		since := wait.Since
+		i.ChildrenWaitedAt = &since
+	}
+	i.ChildrenWait = wait
 }
 
-// Wait is the wait of the task whose start h is, for a return that sends it (workflow's
-// ReturnFromChildren): h's start, task, reason and re-admission, with the moment the issue's wait
-// began and the children it was on, which issue, the issue's own wait, keeps for every task of it.
-func (h HeldStart) Wait(issue ChildrenWait) ChildrenWait {
-	return ChildrenWait{Start: h.Start, Task: h.Task, Reason: h.Reason, Since: issue.Since, Children: issue.Children, Readmission: h.Readmission}
+// WaitsOnChildren says whether i stands in awaiting_children holding a wait on its open Dispatch
+// children (ChildrenWait): the gate of every read of the start the wait holds.
+func (i Issue) WaitsOnChildren() bool {
+	return i.Phase == phase.AwaitingChildren && i.ChildrenWait != nil
 }
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
@@ -4158,9 +4143,9 @@ type Store interface {
 	AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, giver claim.Token, at time.Time) (bool, error)
 	// CarryPlan copies the plan of issue at from to to, each version with its givers: with
 	// carried, each task where it stands, with its branch, the needs whose join conflicted, its
-	// held start, its step's wait and what its start kept for after that wait, and every name from
-	// gave a task; without, each task waiting at no act with its counts at 0, no branch, no held
-	// start, no step wait and no kept start. It writes nothing where from has no plan rows.
+	// step's wait and what its start kept for after that wait, and every name from gave a task;
+	// without, each task waiting at no act with its counts at 0, no branch, no step wait and no
+	// kept start. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
 	// DeletePlan deletes the plan of issue at generation from its three tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
@@ -4173,11 +4158,11 @@ type Store interface {
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
 	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason, the task's held start, its
-	// step's wait and what its start kept for after that wait.
+	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
+	// start kept for after that wait.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, the
-	// task's held start, its step's wait and what its start kept for after that wait.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
+	// step's wait and what its start kept for after that wait.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
@@ -4199,10 +4184,6 @@ type Store interface {
 	// IssuesWithAgentWaiters is each of keys whose run holds a step that waits for its agent, in
 	// one query for all of keys.
 	IssuesWithAgentWaiters(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
-	// SetHeldStart writes start as the start of a running task that the open Dispatch children of
-	// its issue hold, in place of what the task held; the zero HeldStart clears it, on a task in any
-	// state.
-	SetHeldStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start HeldStart) error
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of

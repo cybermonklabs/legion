@@ -100,7 +100,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started := issue
 	started.Generation, started.NextChange, started.NextChangeFollows = next, next, issue.Merge.Number
 	started.NextChanges++
-	started.Phase, started.Hold, started.Awaiting, started.ChildrenWait = phase.Admitted, nil, nil, nil
+	started.SetChildrenWait(nil)
+	started.Phase, started.Hold, started.Awaiting = phase.Admitted, nil, nil
 	started.Status = "todo"
 	started.MergerCompletionOwed = false
 	started.StandingToldAt = nil
@@ -423,7 +424,8 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	// The change's held start goes with it, whichever phase held it: the hold, a wait on a person,
 	// and a start held in awaiting_children (ChildrenWait), which issues_children_wait_shape refuses
 	// outside that phase, as StartNextChange clears them at the change's start.
-	ended.Phase, ended.Hold, ended.Awaiting, ended.ChildrenWait = phase.Verifying, nil, nil, nil
+	ended.SetChildrenWait(nil)
+	ended.Phase, ended.Hold, ended.Awaiting = phase.Verifying, nil, nil
 	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
 		return err
 	}

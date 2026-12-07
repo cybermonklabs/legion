@@ -92,6 +92,8 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // task of each held issue again, no task holds a start, and the plan task's column stands again.
 // The way back runs again with no error, as each project's session of a rollback runs it: where
 // the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
+// Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
+// start: there they stand, and so does every column of claims the store's read of a claim names.
 //
 // The fault it catches is an upgrade that leaves the running task of a held issue running (its
 // control: the migration without its update, where the task of each held issue reads running), a
@@ -207,9 +209,7 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 		return pending{id: held.ID, task: held.Task, planTask: held.PlanTask, phase: held.Phase, generation: held.Generation, entry: held.Entry}
 	}
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the held task: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	const implementersPlanTask = `select coalesce(plan_task, 'null') from pending_task_deliveries where delivery_id = 'outbox:7'`
 	if got := rowsAsText(t, st, implementersPlanTask); !slices.Equal(got, []string{""}) {
 		t.Errorf("the plan_task of the pending task the release before wrote, after the migration = %q, want '': a task that names no plan task", got)
@@ -348,9 +348,7 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261204000100`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate again after the way back: %v", err)
-	}
+	migrateThrough(t, st, stepRunsVersion-1)
 	if err := exec(planTaskWrite); err != nil {
 		t.Fatalf("a write of pending_task_deliveries.plan_task after the roll forward = %v, want the column to stand again", err)
 	}

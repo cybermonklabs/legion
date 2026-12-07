@@ -602,56 +602,8 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	}
 }
 
-// A parent of several tasks keeps the start that its open Dispatch children hold of each task on
-// that task's own row (record.PlanTask.HeldStart), and the return out of awaiting_children sends
-// each of them for its own task (awaitChildren, ReturnFromChildren). Of childrenTasks, b's tester
-// passes, which moves b on to its reviewer's step, whose start the child holds, and then a's
-// implementation moves a on to its own, whose start the child holds too, while LEGION-208 already
-// waits. While the child is open no reviewer is started. Once the child is done, the return starts
-// the reviewer of each task, each once, at reviewing. Neither task holds a start after it, and
-// LEGION-208 stands in reviewing, where both tasks stand, with no wait.
-//
-// The fault it catches is the issue's one wait holding the start of one task (its control:
-// waitsByTask false for every plan, under which a's hold writes its start over b's and the return
-// starts a's reviewer alone).
-func TestEachTaskOfTwoRolesGetsTheStartItsChildrenHeld(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := childrenTasks(t, pool)
-
-	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-
-	waiting := issueOf(t, pool, engine, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
-		t.Fatalf("%s after the moves of b and a stands in %s holding %+v, want awaiting_children holding reviewing", root.Key, waiting.Phase, waiting.ChildrenWait)
-	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {
-		t.Fatalf("the reviewer's starts while the child is open = %+v, want none", starts)
-	}
-
-	returnsFromChildren(t, pool, engine, root.Key)
-
-	for _, id := range []string{"a", "b"} {
-		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, id); len(starts) != 1 || starts[0].Phase != phase.Reviewing {
-			t.Fatalf("the reviewer's starts of task %s after the return = %+v, want one of reviewing: each held start sent once", id, starts)
-		}
-	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	for _, id := range []string{"a", "b"} {
-		assertRuns(t, tasks, id, stepPlace(2))
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
-		}
-	}
-	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.ChildrenWait != nil {
-		t.Fatalf("%s after the return stands in %s holding %+v, want reviewing, where its tasks stand, holding nothing", root.Key, back.Phase, back.ChildrenWait)
-	}
-}
-
-// The return out of awaiting_children starts no task that holds no start (ReturnFromChildren over
-// record.PlanTask.HeldStart). Of childrenTasks, b's tester passes, which moves b on to its
+// The return out of awaiting_children starts no task whose start the issue's wait does not hold
+// (ReturnFromChildren sends the issue's one held start). Of childrenTasks, b's tester passes, which moves b on to its
 // reviewer's step, whose start the child holds, while a's implementer works on at a's step 1. Once
 // the child is done, the return starts b's reviewer alone: a's implementer is given no start
 // beyond the ones it had, a stays running at its step 1, and LEGION-208 stands in implementing with
@@ -683,11 +635,6 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertRuns(t, tasks, "a", stepPlace(1))
 	assertRuns(t, tasks, "b", stepPlace(2))
-	for _, id := range []string{"a", "b"} {
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none", id, held)
-		}
-	}
 	if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Implementing || back.ChildrenWait != nil {
 		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks put it, holding nothing", root.Key, back.Phase, back.ChildrenWait)
 	}

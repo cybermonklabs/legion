@@ -128,11 +128,12 @@ type Task struct {
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
-	// ParentRef is who the block's parent is, as the read gave it at the version: before
-	// Dispatch serves the tree, the reference its `parent` writes, whole, "" for none. It names a
-	// parent of any document, so it tells two parents apart where PartOf is "" for both, such as
-	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
-	// version is compared with it (sameParent), so a running task's parent does not change.
+	// ParentRef is who the block's parent is, as the read gave it at the version: the reference its
+	// `parent` attribute writes, whole, "" for none. It names a parent of any document, so it tells
+	// two parents apart where PartOf is "" for both, such as two requirements. No row stores it:
+	// the plan document is its one source, read again at the version in force before a later
+	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
+	// (sameParent), so a running task's parent does not change.
 	ParentRef string
 	// MissingParent is the id the block's `parent` names (ParentOf) where no block of the version
 	// holds that id, as FromBlocks leaves it: a block of the plan's document that the version lacks,

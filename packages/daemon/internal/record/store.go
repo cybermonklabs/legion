@@ -1027,8 +1027,10 @@ func scanIssue(row scanner) (*Issue, error) {
 			return nil, fmt.Errorf("issue %s's wait on its children: %w: %w", issue.Key, err, ErrIssueUnreadable)
 		}
 		wait.Readmission = readmission
-		issue.ChildrenWait = &wait
+		issue.SetChildrenWait(&wait)
 	}
+	// The mark the row holds is read after the wait, so it stands over any the write of the wait
+	// took (Issue.SetChildrenWait).
 	if childrenWaitedAt != nil {
 		utc := childrenWaitedAt.UTC()
 		issue.ChildrenWaitedAt = &utc

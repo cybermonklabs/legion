@@ -624,14 +624,14 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // the step that works that place (Walk.stepAt, record.PlanStep.AgentName): none for a run with no
 // plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
 // is busy where the issue's running steps, read from the store in this transaction, since each
-// start before this one in it can have changed them, give it a step of another task whose own start
-// is not held by a wait on open children (agentBusyIn, on the stored issue read fresh in tx only
-// when issue.ChildrenWait != nil — s.issue keeps ChildrenWait, and record.StartHeldByChildren is
+// start before this one in it can have changed them, give it a step of another task whose start
+// is not held by the issue's wait on open children (agentBusyIn, on the stored issue read fresh in
+// tx only when issue.ChildrenWait != nil — s.issue keeps ChildrenWait, and record.StartHeldByChildren is
 // false when it is nil; an issue the record does not hold is an error — and s.plan, which every
 // caller of Engine.start read fresh in tx), or where a step of another task has waited for it since
 // earlier, so a freed agent goes to the step that waited longest among those that can start, by
 // scanning record.Store.AgentWaiters and skipping any
-// waiting step whose own start the children wait holds (record.StartHeldByChildren). The step
+// waiting step whose start the children wait holds (record.StartHeldByChildren). The step
 // a move just put at s's task's place is a running step until this start (moveTask), and it is of
 // s's task, so it is no busy step. A step
 // that waits keeps the moment its wait began, so its place in the line holds, and the log names the
@@ -707,7 +707,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 }
 
 // agentBusyIn is the step of running, the issue's running steps, that holds agent busy for a step
-// of task, and whether there is one: a step agent works for another task, whose own start issue's
+// of task, and whether there is one: a step agent works for another task, whose start issue's
 // wait on its open children does not hold (record.StartHeldByChildren, on issue and plan). A step
 // whose start that wait holds has no start under way, so it holds its agent for no other step. It
 // is the one busy rule of a step's agent: the hand-on of a freed agent (handOn) and the start of a
