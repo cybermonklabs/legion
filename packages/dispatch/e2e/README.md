@@ -377,6 +377,7 @@ It exits 0 when both tests pass with their forced timeout fired, 1 when both fai
 
 `e2e/tools/upload-line/` is the kit of INFRA-5478's slow-line checks: a stand-in Dispatch that reads each keyed upload at a set rate and answers `GET /api/v1/request-keys/{key}/received`, a TCP proxy that forwards each connection's bytes at a set rate, and one driver per client (`DispatchClient`, and Chromium on the web app's write path).
 `bun e2e/tools/upload-line/run-matrix.ts --tree=<root>` runs the check `k-forced` against the clients of the checkout at `<root>`, so the one text of the kit runs `main`'s clients and the head's; its header holds the rest of its contract, and its rows are `e2e/__tests__/upload-line-*.test.ts`.
+`bun e2e/tools/upload-line/run-e2e.ts` runs the check `k-e2e`: one harness stack with the real server and Postgres, the kit's proxy as each client's HTTP proxy, and the `dispatch` command and Chromium each uploading on a line at 128 KiB/s, then on one that stops after 2 MiB; `--dry-run` prints the plan and the inputs it lacks.
 
 ## Projects
 

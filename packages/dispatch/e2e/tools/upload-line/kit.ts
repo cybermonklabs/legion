@@ -10,8 +10,11 @@
  *
  *  What the two drivers (`drive-client.ts`, `drive-page.ts`) record of an upload, the name each
  *  uploads its file under, which the stand-in's answer names back, the route of the clients' ask
- *  of how much of a body Dispatch has read, and how a command line of the kit gives a number. */
+ *  of how much of a body Dispatch has read, how a command line of the kit gives a number, and what
+ *  a result names of a tree: its commit and each client's silence bound. */
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** The repository this kit is a file of: the head's, in a run of `k-forced` at either tree. */
@@ -83,5 +86,36 @@ export class Line {
     this.#free = Math.max(this.#free, performance.now()) + (bytes * 1000) / this.rate;
     const wait = this.#free - performance.now();
     if (wait > 0) await Bun.sleep(wait);
+  }
+}
+
+/** The commit `root` is checked out at, or null where git cannot say. */
+export function commitOf(root: string): string | null {
+  const read = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { stderr: "ignore" });
+  return read.exitCode === 0 ? read.stdout.toString().trim() : null;
+}
+
+/** Where each client of a tree holds its silence bound: the page's `KEYED_SEND_ATTEMPT_MS`, and
+ *  `DispatchClient`'s `DISPATCH_WRITE_RETRY.silenceMs`, the `dispatch` command's. */
+const BOUNDS = {
+  page: {
+    file: "packages/dispatch/web/src/features/writes/keyed-write.ts",
+    pattern: /export const KEYED_SEND_ATTEMPT_MS = ([\d_]+);/,
+  },
+  client: {
+    file: "packages/envoy-client/src/dispatch-http.ts",
+    pattern: /export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = \{[^}]*?silenceMs: ([\d_]+),/,
+  },
+} as const;
+
+/** The silence bound `client` holds in `tree`, read from its source rather than loaded, since the
+ *  module is the page's or the command's; null where the source says none. */
+export function boundMs(tree: string, client: keyof typeof BOUNDS): number | null {
+  const { file, pattern } = BOUNDS[client];
+  try {
+    const bound = pattern.exec(readFileSync(join(tree, file), "utf8"))?.[1];
+    return bound === undefined ? null : Number(bound.replaceAll("_", ""));
+  } catch {
+    return null;
   }
 }
