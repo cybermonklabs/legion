@@ -70,6 +70,8 @@ type fixture struct {
 	at            time.Time
 	kind          string
 	detail, facts any
+	// request and grant are the row's request_id and grant_id, SQL NULL when "".
+	request, grant string
 }
 
 func small(c audit.Cursor) fixture {
@@ -129,11 +131,17 @@ type spanSource struct {
 
 func (f fixture) source() *spanSource {
 	s := &spanSource{piece: audit.MaxProjectionPayloadBytes}
-	var xact any = absent{}
+	var xact, request, grant any = absent{}, absent{}, absent{}
 	if f.cursor.Phase == audit.CursorXact {
 		xact = fmt.Sprint(f.cursor.XactID)
 	}
-	for segment, value := range []any{xact, f.kind, absent{}, absent{}, absent{}, "broker:test", f.detail, f.facts} {
+	if f.request != "" {
+		request = f.request
+	}
+	if f.grant != "" {
+		grant = f.grant
+	}
+	for segment, value := range []any{xact, f.kind, absent{}, request, grant, "broker:test", f.detail, f.facts} {
 		b := spanBuilder{source: s, segment: audit.ProjectionSegment(segment)}
 		b.walk(value)
 		b.add(audit.SpanEndSegment, nil, nil, false)

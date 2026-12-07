@@ -1,5 +1,6 @@
 // Package auditexport provides the broker's audit archive: its storage boundary, its object
-// forms and the one content verifier the exporter and the verify command share.
+// forms, the one content verifier the exporter and the verify command share, and the reader of a
+// copy of the archive that the evidence projector reads.
 //
 // GCS creates bounded objects without overwriting an existing key and opens stored objects as
 // streams. It does not list or delete objects. A successful Create confirms the uploaded
@@ -30,6 +31,15 @@
 // whole-row SHA-256, JSON to its end (audit.InspectProjectionJSON, under the recorded projection
 // version) and the row's own identity, and reports a Witness only after all of them. Its
 // failures are ArchiveErrors whose Kind says incomplete, corrupt or foreign, or nothing decided.
+//
+// A Copy is a copy of the archive's objects, each object's bytes alone at its key under one
+// directory, beside listing.txt, the flat listing of the bucket's audit/v1/ objects taken with it
+// (ParseListing). Its ReadIndex runs the same verifier with bodyOnly set: it skips exactly the
+// checks of the stored metadata and content types a copy does not hold, so a change of those alone
+// is one it cannot see, and makes every check of the bytes. It opens only keys listing.txt names,
+// at the keys it makes itself, runs each row's one JSON scan with the evidence capture on
+// (audit.InspectProjectionEvidence), and returns an index's evidence only once the whole index
+// verified.
 //
 // Neither Archive nor Batch opens a database. The Exporter reads and advances export progress
 // through the store on the work pool, each discovery, range read, compare-and-set and lag sample a

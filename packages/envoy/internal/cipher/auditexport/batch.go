@@ -40,13 +40,16 @@ type Row struct {
 // and nothing else: it never overwrites, lists or deletes. It is safe for concurrent use and
 // writes one oversized row at a time in the process.
 type Archive struct {
-	gcs       *GCS
+	gcs *GCS
+	// verifier reads gcs with every check of a stored object, its metadata and content type
+	// among them.
+	verifier  verifier
 	oversized chan struct{}
 }
 
 // NewArchive returns the archive in gcs's bucket.
 func NewArchive(gcs *GCS) *Archive {
-	return &Archive{gcs: gcs, oversized: make(chan struct{}, 1)}
+	return &Archive{gcs: gcs, verifier: verifier{open: gcs}, oversized: make(chan struct{}, 1)}
 }
 
 // inlineRowBytes is the most bytes a row can have and keep an inline record: the 8-MiB record
@@ -256,7 +259,7 @@ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, n i
 	// Read the row back as every reader does before a record may refer to it. After a collision
 	// or an uncertain answer, this is also the check of the stored manifest's actual bytes.
 	record := indexRecord{form: recordManifest, cursor: c, size: total, sum: sum}
-	if _, verr := a.verifyFragmented(ctx, b.version, record); verr != nil {
+	if _, _, verr := a.verifier.verifyFragmented(ctx, b.version, record); verr != nil {
 		var missing *ArchiveError
 		if err != nil && !errors.Is(err, ErrCollision) && errors.As(verr, &missing) && missing.Kind == ErrIncomplete && missing.Key == key {
 			return unknown(key, "create", err)
@@ -292,7 +295,7 @@ func (b *Batch) Publish(ctx context.Context, observe func(Witness) error) (Index
 		ProjectionVersion: b.version, Bytes: len(b.body), SHA256: sha256.Sum256(b.body),
 	}
 	// The writer publishes nothing the verifier's framing would refuse.
-	fragmented, err := scanIndex(key, candidate, b.body, nil)
+	fragmented, err := scanIndex(key, &candidate, b.body, nil)
 	if err != nil {
 		return IndexSummary{}, fmt.Errorf("audit archive batch: candidate framing: %w", err)
 	}
@@ -305,7 +308,7 @@ func (b *Batch) Publish(ctx context.Context, observe func(Witness) error) (Index
 		return candidate, nil
 	}
 	collision := errors.Is(err, ErrCollision)
-	stored, rerr := b.archive.readIndex(ctx, key, b.body[:0])
+	stored, rerr := b.archive.verifier.readIndex(ctx, key, b.body[:0])
 	if rerr != nil {
 		if !collision && errors.Is(rerr, ErrIncomplete) {
 			return IndexSummary{}, unknown(key, "create", err)
@@ -316,7 +319,7 @@ func (b *Batch) Publish(ctx context.Context, observe func(Witness) error) (Index
 	if !stored.summary.Adopted {
 		observe = nil
 	}
-	if err := b.archive.verifyRows(ctx, stored, AllRows(), observe); err != nil {
+	if err := b.archive.verifier.verifyRows(ctx, stored, AllRows(), witnessObserver(observe)); err != nil {
 		return IndexSummary{}, err
 	}
 	return stored.summary, nil

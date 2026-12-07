@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"strconv"
@@ -294,10 +295,11 @@ func unknown(key, code string, err error) error {
 	return &ArchiveError{Key: key, Code: code, Err: err}
 }
 
-// openFailure classifies a failed Open: an absent object is incomplete, and any other failure
-// (a credential, a network or a server error) decides nothing.
+// openFailure classifies a failed Open: an absent object, a 404 or a copy's fs.ErrNotExist, is
+// incomplete, and any other failure (a credential, a network or a server error, or a file that
+// cannot be read) decides nothing.
 func openFailure(key string, err error) error {
-	if gcsStatus(err) == http.StatusNotFound {
+	if gcsStatus(err) == http.StatusNotFound || errors.Is(err, fs.ErrNotExist) {
 		return incomplete(key, "missing", err)
 	}
 	return unknown(key, "read", err)

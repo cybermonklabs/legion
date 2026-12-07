@@ -38,30 +38,68 @@ func RowID(id int64) Selection { return Selection{one: true, id: id} }
 // It holds the index (at most MaxObjectSize) and the scanner's fixed buffers, never a
 // fragmented row: fragments stream through the hash and the JSON scanner.
 func (a *Archive) VerifyIndex(ctx context.Context, key string, selection Selection, observe func(Witness) error) (IndexSummary, error) {
-	stored, err := a.readIndex(ctx, key, nil)
+	stored, err := a.verifier.readIndex(ctx, key, nil)
 	if err != nil {
 		return IndexSummary{}, err
 	}
-	if err := a.verifyRows(ctx, stored, selection, observe); err != nil {
+	if err := a.verifier.verifyRows(ctx, stored, selection, witnessObserver(observe)); err != nil {
 		return IndexSummary{}, err
 	}
 	return stored.summary, nil
 }
 
-// storedIndex is an index whose metadata, digest and framing are verified, and its body.
+// objectOpener opens one stored object with what is stored of it: GCS, or a copy's files
+// (copyFiles).
+type objectOpener interface {
+	Open(ctx context.Context, key string) (*Object, error)
+}
+
+// verifier is the archive's one content verifier: the opener of the objects it reads and which of
+// their checks it makes. Its zero bodyOnly is strict, every check below made, as Archive's.
+// bodyOnly, which only a copy sets (OpenCopy), reads objects whose bytes alone are held, with no
+// stored metadata or content type, and skips exactly the checks that read those: an index's
+// content type, metadata and stored digest, and a manifest's and a fragment's content type and
+// metadata. Every check of the bytes stays: the key's form, each size bound, the record framing,
+// strict cursor order, the row count bound, inline or manifest by size, each row's length and
+// SHA-256, the JSON grammar and identity of projection version 1, the manifest's exact bytes, and
+// each fragment's count, size and streamed SHA-256.
+type verifier struct {
+	open     objectOpener
+	bodyOnly bool
+	// evidence runs each row's one JSON scan with the evidence capture on
+	// (audit.InspectProjectionEvidence), which accepts and refuses exactly what the scan without it
+	// does, and hands the observer the row's evidence beside its witness.
+	evidence bool
+}
+
+// rowObserver receives a verified row's witness and, from a verifier that captures evidence, its
+// evidence; its error ends the verification.
+type rowObserver func(Witness, audit.RowEvidence) error
+
+// witnessObserver is observe as a rowObserver, nil for nil.
+func witnessObserver(observe func(Witness) error) rowObserver {
+	if observe == nil {
+		return nil
+	}
+	return func(w Witness, _ audit.RowEvidence) error { return observe(w) }
+}
+
+// storedIndex is an index whose framing, and for a strict verifier its metadata and digest, are
+// verified, and its body.
 type storedIndex struct {
 	summary IndexSummary
 	body    []byte
 }
 
 // readIndex reads and checks one stored index into scratch's capacity, or a new buffer of the
-// object's size when that is smaller.
-func (a *Archive) readIndex(ctx context.Context, key string, scratch []byte) (*storedIndex, error) {
+// object's size when that is smaller. A bodyOnly verifier reads the index of projection version 1
+// its key names, its row count, end cursor and digest those of its own bytes.
+func (v *verifier) readIndex(ctx context.Context, key string, scratch []byte) (*storedIndex, error) {
 	start, err := ParseIndexKey(key)
 	if err != nil {
 		return nil, err
 	}
-	object, err := a.gcs.Open(ctx, key)
+	object, err := v.open.Open(ctx, key)
 	if err != nil {
 		return nil, openFailure(key, err)
 	}
@@ -69,12 +107,14 @@ func (a *Archive) readIndex(ctx context.Context, key string, scratch []byte) (*s
 	if object.Size <= 0 || object.Size > MaxObjectSize {
 		return nil, corrupt(key, "size")
 	}
-	if object.ContentType != indexContentType {
-		return nil, corrupt(key, "content_type")
-	}
-	summary, err := parseIndexMetadata(key, start, object.Metadata)
-	if err != nil {
-		return nil, err
+	summary := IndexSummary{Key: key, Start: start, ProjectionVersion: audit.ProjectionVersion1}
+	if !v.bodyOnly {
+		if object.ContentType != indexContentType {
+			return nil, corrupt(key, "content_type")
+		}
+		if summary, err = parseIndexMetadata(key, start, object.Metadata); err != nil {
+			return nil, err
+		}
 	}
 	body := scratch[:0]
 	if int64(cap(body)) < object.Size {
@@ -84,11 +124,12 @@ func (a *Archive) readIndex(ctx context.Context, key string, scratch []byte) (*s
 	if err := readExactly(key, object.Body, body); err != nil {
 		return nil, err
 	}
-	if sha256.Sum256(body) != summary.SHA256 {
+	sum := sha256.Sum256(body)
+	if !v.bodyOnly && sum != summary.SHA256 {
 		return nil, corrupt(key, "sha256")
 	}
-	summary.Bytes, summary.Generation = len(body), object.Generation
-	if summary.Fragmented, err = scanIndex(key, summary, body, nil); err != nil {
+	summary.SHA256, summary.Bytes, summary.Generation = sum, len(body), object.Generation
+	if summary.Fragmented, err = scanIndex(key, &summary, body, nil); err != nil {
 		return nil, err
 	}
 	return &storedIndex{summary: summary, body: body}, nil
@@ -194,10 +235,15 @@ type indexRecord struct {
 }
 
 // scanIndex checks the framing of every record: closed forms, positions strictly after the
-// start and each other, the form a row's size requires, the row count and the end cursor. It
-// calls visit, when given, with each record in order, and returns the count of manifest
-// records.
-func scanIndex(key string, summary IndexSummary, body []byte, visit func(indexRecord) error) (int, error) {
+// start and each other, the form a row's size requires, the row count and the end cursor. A
+// summary that claims no rows, a copy's index whose metadata the copy does not hold, is held to
+// at most MaxIndexRows records instead, and scanIndex sets its Rows and End to its records'. It
+// calls visit, when given, with each record in order, and returns the count of manifest records.
+func scanIndex(key string, summary *IndexSummary, body []byte, visit func(indexRecord) error) (int, error) {
+	bound := summary.Rows
+	if bound == 0 {
+		bound = MaxIndexRows
+	}
 	previous := summary.Start
 	rows, fragmented := 0, 0
 	for at := 0; at < len(body); {
@@ -208,7 +254,7 @@ func scanIndex(key string, summary IndexSummary, body []byte, visit func(indexRe
 		if record.cursor.AuditID <= 0 || record.cursor.Compare(previous) <= 0 {
 			return 0, corrupt(key, "order")
 		}
-		if rows == summary.Rows {
+		if rows == bound {
 			return 0, corrupt(key, "rows")
 		}
 		if record.form == recordManifest {
@@ -225,6 +271,9 @@ func scanIndex(key string, summary IndexSummary, body []byte, visit func(indexRe
 			}
 		}
 		at = next
+	}
+	if summary.Rows == 0 {
+		summary.Rows, summary.End = rows, previous
 	}
 	if rows != summary.Rows {
 		return 0, corrupt(key, "rows")
@@ -302,26 +351,27 @@ func hasAt(body []byte, at int, want string) bool {
 }
 
 // verifyRows verifies the selected rows of a stored index in record order.
-func (a *Archive) verifyRows(ctx context.Context, stored *storedIndex, selection Selection, observe func(Witness) error) error {
+func (v *verifier) verifyRows(ctx context.Context, stored *storedIndex, selection Selection, observe rowObserver) error {
 	summary := stored.summary
 	found := false
-	_, err := scanIndex(summary.Key, summary, stored.body, func(record indexRecord) error {
+	_, err := scanIndex(summary.Key, &summary, stored.body, func(record indexRecord) error {
 		if selection.one && record.cursor.AuditID != selection.id {
 			return nil
 		}
 		found = true
 		var witness Witness
+		var evidence audit.RowEvidence
 		var err error
 		if record.form == recordInline {
-			witness, err = verifyInline(summary.Key, summary.ProjectionVersion, record, stored.body[record.row:record.row+int(record.size)])
+			witness, evidence, err = v.verifyInline(summary.Key, summary.ProjectionVersion, record, stored.body[record.row:record.row+int(record.size)])
 		} else {
-			witness, err = a.verifyFragmented(ctx, summary.ProjectionVersion, record)
+			witness, evidence, err = v.verifyFragmented(ctx, summary.ProjectionVersion, record)
 		}
 		if err != nil {
 			return err
 		}
 		if observe != nil {
-			return observe(witness)
+			return observe(witness, evidence)
 		}
 		return nil
 	})
@@ -334,50 +384,61 @@ func (a *Archive) verifyRows(ctx context.Context, stored *storedIndex, selection
 	return nil
 }
 
-func verifyInline(key string, version uint32, record indexRecord, row []byte) (Witness, error) {
-	if sha256.Sum256(row) != record.sum {
-		return Witness{}, corrupt(key, "row sha256")
+// inspect is a row's one JSON scan: audit.InspectProjectionJSON, or with the evidence capture on
+// audit.InspectProjectionEvidence, which accepts and refuses the same inputs and keeps the row's
+// evidence beside its identity.
+func (v *verifier) inspect(version uint32, row io.Reader) (audit.ProjectionRoot, audit.RowEvidence, error) {
+	if v.evidence {
+		return audit.InspectProjectionEvidence(version, row)
 	}
-	root, err := audit.InspectProjectionJSON(version, bytes.NewReader(row))
+	root, err := audit.InspectProjectionJSON(version, row)
+	return root, audit.RowEvidence{}, err
+}
+
+func (v *verifier) verifyInline(key string, version uint32, record indexRecord, row []byte) (Witness, audit.RowEvidence, error) {
+	if sha256.Sum256(row) != record.sum {
+		return Witness{}, audit.RowEvidence{}, corrupt(key, "row sha256")
+	}
+	root, evidence, err := v.inspect(version, bytes.NewReader(row))
 	if err != nil {
-		return Witness{}, &ArchiveError{Kind: ErrCorrupt, Key: key, Code: "row json", Err: err}
+		return Witness{}, audit.RowEvidence{}, &ArchiveError{Kind: ErrCorrupt, Key: key, Code: "row json", Err: err}
 	}
 	if root.Cursor() != record.cursor {
-		return Witness{}, foreign(key, "row identity")
+		return Witness{}, audit.RowEvidence{}, foreign(key, "row identity")
 	}
-	return witnessOf(root, version, record.size, record.sum, FormInline), nil
+	return witnessOf(root, version, record.size, record.sum, FormInline), evidence, nil
 }
 
 // verifyFragmented verifies a manifest record's row: the manifest, then every fragment in order
 // streamed through the SHA-256 and the JSON scanner, then the row's own identity.
-func (a *Archive) verifyFragmented(ctx context.Context, version uint32, record indexRecord) (Witness, error) {
+func (v *verifier) verifyFragmented(ctx context.Context, version uint32, record indexRecord) (Witness, audit.RowEvidence, error) {
 	key := manifestKey(record.cursor, version)
-	if err := a.checkManifest(ctx, key, version, record); err != nil {
-		return Witness{}, err
+	if err := v.checkManifest(ctx, key, version, record); err != nil {
+		return Witness{}, audit.RowEvidence{}, err
 	}
-	parts := &partReader{ctx: ctx, archive: a, version: version, cursor: record.cursor, size: record.size, parts: fragmentCount(record.size), sum: sha256.New()}
+	parts := &partReader{ctx: ctx, verifier: v, version: version, cursor: record.cursor, size: record.size, parts: fragmentCount(record.size), sum: sha256.New()}
 	defer parts.close()
-	root, err := audit.InspectProjectionJSON(version, parts)
+	root, evidence, err := v.inspect(version, parts)
 	if parts.err != nil {
-		return Witness{}, parts.err
+		return Witness{}, audit.RowEvidence{}, parts.err
 	}
 	if err != nil {
-		return Witness{}, &ArchiveError{Kind: ErrCorrupt, Key: key, Code: "row json", Err: err}
+		return Witness{}, audit.RowEvidence{}, &ArchiveError{Kind: ErrCorrupt, Key: key, Code: "row json", Err: err}
 	}
 	var sum [32]byte
 	parts.sum.Sum(sum[:0])
 	if parts.part != parts.parts || parts.read != record.size || sum != record.sum {
-		return Witness{}, corrupt(key, "row sha256")
+		return Witness{}, audit.RowEvidence{}, corrupt(key, "row sha256")
 	}
 	if root.Cursor() != record.cursor {
-		return Witness{}, foreign(key, "row identity")
+		return Witness{}, audit.RowEvidence{}, foreign(key, "row identity")
 	}
-	return witnessOf(root, version, record.size, record.sum, FormFragmented), nil
+	return witnessOf(root, version, record.size, record.sum, FormFragmented), evidence, nil
 }
 
 // checkManifest requires the stored manifest to be exactly the one the record implies.
-func (a *Archive) checkManifest(ctx context.Context, key string, version uint32, record indexRecord) error {
-	object, err := a.gcs.Open(ctx, key)
+func (v *verifier) checkManifest(ctx context.Context, key string, version uint32, record indexRecord) error {
+	object, err := v.open.Open(ctx, key)
 	if err != nil {
 		return openFailure(key, err)
 	}
@@ -394,6 +455,9 @@ func (a *Archive) checkManifest(ctx context.Context, key string, version uint32,
 	if !bytes.Equal(stored[:object.Size], expected) {
 		return classifyManifest(key, stored[:object.Size], version, record.cursor)
 	}
+	if v.bodyOnly {
+		return nil
+	}
 	if err := checkRowMetadata(key, object.Metadata, rowMetadata(record.cursor, version)); err != nil {
 		return err
 	}
@@ -408,7 +472,7 @@ func (a *Archive) checkManifest(ctx context.Context, key string, version uint32,
 // and every later read returns it, so the JSON scanner's source error keeps its class.
 type partReader struct {
 	ctx         context.Context
-	archive     *Archive
+	verifier    *verifier
 	version     uint32
 	cursor      audit.Cursor
 	size, parts int64
@@ -468,15 +532,17 @@ func (r *partReader) open() error {
 	if r.part == r.parts-1 {
 		want = r.size - r.part*audit.ProjectionFragmentBytes
 	}
-	object, err := r.archive.gcs.Open(r.ctx, key)
+	object, err := r.verifier.open.Open(r.ctx, key)
 	if err != nil {
 		return openFailure(key, err)
 	}
-	if err := checkRowMetadata(key, object.Metadata, partMetadata(r.cursor, r.version, r.part)); err != nil {
-		_ = object.Body.Close()
-		return err
+	if !r.verifier.bodyOnly {
+		if err := checkRowMetadata(key, object.Metadata, partMetadata(r.cursor, r.version, r.part)); err != nil {
+			_ = object.Body.Close()
+			return err
+		}
 	}
-	if object.Size != want || object.ContentType != fragmentContentType {
+	if object.Size != want || !r.verifier.bodyOnly && object.ContentType != fragmentContentType {
 		_ = object.Body.Close()
 		return corrupt(key, "fragment size")
 	}
