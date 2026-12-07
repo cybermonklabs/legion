@@ -329,16 +329,18 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 // at seedScale with --no-migrate, storetest's database being migrated already.
 //
 // One run writes all three, in this order and each in transactions of its own: its documents
-// (writeDocument), then its asks with the session nodes of their followers (writeFollowerNodes),
-// then its comments (writeComments). Before the run starts the test holds the asks and the
-// comments tables in share mode, which no read and no row lock conflicts with and every insert
-// does, so the seed writes its documents and queues at its first insert into asks: what it
-// appended by then is writeDocument's. Let go, it writes its asks and their followers' nodes and
-// queues at its first insert into comments, whose batch's store write comes before that insert
-// and has not committed: what it appended by then is writeFollowerNodes'. Let go of that hold, it
-// writes its comments and the rest of its data set, which no other listed site writes, and exits:
-// what it appended since is writeComments'. A scale too small to reach one of the three would
-// leave that drive appending none of what its Counts say it does, and the test fails on it.
+// (writeDocument), then its asks, with what each states and the session nodes of their followers
+// (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
+// test holds the asks and the comments tables in share mode, which no read and no row lock
+// conflicts with and every insert does, so the seed writes its documents and queues at its first
+// insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
+// their followers' nodes and queues at its first insert into comments, whose batch's store write
+// comes before that insert and has not committed: what it appended by then is writeAsks' and
+// writeFollowerNodes'. Let go of that hold, it writes its comments, its messages and the rest of
+// its data set, whose deliveries answer and decline asks through asks.Settle, and exits: what it
+// appended since is writeComments', writeMessages' and Settle's. A scale too small to reach one of
+// the three would leave that drive appending none of what its Counts say it does, and the test
+// fails on it.
 func seedRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -429,19 +431,37 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			}
 			queuedAt(t, comments, "comments", "insert into comments")
 		},
-		// The asks' nodes, which their batch writes before its rows, and the session nodes of
-		// their followers.
+		// The asks' nodes, which their batch writes before its rows, with what the server's create
+		// states of each - the documents it is anchored to, owned by and part of, and who asked it -
+		// and, for an ask the seed writes answered or resolved, its answer state, the answer or the
+		// resolution and the answerer, as asks.Settle states them; the node of the seed's one
+		// person, who asks and answers every seeded ask; and the session nodes of their followers,
+		// with each ask's followed_by to its follower.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindAsk, graphstore.AttributeVisibility}:     {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeState}:          {graphstore.KindAsk},
 			{graphstore.KindAsk, graphstore.AttributeProject}:        {graphstore.KindAsk},
+			{graphstore.KindAsk, graphstore.TupleAuthoredBy}:         {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnchoredTo}:         {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleOwnedBy}:            {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TuplePartOf}:             {"ask_opened"},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer", "ask_resolved"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
+			{graphstore.KindAsk, graphstore.TupleResolution}:         {"ask_resolved"},
+			{graphstore.KindAsk, graphstore.TupleFollowedBy}:         {"ask_follower"},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
 			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
 		Name: seedCommentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_items.go#writeComments", "cmd/dispatch-seed/write_items.go#writeMessages",
-			"graphstore/write.go#Write"},
+			"asks/settle.go#Queue", "graphstore/write.go#Write"},
 		Drive: func(t *testing.T) {
 			t.Helper()
 			if err := comments.Rollback(ctx); err != nil {
@@ -452,8 +472,10 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("the seed exited %d; it wrote:\n%s", code, process.Output.String())
 			}
 		},
-		// The comments, as the comment path states one, in their project, their one author's
-		// node, and the messages' nodes, which the seed writes after its comments.
+		// The comments, as the comment path states one, in their project, and the messages' nodes,
+		// which the seed writes after its comments; the person who wrote them is the seed's one
+		// person, whose node the asks already made. Then the deliveries' answers and declines of
+		// asks, which the one writer of an answer state states on each ask's node (asks.Settle).
 		Counts: map[StoredKind][]string{
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
 			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
@@ -464,8 +486,13 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
 			{graphstore.KindMessage, graphstore.AttributeProject}:    {graphstore.KindMessage},
-			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
-			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer", "ask_resolved"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
+			{graphstore.KindAsk, graphstore.TupleResolution}:         {"ask_resolved"},
 		},
 	}}
 }
