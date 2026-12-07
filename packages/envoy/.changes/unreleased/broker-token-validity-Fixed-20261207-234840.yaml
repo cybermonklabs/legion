@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The rate-limit buckets of the broker, the Envoy listener and Dispatch no longer count twice the
+  time between two concurrent callers' clock readings. Each caller reads the clock before it takes
+  the bucket's lock, so the caller with the later reading can reach the bucket first. The bucket
+  then set its last update back to the earlier reading and refilled the time between the two
+  readings again at its next take, so a burst from one address could pass a bucket faster than its
+  rate. A take or a change of rate stamped before the bucket's last update now counts as made at
+  that update, so it refills no time twice.
+time: 2026-12-07T23:48:40Z
+custom:
+    Issue: broker-token-validity
