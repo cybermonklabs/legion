@@ -238,7 +238,7 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	for _, name := range sortedKeys(spec.Secrets) {
 		files = append(files, runtime.SecretFile{
 			Variable: name,
-			Path:     filepath.Join(dir, string(spec.Claim)+"-"+strings.ToLower(name)),
+			Path:     filepath.Join(dir, runtime.ClaimFile(spec.Claim, strings.ToLower(name))),
 			Value:    spec.Secrets[name],
 		})
 	}

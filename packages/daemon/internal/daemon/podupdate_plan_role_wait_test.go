@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// lacking is the runtime.PodLack of a pod built without each of names, asked of slot and role, as
-// podRolesRuntime answers it.
-func lacking(slot claim.Agent, role claim.Role, names ...claim.Role) runtime.PodLack {
-	return runtime.PodLacks(func(name claim.Role) bool { return slices.Contains(names, name) }, slot, role)
-}
-
 // The walk reads a keyed agent's waiting start of a role the issue's plan defines by its slot, as
 // the start itself reads it (roleWaitsForItsPod): the plan is `implementer:a prober:a`, whose role
 // block defines prober, and the start of prober in the implementer's slot waits on its row. No pod
@@ -45,7 +39,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 		{"the pod holds the slot", map[claim.Role]string{"prober": "pod-1"}, nil},
 		{"the pod lacks the slot", map[claim.Role]string{"prober": "pod-1", claim.RoleImplementer: "pod-1"},
 			runtime.DriftReasons{{Kind: runtime.DriftRoles,
-				Text: waitingStartReason(slot, claim.RoleImplementer, lacking(slot, claim.RoleImplementer, "prober", claim.RoleImplementer), "pod-1")}}},
+				Text: waitingStartReason(slot, claim.RoleImplementer, runtime.PodLack{Role: true}, "pod-1")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,7 +121,7 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 	}
 	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}
 	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}}
-	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(own, checkerRole, lacking(own, checkerRole, checkerRole), podUpdatePod)}}
+	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(own, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, want) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, want)
 	}
@@ -150,7 +144,7 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 	image := driftOf(runtime.DriftImage)
 	slot := claim.Agent(claim.RoleImplementer)
 	want := runtime.DriftReasons{image, {Kind: runtime.DriftRoles,
-		Text: waitingStartReason(slot, checkerRole, lacking(slot, checkerRole, checkerRole), podUpdatePod)}}.String()
+		Text: waitingStartReason(slot, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}.String()
 	for _, tc := range []struct {
 		name   string
 		member podUpdateRole

@@ -533,8 +533,8 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 // plan defines is judged by its slot.
 func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
 	l := PodLack{Role: lacks(role)}
-	if claim.Role(slot) != role {
-		l.Slot = slot != "" && lacks(claim.Role(slot))
+	if OtherSlot(slot, role) {
+		l.Slot = lacks(claim.Role(slot))
 	}
 	return l
 }
@@ -602,9 +602,10 @@ func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
 
 // OtherSlot says whether a claim that runs in slot on a step of role runs in a slot of another name
 // than role: a keyed agent's in the slot of another role, or a second agent's of one role
-// (`implementer-2`). A claim named for its role, whose slot is its role or none, does not. Each
-// reader that judges a wait by the plan's roles asks it (JudgedRole, and internal/daemon's outbox
-// start and pod-update walk), and reads the plan only where it holds.
+// (`implementer-2`). A claim named for its role, whose slot is its role or none, does not. PodLacks
+// asks a pod for the slot only where it holds, and each reader that judges a wait by the plan's
+// roles asks it (JudgedRole, and internal/daemon's outbox start and pod-update walk), and reads the
+// plan only where it holds.
 func OtherSlot(slot claim.Agent, role claim.Role) bool {
 	return slot != "" && claim.Role(slot) != role
 }

@@ -47,15 +47,22 @@ func planRoleIn(tx pgx.Tx) planRoleReader {
 	}
 }
 
-// planRoleOf is planRoleIn in a transaction of its own on st, as the supervisor's predicates read
-// a record (launchVariants). No store, a supervisor a test builds without one, gives the nil
-// reader, which reads no plan (planRoleReader.of).
+// planRoleOf is planRoleOnPool over st's pool, as the supervisor's predicates read a record
+// (launchVariants). No store, a supervisor a test builds without one, gives the nil reader, which
+// reads no plan (planRoleReader.of).
 func planRoleOf(st *store.Store) planRoleReader {
 	if st == nil {
 		return nil
 	}
+	return planRoleOnPool(st.Pool())
+}
+
+// planRoleOnPool is planRoleIn in a read-only transaction of its own on pool, for a caller that
+// holds no transaction of pool's: the outbox's start reads through the outbox's own pool
+// (roleWaitsForItsPod), as its other reads do.
+func planRoleOnPool(pool *store.Pool) planRoleReader {
 	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
-		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		err = store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			defined, found, err = planRoleIn(tx)(ctx, issue, role)
 			return err

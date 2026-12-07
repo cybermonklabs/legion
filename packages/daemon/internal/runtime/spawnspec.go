@@ -59,18 +59,27 @@ func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
 }
 
-// RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
-// the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
+// RolePromptFile follows a claim's token and a "-" (ClaimFile) in the name of the daemon's copy of
+// the prompt of the claim's role, where an owner's plan defines the role (internal/daemon's
+// planRolePromptName).
 const RolePromptFile = "role-prompt.md"
 
+// ClaimFile is the name, in SecretsDir, of the file called name that a launch writes for token:
+// `<token>-<name>`, name one of claimFiles. Each writer of such a file names it here (the tmux
+// runtime's secretFiles, WriteSystemPrompt, internal/daemon's planRolePromptName), and ClaimOwns
+// reads the same name back, so boot's prune keeps each file a live claim's launch wrote.
+func ClaimFile(token claim.Token, name string) string {
+	return string(token) + "-" + name
+}
+
 // claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
-// a "-": the file of each launch secret, named for it lowercased (launchSecrets, the tmux runtime's
-// secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy of its role's
-// prompt (RolePromptFile). With the token itself, the file of its boot token (secretFiles), and the
-// gh directory (GHConfigDir), they are every name a launch writes there, and this is the one list of
-// them (ClaimOwns): a launch that writes a file of another name adds the name here, or boot's prune
-// takes the file from a live claim. Each holds a "." or a "_", which no claim token holds, so no
-// token followed by "-" and one of them is another claim's token.
+// a "-" (ClaimFile): the file of each launch secret, named for it lowercased (launchSecrets, the
+// tmux runtime's secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy
+// of its role's prompt (RolePromptFile). With the token itself, the file of its boot token
+// (secretFiles), and the gh directory (GHConfigDir), they are every name a launch writes there, and
+// this is the one list of them (ClaimOwns): a launch that writes a file of another name adds the
+// name here, or boot's prune takes the file from a live claim. Each holds a "." or a "_", which no
+// claim token holds, so no token followed by "-" and one of them is another claim's token.
 var claimFiles = func() []string {
 	names := []string{SystemPromptFile, RolePromptFile}
 	for _, secret := range launchSecrets {
@@ -80,8 +89,8 @@ var claimFiles = func() []string {
 }()
 
 // ClaimOwns reports whether name, an entry of SecretsDir that is a directory where dir is true, is
-// one a launch writes for the claim token: the token itself and token, "-" and a name of
-// claimFiles, each a file, and the claim's gh directory (GHConfigDir), a directory. A name is
+// one a launch writes for the claim token: the token itself and the ClaimFile of token and a name
+// of claimFiles, each a file, and the claim's gh directory (GHConfigDir), a directory. A name is
 // matched whole, never by a prefix, since one claim's token can extend another's with a "-": a
 // role of an owner's plan can be named `reviewer-security` beside Legion's `reviewer`, a second
 // agent of a role is named `implementer-2`, and the project controller's token

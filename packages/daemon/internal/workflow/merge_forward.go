@@ -313,7 +313,7 @@ func withdrawnBy(pr record.PullRequest, asker claim.Role) (claim.Role, bool) {
 func (e *Engine) withdrawUnowed(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked, open := agentsOpenAsk(*pr)
-	if !open || !classify.ConflictDefersForRound(issue) && record.MergeForwardOwedAt(asked, issue, record.StandsAt(issue)) {
+	if !open || (!classify.ConflictDefersForRound(issue) && record.MergeForwardOwedAt(asked, issue, record.StandsAt(issue))) {
 		return nil
 	}
 	return e.withdraw(ctx, tx, s, pr, asked)
@@ -1071,12 +1071,12 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 	var recipients []roleRecipient
 	worker, told := e.mergeForwardWorker(issue, at, record.MergeForwardLanded, s.walk.deployment(e.cfg.Deployment))
 	if told && record.MergeForwardOwedAt(*asked, issue, at) {
-		pushed, err := e.pushedMerge(ctx, tx, s, at, worker)
+		pushed, workers, err := e.pushedMerge(ctx, tx, s, at, worker)
 		if err != nil {
 			return err
 		}
 		if !pushed {
-			to, err := e.scopeWorkerOf(ctx, tx, s, worker, nil)
+			to, err := e.scopeWorkerOf(ctx, tx, s, worker, workers)
 			if err != nil {
 				return err
 			}
@@ -1112,22 +1112,25 @@ func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope,
 // agent of the task's implementation step there (implementationAgent): that role itself, or, on a
 // stored walk, a role whose step of s's task that agent's claim works too (oneAgent over the
 // issue's phases rows). That agent was asked for the merge and pushed it, so the landed tells it
-// nothing (mergeForwardLanded). A run with no plan rows has one claim for each role.
-func (e *Engine) pushedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase, worker claim.Role) (bool, error) {
+// nothing (mergeForwardLanded). A run with no plan rows has one claim for each role. It answers the
+// phases rows it read, nil where it read none, so the landed addresses worker from the same read
+// (scopeWorkerOf).
+func (e *Engine) pushedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase, worker claim.Role) (bool, *stepWorkers, error) {
 	pusher, ok := implementationAgent(s.walk, at)
 	switch {
 	case !ok:
-		return false, nil
+		return false, nil, nil
 	case pusher == worker:
-		return true, nil
+		return true, nil, nil
 	case !s.walk.Stored:
-		return false, nil
+		return false, nil, nil
 	}
 	workers, err := e.workersOf(ctx, tx, s.issue)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	return oneAgent(s.issue, s.plan, workers, worker, pusher)
+	pushed, err := oneAgent(s.issue, s.plan, workers, worker, pusher)
+	return pushed, &workers, err
 }
 
 // mergeForwardWorker is the worker of the phase issue stands at (at) that a merge forward's
@@ -1243,14 +1246,14 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 			return nil, nil, "", err
 		}
 		deployment = deploymentOfPlan(stored, deployment)
-		if step == record.MergeForwardWithdrawn && pr.MergeForward == nil {
-			if withdrawn, err = withdrawnAtOf(ctx, store, tx, *issue, stored, *pr); err != nil {
-				return nil, nil, "", err
-			}
-		}
 		s, err := pullRequestScopeIn(*issue, stored, *pr)
 		if err != nil {
 			return nil, nil, "", err
+		}
+		if step == record.MergeForwardWithdrawn && pr.MergeForward == nil {
+			if withdrawn, err = withdrawnAtOf(ctx, store, tx, s); err != nil {
+				return nil, nil, "", err
+			}
 		}
 		issue = &s.issue
 	} else if lostRole(role, deployment) {
@@ -1445,7 +1448,7 @@ func withdrawalLeft(issue record.Issue, pr record.PullRequest, at withdrawnAt, r
 	switch {
 	case asked == nil && !at.stands:
 		return "the record holds no merge forward, and none stands where the task stands"
-	case asked == nil && at.implementer == role:
+	case asked == nil && at.agent == role:
 		return fmt.Sprintf("the record holds no merge forward, and the %s does the implementation work of the step the task stands at", role)
 	case asked == nil:
 		return ""
@@ -1465,20 +1468,15 @@ func withdrawalLeft(issue record.Issue, pr record.PullRequest, at withdrawnAt, r
 // alone (withdrawnAtOf), the one row withdrawalLeft reads it for; every other row is judged with
 // the zero value.
 type withdrawnAt struct {
-	stands      bool
-	implementer claim.Role
+	stands bool
+	agent  claim.Role
 }
 
-// withdrawnAtOf is where the task of pr, a pull request of issue, stands (withdrawnAt), on stored,
-// the plan of the issue's run, nil for a run with no plan rows: read on pr's scope
-// (pullRequestScopeIn), as every fact of the pull request is. The place is the one
-// record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
-// its task does on the line of the retro beside the merge.
-func withdrawnAtOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
-	s, err := pullRequestScopeIn(issue, stored, pr)
-	if err != nil {
-		return withdrawnAt{}, err
-	}
+// withdrawnAtOf is where the task of s, the scope of a pull request on the plan of its issue's run
+// (pullRequestScopeIn, as every fact of the pull request is read), stands (withdrawnAt). The place
+// is the one record.PlacedAt names, as mergeForward reads it, so a parent held for its children
+// stands where its task does on the line of the retro beside the merge.
+func withdrawnAtOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope) (withdrawnAt, error) {
 	at := record.StandsAt(s.issue)
 	place, _ := s.walk.placeIn(record.PlacedAt(s.issue))
 	stands, err := mergeForwardStands(ctx, store, tx, s.issue, s.walk, place)
@@ -1487,7 +1485,7 @@ func withdrawnAtOf(ctx context.Context, store record.Store, tx pgx.Tx, issue rec
 	}
 	standing := withdrawnAt{stands: true}
 	if s.walk.atImplementation(at) {
-		standing.implementer, _ = implementationAgent(s.walk, at)
+		standing.agent, _ = implementationAgent(s.walk, at)
 	}
 	return standing, nil
 }

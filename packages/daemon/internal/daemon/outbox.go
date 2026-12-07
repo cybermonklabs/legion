@@ -6167,15 +6167,15 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // the deployment keys by its name (runtime.SpawnSpec.PlanRole), and it acts as the App of its type
 // in the slot it runs in. So a start of its step is judged by the slot alone: a keyed agent that
 // runs it in the slot of another role (`implementer:a prober:a`) needs no slot named for it, which
-// no build and no drift gives the pod, and a wait for one would never end. The plan is read
-// (planRoleReader.of) only where the slot names another role than the step's, and the pod is
-// judged by the role runtime.JudgedRole answers, as the pod-update walk judges each wait it reads
-// (podPlanRoles.judged) and the Sandbox runtime a launch into a kept pod. A read that fails
-// decides nothing: a start whose row waits on its pod (record.OutboxRow.AwaitsPodSince) answers
-// the wait its last try left, in that try's text and as runtime.ErrAwaitsPodUpdate (heldPodWait),
-// so the row's retry keeps its wait and its date (retryAt), by which the walk lists it
-// (pods.StartWaitsForPodSQL), and its next try reads the plan again; a start that does not wait yet
-// fails with the read's error.
+// no build and no drift gives the pod, and a wait for one would never end. The plan is read, in a
+// transaction of its own on the outbox's pool (planRoleOnPool, planRoleReader.of), only where the
+// slot names another role than the step's, and the pod is judged by the role runtime.JudgedRole
+// answers, as the pod-update walk judges each wait it reads (podPlanRoles.judged) and the Sandbox
+// runtime a launch into a kept pod. A read that fails decides nothing: a start whose row waits on
+// its pod (record.OutboxRow.AwaitsPodSince) answers the wait its last try left, in that try's text
+// and as runtime.ErrAwaitsPodUpdate (heldPodWait), so the row's retry keeps its wait and its date
+// (retryAt), by which the walk lists it (pods.StartWaitsForPodSQL), and its next try reads the plan
+// again; a start that does not wait yet fails with the read's error.
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod. Where the walk owns the pod,
 // the walk decides what becomes of the wait, so the fence tells nothing: no notice of the fence
@@ -6205,7 +6205,7 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	}
 	judged := role
 	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOf(r.supervisor.store).of(ctx, issue.Key, role)
+		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
 		if err != nil {
 			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
 			if row.AwaitsPodSince == nil {

@@ -548,81 +548,48 @@ func (m keyMismatch) reason() string {
 		quoted(m.Key), quoted(m.First.Role), at(m.First), quoted(m.Step.Role), at(m.Step), runOn)
 }
 
-// keyMismatches is each step of p whose key, but the key owner, names one agent with the key's
-// first step, and whose role, as roles answers it, runs on another model or another harness than
-// that step's role, in task and step order. Two roles of no model run on one model, the
-// deployment's default. A step whose role roles does not hold is passed over: Validate refuses it
-// on its own. Validate refuses the first mismatch of each agent (agentReasons).
-func keyMismatches(p Plan, roles map[string]RoleDef) []keyMismatch {
-	first := map[string]keyStep{}
-	var mismatches []keyMismatch
-	for _, task := range p.Tasks {
-		for i, step := range task.Steps {
-			role, ok := roles[step.Role]
-			if !ok || step.Key == "" || AgentOf(task.ID, i+1, step).Owner() {
-				continue
-			}
-			at := keyStep{Task: task.ID, Place: i + 1, Role: step.Role, Def: role}
-			was, seen := first[step.Key]
-			if !seen {
-				first[step.Key] = at
-				continue
-			}
-			if role.Model == was.Def.Model && role.Backend == was.Def.Backend {
-				continue
-			}
-			mismatches = append(mismatches, keyMismatch{Key: step.Key, First: was, Step: at})
-		}
-	}
-	return mismatches
-}
-
 // agentReasons adds to found Validate's causes in the agents of p's steps (AgentOf), each step's
-// role as roles answers it, in task and step order: for each agent of a key but owner, its first
-// mismatch (keyMismatches), once for each agent; and for the key owner, in each task, the first
-// step of each role whose model is not the owner's, the default model (""), since the owner runs on
-// the model every role of Legion's runs on. The owner does its step in its own session, so its
+// role as roles answers it, in one walk of the tasks and their steps, so in task and step order:
+// for each agent of a key but owner, its first mismatch (keyMismatch), once for each agent, a key
+// naming one agent across the plan's tasks; and for the key owner, in each task, the first step of
+// each role whose model is not the owner's, the default model (""), since the owner runs on the
+// model every role of Legion's runs on. A step of a key but owner mismatches where its role runs on
+// another model or another harness than the role of the key's first step; two roles of no model run
+// on one model, the deployment's default. The owner does its step in its own session, so its
 // harness is not compared. A step whose role nobody defines is passed over: Validate refuses it on
 // its own.
 func agentReasons(p Plan, roles map[string]RoleDef, found *reasons) {
-	type placed struct {
-		task, place int
-		id          string
-		reason      func() string
-	}
-	index := make(map[string]int, len(p.Tasks))
-	var steps []placed
-	for t, task := range p.Tasks {
-		index[task.ID] = t
+	first := map[string]keyStep{}
+	refused := map[string]bool{}
+	for _, task := range p.Tasks {
 		ownersRefused := map[string]bool{}
 		for i, step := range task.Steps {
 			role, ok := roles[step.Role]
-			if !ok || !AgentOf(task.ID, i+1, step).Owner() || role.Model == "" || ownersRefused[step.Role] {
-				continue
+			switch {
+			case !ok:
+			case AgentOf(task.ID, i+1, step).Owner():
+				if role.Model == "" || ownersRefused[step.Role] {
+					continue
+				}
+				ownersRefused[step.Role] = true
+				found.add(agentModel, task.ID, func() string {
+					return fmt.Sprintf("step %d of task %s names %s, whose model %s is not the owner's (%s); the owner runs on its own model.",
+						i+1, task.ID, quoted(step.String()), quoted(role.Model), modelName(""))
+				})
+			case step.Key != "":
+				at := keyStep{Task: task.ID, Place: i + 1, Role: step.Role, Def: role}
+				was, seen := first[step.Key]
+				if !seen {
+					first[step.Key] = at
+					continue
+				}
+				if refused[step.Key] || (role.Model == was.Def.Model && role.Backend == was.Def.Backend) {
+					continue
+				}
+				refused[step.Key] = true
+				found.add(agentModel, task.ID, keyMismatch{Key: step.Key, First: was, Step: at}.reason)
 			}
-			ownersRefused[step.Role] = true
-			steps = append(steps, placed{task: t, place: i + 1, id: task.ID, reason: func() string {
-				return fmt.Sprintf("step %d of task %s names %s, whose model %s is not the owner's (%s); the owner runs on its own model.",
-					i+1, task.ID, quoted(step.String()), quoted(role.Model), modelName(""))
-			}})
 		}
-	}
-	refused := map[string]bool{}
-	for _, mismatch := range keyMismatches(p, roles) {
-		if refused[mismatch.Key] {
-			continue
-		}
-		refused[mismatch.Key] = true
-		steps = append(steps, placed{task: index[mismatch.Step.Task], place: mismatch.Step.Place, id: mismatch.Step.Task, reason: mismatch.reason})
-	}
-	slices.SortStableFunc(steps, func(a, b placed) int {
-		if a.task != b.task {
-			return a.task - b.task
-		}
-		return a.place - b.place
-	})
-	for _, step := range steps {
-		found.add(agentModel, step.id, step.reason)
 	}
 }
 

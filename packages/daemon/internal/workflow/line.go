@@ -239,24 +239,15 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 }
 
 // stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
-// it (pods.RunningColumn): for a step, that step, so the steps of one key are one agent; for the
-// retro, the task's last step of the type implementation (implementationPlace), which runs it. A
-// walk with no plan rows holds none, and neither does the merge or a place the task does not hold.
+// it (record.StepOfPlace, the rule pods.RunningColumn states in SQL): for a step, that step, so the
+// steps of one key are one agent; for the retro, the task's last step of the type implementation,
+// which runs it, as implementationPlace answers for the retro. A walk with no plan rows holds none,
+// and neither does the merge or a place the task does not hold.
 func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
 	if !w.Stored {
 		return record.PlanStep{}, false
 	}
-	switch place.Kind {
-	case record.PlaceStep:
-		if place.Position >= 1 && place.Position <= len(w.Steps) {
-			return w.Steps[place.Position-1], true
-		}
-	case record.PlaceRetro:
-		if step, ok := w.implementationPlace(place); ok {
-			return w.Steps[step.Position-1], true
-		}
-	}
-	return record.PlanStep{}, false
+	return record.StepOfPlace(w.Steps, place)
 }
 
 // implementationPlace is the place of the step whose agent does the implementation work of w's
@@ -467,8 +458,10 @@ func mergeForwardStands(ctx context.Context, store record.Store, tx pgx.Tx, issu
 // implementationReached says whether issue's run of w's task has reached the task's first step of
 // the type implementation, at start: that step's phases row of this run holds an entry, which the
 // step's start raises (enter). A row of this run of a stored task names the step (its StepTask
-// and StepPlace), since a new generation clears both; a run with no plan rows has one row for each
-// role, whose entry's task a new generation clears (record.Store.ClearGeneration).
+// and StepPlace), since a new generation clears both, and the store keys a phases row by its role
+// and step, so the step's own row (record.StepRowOf, record.RowOfTheStep) is the one row to read; a
+// run with no plan rows has one row for each role, whose entry's task a new generation clears
+// (record.Store.ClearGeneration).
 func implementationReached(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, w Walk, start record.TaskPlace) (bool, error) {
 	rows, err := store.Phases(ctx, tx, issue.Key)
 	if err != nil {
@@ -479,9 +472,8 @@ func implementationReached(ctx context.Context, store record.Store, tx pgx.Tx, i
 		row := record.PhaseRowOf(rows, role)
 		return row.Entry > 0 && row.EntryTask != "", nil
 	}
-	return slices.ContainsFunc(rows, func(row record.PhaseRow) bool {
-		return row.Role == role && row.StepTask == w.Task && row.StepPlace == start.Position && row.Entry > 0
-	}), nil
+	row, found := record.StepRowOf(rows, role, w.Task, start.Position)
+	return found == record.RowOfTheStep && row.Entry > 0, nil
 }
 
 // moveTask is the one writer of where a task stands: it moves s's task to place in state
@@ -854,23 +846,25 @@ func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlac
 
 // lostWork says whether the step of w's task at place is lost to d, and why, in the words the
 // task's stop gives (lostStop), with the role the stop's notice names: a step whose role nobody
-// defines for the issue (lostRole over d and the roles the plan in force defines,
-// Walk.deployment), a role the deployment lost, whose step no role may start (stopLostRole); or a
-// step whose role the plan in force defines (plan.RoleOf) with a model d does not list
-// (plan.Deployment.Lists), a model the deployment no longer lists. Legion's own roles are in every
-// deployment (config.Config.Deployment, and New's default), and a role of the plan is kept with
-// the version that defines it, so only a role of a deployment's own can be lost. register_plan
-// judged a plan role's model against the models listed then, and the role, carried into each
-// later generation (record.Store.CarryPlan), keeps it while the settings change under it.
+// defines for the issue (lostRole over d, of a role the plan in force does not define, so no
+// deployment of the plan's roles holds it either: Walk.deployment), a role the deployment lost,
+// whose step no role may start (stopLostRole); or a step whose role the plan in force defines
+// (plan.RoleOf) with a model d does not list (plan.Deployment.Lists), a model the deployment no
+// longer lists. Legion's own roles are in every deployment (config.Config.Deployment, and New's
+// default), and a role of the plan is kept with the version that defines it, so only a role of a
+// deployment's own can be lost. register_plan judged a plan role's model against the models listed
+// then, and the role, carried into each later generation (record.Store.CarryPlan), keeps it while
+// the settings change under it.
 func (w Walk) lostWork(place record.TaskPlace, d plan.Deployment) (why, role string, lost bool) {
 	step, ok := record.StepAt(w.Steps, place)
 	if !w.Stored || !ok {
 		return "", "", false
 	}
-	if lostRole(claim.Role(step.Role), w.deployment(d)) {
+	planned := w.planRole(step.Role)
+	if planned == nil && lostRole(claim.Role(step.Role), d) {
 		return fmt.Sprintf("step %d names the role %s, which the deployment no longer defines", place.Position, step.Role), step.Role, true
 	}
-	if def, source := plan.RoleOf(step.Role, w.planRole(step.Role), d); source == plan.SourcePlan && !d.Lists(def.Model) {
+	if def, source := plan.RoleOf(step.Role, planned, d); source == plan.SourcePlan && !d.Lists(def.Model) {
 		return fmt.Sprintf("step %d names the role %s, whose model %s the deployment no longer lists; %s",
 			place.Position, step.Role, def.Model, d.Listed()), step.Role, true
 	}

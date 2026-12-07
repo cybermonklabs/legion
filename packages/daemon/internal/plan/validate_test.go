@@ -496,7 +496,11 @@ func TestValidateRefusesAPlanRoleNamedAfterARoleOfTheDeployment(t *testing.T) {
 // two models, or of two harnesses, at the first step that differs from the key's first, once for
 // each key. Two roles of no model run on one model, the deployment's default. The steps of no key
 // are each an agent of their own. The owner does a step of the key owner in its own session, so
-// only its model is compared with the role's, and a role on another harness is taken there.
+// only its model is compared with the role's, and a role on another harness is taken there. A key
+// names one agent across the plan's tasks, and the reasons of two tasks keep the order of the tasks
+// and of their steps, whichever of the two kinds each is: a key's mismatch in the first task comes
+// before the owner's step of the second, which comes before the mismatch of a key whose first step
+// is in the first task and whose other is in the second.
 func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 	deployment := func(implementerBackend string) Deployment {
 		roles := BuiltinRoles()
@@ -508,6 +512,11 @@ func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 	withRoles := func(steps string, roles ...PlanRole) Plan {
 		p := oneTask("a", steps)
 		p.Roles = roles
+		return p
+	}
+	twoTasks := func(a, b string, roles ...PlanRole) Plan {
+		p := withRoles(a, roles...)
+		p.Tasks = append(p.Tasks, oneTask("b", b).Tasks...)
 		return p
 	}
 	prober := func(model string) PlanRole { return PlanRole{Name: "prober", Type: TypeTesting, Model: model} }
@@ -529,6 +538,12 @@ func TestValidateRefusesOneAgentOnRolesOfTwoModels(t *testing.T) {
 			PlanRole{Name: "critic", Type: TypeTesting, Model: "m-two"}), backend: "omp",
 			want: []Refusal{{Task: "a", Reason: "the key a names one agent for implementer at step 1 of task a and prober at step 2 of task a, whose roles run on two models (the default model, m-two); one agent runs on one model."}}},
 		{name: "the owner on a role of another harness", plan: withRoles("implementer:owner"), backend: "claude"},
+		{name: "keys and the owner across two tasks", plan: twoTasks("implementer:x prober:x implementer:y", "prober:owner prober:y", prober("m-two")),
+			backend: "omp", want: []Refusal{
+				{Task: "a", Reason: "the key x names one agent for implementer at step 1 of task a and prober at step 2 of task a, whose roles run on two models (the default model, m-two); one agent runs on one model."},
+				{Task: "b", Reason: "step 1 of task b names prober:owner, whose model m-two is not the owner's (the default model); the owner runs on its own model."},
+				{Task: "b", Reason: "the key y names one agent for implementer at step 3 of task a and prober at step 2 of task b, whose roles run on two models (the default model, m-two); one agent runs on one model."},
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Validate(tc.plan, deployment(tc.backend)); !reflect.DeepEqual(got, tc.want) {

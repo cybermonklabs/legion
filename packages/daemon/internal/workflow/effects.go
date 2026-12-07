@@ -1083,7 +1083,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			if err != nil {
 				return err
 			}
-			rows, err := e.roundRows(ctx, tx, s.issue.Key, role, workers)
+			rows, err := e.roundRows(ctx, tx, s.issue.Key, role, at, workers)
 			if err != nil {
 				return err
 			}
@@ -1118,15 +1118,16 @@ func (e *Engine) roundPhaseOf(ctx context.Context, tx pgx.Tx, s TaskScope) (phas
 	return own.issue.Phase, nil
 }
 
-// roundRows is the issue's phases rows sendOwedEntry names role's round from
+// roundRows is the issue's phases rows sendOwedEntry names role's round from at phase at
 // (namingTheReviewRound), for another agent's commit: workers' rows where the caller read them in
-// this fact, none for the reviewer, whose round names no other agent's commit, and issue's rows
-// read in tx for a role of the deployment or of the plan.
-func (e *Engine) roundRows(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, workers *stepWorkers) ([]record.PhaseRow, error) {
+// this fact; none where the round can name no other agent's commit, the reviewer's round and the
+// round of any role or phase whose step's type decides no sentence (stepTypeNamesTheRound); and
+// issue's rows read in tx for a step of a role of the deployment or of the plan.
+func (e *Engine) roundRows(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, at phase.Phase, workers *stepWorkers) ([]record.PhaseRow, error) {
 	switch {
 	case workers != nil:
 		return workers.rows, nil
-	case role == claim.RoleReviewer:
+	case role == claim.RoleReviewer, !stepTypeNamesTheRound(role, at):
 		return nil, nil
 	}
 	return e.store.Phases(ctx, tx, issue)

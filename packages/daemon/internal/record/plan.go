@@ -1012,20 +1012,24 @@ func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, gener
 }
 
 // Plan is the plan of issue at generation, or nil where that generation has no plan rows. The line
-// the run walks (StoredPlan.RetroBesideMerge) is read in the read of the version, from the run's
-// row of run_retros.
+// the run walks (StoredPlan.RetroBesideMerge) and the roles the generation defines
+// (planRoleArrays) are read in the read of the version, from the run's row of run_retros and from
+// plan_roles.
 func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error) {
 	describe := fmt.Sprintf("read the plan of %s at generation %d", issue, generation)
 	var besideMerge bool
-	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+", "+planRetroBesideMerge+`
-		from issue_plans where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)), &besideMerge)
+	var roles planRolesScan
+	version, err := scanPlanVersion(tx.QueryRow(ctx, "select "+planVersionColumns+", "+planRetroBesideMerge+`, defined.*
+		from issue_plans cross join (select `+planRoleArrays+` from plan_roles r where r.issue = $1 and r.generation = $2) defined
+		where issue = $1 and generation = $2 order by version desc limit 1`, issue, int64(generation)),
+		append([]any{&besideMerge}, roles.targets()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}, RetroBesideMerge: besideMerge}
+	plan := &StoredPlan{Version: version, Steps: map[string][]PlanStep{}, Roles: roles.roles(issue, generation), RetroBesideMerge: besideMerge}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		where plan_tasks.issue = $1 and plan_tasks.generation = $2 order by plan_tasks.task`, issue, int64(generation))
 	if err != nil {
@@ -1051,14 +1055,6 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	if err := steps.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	roles, err := tx.Query(ctx, `select `+planRoleColumns+` from plan_roles
-		where issue = $1 and generation = $2 order by role`, issue, int64(generation))
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	if plan.Roles, err = pgx.CollectRows(roles, func(row pgx.CollectableRow) (PlanRole, error) { return scanPlanRole(row) }); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
 	return plan, nil
 }
 
@@ -1079,22 +1075,25 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 	if len(issues) > 1 {
 		describe = fmt.Sprintf("read the plans of %d issues from %s", len(issues), issues[0])
 	}
-	// One row for each task of each issue's highest version at its generation, with the roles of
-	// the version's generation (planRoleArrays) and the steps of the task (planStepArrays), and one
-	// row of no task for a version that holds none, which the last column, no_task, marks, so the
-	// versions, the roles, the tasks and the steps are one statement. The version's row carries the
-	// line its run walks, its run's retro_beside_merge (false for a run with no row of run_retros),
-	// as the last column of v.
+	// One row for each task of each issue's highest version at its generation, with the steps of the
+	// task (planStepArrays), and one row of no task for a version that holds none, which the last
+	// column, no_task, marks, so the versions, the roles, the tasks and the steps are one statement.
+	// The roles of the version's generation (planRoleArrays) are on the issue's first row alone: the
+	// row of its earliest task, which the order puts first, or its row of no task. Each later row of
+	// the issue carries the empty arrays, so a role's prompt is sent and read once for each issue,
+	// not once for each of its tasks. The version's row carries the line its run walks, its run's
+	// retro_beside_merge (false for a run with no row of run_retros), as the last column of v.
 	rows, err := tx.Query(ctx, `select v.*, defined.*, `+planTaskColumns+`, steps.*, plan_tasks.task is null as no_task
 		from (select distinct on (issue) `+planVersionColumns+", "+planRetroBesideMerge+` as retro_beside_merge
 			from issue_plans
 			where issue = any($1) and (issue, generation) in (select key, generation from issues where key = any($1))
 			order by issue, version desc) v
-		cross join lateral (select `+planRoleArrays+`
-			from plan_roles r where r.issue = v.issue and r.generation = v.generation) defined
+		cross join lateral (select min(t.task) task from plan_tasks t where t.issue = v.issue and t.generation = v.generation) earliest
 		left join plan_tasks on plan_tasks.issue = v.issue and plan_tasks.generation = v.generation
 		cross join lateral (select `+planStepArrays+`
 			from plan_steps s where s.issue = plan_tasks.issue and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps
+		cross join lateral (select `+planRoleArrays+`
+			from plan_roles r where r.issue = v.issue and r.generation = v.generation and plan_tasks.task is not distinct from earliest.task) defined
 		order by v.issue, plan_tasks.task`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1134,6 +1133,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 		}
 		read := version.version()
 		stored := plans[read.Issue]
+		// The issue's first row, the one that makes its plan, is the one that carries its roles.
 		if stored == nil {
 			stored = &StoredPlan{Version: read, Steps: map[string][]PlanStep{}, Roles: roles.roles(read.Issue, read.Generation),
 				RetroBesideMerge: besideMerge}
@@ -1325,9 +1325,9 @@ func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generat
 }
 
 // planRoleArrays is the roles of one generation of a plan, selected from plan_roles r grouped to
-// that generation: each column of its roles an array in name order, as Plan orders them, and the
-// empty array for a generation that defines none, in the order planRolesScan reads them. PlansOf
-// selects a plan's roles so.
+// that generation: each column of its roles an array in name order, and the empty array for a
+// generation that defines none, in the order planRolesScan reads them. Plan and PlansOf both select
+// a plan's roles so.
 const planRoleArrays = `coalesce(array_agg(r.role order by r.role), '{}') role_names,
 	coalesce(array_agg(r.plan_version order by r.role), '{}') role_versions, coalesce(array_agg(r.type order by r.role), '{}') role_types,
 	coalesce(array_agg(r.model order by r.role), '{}') role_models, coalesce(array_agg(r.prompt order by r.role), '{}') role_prompts`

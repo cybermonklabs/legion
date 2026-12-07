@@ -44,8 +44,9 @@ func TestTheModelsKeyIsReadAndRefused(t *testing.T) {
 		{name: "a model named twice", key: "models: [m, m]\n", refusal: "models names m twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, tc.key+minimalFile)
 			for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-				cfg, err := load(writeConfigFile(t, tc.key+minimalFile), noEnv)
+				cfg, err := load(path, noEnv)
 				if tc.refusal != "" {
 					if err == nil || !strings.Contains(err.Error(), tc.refusal) {
 						t.Fatalf("%s with %q = %v (warnings %q), want a refusal naming %q", name, tc.key, err, cfg.Warnings, tc.refusal)

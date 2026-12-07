@@ -14,6 +14,7 @@ package plan
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -317,26 +318,17 @@ func RoleOf(name string, planned *PlanRole, d Deployment) (RoleDef, Source) {
 }
 
 // RolesOf is the roles the steps of p can name, each as RoleOf answers its name with p's role of
-// that name: each role of d and each role p defines, by name. It answers for a version as it is
-// judged or taken, as the daemon's resolution of a claim's role answers for one claim with the
-// role the stored plan of its issue defines. The answer is a fresh map, so a caller that changes
-// it leaves d's roles whole.
+// that name: each role of d and each role p defines, by name. A role of d that p does not define is
+// d's definition as it is, which RoleOf answers for a name no plan defines, so only p's roles are
+// resolved. It answers for a version as it is judged or taken, as the daemon's resolution of a
+// claim's role answers for one claim with the role the stored plan of its issue defines. The answer
+// is a fresh map, so a caller that changes it leaves d's roles whole.
 func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 	planned := rolesByName(p)
-	of := func(name string) RoleDef {
-		var defined *PlanRole
-		if role, ok := planned[name]; ok {
-			defined = &role
-		}
-		def, _ := RoleOf(name, defined, d)
-		return def
-	}
 	roles := make(map[string]RoleDef, len(d.Roles)+len(planned))
-	for name := range d.Roles {
-		roles[name] = of(name)
-	}
-	for name := range planned {
-		roles[name] = of(name)
+	maps.Copy(roles, d.Roles)
+	for name, role := range planned {
+		roles[name], _ = RoleOf(name, &role, d)
 	}
 	return roles
 }

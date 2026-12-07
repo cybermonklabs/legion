@@ -382,12 +382,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 		t.Fatalf("%s, whose plan defines no role: %v", other, err)
 	}
 
-	var lines []string
-	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "has the name of a role the plan in force") {
-			lines = append(lines, line)
-		}
-	}
+	lines := textLines(logs.String(), "has the name of a role the plan in force")
 	if len(lines) != 1 || !strings.Contains(lines[0], "role=prober") || !strings.Contains(lines[0], kept) || strings.Contains(lines[0], other) {
 		t.Fatalf("the boot logged %q, want one line naming the role prober and %s alone", lines, kept)
 	}

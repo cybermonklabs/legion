@@ -1591,8 +1591,8 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 // stood, and the next run reads more. A step of another type writes none. w is the walk of the
 // completion's task, as handoff read it.
 func (e *Engine) recordStepReview(ctx context.Context, tx pgx.Tx, w Walk, row record.PhaseRow, fact intake.HandoffComplete) error {
-	step, ok := record.StepOfPlace(w.Steps, w.Place)
-	if !w.Stored || !ok || claim.Role(step.Role) != fact.Role || step.Type != plan.TypeReview {
+	step, ok := w.stepAt(w.Place)
+	if !ok || claim.Role(step.Role) != fact.Role || step.Type != plan.TypeReview {
 		return nil
 	}
 	if why := stepCommitStays(fact, row); why != "" {
