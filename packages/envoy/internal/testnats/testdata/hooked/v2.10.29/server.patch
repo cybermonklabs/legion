@@ -187,3 +187,15 @@ index 77cd75c..9efacb9 100644
  
  	// If we are running any raftNodes transfer leaders.
  	if hadTransfers := s.transferRaftLeaders(); hadTransfers {
+diff --git a/server/stream.go b/server/stream.go
+index dbf23fb..f0b9b45 100644
+--- a/server/stream.go
++++ b/server/stream.go
+@@ -4823,6 +4823,7 @@ func (mset *stream) signalConsumersLoop() {
+ 				seq, subj := m.seq, m.subj
+ 				m.returnToPool()
+ 				// Signal all appropriate consumers.
++				measureSignal(s, mset, subj, seq, "consumer.signal")
+ 				mset.signalConsumers(subj, seq)
+ 			}
+ 			msgs.recycle(&cms)

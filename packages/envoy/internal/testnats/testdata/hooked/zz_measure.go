@@ -29,7 +29,8 @@ type MeasureEvent struct {
 	Path string
 	// State is the encoded consumer state involved (the bytes being written), if any.
 	State []byte
-	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores.
+	// Seq is the sequence involved, if any: at stream.apply, the stream sequence the entry stores,
+	// and at consumer.signal, the one the stream stored the message at.
 	Seq uint64
 	// Err is the error result, if any.
 	Err error
@@ -40,11 +41,11 @@ type MeasureEvent struct {
 	ServerID string
 	// Account is the account's name, at a server point.
 	Account string
-	// Subject is the request's subject at api.worker, the message's at client.publish and
-	// stream.apply.
+	// Subject is the request's subject at api.worker, the message's at client.publish,
+	// stream.apply and consumer.signal.
 	Subject string
-	// Stream is the stream's name at stream.apply, meta.apply, msgget.timeSelected and the
-	// duplicate-window points (dedupe.reset, dedupe.purged).
+	// Stream is the stream's name at stream.apply, meta.apply, msgget.timeSelected, the
+	// duplicate-window points (dedupe.reset, dedupe.purged) and consumer.signal.
 	Stream string
 	// Client is the publishing connection's name at client.publish, and Kind its kind (CLIENT,
 	// JETSTREAM, SYSTEM, ACCOUNT).
@@ -122,6 +123,18 @@ func measureApply(s *Server, mset *stream, subject string, seq uint64, recoverin
 	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: mset.accName(),
 		Stream: mset.name(), Subject: subject, Seq: seq, Recovering: recovering})
+}
+
+// measureSignal reports a message its stream stored at seq on subject and is about to signal its
+// consumers of (signalConsumersLoop), with no lock held: the stream queued the publish's
+// acknowledgement before it queued this signal, and no consumer has counted the message among its
+// pending ones or been woken for it yet (processStreamSignal).
+func measureSignal(s *Server, mset *stream, subject string, seq uint64, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: mset.accName(),
+		Stream: mset.name(), Subject: subject, Seq: seq})
 }
 
 // measureMeta reports one consumer assignment the meta layer is about to apply on this server
