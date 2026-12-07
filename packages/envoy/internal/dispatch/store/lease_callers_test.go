@@ -26,6 +26,7 @@ func reserveLeaseCallers(t *testing.T, callers *LeaseCallers, count int) []strin
 
 // A default all-role lease pool has one connection for each declared caller.
 func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
+	t.Parallel()
 	declared := make([]string, LeasePoolSize)
 	for i := range declared {
 		declared[i] = "caller " + strconv.Itoa(i)
@@ -46,6 +47,7 @@ func TestTheLeasePoolIsCompleteOnlyAtOneCallerPerConnection(t *testing.T) {
 }
 
 func TestCompleteRefusesReservationsThatDifferFromTheDeclaredCallers(t *testing.T) {
+	t.Parallel()
 	set := roles.Of(roles.API, roles.Rooms)
 	for _, tc := range []struct {
 		name               string
@@ -97,6 +99,7 @@ func checkLeaseRefusal(t *testing.T, err error, set roles.Set, reserved, declare
 // Two callers cannot share one connection, so a name already reserved is refused: a second
 // reservation under one name would count two callers as one.
 func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
+	t.Parallel()
 	callers := NewLeaseCallers(roles.All)
 	if _, err := callers.For("document compaction"); err != nil {
 		t.Fatalf("reserve the first caller: %v", err)
@@ -111,6 +114,7 @@ func TestTheLeasePoolRefusesACallerNameTwice(t *testing.T) {
 // Every call returns the one registry the pool keeps, so a caller that asks for the lease pool
 // where it is wired is counted beside every other caller's reservation.
 func TestTheLeasePoolKeepsOneRegistryPerPool(t *testing.T) {
+	t.Parallel()
 	database := openTestStore(t)
 	first, err := database.Pool.Leases()
 	if err != nil {

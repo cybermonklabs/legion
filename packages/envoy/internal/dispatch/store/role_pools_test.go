@@ -16,6 +16,7 @@ import (
 )
 
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
+	t.Parallel()
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
 	var wantFields = map[string]int{"registry": 1}
 	for field := range reflect.TypeFor[Pool]().Fields() {
@@ -85,6 +86,7 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 }
 
 func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		set          roles.Set
 		connections  int
@@ -142,6 +144,7 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 }
 
 func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
+	t.Parallel()
 	if got := ConnectionsFor(roles.All, DefaultPoolSizes(roles.All)); got != ConnectionsPerProcess {
 		t.Errorf("all roles need %d connections, but ConnectionsPerProcess is %d", got, ConnectionsPerProcess)
 	}
@@ -151,6 +154,7 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 }
 
 func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
+	t.Parallel()
 	sizes := PoolSizes{
 		Shared: new(12), Rooms: new(2), RoomAppends: new(3), Compaction: new(3),
 		EventHorizon: new(3), Outbox: new(3), TextTrees: new(3), Leases: new(35),
@@ -174,6 +178,7 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 }
 
 func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind  poolKind
 		set   roles.Set
@@ -223,6 +228,7 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 }
 
 func TestOpenRefusesAPoolSizeInTheURLAndNamesItsSetting(t *testing.T) {
+	t.Parallel()
 	// An invalid size cannot be mistaken for a working connection even if Open
 	// leaves the parameter to pgxpool instead of rejecting it itself.
 	s, err := Open(t.Context(), "postgres://legion_test@127.0.0.1/db?pool_max_conns=invalid")
@@ -233,6 +239,7 @@ func TestOpenRefusesAPoolSizeInTheURLAndNamesItsSetting(t *testing.T) {
 }
 
 func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	api := roles.Of(roles.API)
 	callers := NewLeaseCallers(api)
@@ -306,6 +313,8 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 }
 
 func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
+	// Not parallel: it clears PGAPPNAME with t.Setenv, which Go refuses in a parallel test, so no
+	// application name of the environment reaches the pools it opens.
 	dsn, err := url.Parse(testDatabaseURL(t))
 	if err != nil {
 		t.Fatal("the test database URL does not parse")
