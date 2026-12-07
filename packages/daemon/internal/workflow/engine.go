@@ -415,6 +415,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeRead(ctx, tx, fact)
 	case intake.MergeUnread:
 		return e.mergeUnread(ctx, tx, fact)
+	case intake.MergeSnapshotRead:
+		return e.mergeSnapshotRead(ctx, tx, fact)
 	case intake.DispatchResultChanged:
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
