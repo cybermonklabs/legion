@@ -87,7 +87,7 @@ func TestAnUnreadableInterestRecordIsNotAnsweredAsTheBusNotAnswering(t *testing.
 		}
 	}
 
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}
 	get := func(handler http.HandlerFunc, path string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
 		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
@@ -109,7 +109,7 @@ func TestAnUnreadableInterestRecordIsNotAnsweredAsTheBusNotAnswering(t *testing.
 	}{
 		{"/v1/sessions", sessionsHandler(registry, sessions, nil)},
 		{"/v1/registry/" + unreadable, sessionEntryHandler(state)},
-		{"/v1/interests/" + unreadable, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))},
+		{"/v1/interests/" + unreadable, adminInterestsHandler(clock.Real(), registry, sessions, allPublicView, "", nil, nil, logging.New("test"))},
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			recorder := get(route.handler, route.path)

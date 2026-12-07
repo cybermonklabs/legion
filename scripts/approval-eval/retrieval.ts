@@ -43,9 +43,7 @@ const TOKEN_CHARS = 3;
 /** Which index answered: Dispatch's search by meaning, or the local lexical fallback. */
 export type RetrievalRoute = "search" | "lexical";
 
-/** How `nearestCases` is told what to look for. */
 export interface NearestOptions {
-  /** How many neighbours are wanted. */
   count: number;
   /** The cut, past which no case may be evidence. */
   cut: string | Date;
@@ -62,39 +60,30 @@ export interface Neighbour {
   row: CaseRow;
   /** Its place in the ranking the route gave, counting from 1. */
   place: number;
-  /** The score the route gave it: the search's own rank, or the lexical ranker's. */
   score: number;
 }
 
-/** What one retrieval found, and how. */
 export interface NearestAnswer {
   neighbours: Neighbour[];
   route: RetrievalRoute;
-  /** How many near cases were dropped for being on the judged case's own document or issue. */
   excluded: number;
-  /** The `degraded` stamp the search answered, where it answered one. */
   degraded: string | null;
-  /** How many cases the dating rule allowed at all, which is what was ranked over. */
   allowed: number;
-  /** How many pages of the search were read. Zero on the lexical route. */
   pages: number;
 }
 
-/** One hit of `GET /api/v1/search`, of the fields this reads. */
 interface SearchHit {
   kind: string;
   id: string;
   rank: number;
 }
 
-/** One answer of `GET /api/v1/search`, of the fields this reads. */
 interface SearchAnswer {
   hits: SearchHit[];
   degraded: string | null;
   reachable: number;
 }
 
-/** Whether `other` sits on the judged case's own document or its own issue. */
 function sharesGround(
   judged: CaseRow,
   judgedArtifacts: ReadonlySet<string>,
@@ -170,10 +159,6 @@ function lexicalRanking(allowed: readonly CaseRow[], caseRow: CaseRow): Neighbou
   return scored.map((one, index) => ({ row: one.row, place: index + 1, score: one.score }));
 }
 
-/**
- * The nearest `count` cases the dating rule allows, by meaning, with the route that found them.
- * Neighbours on the judged case's own document or issue are dropped and counted.
- */
 export async function nearestCases(
   corpus: readonly CaseRow[],
   caseRow: CaseRow,

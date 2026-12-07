@@ -35,6 +35,7 @@ var shadows = [...]shadow{
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
 	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
+	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_versions", Definition: createdByTheCut("artifact_versions")},
 	{Table: "artifact_reviews", Definition: createdByTheCut("artifact_reviews")},
 	{Table: "check_results", Definition: createdByTheCut("check_results")},
@@ -174,6 +175,17 @@ func Shadows(cut Cut, tables ...string) string {
 	return shadowList(cut, &named)
 }
 
+// ShadowAt is one table's shadow at the trusted SQL expression cut.
+// A lateral query can pass its outer row's time to read several cuts in one statement.
+// It names the table exactly, as Shadows does (shadowNamed). Unknown tables return an empty string.
+// Neither argument can contain request text.
+func ShadowAt(table, cut string) string {
+	if index := shadowNamed(table, true); index >= 0 {
+		return shadows[index].Definition(cut)
+	}
+	return ""
+}
+
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
@@ -232,10 +244,12 @@ func equalFoldASCII(word, name string) bool {
 // these tables with no shadow.
 var MachineryTables = map[string]string{
 	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
-		"That progress selects the statement of a meaning search (api/search.go, meaningStatementFor). " +
+		"That progress selects the statement of a meaning search, at the present and at a cut " +
+		"(api/search.go, meaningStatementFor and meaningStatementAtACut). " +
 		"It holds no Dispatch content.",
-	"search_text_versions_fill": "It holds the cursor of the keyword table's fill and the time the fill reached. " +
-		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt). " +
+	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
+		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
+		"and that token which marks the keyword relation counts (store.TextVersions.SQL). " +
 		"It holds no Dispatch content.",
 }
 
@@ -274,6 +288,9 @@ var CutReadTables = map[string]string{
 		"In the history read of one post, only the rows that the post's edit and delete events at the cut wrote: " +
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
 		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
-	"search_text_versions": "Only through store.TextVersions.SQL(), the version of each item that held at the cut, " +
-		"which store.TextVersionsAt gives only for a cut the keyword table's fill has reached.",
+	"search_text_versions": "Only the version of each item that held at the cut, which store.TextVersionsAt gives only for a cut " +
+		"the keyword table's fill has reached: through store.TextVersions.SQL(), or, in a meaning arm at a cut, " +
+		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
+		"(api's searchAsOfVersionThen).",
+	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
 }

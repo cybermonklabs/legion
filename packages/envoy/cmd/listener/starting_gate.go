@@ -4,26 +4,25 @@ package main
 // mounts it behind that gate (v1API), and /readyz, which reads that gate and the bus.
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // startingGate answers 503 "service starting" until open hands it the mux to serve and every one
-// of its needs has answered, and logs each request it refuses: that line is the listener's only
-// record of a caller it turned away while it started. main builds each gate's mux only once every
-// dependency of its handlers is open, so a request never reaches a handler over a dependency that
-// is not there. A need is a dependency that answers on its own time rather than main's, which the
-// gate waits on itself: the view of envoy_private_projects, whose first answer (a refusal, a
-// missing bucket or its copy's first complete read) comes before either gate serves, so a request
-// made before it is answered "service starting" and never the view's fail-closed 503
-// (private_projects.go). The two list reads, GET /v1/sessions and GET /v1/interests/, get the
-// refilling answer the routes give while their copies cannot be served (writeListRefilling),
-// since before /v1 opens no copy has been read: a caller reads one answer for "the list is not
-// ready" whether the gate or the route gives it.
+// of its needs has answered. It logs every refusal. Send and publish refusals also get caller
+// records. main builds each gate's mux only after all its handlers' dependencies open, so a
+// handler never runs without a dependency. A need is a dependency that answers on its own time
+// rather than main's, which the gate waits on itself: the view of envoy_private_projects, whose
+// first answer (a refusal, a missing bucket or its copy's first complete read) comes before either
+// gate serves, so a request made before it is answered "service starting" and never the view's
+// fail-closed 503 (private_projects.go). The two list reads, GET /v1/sessions and GET
+// /v1/interests/, get the refilling answer the routes give while their copies cannot be served
+// (writeListRefilling). A caller reads one answer for "the list is not ready" whether the gate or
+// the route gives it.
 type startingGate struct {
 	name   string
 	logger *logging.Logger
@@ -35,6 +34,13 @@ type startingGate struct {
 // before each of needs is closed.
 func newStartingGate(name string, logger *logging.Logger, needs ...<-chan struct{}) *startingGate {
 	return &startingGate{name: name, logger: logger, needs: needs}
+}
+
+// listenerStartingGates is the two gates main puts in front of the webhook routes and /v1, each
+// closed until main opens it and until view, the listener's view of envoy_private_projects, has
+// had its first answer (privateProjects.answeredCh).
+func listenerStartingGates(logger *logging.Logger, view *privateProjects) (webhookGate, v1Gate *startingGate) {
+	return newStartingGate("webhook", logger, view.answeredCh()), newStartingGate("v1", logger, view.answeredCh())
 }
 
 func (g *startingGate) open(mux *http.ServeMux) { g.mux.Store(mux) }
@@ -92,6 +98,9 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	if record := requestRecordOf(r); record != nil {
+		record.write(http.StatusServiceUnavailable, outcomeStarting)
+	}
 }
 
 // ahead is next behind the gate's own answer: while the gate is closed, a request gets the closed
@@ -118,10 +127,14 @@ func isListRead(r *http.Request) bool {
 	return r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/")
 }
 
-// v1API is /v1 as main mounts it: the closed gate's answer first (startingGate.ahead), then apiAuth
-// in front of the gate's routes.
+// v1API records send and publish answers even while the startup gate is closed or auth refuses.
+// An auth without the view of envoy_private_projects is refused here, where /v1 is built, since
+// apiAuth asks it of every person a broker token names.
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return gate.ahead(apiAuth(auth, gate))
+	if auth.privateProjects == nil {
+		panic("listener: /v1 was built without the view of envoy_private_projects")
+	}
+	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
 }
 
 // readyzHandler is the listener's /readyz. `GET /readyz` answers whether /v1 can serve, and a load
@@ -152,7 +165,7 @@ func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) htt
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})

@@ -27,7 +27,8 @@ import (
 
 // answerRoute is a Dispatch API server of its own on database and broker, as cmd/dispatch runs one
 // beside the outbox, whose answer route a test posts a person's answer to: the event it appends is
-// the one the outbox then publishes.
+// the one the outbox then publishes. The API runs on the request store beside the system store, as
+// cmd/dispatch wires it.
 func answerRoute(t *testing.T, database *store.Store, broker *events.Broker) http.Handler {
 	t.Helper()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
@@ -104,7 +105,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		IssueKey: new("T-1"), Type: "ask.opened", Actor: asker,
 		Payload: model.NewAskEventPayload(model.Ask{
 			ID: askID, IssueKey: new("T-1"), Author: asker, Question: "Which region goes first?", State: "open",
-		}, model.ReferenceChanges{}),
+		}, model.ReferenceChanges{}, ""),
 	})
 	handler := answerRoute(t, database, broker)
 	answerAs(t, handler, askID, "alice",
@@ -189,7 +190,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.AskAnsweredEventPayload{
-					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}),
+					AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
 					NamedTargets:    tc.named,
 				},
 			})

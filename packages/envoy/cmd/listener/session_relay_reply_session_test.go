@@ -400,7 +400,7 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if err := one.conn.Publish(marker, nil); err != nil {
 		t.Fatalf("publish the refusal marker: %v", err)
 	}
-	if err := one.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the refusal marker: %v", err)
 	}
 	got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {
@@ -644,9 +644,9 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 // acknowledges and counts). This row fails if a not-admitted frame is acknowledged instead of held.
 func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
 	t.Parallel()
-	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: &sessionDelivery{}}
+	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: allPublicSessionDelivery()}
 	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
-	if verdict := m.edgeWithholds("ses_unadmitted", sessionAdmission{}, false, msg); verdict.action != frameHold {
+	if verdict := m.edgeWithholds("ses_unadmitted", sessionAdmission{}, false, limitation{}, msg); verdict.action != frameHold {
 		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
 			verdict.action, verdict.reason)
 	}

@@ -365,7 +365,9 @@ func (h *guestHarness) tickAfter(extra time.Duration) {
 // once that scan is done. The scan's evidence pass opens the pipe among its status reads, and it
 // reads the session processes it holds once, after them; then between runs, and only then is
 // status written into the pipe, so the pass reads status after between and before anything it
-// reads after its status reads. pid's status is then a file holding status, for every later read.
+// reads after its status reads. pid's status is then a file holding status, for every later read:
+// the file takes the pipe's place before status is written into the pipe the pass holds open, so no
+// read after the pass's, such as the scan's read for a processes line, opens a pipe no writer opens.
 func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, between func()) {
 	h.t.Helper()
 	path := filepath.Join(pod.proc, strconv.Itoa(pid), "status")
@@ -384,11 +386,11 @@ func (h *guestHarness) tickReadingStatus(pod *fakePod, pid int, status string, b
 	// A test that fails in between still lets the pass's read of the pipe end.
 	h.t.Cleanup(func() { _ = o.writer.Close() })
 	between()
+	pod.writeWhole(path, status)
 	_, err := o.writer.WriteString(status)
 	if err := errors.Join(err, o.writer.Close()); err != nil {
 		h.t.Fatal(err)
 	}
-	pod.writeWhole(path, status)
 	h.pending = h.nextWait()
 }
 
@@ -1897,7 +1899,9 @@ func requireInotify(t *testing.T) {
 // write of a rise of oom_kill raises, and names the process that shows the kernel's kill at once,
 // with no scan after the rise: the tester's python3, still in /proc with SIGKILL pending while its
 // memory is freed, has the guard's own line, and the tester one Kill, at the wake's time, with its
-// size at the scan before and the cgroup's memory at the rise.
+// size at the scan before and the cgroup's memory at the rise. The wake's passes make no read for
+// the kill's processes line: the next scan writes it, after the kill's line, from the one read of
+// every process the pod shows that it makes for it, with the usage then.
 func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan(t *testing.T) {
 	requireInotify(t)
 	const python = 920
@@ -1908,6 +1912,7 @@ func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan
 	classes[python] = Class{Role: "tester"}
 	cgroup := newFakeCgroup(t, cgroupV2)
 	h := newGuestHarness(t, pod.proc, cgroup.dir, classes)
+	reads := recordProcessesReads(h)
 	h.g.watchModified = watchModified
 	h.run()
 	if off := h.lines("wake off"); len(off) != 0 {
@@ -1933,6 +1938,24 @@ func TestGuestWakesAtTheFileModifiedEventOfMemoryEventsAndNamesTheKillWithNoScan
 		python, 1500*mib, 3500*mib, 3900*mib, 32*mib, podLimit)
 	if got := h.log.with("ended "); !slices.Equal(got, []string{want}) {
 		t.Fatalf("the kill lines are %q, want %q; the log:\n%s", got, want, h.logged())
+	}
+	if got := h.lines("processes "); len(got) != 0 {
+		t.Fatalf("the watch wrote %q by the wake, want the kill's processes line at the next scan", got)
+	}
+
+	h.tickAfter(time.Minute)
+	lines := guestProcessesLines(t, h)
+	if len(lines) != 1 || lines[0].trigger != triggerKill || lines[0].window != stamp(testStart) || lines[0].at != stamp(h.clock.Now()) ||
+		lines[0].reading != 3900*mib || lines[0].limit != podLimit || lines[0].leftOut != 0 {
+		t.Fatalf("the processes lines are %q, want one of trigger kill for the hour from %s, read at the scan after the wake, %s, with the usage %d and the limit %d; the log:\n%s",
+			h.lines("processes "), stamp(testStart), stamp(h.clock.Now()), 3900*mib, podLimit, h.logged())
+	}
+	if ended, processes := guestLineIndexes(h, linePrefix+"ended "), guestLineIndexes(h, guestPrefix+"processes "); ended[0] >= processes[0] {
+		t.Fatalf("the ended line is at %d and the processes line at %d, want the processes line after it; the log:\n%s", ended[0], processes[0], h.logged())
+	}
+	pids := []int{guestInit, guestShim, guestAgent, guestBroker, guestMux, guestGopls, guestEval, guestBash, guestOutsider, guestTestDB, python}
+	if got := slices.Sorted(slices.Values(reads())); !slices.Equal(got, pids) {
+		t.Fatalf("the reads for processes lines read the statuses of %v, want %v: the scan's one read, of each process once, and none by the wake", got, pids)
 	}
 }
 

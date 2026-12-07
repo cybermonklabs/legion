@@ -155,7 +155,7 @@ func newEdgeLBRig(t *testing.T, edge bool) *edgeLBRig {
 	gate := newStartingGate("v1", logging.NewWithWriter("test-machine", io.Discard))
 	gate.open(routes)
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	auth := listenerAPIAuth{brokers: tokens, logger: logger}
+	auth := listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logger}
 	if edge {
 		auth = edgeLBAuth(tokens, logger)
 	}

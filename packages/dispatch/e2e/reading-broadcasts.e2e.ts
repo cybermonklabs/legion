@@ -18,6 +18,11 @@
  *
  * Every broadcast goes to the session the text names as its party, the one session the world
  * lists: it is the recipient alice selects and the session whose reply the broadcast's page shows.
+ *
+ * @stack real each row writes a broadcast or a recipient's reply through the API and reads it back
+ * on the broadcast's page, the Broadcasts list or the Agents page; the issue titles and the session
+ * name those texts draw come from the server's summaries and the fake listener's registry, and the
+ * send row reads the strip the page keeps after Dispatch refuses the send
  */
 import { BROADCAST_REFUSED, refuseBroadcasts } from "./agents";
 import { createBroadcast, replyToMessageDelivery } from "./api";

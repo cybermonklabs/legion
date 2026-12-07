@@ -2,10 +2,10 @@ kind: Added
 body: |-
     The `legion.yaml` key `consumer_names` (`fixed` or `fresh`; `fixed` when absent) says how the
     daemon names its durable consumers. `fixed` runs today's names. In `fresh` mode each creation of
-    each of the five durables, `legion-go-<project>-dispatch`, `-github`, `-wake`,
-    `-private-dispatch` and `-private-wake`, is a new name, `<logical>~<id>`, which the record in the
-    daemon's database selects, and each probe of a Dispatch consumer takes a new name at each
-    creation too, `<name>-probe~<id>`. The table is `intake_consumers`, and migration
+    each of the seven durables, `legion-go-<project>-dispatch`, `-project`, `-github`, `-wake`,
+    `-private-dispatch`, `-private-project` and `-private-wake`, is a new name, `<logical>~<id>`,
+    which the record in the daemon's database selects, and each probe of a Dispatch consumer takes a
+    new name at each creation too, `<name>-probe~<id>`. The table is `intake_consumers`, and migration
     `20261121001600_intake_consumers` creates it. Each call on such a name goes on a NATS connection
     of its own named `<logical>/<id>`, and each probe's create on one named `<name>-probe/<id>`,
     which the daemon closes after the create; each such name ends in the daemon's build token,

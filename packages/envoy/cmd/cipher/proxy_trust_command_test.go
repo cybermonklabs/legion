@@ -34,6 +34,7 @@ func grantDirOf(t *testing.T, root, grant, path string) string {
 // that environment: such a value that takes a root away gets the bundle, where the inherited
 // environment alone would have skipped it.
 func TestPrepareProxyTrustForCommandDecidesOnTheReleasedValues(t *testing.T) {
+	// Not parallel: swaps systemTrustFiles (useSystemTrustFiles)
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	system := writeLoginFile(t, "ca-certificates.crt", root)
 	useSystemTrustFiles(t, system)
@@ -73,6 +74,7 @@ func TestPrepareProxyTrustForCommandDecidesOnTheReleasedValues(t *testing.T) {
 // environment agent-secrets inherited alone: the bundle goes under the inherited directory, and
 // the released ones stay empty.
 func TestPrepareProxyTrustForCommandPlacesTheRootFromItsOwnEnvironment(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name      string
 		inherited func(dir string) (environ []string, root string)
@@ -113,6 +115,7 @@ func TestPrepareProxyTrustForCommandPlacesTheRootFromItsOwnEnvironment(t *testin
 // so such a command never skips the bundle: the control names the same file by its absolute path
 // and skips it.
 func TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory(t *testing.T) {
+	// Not parallel: t.Chdir; swaps systemTrustFiles (useSystemTrustFiles)
 	root, other := proxyTestRoot(t, "test proxy root"), proxyTestRoot(t, "test private authority")
 	system := writeLoginFile(t, "ca-certificates.crt", root)
 	useSystemTrustFiles(t, system)
@@ -177,6 +180,7 @@ func TestPrepareProxyTrustForCommandReadsARelativeTrustPathFromTheStartDirectory
 // it, puts that file in the bundle and names the variable on stderr before the line that names the
 // released secrets.
 func TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory(t *testing.T) {
+	t.Parallel()
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
@@ -217,6 +221,7 @@ func TestExecFormNamesARelativeTrustPathItReadFromTheStartDirectory(t *testing.T
 // settings: the same path holding other bytes is other trust, and two paths holding the same bytes
 // are the same trust.
 func TestPrepareAirlockGivesEachTrustItsOwnDirectory(t *testing.T) {
+	t.Parallel()
 	runtimeDir := t.TempDir()
 	airlockRoot := filepath.Join(runtimeDir, "agent-secrets", "airlock")
 	expires := time.Now().Add(time.Hour)
@@ -277,6 +282,7 @@ func TestPrepareAirlockGivesEachTrustItsOwnDirectory(t *testing.T) {
 // key, the one directory, and nothing a run left behind. Each round is a fresh root, so each
 // round races for the key again.
 func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
+	t.Parallel()
 	const rounds, runs = 8, 12
 	expires := time.Now().Add(time.Hour)
 	for round := range rounds {
@@ -336,6 +342,7 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 // every directory of a grant still live. A grant whose id begins with the running one's is a grant
 // of its own: ended, it goes.
 func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	leave := func(grant, trust, expires string) string {
 		t.Helper()
@@ -371,6 +378,7 @@ func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 // TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives: the grant id comes back from the
 // directory name whatever it holds, a dot among it, and a name of another form names no grant.
 func TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives(t *testing.T) {
+	t.Parallel()
 	for _, grant := range []string{"grant-one", "grant.with.dots", "0193f6a2-7d1e-7c3b-9a4f-2b1c0d9e8f7a"} {
 		if got, ok := proxyTrustDirGrant(proxyTrustDirName([]byte("a key"), grant, []byte("a bundle"), []byte("a wgetrc"))); !ok || got != grant {
 			t.Errorf("proxyTrustDirGrant(proxyTrustDirName(%q)) = %q, %v; want %q, true", grant, got, ok, grant)

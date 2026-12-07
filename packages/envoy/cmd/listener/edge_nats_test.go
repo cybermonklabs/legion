@@ -100,12 +100,12 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("load the edge listener's settings: %v", err)
 			}
-			owning, err := connectListenerBus(cfg, nil, newNATSStart(listenerCredentialWait))
+			owning, err := connectListenerBus(cfg, nil, listenerTryInstance, newNATSStart(listenerCredentialWait))
 			if err != nil {
 				t.Fatalf("connect the listener that owns the stream: %v", err)
 			}
 			t.Cleanup(owning.Close)
-			edge, err := connectListenerBus(cfg, testEdgeGrant(t, metrics.New()), newNATSStart(listenerCredentialWait))
+			edge, err := connectListenerBus(cfg, testEdgeGrant(t, metrics.New()), listenerTryInstance, newNATSStart(listenerCredentialWait))
 			if err != nil {
 				t.Fatalf("connect the edge listener: %v", err)
 			}
@@ -147,7 +147,7 @@ func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe}), []string{"-js"}, false)
 	t.Setenv(bus.NkeySeedEnvVar, seed)
-	client, err := connectListenerBus(config.Service{NATSURLs: []string{uri}}, edge, newNATSStart(listenerCredentialWait))
+	client, err := connectListenerBus(config.Service{NATSURLs: []string{uri}}, edge, listenerTryInstance, newNATSStart(listenerCredentialWait))
 	if err == nil {
 		client.Close()
 		t.Fatal("the edge's start connected on a server with no stream")

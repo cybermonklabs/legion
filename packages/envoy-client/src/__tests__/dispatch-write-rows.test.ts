@@ -145,6 +145,12 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
   },
   {
+    method: "answerAsk",
+    route: "POST /api/v1/asks/{id}/answer",
+    call: (client) =>
+      client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
+  },
+  {
     method: "requestApproval",
     route: "POST /api/v1/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
@@ -469,6 +475,30 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
+test("accept sends optional timing as flat fields on the existing v1 request", async () => {
+  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
+    sent.push(await request.json());
+    return Response.json(
+      routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 0,
+  };
+
+  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor });
+
+  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   test("the table drives every row of WRITE_ROWS", () => {
     const driven = [...new Set<string>(CASES.map((row) => row.method))].sort();
@@ -490,6 +520,40 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   test("no row refuses a member it does not name, at any depth", () => {
     const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
     expect(strict).toEqual([]);
+  });
+
+  test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
+    const methods: Partial<Record<WriteRowCase["method"], true>> = {
+      message: true,
+      agentMessage: true,
+      messageReply: true,
+      editMessage: true,
+      acceptMessageDelivery: true,
+    };
+    const withdrawnAt = "2026-12-01T00:00:01Z";
+    const rows = CASES.filter((row) => methods[row.method]);
+    expect(rows).toHaveLength(Object.keys(methods).length);
+    for (const row of rows) {
+      const [answer] = answersOf(row.route);
+      if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
+      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      let body: Record<string, unknown>;
+      if (row.method === "acceptMessageDelivery") {
+        body = { ...original, withdrawn_at: withdrawnAt };
+      } else {
+        const [delivery] = original.deliveries as Record<string, unknown>[];
+        expect(delivery).toBeDefined();
+        body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
+      }
+      const read = await outcome(
+        row,
+        answer.status,
+        "application/json",
+        JSON.stringify(body),
+        "this"
+      );
+      expect(read.answered, row.method).toEqual(body);
+    }
   });
 
   // The walk above opens every kind a row is built of, and reads a value that holds no member as

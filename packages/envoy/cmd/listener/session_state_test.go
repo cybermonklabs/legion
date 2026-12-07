@@ -102,7 +102,7 @@ func stalledSessionsRigOn(t *testing.T, uri string) (*listenerDeps, *stateClock)
 	}
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
-	return &listenerDeps{client: client, registry: registry, sessions: sessions}, now
+	return &listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()}, now
 }
 
 // register writes sessionID's registration as its plugin's heartbeat does, and answers the
@@ -362,8 +362,8 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 	d, _ := stalledSessionsRig(t)
 	maxAge := func() string {
 		t.Helper()
-		value, ok := sessionHealthFields(d.sessions)["session_max_age"].(string)
-		if !ok {
+		value := sessionHealthFields(d.sessions).SessionMaxAge
+		if value == "" {
 			t.Fatalf("/healthz carries no session_max_age: %+v", sessionHealthFields(d.sessions))
 		}
 		return value

@@ -244,13 +244,15 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 
 // readMayWrite is whether a read may write table with verb, statement being the whole statement.
 // A read writes nothing but the spec's closed list, wherever the write runs: the insert that
-// spends a broker token's proof, a personal token's last use, the inserts of the display trees,
-// the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
+// spends a broker token's proof, the insert that ties a broker token's session to its person, the
+// upsert of the project list a broker token carries for its session and the insert of that list's
+// private projects as ones the session reached, a personal token's last use, the inserts of the
+// display trees, the route roster and the event horizon (writesOf reads an upsert as the insert it
+// is), a project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
 // document's updates, and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "session_owners", "session_token_projects", "session_reached_projects", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
@@ -572,7 +574,7 @@ func (g *driveGitHub) serve(t *testing.T) string {
 
 // driveListener is the Envoy listener the seeded store is read through: it lists the sessions of
 // sessionsJSON, answers each one's registry record (writeSessionRecord), lists interests, takes
-// every message sent to a session it lists, and holds no Legion agent and no role.
+// every message sent to a session it lists, and holds no role.
 func driveListener(t *testing.T, sessionsJSON string, interests map[string][]string) string {
 	t.Helper()
 	var sent sync.Mutex
@@ -597,8 +599,6 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 				return
 			}
 			WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
-		case r.Method == http.MethodGet && (r.URL.Path == "/v1/legion/agents" || strings.HasPrefix(r.URL.Path, "/v1/legion/agents/roles/")):
-			_, _ = w.Write([]byte(`{"entries":[]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
 				TargetSession string `json:"target_session"`

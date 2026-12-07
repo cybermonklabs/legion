@@ -492,12 +492,15 @@ func TestPromptJobHelper(t *testing.T) {
 	// AGENT_SECRETS_JOB_DEADLINE gives the read a deadline that long after it starts, as a create's
 	// window does, and names it so in the timeout's message. AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY
 	// places that deadline inside the entry: the reader's first wait lasts until input comes,
-	// however late, so the entry is under way when the deadline passes; its first wait after that
-	// input lasts until the deadline has passed, where it has not, and then ends with nothing read,
-	// as an entry, typed or pasted, that falls quiet across the deadline does. The helper decides
-	// that by the deadline, not by the wait's bound. It prints DEADLINE_PASSED then, and READING_ON
-	// at the reader's next wait, if it waits again; where the input itself came after the
-	// deadline, the reader is already reading on, and it prints both at once. With
+	// however late, so the entry is under way when the deadline passes. That wait polls the
+	// terminal alone (read(fd, -1, buf, -1)), so the deadline's byte on the watcher's pipe ends no
+	// part of it, and waits there for the notice of the reader's expired path to take it, as it
+	// does for input that comes just past the deadline. Its first wait after that input lasts until
+	// the deadline has passed, where it has not, and then ends with nothing read, as an entry,
+	// typed or pasted, that falls quiet across the deadline does. The helper decides that by the
+	// deadline, not by the wait's bound. It prints DEADLINE_PASSED then, and READING_ON at the
+	// reader's next wait, if it waits again; where the input itself came after the deadline, the
+	// reader is already reading on, and it prints both at once. With
 	// AGENT_SECRETS_JOB_ANNOUNCE_DEADLINE it prints DEADLINE_REACHED once the deadline has passed,
 	// so a test can send its input after it.
 	var window time.Duration
@@ -555,7 +558,8 @@ func TestPromptJobHelper(t *testing.T) {
 			stopRead = false
 		}
 		if midEntry && !readSome {
-			timeout = -1
+			// Poll passes over a negative fd (revents 0): the deadline's byte ends none of this wait.
+			timeout, wake = -1, -1
 		}
 		if timeout >= 0 && !quiet {
 			quiet = true

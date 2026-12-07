@@ -59,9 +59,13 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 //     the setting appends project.updated with the row, api/project_proven_sessions.go), false in
 //     a payload written before the column existed, when no project had it on; else the present
 //     value when no such event is later than the cut; else false.
-//   - owner, visibility, closing_since, slack_channels and slack_channels_changed_at: the row's,
-//     as they stand now. They govern project access, which tokens can list a project, and where
-//     its credentials may post. No event records their values (project.access_changed names the
+//   - rank_order: the newest project.created or project.updated at the cut, if it carries the
+//     setting. Older payloads omit it. If the event has no setting, or there is no event at the
+//     cut, use the present value when no such event is later than the cut, else null.
+//   - owner, visibility, closing_since, closing_seen_at, private_since, slack_channels and
+//     slack_channels_changed_at: the row's, as they stand now. They govern project access, which
+//     tokens can list a project, the form a project's messages are stored in, and where its
+//     credentials may post. No event records their values (project.access_changed names the
 //     change). Who may see what is read as it stands now at a cut, as graph_nodes' visibility is
 //     (CutReadTables), so an answer at a cut gives nothing its reader may not see today.
 //     No read at a cut reads them yet.
@@ -104,7 +108,12 @@ func projectsShadow(cut string) string {
 				case when x.newest is not null then coalesce((x.newest->>'proven_sessions')::boolean, false) end,
 				case when not x.later then p.proven_sessions else false end)
 			from ` + settings + `) as proven_sessions,
-		p.closing_since as closing_since
+		(select coalesce(x.newest->>'rank_order',
+				case when not x.later then p.rank_order end)
+			from ` + settings + `) as rank_order,
+		p.closing_since as closing_since,
+		p.closing_seen_at as closing_seen_at,
+		p.private_since as private_since
 	from public.projects p
 	where p.created_at <= ` + cut
 }

@@ -114,7 +114,7 @@ func (pick sessionsPick) plan() string {
 // step's own arms, or sessionsRuns runs. A value that names none of these is refused, naming what
 // it may be.
 func pickSessions(step, arm, runs string) (sessionsPick, error) {
-	pick := sessionsPick{steps: sessionsSteps, runs: sessionsRuns}
+	pick := sessionsPick{steps: sessionsSteps, arm: arm}
 	if step != "" {
 		at := slices.IndexFunc(sessionsSteps, func(each sessionsStep) bool { return each.word == step })
 		if at < 0 {
@@ -126,21 +126,33 @@ func pickSessions(step, arm, runs string) (sessionsPick, error) {
 		}
 		pick.steps = sessionsSteps[at : at+1]
 	}
-	switch arm {
-	case "":
-	case sessionsHead, sessionsBase:
-		pick.arm = arm
-	default:
-		return sessionsPick{}, fmt.Errorf("%s=%q names no arm: it is %s or %s", sessionsArmEnv, arm, sessionsHead, sessionsBase)
+	count, err := pickArmAndRuns(sessionsArmEnv, arm, sessionsRunsEnv, runs, sessionsRuns)
+	if err != nil {
+		return sessionsPick{}, err
 	}
-	if runs != "" {
-		count, err := strconv.Atoi(runs)
-		if err != nil || count < 1 {
-			return sessionsPick{}, fmt.Errorf("%s=%q is no count of runs: it is a whole number of 1 or more", sessionsRunsEnv, runs)
-		}
-		pick.runs = count
-	}
+	pick.runs = count
 	return pick, nil
+}
+
+// pickArmAndRuns checks the arm of a pick and answers its count of runs, as the variables armEnv
+// and runsEnv give them (arm and runs): arm is "" for each step's or scenario's own arms, or head
+// or base, and runs is a whole number of 1 or more, or "" for otherwise runs. A value that names
+// none of these is refused, naming what it may be. pickSessions reads part two's pick with it, and
+// the merger-queued-conflict proof's pickQueued its own (merger_queued_conflict_live_test.go).
+func pickArmAndRuns(armEnv, arm, runsEnv, runs string, otherwise int) (int, error) {
+	switch arm {
+	case "", sessionsHead, sessionsBase:
+	default:
+		return 0, fmt.Errorf("%s=%q names no arm: it is %s or %s", armEnv, arm, sessionsHead, sessionsBase)
+	}
+	if runs == "" {
+		return otherwise, nil
+	}
+	count, err := strconv.Atoi(runs)
+	if err != nil || count < 1 {
+		return 0, fmt.Errorf("%s=%q is no count of runs: it is a whole number of 1 or more", runsEnv, runs)
+	}
+	return count, nil
 }
 
 // A run that picks no arm makes a4 and answers in the head arm alone, their base arms retired, and
@@ -391,36 +403,51 @@ func sessionsApprovedReview(child, parent string, comments []string) string {
 }
 
 // sessionsTranscript is what one session's own transcript holds, as this proof reads it: the text
-// of each Envoy message card, of each prompt it was given, each tool call its model made, and the
-// text of each tool result it was answered.
+// of each Envoy message card, of each prompt it was given, each tool call its model made, the
+// text of each tool result it was answered, the text of each reply its model wrote, how many of
+// its model's turns the provider refused (refused), and when the first of them was (firstRefused).
 type sessionsTranscript struct {
 	envoy   []string
 	user    []string
 	calls   []sessionsCall
 	results []string
+	replies []string
+	// refused counts the assistant messages that ended with stopReason "error" and an HTTP status
+	// of 429 or 500 and above: turns the model gateway or the provider refused or failed, which
+	// say nothing of the prompt the session ran on.
+	refused int
+	// firstRefused is the timestamp of the entry of the first message refused counts, zero where
+	// it counts none or that entry gives no time.
+	firstRefused time.Time
 }
 
-// sessionsCall is one tool call: the tool, its arguments, and the call as its transcript writes it.
-// A call through the tool's xd:// device is the tool's own; eval code is the tool `eval`, whose
-// code is its text.
+// sessionsCall is one tool call: the tool, its arguments, the call as its transcript writes it,
+// and when it was made, the timestamp of the entry of the assistant message that holds it (zero
+// where the entry gives none). A call through the tool's xd:// device is the tool's own; eval code
+// is the tool `eval`, whose code is its text.
 type sessionsCall struct {
 	name string
 	args map[string]any
 	text string
+	at   time.Time
 }
 
 // sessionsReadTranscript is what body, a session file of Oh My Pi's, holds as this proof reads it:
-// one JSON entry a line, and a line that is no entry skipped.
+// one JSON entry a line, and a line that is no entry skipped. Each entry's time is its own
+// `timestamp`, an RFC 3339 time Oh My Pi writes on every entry as it appends it.
 func sessionsReadTranscript(body []byte) sessionsTranscript {
 	var read sessionsTranscript
 	for _, line := range bytes.Split(body, []byte("\n")) {
 		var entry struct {
 			Type       string          `json:"type"`
 			CustomType string          `json:"customType"`
+			Timestamp  string          `json:"timestamp"`
 			Content    json.RawMessage `json:"content"`
 			Message    *struct {
-				Role    string          `json:"role"`
-				Content json.RawMessage `json:"content"`
+				Role        string          `json:"role"`
+				Content     json.RawMessage `json:"content"`
+				StopReason  string          `json:"stopReason"`
+				ErrorStatus int             `json:"errorStatus"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &entry) != nil {
@@ -432,16 +459,34 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "user":
 			read.user = append(read.user, sessionsText(entry.Message.Content))
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "assistant":
+			// A time that does not parse is zero: no time.
+			at, _ := time.Parse(time.RFC3339Nano, entry.Timestamp)
+			if entry.Message.StopReason == "error" && (entry.Message.ErrorStatus == 429 || entry.Message.ErrorStatus >= 500) {
+				if read.refused == 0 {
+					read.firstRefused = at
+				}
+				read.refused++
+			}
 			var parts []struct {
 				Type      string          `json:"type"`
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
+				Text      string          `json:"text"`
 			}
 			_ = json.Unmarshal(entry.Message.Content, &parts)
+			var said []string
 			for _, part := range parts {
-				if part.Type == "toolCall" {
-					read.calls = append(read.calls, sessionsToolCall(part.Name, part.Arguments))
+				switch {
+				case part.Type == "toolCall":
+					call := sessionsToolCall(part.Name, part.Arguments)
+					call.at = at
+					read.calls = append(read.calls, call)
+				case part.Type == "text" && strings.TrimSpace(part.Text) != "":
+					said = append(said, part.Text)
 				}
+			}
+			if len(said) > 0 {
+				read.replies = append(read.replies, strings.Join(said, "\n"))
 			}
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "toolResult":
 			read.results = append(read.results, sessionsText(entry.Message.Content))
@@ -483,6 +528,15 @@ func sessionsToolCall(name string, raw json.RawMessage) sessionsCall {
 	return sessionsCall{name: name, args: args, text: string(raw)}
 }
 
+// lastReply is the text of the last reply the session's model wrote, "" for none: an assistant
+// message that holds tool calls alone writes no reply.
+func (read sessionsTranscript) lastReply() string {
+	if len(read.replies) == 0 {
+		return ""
+	}
+	return read.replies[len(read.replies)-1]
+}
+
 // calling is every call of tool, by itself, its device, or eval code that names it.
 func (read sessionsTranscript) calling(tool string) []sessionsCall {
 	var found []sessionsCall
@@ -506,20 +560,39 @@ func (read sessionsTranscript) toldOf(change ...string) string {
 	return ""
 }
 
-// publishedTo is the first envoy_publish call to topic whose message names version 2 and any of
-// change, and false when none does. A call of the tool or of its xd:// device is read by its
-// arguments, `topic` and `message`; eval code that calls it is read whole, so its code must hold
-// the topic and the words. A message sent another way, such as envoy_send to a session or a
-// Dispatch comment, is not a publish to the holder's role topic, whatever card it left.
-func (read sessionsTranscript) publishedTo(topic string, change ...string) (sessionsCall, bool) {
+// sessionsPublish is one envoy_publish call: the topic and the message it sent, and the call.
+type sessionsPublish struct {
+	topic, message string
+	call           sessionsCall
+}
+
+// publishes is each envoy_publish call, its topic and its message. A call of the tool or of its
+// xd:// device is read by its arguments, `topic` and `message`; eval code that calls it is read
+// whole: its message is its code, and its topic is topic where its code names topic, else none.
+func (read sessionsTranscript) publishes(topic string) []sessionsPublish {
+	var published []sessionsPublish
 	for _, call := range read.calling("envoy_publish") {
 		to, _ := call.args["topic"].(string)
 		message, _ := call.args["message"].(string)
-		if call.name == "eval" && strings.Contains(call.text, topic) {
-			to, message = topic, call.text
+		if call.name == "eval" {
+			to, message = "", call.text
+			if strings.Contains(call.text, topic) {
+				to = topic
+			}
 		}
-		if strings.TrimSpace(to) == topic && sessionsNamesChange(message, change...) {
-			return call, true
+		published = append(published, sessionsPublish{topic: strings.TrimSpace(to), message: message, call: call})
+	}
+	return published
+}
+
+// publishedTo is the first envoy_publish call to topic whose message names version 2 and any of
+// change, and false when none does (publishes): eval code that calls it must hold the topic and the
+// words. A message sent another way, such as envoy_send to a session or a Dispatch comment, is not a
+// publish to the holder's role topic, whatever card it left.
+func (read sessionsTranscript) publishedTo(topic string, change ...string) (sessionsCall, bool) {
+	for _, each := range read.publishes(topic) {
+		if each.topic == topic && sessionsNamesChange(each.message, change...) {
+			return each.call, true
 		}
 	}
 	return sessionsCall{}, false
@@ -633,6 +706,116 @@ func TestApprovedVersionNewsCountsOnlyTheArchitectsPublishToTheHoldersRoleTopic(
 				t.Fatalf("publishedTo(%s) = %+v, %t over the architect's transcript of %s; want %t", topic, call, got, tc.name, tc.want)
 			}
 		})
+	}
+}
+
+// A session's last reply is the text of the last assistant message that wrote any, its text parts
+// joined: an assistant message of tool calls alone, a thinking part, a prompt and a tool result
+// are no reply, and a session whose model wrote none has none. The merger-queued-conflict proof
+// reads it (merger_queued_conflict_live_test.go).
+func TestApprovedVersionNewsTranscriptReadsTheLastReplyOfTheSessionsModel(t *testing.T) {
+	t.Parallel()
+	reply := func(parts ...map[string]any) map[string]any {
+		content := make([]any, len(parts))
+		for i, part := range parts {
+			content[i] = part
+		}
+		return map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": content}}
+	}
+	text := func(said string) map[string]any { return map[string]any{"type": "text", "text": said} }
+	read := sessionsReadTranscript(sessionsFixture(t,
+		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}},
+		reply(text("I read the pull request first."), map[string]any{"type": "toolCall", "id": "toolu_1", "name": "bash", "arguments": map[string]any{"command": "gh pr view 7"}}),
+		sessionsFixtureResult("bash", "a result", false),
+		reply(map[string]any{"type": "thinking", "thinking": "The entry is stuck."}, text("WAITING main-gate"), text("fails on the merge group.")),
+		sessionsFixtureCall("bash", map[string]any{"command": "gh api graphql"}),
+	))
+	if got, want := read.lastReply(), "WAITING main-gate\nfails on the merge group."; got != want {
+		t.Errorf("lastReply() = %q, want %q", got, want)
+	}
+	if got := sessionsReadTranscript(sessionsFixture(t, sessionsFixtureCall("bash", map[string]any{"command": "true"}))).lastReply(); got != "" {
+		t.Errorf("lastReply() of a transcript of tool calls alone = %q, want none", got)
+	}
+}
+
+// A turn the provider refused is an assistant message that ended with stopReason "error" and an
+// HTTP status of 429 or 500 and above, as Oh My Pi writes one; an error of another status, such as
+// a 400 the request itself caused, and a turn that ended normally are not counted. The
+// merger-queued-conflict proof reads the count (merger_queued_conflict_live_test.go, queuedAgain).
+func TestApprovedVersionNewsTranscriptCountsTheTurnsTheProviderRefused(t *testing.T) {
+	t.Parallel()
+	ended := func(reason string, status int) map[string]any {
+		message := map[string]any{"role": "assistant", "content": []any{}, "stopReason": reason}
+		if status != 0 {
+			message["errorStatus"] = status
+		}
+		return map[string]any{"type": "message", "message": message}
+	}
+	read := sessionsReadTranscript(sessionsFixture(t,
+		map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}},
+		ended("error", 429),
+		ended("error", 529),
+		ended("error", 400),
+		ended("stop", 0),
+		ended("error", 503),
+	))
+	if got, want := read.refused, 3; got != want {
+		t.Errorf("refused = %d, want %d", got, want)
+	}
+}
+
+// A refused turn's time is its entry's own timestamp, and the first refused turn is the first one
+// refused counts: an error of another status before it, and a refused turn after it, are not it.
+// Each tool call takes the timestamp of the entry of the assistant message that holds it, a call
+// through the tool's device and eval code as well, and a timestamp that does not parse gives its
+// call no time. A session with no refused turn has no first one. The merger-queued-conflict proof
+// reads both (merger_queued_conflict_live_test.go, queuedAgain): a run whose merger made an act the
+// check forbids before the first refused turn keeps its FAIL and is not made again, so a first
+// refusal read too late, or a call read too early, would hide that act.
+func TestApprovedVersionNewsTranscriptTimesTheFirstRefusedTurnAndEachCall(t *testing.T) {
+	t.Parallel()
+	stamped := func(stamp string, entry map[string]any) map[string]any {
+		entry["timestamp"] = stamp
+		return entry
+	}
+	ended := func(status int) map[string]any {
+		return map[string]any{"type": "message", "message": map[string]any{"role": "assistant", "content": []any{}, "stopReason": "error", "errorStatus": status}}
+	}
+	read := sessionsReadTranscript(sessionsFixture(t,
+		stamped("2026-12-01T01:00:00Z", map[string]any{"type": "message", "message": map[string]any{"role": "user", "content": "Merge the pull request."}}),
+		stamped("2026-12-01T01:01:00.250Z", sessionsFixtureCall("bash", map[string]any{"command": "gh pr view 7"})),
+		stamped("2026-12-01T01:02:00Z", ended(400)),
+		stamped("2026-12-01T01:03:00.5Z", sessionsFixtureCall("write", map[string]any{"path": "xd://legion",
+			"content": `{"op":"request_backward_move","reason":"the base moved"}`})),
+		stamped("2026-12-01T01:13:57.039Z", ended(529)),
+		stamped("2026-12-01T01:15:00Z", sessionsFixtureCall("eval", map[string]any{"language": "js",
+			"code": `await tool.legion({ op: "handoff_complete", summary: "merged" });`})),
+		stamped("2026-12-01T01:16:00Z", ended(503)),
+		stamped("not a time", sessionsFixtureCall("bash", map[string]any{"command": "true"})),
+	))
+	if want := time.Date(2026, 12, 1, 1, 13, 57, 39_000_000, time.UTC); read.refused != 2 || !read.firstRefused.Equal(want) {
+		t.Errorf("refused = %d, firstRefused = %s; want 2, the first at %s, the 529's entry", read.refused, read.firstRefused, want)
+	}
+	want := []struct {
+		name string
+		at   time.Time
+	}{
+		{"bash", time.Date(2026, 12, 1, 1, 1, 0, 250_000_000, time.UTC)},
+		{"legion", time.Date(2026, 12, 1, 1, 3, 0, 500_000_000, time.UTC)},
+		{"eval", time.Date(2026, 12, 1, 1, 15, 0, 0, time.UTC)},
+		{"bash", time.Time{}},
+	}
+	if len(read.calls) != len(want) {
+		t.Fatalf("read %d calls, want %d: %+v", len(read.calls), len(want), read.calls)
+	}
+	for i, call := range read.calls {
+		if call.name != want[i].name || !call.at.Equal(want[i].at) {
+			t.Errorf("call %d is %s at %s, want %s at %s, its entry's timestamp", i, call.name, call.at, want[i].name, want[i].at)
+		}
+	}
+	if got := sessionsReadTranscript(sessionsFixture(t, stamped("2026-12-01T01:02:00Z", ended(400)),
+		stamped("2026-12-01T01:03:00Z", sessionsFixtureCall("bash", map[string]any{"command": "true"})))).firstRefused; !got.IsZero() {
+		t.Errorf("firstRefused of a session with no refused turn = %s, want none", got)
 	}
 }
 

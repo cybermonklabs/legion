@@ -39,10 +39,14 @@ type pendingEvent struct {
 	// private is the event's project (event.Project) when the batch's read found it closing or
 	// private (access.ClosedToDeveloperBoxesSQL), and "" for a public one: every subject the batch
 	// sends the event on then takes that project's private form, private.<P>.<S>
-	// (contracts.InProjectForm, D8 of dispatch://INFRA-6179), while published_destinations and every
+	// (contracts.InProjectForm), while published_destinations and every
 	// key the batch orders its sends by keep S. The read comes after the event's write, so an
 	// event that commits after the closing state begins is never sent in the public form.
 	private string
+	// maskIssueNames reports whether any project is private or any member is limited.
+	// It is read beside the event, so the public issue-mask path adds no statement.
+	// Role forwards reuse it for their holder checks.
+	maskIssueNames bool
 	// candidates are the owner's events that are due and that the batch's choice of owners found
 	// (readBatch), and windowSize how many of the owner's events the batch read before it kept the
 	// first batchSize due ones: a candidate a window read whole does not hold is one past it.
@@ -162,7 +166,7 @@ var readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, coalesce(` + privateProjectSQL + `, '')
+	       r.window_size, coalesce(` + privateProjectSQL + `, ''), ` + access.AnySightMayWithholdSQL() + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -182,7 +186,7 @@ const eventProjectJoinSQL = `projects p on p.key = coalesce(e.project_key, i.pro
 
 // privateProjectSQL is p's key when that project is closing or private
 // (access.ClosedToDeveloperBoxesSQL), and null otherwise, which each read turns into "": the project
-// whose private form every send of the event takes (D8 of dispatch://INFRA-6179), over the projects
+// whose private form every send of the event takes, over the projects
 // row eventProjectJoinSQL joins.
 var privateProjectSQL = `case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end`
 
@@ -239,6 +243,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.candidates,
 			&item.windowSize,
 			&item.private,
+			&item.maskIssueNames,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq

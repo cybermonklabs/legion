@@ -33,10 +33,10 @@ func (v *ids) Set(id string) error { *v = append(*v, id); return nil }
 // spec does not hold an id or removed it; when another run holds the lock after the wait; when
 // dir holds a file whose documents the reader cannot say for certain, Place refuses a node, or
 // the run would lose or change a node that it does not name, or would write a name that is no
-// spec file of dir, or when the judgment of tree finds a problem in the files that the run would
-// leave (planPrint); and for a file it cannot read or arguments it does not take. It changes the
-// files in one step (writeDir), so when it cannot write, or the system refuses that step, it
-// answers 2 with dir as it was. Else it changes the files, prints "wrote <id> to
+// spec file of dir, or when the files that the run would leave fail judgment or name a models
+// selector the caller's manifest does not hold (planPrint). It also refuses a file it cannot read
+// or arguments it does not take. It changes the files in one step (writeDir). If that step fails,
+// it answers 2 with dir as it was. Else it changes the files, prints "wrote <id> to
 // <dir>/<file>:<line>" for each node of the run, and answers 0, or 1 when it kept beside dir an
 // entry that another program made or changed there, or whose move back or removal the system
 // refused, which a person must compare with dir: in the old directory of this run (finishOld) or
@@ -189,7 +189,7 @@ func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, 
 			refusals = append(refusals, fmt.Sprintf("print would write %s, where %s holds a %s, not a spec file: print replaces a spec file only", path, dir, kind))
 		}
 	}
-	j := judgeFiles(dir, after, specgraph.Options{})
+	j := judgeFiles(dir, after, specgraph.Options{ModelCode: &modelCode{dir: dir}})
 	for _, err := range j.oversize {
 		refusals = append(refusals, "print would leave "+err.Error())
 	}

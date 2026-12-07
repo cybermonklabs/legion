@@ -126,31 +126,16 @@ const historyBodyQuery = `
 	                 where k.%s = $1::text::uuid) h
 	 where c.after > 0 and h.kept = c.changes and h.n = c.before + 1`
 
-// postBodyRead is how the whole body of a kind of post whose event cut it is read: its present
-// row (presentBodyQuery) and its body history (historyBodyQuery), each statement over the kind's
-// own table or column, and the event types that change the post's text after the event read,
-// which both statements take as $5. Both take their arguments from the same value (arguments),
-// so the statements and the arguments they are given always agree.
 type postBodyRead struct {
 	present, history string
 	laterTypes       []string
 }
 
-// postBodyReads is the read of each kind of post's whole body under this build's rules, over the
-// table of its rows and the column of post_body_history that names it, with the event types that
-// change the post's text after the event that created it: its edit and its delete. A post's
-// present row holds the text of one of its events only where no committed event of these types
-// of the same post comes after that one (presentBody); and each such event kept the body it
-// replaced in the post's history (historyBody). Each kind's statements are given its own types
-// alone.
 var postBodyReads = map[string]postBodyRead{
 	kindComment: postBodyReadOf("comments", "comment_id", "comment.edited", "comment.deleted"),
 	kindMessage: postBodyReadOf("messages", "message_id", "message.edited", "message.deleted"),
 }
 
-// postBodyReadOf is the read of the whole body of a post whose rows are in table, whose body
-// history post_body_history keys by column, and whose text the event types laterTypes change
-// after the event that wrote it.
 func postBodyReadOf(table, column string, laterTypes ...string) postBodyRead {
 	return postBodyRead{
 		present:    fmt.Sprintf(presentBodyQuery, table),
@@ -159,22 +144,14 @@ func postBodyReadOf(table, column string, laterTypes ...string) postBodyRead {
 	}
 }
 
-// arguments is what r's present statement takes to read the whole body of post id, whose event e
-// cut it: the post's id, e's owner, e's seq and the types that change the post's text.
 func (r postBodyRead) arguments(e event, id string) []any {
 	return []any{id, e.IssueKey, e.ArtifactID, e.Seq, r.laterTypes}
 }
 
-// historyArguments is what r's history statement takes: arguments, the post's kind, and first,
-// the seq of the post's first event where the keyword table holds no row of it.
 func (r postBodyRead) historyArguments(e event, kind, id string, first int32) []any {
 	return append(r.arguments(e, id), kind, first)
 }
 
-// presentBody reads the whole body of post id of kind, whose event e cut it, from the post's
-// present row where that row holds the text e wrote: where no committed event of the post after
-// e of read's later types changes its text (presentBodyQuery). found is false where a later event
-// changes it, and where the post has no row.
 func presentBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kind, id string) (string, bool, error) {
 	body, found, err := readBody(ctx, tx, read.present, read.arguments(e, id))
 	if err != nil {
@@ -183,12 +160,6 @@ func presentBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kin
 	return body, found, nil
 }
 
-// historyBody reads the whole body of post id of kind, whose event e cut it, from the post's body
-// history: the body the first committed event of the post after e of read's later types kept,
-// where each of the post's events of those types kept one (historyBodyQuery), counted from first,
-// the seq of the post's first event where the keyword table holds no row of it. found is false
-// where no later event changes the post's text, and where its history does not hold a body for
-// each.
 func historyBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kind, id string, first int32) (string, bool, error) {
 	body, found, err := readBody(ctx, tx, read.history, read.historyArguments(e, kind, id, first))
 	if err != nil {
@@ -197,8 +168,6 @@ func historyBody(ctx context.Context, tx pgx.Tx, read postBodyRead, e event, kin
 	return body, found, nil
 }
 
-// readBody runs sql, a statement that answers one body or none, with arguments in tx: the body,
-// and found false where it answers none.
 func readBody(ctx context.Context, tx pgx.Tx, sql string, arguments []any) (string, bool, error) {
 	var body string
 	err := tx.QueryRow(ctx, sql, arguments...).Scan(&body)

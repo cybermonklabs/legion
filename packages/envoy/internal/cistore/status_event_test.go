@@ -40,7 +40,7 @@ func TestTheListenerDropsAStatusEvent(t *testing.T) {
 	c := newLoopClock()
 	store := openListener(t, client.Conn, c.options()...)
 	const secret = "s"
-	handler := webhook.GitHubHandler(secret, "@legion", "", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(secret, "@legion", "", client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
 	defer loopCancel()
 	cistore.StartSummaryLoop(loopCtx, store, client, loopDebounce, loopTick,

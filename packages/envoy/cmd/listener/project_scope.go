@@ -64,6 +64,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +76,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -125,12 +128,22 @@ const (
 	edgeSessionNotInProject      = "session_not_in_project"
 	edgeLegionRegistryNotWritten = "legion_registry_not_written"
 	edgeSenderNotSession         = "sender_not_session"
+	// sendProjectNotHeld is a send from a token held to one project that names another project
+	// (sendHandler): every listener refuses it, since such a token's every send is a message of
+	// its own project.
+	sendProjectNotHeld = "send_project_not_held"
+	// sessionTokenRequired is a request with no broker token that acts as a session whose
+	// registration lists a closing or private project (sessionNotBound): every listener refuses
+	// it, since only that session's own broker token, or Dispatch's own principal, acts as it.
+	sessionTokenRequired = "session_token_required"
 )
 
-// edgeRefusal is one answer an edge rule gives a request it refuses.
+// edgeRefusal is one answer an edge rule gives a request it refuses, with the Retry-After it
+// carries in whole seconds, 0 for none.
 type edgeRefusal struct {
-	status int
-	body   listenerwire.EdgeRefusal
+	status     int
+	body       listenerwire.EdgeRefusal
+	retryAfter int
 }
 
 // refuseEdge is the refusal of reason under status, its sentence message, about the request
@@ -139,14 +152,19 @@ func refuseEdge(status int, reason, message string, expected ...string) *edgeRef
 	return &edgeRefusal{status: status, body: listenerwire.EdgeRefusal{Error: message, Reason: reason, Expected: expected}}
 }
 
-func (e *edgeRefusal) write(w http.ResponseWriter) { writeJSON(w, e.status, e.body) }
+func (e *edgeRefusal) write(w http.ResponseWriter) {
+	if e.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
+	}
+	writeJSON(w, e.status, e.body)
+}
 
 // edgeHoldKey is the context key that marks a request an edge listener admitted.
 type edgeHoldKey struct{}
 
 // edgeHold is the mark withEdgeHold or withLimitedHold puts on a held request: the logger that
 // gets what the scope's answers hide (edgeScope.confirmUnanswered), apiAuth's own, and for a
-// limited member's session (D9 of dispatch://INFRA-6179) limited set with projects (E) and the
+// limited member's session limited set with projects (E) and the
 // listener's view of envoy_private_projects.
 type edgeHold struct {
 	logger          *logging.Logger
@@ -162,11 +180,12 @@ func withEdgeHold(ctx context.Context, logger *logging.Logger) context.Context {
 	return context.WithValue(ctx, edgeHoldKey{}, edgeHold{logger: logger})
 }
 
-// withLimitedHold marks a request a limited member's session made (apiAuth, D9 of
-// dispatch://INFRA-6179): every rule here holds it to projects (E: the projects the person sees,
-// keeping each closing or private one only where the token lists it), while GitHub topics pass
-// with no repository reader and a Slack topic passes for one exact channel that a project of E
-// names in view.
+// withLimitedHold marks a request a limited member's session made (apiAuth): every rule here
+// holds it to projects (E, as privateProjects.limitation answers it: while the view is current,
+// the projects the person sees, keeping each closing or private one only where the token lists
+// it; while it is not, each project the last valid limited-members value names for the person
+// whose last record in the view the session sees), while GitHub topics pass with no repository
+// reader and a Slack topic passes for one exact channel that a project of E names in view.
 func withLimitedHold(ctx context.Context, projects []string, view *privateProjects, logger *logging.Logger) context.Context {
 	return context.WithValue(ctx, edgeHoldKey{}, edgeHold{
 		logger:          logger,
@@ -304,6 +323,17 @@ func (s *edgeScope) topics(sessionID string, topics []string) []string {
 		return limitedShownTopics(s.privateProjects, s.projects, sessionID, topics)
 	}
 	return edgeShownTopics(s.repositories, s.projects, sessionID, topics)
+}
+
+// shownProjects is the projects among projects, a shown session's recorded list
+// (listenerwire.SessionInfo.Projects), that are the scope's, in their order, so the edge names a
+// caller no project its token does not list: projects itself for a nil scope, and nil for a
+// session that records no list, which the edge shows no caller (shows).
+func (s *edgeScope) shownProjects(projects []string) []string {
+	if s == nil || projects == nil {
+		return projects
+	}
+	return slices.DeleteFunc(slices.Clone(projects), func(project string) bool { return !slices.Contains(s.projects, project) })
 }
 
 // showsIssue reports whether the scope shows what a read says of issue: an issue of one of its
@@ -798,14 +828,20 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 // (renewThroughOutage), so the session outlives the outage. The answer is the 503
 // repositories_unknown: it names no topic, since the edge cannot say which of the GitHub topics
 // to refuse, and its text is the listener's own, since the broker's answer, which err may quote,
-// goes to the log alone.
+// goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
+// carries it as Retry-After, rounded up to whole seconds, so the client registers again no sooner
+// than the broker asked; otherwise it carries none.
 func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
-	refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
-		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", "))).write(w)
+	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
+		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
+	if wait, named := serverwait.WaitIn(err); named {
+		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+	}
+	refusal.write(w)
 }
 
 // renewThroughOutage renews the session entry of a registration the edge refused for want of a
@@ -883,17 +919,19 @@ func slackSubjectChannel(subject string) (channel string, ok bool) {
 	return tokens[1], true
 }
 
-// limitedTopicRule is the topic rule for a limited member's session held to projects (E of D9 of
-// dispatch://INFRA-6179): a GitHub topic passes, wildcards included, because GitHub events belong
-// to no project; a Slack topic passes only for one exact channel that a project of projects names
-// in view; every other topic follows edgeTopicRule.
+// limitedTopicRule is the topic rule for a limited member's session held to projects (E, as
+// privateProjects.limitation answers it): a GitHub topic passes, wildcards included, because
+// GitHub events belong
+// to no project; a Slack topic passes only for one exact channel whose project, as the view reads a
+// channel for a limited member (limitedSlackChannel), is one of projects; every other topic follows
+// edgeTopicRule.
 func limitedTopicRule(sessionID string, projects []string, view *privateProjects, topic string) string {
 	switch {
 	case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
 		return ""
 	case strings.HasPrefix(topic, slackTopicPrefix):
 		if channel, ok := slackSubjectChannel(topic); ok {
-			if project, ok := view.slackChannelProject(channel); ok && slices.Contains(projects, project) {
+			if project, ok, err := view.limitedSlackChannel(channel); err == nil && ok && slices.Contains(projects, project) {
 				return ""
 			}
 		}
@@ -1030,10 +1068,13 @@ func registeringProjects(r *http.Request) []string {
 // The variables an edge listener refuses to start beside: each admits a caller by something other
 // than a broker token, or serves a route the edge does not. ENVOY_DISPATCH_PRINCIPAL is among
 // them: it names the one identity-token caller whose send may carry a role mark (sendHandler), and
-// Dispatch sends through a shared listener, as no session of the edge sends as Dispatch.
+// Dispatch sends through a shared listener, as no session of the edge sends as Dispatch. So is
+// ENVOY_LEGION_DAEMON_PRINCIPALS: it names the identity-token callers whose clean stop removes a
+// session's registration (legionDaemonPrincipals), and the edge admits no identity token.
 var edgeRefusedSettings = []string{
 	"ENVOY_API_TOKEN",
 	"ENVOY_DISPATCH_PRINCIPAL",
+	"ENVOY_LEGION_DAEMON_PRINCIPALS",
 	"ENVOY_WEBHOOKS",
 	"ENVOY_GITHUB_WEBHOOK_SECRET",
 	"ENVOY_SLACK_SIGNING_SECRET",
@@ -1045,10 +1086,11 @@ var edgeRefusedSettings = []string{
 const edgeRefusedPrefix = "ENVOY_OIDC_"
 
 // validateEdgeMode is the edge's start rule: an edge listener, one serving edgeProjects, refuses
-// to start beside the shared token, any ENVOY_OIDC_* setting, ENVOY_DISPATCH_PRINCIPAL, the
-// webhooks or a webhook secret, or with the broker-token settings incomplete or unset, since it
-// admits a broker token alone; each refusal names the variable. environ is the process's
-// environment as os.Environ writes it. A listener serving no project is not checked.
+// to start beside the shared token, any ENVOY_OIDC_* setting, ENVOY_DISPATCH_PRINCIPAL,
+// ENVOY_LEGION_DAEMON_PRINCIPALS, the webhooks or a webhook secret, or with the broker-token
+// settings incomplete or unset, since it admits a broker token alone; each refusal names the
+// variable. environ is the process's environment as os.Environ writes it. A listener serving no
+// project is not checked.
 func validateEdgeMode(edgeProjects []string, environ []string) error {
 	if len(edgeProjects) == 0 {
 		return nil

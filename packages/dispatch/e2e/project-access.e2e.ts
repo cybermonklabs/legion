@@ -1,12 +1,15 @@
-/** These rows need the real server to enforce project ownership across two signed-in people,
- * persist group membership, and apply the configured administrator's member changes and refusals.
- * A recording cannot show that those writes changed the database or that the refused write did not. */
+/** @stack real these rows need the real server to enforce project ownership across two signed-in
+ *  people, persist group membership, and apply the configured administrator's member changes and
+ *  refusals. A recording cannot show that those writes changed the database or that the refused
+ *  write did not. */
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { createProject } from "./api";
 import { harnessVariables, stacksVariable, stackValue } from "./harness-ports";
 import { startHarness } from "./harness-start";
-import { dropDatabase, sqlAt } from "./psql";
+import { watchLiveSockets } from "./live-socket-watch";
+import { dropDatabase, sql, sqlAt } from "./psql";
+import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser, signIn } from "./users";
 
@@ -60,6 +63,45 @@ test("the owner adds a person and a non-owner reads the same access list", async
   }
 });
 
+// SLOW(>=2s): The owner and limited member open separate pages and the member waits for a live update.
+test("a limited member's open projects list shows a project when its owner adds them", async ({
+  browser,
+  page,
+}) => {
+  test.skip(
+    Boolean(process.env.PLAYWRIGHT_BASE_URL),
+    "needs the local database to seed membership"
+  );
+  await createProject(project, { login: "alice" });
+  await sql(
+    `insert into people (email, member_kind) values (${sqlLiteral(newcomer)}, 'restricted')`
+  );
+
+  await page.goto(`${projectPath}/access`);
+  const people = page.getByRole("region", { name: "People on the access list" });
+  await people.getByRole("textbox", { name: "Add a person" }).fill(newcomer);
+
+  const member = await asUser(browser, newcomer);
+  try {
+    const reader = await member.newPage();
+    const sockets = watchLiveSockets(reader);
+    await reader.goto("/settings");
+    const projects = reader.getByRole("table", { name: "Projects", exact: true });
+    const entry = projects.getByRole("cell", { name: project.name, exact: true });
+    await expect(
+      projects.getByRole("cell", { name: "No projects yet.", exact: true })
+    ).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await expect.poll(() => sockets.received).toContain("events_start");
+
+    await people.getByRole("button", { name: "Add person", exact: true }).click();
+    await expect(people.getByText(newcomer, { exact: true })).toBeVisible();
+    await expect(entry).toBeVisible();
+  } finally {
+    await member.close();
+  }
+});
+
 // SLOW(>=2s): Settings loads after sign-in and saves a group through the real server.
 test("a full member creates a group and sees its members in Settings", async ({ page }) => {
   await page.goto("/settings#groups-heading");
@@ -84,13 +126,14 @@ test("a full member creates a group and sees its members in Settings", async ({ 
 test("an admin can pre-register a limited member but cannot downgrade a project owner", async ({
   browser,
 }, testInfo) => {
+  // Building and starting a separate stack can exceed the default timeout in an issue pod.
+  test.setTimeout(240_000);
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "needs a local Postgres for its own server");
   const stackDatabase = stackValue(process.env, "DATABASE_URL");
-  // The harness's Unix-socket URL can have no host, which WHATWG URL does not accept.
-  const parts = /^(postgres(?:ql)?:\/\/[^/?#]*)(?:\/[^?#]*)?(.*)$/.exec(stackDatabase ?? "");
+  const parts = postgresUrlParts(stackDatabase ?? "");
   if (!stackDatabase || !parts) throw new Error("the Playwright stack needs a Postgres URL");
   const name = `project_access_${randomUUID().replaceAll("-", "")}`;
-  const database = `${parts[1]}/${name}${parts[2]}`;
+  const database = `${parts.server}/${name}${parts.tail}`;
   const admin = "access-admin@example.test";
   const owner = "project-owner@example.test";
   await sqlAt(stackDatabase, [`create database ${name}`]);
@@ -153,7 +196,7 @@ test("an admin can pre-register a limited member but cannot downgrade a project 
     await dropDatabase(stackDatabase, name);
     // The optional real broker also uses this row's unique name for its database and file.
     const brokerDatabase = `${name}_broker`;
-    const brokerServer = parts[1].replace(/[^a-zA-Z0-9_.-]/g, "_");
+    const brokerServer = parts.server.replace(/[^a-zA-Z0-9_.-]/g, "_");
     await dropDatabase(stackDatabase, brokerDatabase);
     await rm(
       new URL(
@@ -164,3 +207,30 @@ test("an admin can pre-register a limited member but cannot downgrade a project 
     );
   }
 });
+
+/** The two parts of a libpq URL around its path: `server`, the scheme, `://` and the authority, up
+ *  to the first `/`, `?` or `#` after the `://`, and `tail`, the text from the first `?` or `#`
+ *  after that to the end, or "" where there is none. It answers undefined for a URL that does not
+ *  start with `postgres://` or `postgresql://`. The harness's Unix-socket URL can have no host
+ *  (`postgres://<user>@/<database>?host=<dir>`, `socketUrl` in e2e/harness-postgres.ts), which
+ *  WHATWG's `URL` refuses, so the parts are found with string searches, each of which reads the
+ *  URL once. */
+function postgresUrlParts(url: string): { server: string; tail: string } | undefined {
+  const scheme = url.indexOf("://");
+  if (scheme === -1) return undefined;
+  const name = url.slice(0, scheme);
+  if (name !== "postgres" && name !== "postgresql") return undefined;
+  const path = firstIndexOf(url, ["/", "?", "#"], scheme + "://".length);
+  return { server: url.slice(0, path), tail: url.slice(firstIndexOf(url, ["?", "#"], path)) };
+}
+
+/** The index of the first of `characters` in `text` at or after `from`, or the text's length where
+ *  none is there. */
+function firstIndexOf(text: string, characters: readonly string[], from: number): number {
+  let first = text.length;
+  for (const character of characters) {
+    const at = text.indexOf(character, from);
+    if (at !== -1 && at < first) first = at;
+  }
+  return first;
+}

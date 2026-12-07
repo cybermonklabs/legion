@@ -24,9 +24,12 @@ type Prompt struct {
 	Message    string
 }
 
-// Adoption is one working-copy adoption the daemon asked the agent's side to perform.
+// Adoption is one working-copy adoption the daemon asked the agent's side to perform: the
+// identity, the branch of the task whose working copy it is ("" for the issue's own) and the
+// budget.
 type Adoption struct {
 	Identity runtime.GitIdentity
+	Branch   string
 	Timeout  time.Duration
 }
 
@@ -37,10 +40,12 @@ type StartAtBranchRequest struct {
 	Timeout time.Duration
 }
 
-// WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make.
+// WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make, with the
+// merged heads its frame carried (shimwire.WorkspaceWork.MergedHeads).
 type WorkspaceWorkRead struct {
-	Issue   string
-	Timeout time.Duration
+	Issue       string
+	Timeout     time.Duration
+	MergedHeads []string
 }
 
 // Compaction is one compaction the daemon asked Oh My Pi for.
@@ -132,10 +137,10 @@ func (c *Conn) Shutdown(_ context.Context) error {
 	return c.failures["Shutdown"]
 }
 
-func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, timeout time.Duration) error {
+func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.adoptions = append(c.adoptions, Adoption{Identity: id, Timeout: timeout})
+	c.adoptions = append(c.adoptions, Adoption{Identity: id, Branch: branch, Timeout: timeout})
 	return c.failures["AdoptWorkingCopy"]
 }
 
@@ -250,13 +255,20 @@ func (r compactRefusal) RefusalReason() string { return r.reason }
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
 
 // WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
-// does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about. With
-// none given it fails, so a test that never expected the read sees the request go unanswered
-// rather than a workspace with no work.
-func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration) (runtime.WorkspaceWork, error) {
+// does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about and the
+// merged heads the read was sent. A frame the wire refuses — more heads than
+// shimwire.MaxWorkspaceWorkMergedHeads, or one that is not a commit id — is refused with
+// shimwire.ErrMalformedFrame before anything is recorded, as the stream refuses it before it sends.
+// With no reading given it fails, so a test that never expected the read sees the request go
+// unanswered rather than a workspace with no work.
+func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	frame := shimwire.WorkspaceWork{ID: "fake", Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
+	if err := frame.Validate(); err != nil {
+		return runtime.WorkspaceWork{}, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.workReads = append(c.workReads, WorkspaceWorkRead{Issue: issue, Timeout: timeout})
+	c.workReads = append(c.workReads, WorkspaceWorkRead{Issue: issue, Timeout: timeout, MergedHeads: slices.Clone(mergedHeads)})
 	if err := c.failures["WorkspaceWork"]; err != nil {
 		return runtime.WorkspaceWork{}, err
 	}

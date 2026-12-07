@@ -39,6 +39,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -132,7 +133,9 @@ var errHandoverUnjudged = errors.New("the claim landed, but whether this claim m
 // handoverReadBound bounds each read of a known-session record a handover is judged by
 // (recordedPrincipal, for handoverRefusal, handoverStands and handoverSuccessors), each from the
 // bucket's leader: the bound a claim's read of a role's holder takes (roleHolderReadTimeout),
-// inside the claim route's own budget.
+// inside the claim route's own budget. It runs on the clock its caller passes: listenerDeps.clk
+// from the claim and successors routes, the delivery's clock from a pass's fence, the real one in
+// every deployment.
 const handoverReadBound = roleHolderReadTimeout
 
 // handoverRefusal is the rule a claim that landed and names replaced as the session it replaces
@@ -180,8 +183,8 @@ const handoverReadBound = roleHolderReadTimeout
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
 // handover record names it and the two still register as one principal (sessionSuccessorsHandler),
 // so that reply rule is held to this one too.
-func handoverRefusal(ctx context.Context, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, error) {
-	previous, state, err := recordedPrincipal(ctx, known, replaced)
+func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string) (string, error) {
+	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
@@ -193,7 +196,7 @@ func handoverRefusal(ctx context.Context, r *http.Request, known *session.KnownS
 	case principalUnrecorded:
 		return fmt.Sprintf("the record of %s names no principal that a registration through a listener of this build recorded", replaced), nil
 	}
-	own, state, err := recordedPrincipal(ctx, known, claimant)
+	own, state, err := recordedPrincipal(ctx, clk, known, claimant)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", errHandoverUnjudged, err)
 	}
@@ -288,7 +291,7 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 	case d.delivery.edge != nil:
 		return fmt.Sprintf("this edge listener hands over no messages: the unread messages of %s stay on its own subject, and a claim through a shared listener hands them to this session", replaced), nil
 	}
-	why, err := handoverRefusal(ctx, r, d.known, replaced, claimant)
+	why, err := handoverRefusal(ctx, d.clk(), r, d.known, replaced, claimant)
 	switch {
 	case err != nil:
 		return "", err
@@ -313,8 +316,8 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 // the caller to try again, and so is a store that cannot answer (principalUnavailable): a pass on a
 // listener that can read no principal ends there without setting its record back (setBack), and a
 // later pass, on a listener that can read them, judges it again.
-func handoverStands(ctx context.Context, known *session.KnownSessions, previous, successor string) (string, bool, error) {
-	principal, state, err := recordedPrincipal(ctx, known, previous)
+func handoverStands(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, previous, successor string) (string, bool, error) {
+	principal, state, err := recordedPrincipal(ctx, clk, known, previous)
 	switch {
 	case err != nil:
 		return "", false, err
@@ -323,7 +326,7 @@ func handoverStands(ctx context.Context, known *session.KnownSessions, previous,
 	case state != principalRecorded:
 		return "", false, nil
 	}
-	other, state, err := recordedPrincipal(ctx, known, successor)
+	other, state, err := recordedPrincipal(ctx, clk, known, successor)
 	return principal, state == principalRecorded && other == principal, err
 }
 
@@ -364,7 +367,7 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 	if live {
 		return passWaits, nil
 	}
-	principal, stands, err := handoverStands(ctx, f.cfg.known, f.previous, f.successor)
+	principal, stands, err := handoverStands(ctx, f.cfg.clk(), f.cfg.known, f.previous, f.successor)
 	if err != nil {
 		return passCopies, err
 	}
@@ -401,10 +404,11 @@ const (
 )
 
 // recordedPrincipal is what the known-session bucket's leader records of the principal sessionID
-// last registered as (principalRecord), read within sendRequestBound(handoverReadBound), and that
-// principal, which is "" for every answer but principalRecorded. A read that did not answer is the error.
-func recordedPrincipal(ctx context.Context, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
-	readCtx, cancel := context.WithTimeout(ctx, sendRequestBound(handoverReadBound))
+// last registered as (principalRecord), read within sendRequestBound(handoverReadBound) on clk,
+// and that principal, which is "" for every answer but principalRecorded. A read that did not
+// answer is the error.
+func recordedPrincipal(ctx context.Context, clk clock.Timeouts, known *session.KnownSessions, sessionID string) (string, principalRecord, error) {
+	readCtx, cancel := clock.WithShownTimeout(clk, ctx, sendRequestBound(handoverReadBound))
 	defer cancel()
 	record, found, err := known.Read(readCtx, sessionID)
 	switch {
@@ -430,7 +434,7 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	if cfg.sessions == nil {
 		return false, errors.New("this listener holds no session registry")
 	}
-	_, _, err := liveSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadTimeout, sessionIsLive, cfg.sessions.RefreshFromLeader)
+	_, _, err := liveSessionEntry(ctx, cfg.clk(), cfg.sessions, sessionID, roleHolderReadBound(), sessionIsLive, cfg.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return false, nil
@@ -464,11 +468,12 @@ func messageToSession(frame roleFrame, session string) bool {
 // process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
 // names that publish's copy (publishPastInProcess).
 //
-// project is the project of the message, which the subject it was stored on names (the private
-// form's project, "" for the public form): the copy is stored in that project's form as the view
-// reads it now (inForm, D8 of dispatch://INFRA-6179), on private.<P>.notifications.agent.<successor>
-// for a closing or private project's message, its envelope's topic still the public subject.
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, project string) error {
+// form is the view's answer for the project of the message, which the subject it was stored on
+// names (the private form's project, none for the public form): the copy is stored in that
+// answer's form, on private.<P>.notifications.agent.<successor> for a closing or private project's
+// message, its envelope's topic still the public subject. The pass that calls it makes no copy
+// while the view cannot tell that project (runTakeoverPass), so form is public or private.
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, form projectAnswer) error {
 	item := frame.envelope()
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
@@ -476,9 +481,9 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, seq)
 	}
-	subject := inForm(cfg.privateProjects, project, handed.Topic)
+	subject := form.form(handed.Topic)
 	msgID := handedOverMsgID(subject, handed.EventID)
-	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (contracts.StoredAck, error) {
 		return cfg.keepPublish(ctx, subject, handed, msgID)
 	}); err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)

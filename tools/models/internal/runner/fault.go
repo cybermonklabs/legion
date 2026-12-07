@@ -3,6 +3,7 @@ package runner
 import (
 	"cmp"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,7 +61,7 @@ func (s *session) runFaultsWhenReady(ctx context.Context, m manifest.Model, task
 			ordered, when = append(ordered, task), append(when, ready[f.Name])
 		}
 	}
-	runCheckPoolWhenReady(ctx, s.options.Jobs, workers, when, func(ctx context.Context, i int) []faultCheck {
+	runCheckPoolWhenReady(ctx, s.options.Jobs, workers, when, nil, func(ctx context.Context, i int) []faultCheck {
 		return ordered[i](ctx)
 	}, unfinishedChecks, s.recordFaultChecks(m))
 }
@@ -111,6 +112,9 @@ func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fa
 		if err != nil {
 			return "", err
 		}
+	}
+	if refusal := manifest.AbsoluteLinkRefusal(s.Root, opts.patched); refusal != "" {
+		return "", errors.New("fault patch " + refusal)
 	}
 	opts.fault = f.Patch
 	return s.tree(ctx, m, opts)

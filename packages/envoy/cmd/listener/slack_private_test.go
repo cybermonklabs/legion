@@ -12,8 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/privatebucket"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 const (
@@ -28,11 +27,11 @@ const (
 )
 
 // TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions holds every row of the Slack
-// route's rule for a closing or private project's channel (R4 of dispatch://INFRA-6179).
+// route's rule for a closing or private project's channel.
 func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
-	rig.putValue(t, privatebucket.NewProject(slackPrivateProject, []string{slackPrivateChannel}, []string{slackMemberPerson, slackLimitedPerson}))
+	rig.putValue(t, rig.projectValue(slackPrivateProject, []string{slackPrivateChannel}, []string{slackMemberPerson, slackLimitedPerson}))
 	rig.putValue(t, privatebucket.NewLimitedMembers(map[string][]string{
 		slackLimitedPerson: {slackPrivateProject, slackPublicProject},
 	}))
@@ -154,10 +153,7 @@ func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T
 	})
 
 	t.Run("fail_closed_503", func(t *testing.T) {
-		release := rig.holdConfirmations(t)
-		t.Cleanup(release)
-		rig.clock.advance(privatebucket.FailClosedAfter + time.Second)
-		testwait.Eventually(t, "the view to fail closed", func() bool { return !rig.view.current() })
+		release := rig.failClosed(t)
 
 		before := rig.lastSeq(t)
 		for _, ch := range []string{slackPrivateChannel, slackPublicChannel} {
@@ -184,6 +180,31 @@ func TestASlackEventOfAPrivateProjectsChannelReachesOnlyItsSessions(t *testing.T
 			t.Fatalf("recovered Slack event %s stored on %v, want [%s]", key, subjects, wantStored)
 		}
 	})
+
+	t.Run("fail_closed_empty_bucket_503", func(t *testing.T) {
+		// An empty bucket holds no keys in v.held, so while the watch fails closed, answersLocked
+		// must still report unknown (via note("")) and Slack events must be answered 503
+		// private_projects_unconfirmed instead of being stored public.
+		empty := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+		empty.startView(t)
+		empty.awaitCurrent(t)
+		release := empty.failClosed(t)
+
+		before := empty.lastSeq(t)
+		recorder, _ := empty.slackEvent(t, slackPublicChannel, "event while empty-bucket view failed closed")
+		requireStatus(t, recorder, http.StatusServiceUnavailable, "Slack event on empty-bucket view while failed closed")
+		if code := answerCode(recorder); code != privateProjectsUnconfirmedCode {
+			t.Fatalf("Slack 503 code on empty-bucket view = %q, want %q", code, privateProjectsUnconfirmedCode)
+		}
+		if got := recorder.Header().Get("Retry-After"); got != "2" {
+			t.Fatalf("Slack 503 Retry-After on empty-bucket view = %q, want 2", got)
+		}
+		if stored := empty.storedSince(t, before); len(stored) != 0 {
+			t.Fatalf("stored %d messages on empty-bucket view while failed closed, want 0", len(stored))
+		}
+		release()
+		empty.awaitCurrent(t)
+	})
 }
 
 // TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError holds the Slack route's tie-breaker: a
@@ -198,14 +219,19 @@ func TestSlackChannelInTwoProjectsTakesFirstByKeyAndLogsError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s: %v", val.Key(), err)
 		}
-		privateProjectsCopy{view}.Apply(kvwatch.Entry{Key: val.Key(), Revision: rev, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
+		privateProjectsCopy{v: view}.Apply(kvwatch.Entry{Key: val.Key(), Revision: rev, Value: data, Op: kvwatch.OpPut}, kvwatch.Read{})
 	}
-	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil))
-	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil))
+	firstPut := time.Now()
+	put(1, privatebucket.NewProject("ZETA", []string{"C0SHARED"}, nil, firstPut))
+	put(2, privatebucket.NewProject("ALPHA", []string{"C0SHARED"}, nil, firstPut))
 
-	project, ok := view.slackChannelProject("C0SHARED")
-	if !ok || project != "ALPHA" {
-		t.Fatalf("slackChannelProject(C0SHARED) = (%q, %t), want (ALPHA, true)", project, ok)
+	// The view watches the copy the puts filled, confirmed now, so it answers each project.
+	view.mu.Lock()
+	view.state, view.confirmedAt = privateProjectsWatched, view.now()
+	view.mu.Unlock()
+	project, ok, err := view.slackChannel("C0SHARED")
+	if err != nil || !ok || project != "ALPHA" {
+		t.Fatalf("slackChannel(C0SHARED) = (%q, %t, %v), want (ALPHA, true, nil)", project, ok, err)
 	}
 	out := logged.String()
 	if !strings.Contains(out, `"level":"ERROR"`) || !strings.Contains(out, "C0SHARED") || !strings.Contains(out, "ALPHA") {

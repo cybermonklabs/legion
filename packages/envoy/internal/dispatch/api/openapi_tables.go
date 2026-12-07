@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -188,6 +189,12 @@ type rawField struct {
 // struct (openAPIObjectFields): patchIssueV2Input reads updateIssueInput's rows, and
 // answerAskStateInput reads answerAskInput's.
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
+	// acceptDeliveryInput reads the pair for the request log only. An invalid pair is ignored.
+	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+	}},
 	// parseAnswerPrecondition (ask_transitions.go): absent is no precondition, null the
 	// precondition that the value is unset, a string the value it must hold.
 	{reflect.TypeOf(answerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
@@ -267,6 +274,20 @@ var itemUnions = map[reflect.Type]itemUnion{
 	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
 }
 
+// unservedFields names the fields of an answer's Go type that no answer carries, each with why,
+// so the document declares no property a client would wait for and never read. Its key is the
+// object that carries the field, an embedded struct's fields included (rawFieldKeyOf), so one row
+// leaves out a field and the embedded one it shadows alike. A row naming no field of any type
+// either document describes fails the emit, as a stale rawFieldSchemas row does.
+var unservedFields = map[rawFieldKeyOf]string{
+	// agentResponse.Projects shadows the listener's list of a session's projects
+	// (envoy.Session.Projects), which Dispatch stores in the route roster and reads to decide which
+	// sessions a reader sees, and nothing sets it: a viewer of one project would otherwise read the
+	// keys of another, and a listed session's row would change in a deployment with no private
+	// project.
+	{reflect.TypeOf(agentResponse{}), "projects"}: "the projects of a session's token, which no answer carries",
+}
+
 // The schemas rawFieldSchemas writes out, where no Go type names what a field's bytes hold.
 var (
 	openAPITimestamp = map[string]any{
@@ -304,10 +325,8 @@ var (
 	}
 )
 
-// openAPIMultipartSchema is the multipart/form-data body the three upload routes take beside
-// their JSON one: the fields multipartArtifactUpload reads (artifacts.go, around the
-// content-type switch). `primary` and `content` are refused in a multipart body, so neither is
-// here; the file is the one part an upload cannot leave out.
+// openAPIMultipartSchema is shared by the v1 and v2 upload routes. The file is the only
+// required part. Multipart uploads refuse primary and content, so neither is here.
 var openAPIMultipartSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -331,6 +350,11 @@ var openAPIMultipartSchema = map[string]any{
 			"type": "string",
 			"description": "the base this upload replaces as one JSON object, as the JSON body's " +
 				"`precondition` field",
+		},
+		contracts.DispatchUploadSourceField: map[string]any{
+			"type": "string",
+			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	},
 	"required": []any{"file"},

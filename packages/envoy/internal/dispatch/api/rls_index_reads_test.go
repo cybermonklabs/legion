@@ -22,8 +22,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,8 +85,9 @@ type indexReader struct {
 // the statement shows (a Function Scan names the function alone), and so does a read of F2 that
 // finds its rows through an owner-run lookup function: its plan under dispatch_app must call
 // candidates, and the plan of that function's body, read from pg_proc and explained as the
-// function runs it - as its owner, under viewer's settings, bound to candidateArguments - must
-// name the index.
+// function runs it (lookupBodyExplained) - as its owner, under viewer's settings and under the
+// function's own plan_cache_mode: its generic plan, which takes no argument, for a function that
+// sets force_generic_plan, and else bound to candidateArguments - must name the index.
 type indexExplain struct {
 	// fixture is the statements, run as the owner in the EXPLAIN's own transaction before the
 	// role is taken, that seed the rows the planner weighs; the indexed table is analyzed after.
@@ -105,6 +108,11 @@ type indexExplain struct {
 	// unset for every other read.
 	candidates         string
 	candidateArguments []any
+	// keyedBy, where set, is every index that candidates' body may read this read's rows
+	// through, each with the columns of the read's keys that its Index Cond must name: the read
+	// keeps whichever of them the plan takes (requireReadKeyedBy), in place of the index its row
+	// names.
+	keyedBy map[string][]string
 }
 
 // indexUse is what indexDisposition holds of one index: its group in plan D6's table and every
@@ -419,7 +427,7 @@ func groupDStatement(statement string, arguments ...any) *indexExplain {
 }
 
 func groupDAtCut(statement string, arguments ...any) *indexExplain {
-	return groupDStatement(boundAtCut(statement, groupACut), arguments...)
+	return groupDStatement(inventoryAtCut(statement, groupACut), arguments...)
 }
 
 // groupDOwnWords is the EXPLAIN of a read of F3 over groupDFixture: statement bound to arguments,
@@ -438,6 +446,30 @@ func groupDAskList() *indexExplain {
 	return groupDStatement(askListCountStatement(read), read.arguments...)
 }
 
+// The candidate reads of an issue at groupACut (api's issueCandidateChildren and
+// issueBlocksStatementAtCut, through asof.IssuesNamingParent and asof.IssuesNamingBlocker):
+// groupDFixture's rows and an issue.updated of each fixture issue but the first that names the
+// issue of the number before it as its parent and in its blocked_by, so groupDIssueNamed, the issue
+// of groupCRead's number, is named by one event among groupCRows.
+var (
+	groupDIssueNamed         = fmt.Sprintf("%s-%d", groupCProject, groupCRead)
+	groupDIssueNamingFixture = append(slices.Clone(groupDFixture[:len(groupDFixture)-1]),
+		fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+			select '%[1]s-' || n, 60003, 'issue.updated', '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('parent', '%[1]s-' || (n - 1), 'blocked_by', jsonb_build_array('%[1]s-' || (n - 1))), false
+			from generate_series(2, %[2]d) n`, groupCProject, groupCRows),
+		groupDFixture[len(groupDFixture)-1])
+)
+
+// groupDCandidatesAtCut is the EXPLAIN of statement, an issue's read at a cut (its key $1, the cut
+// $2, issueCutParameter), as the store sends it at groupACut for groupDIssueNamed, over
+// groupDIssueNamingFixture, whose candidate function candidates the read binds to the same two.
+func groupDCandidatesAtCut(statement, candidates string) *indexExplain {
+	return &indexExplain{fixture: groupDIssueNamingFixture, viewer: groupCViewer,
+		statement: inventoryAtCut(statement, groupACut), arguments: []any{groupDIssueNamed, groupACut},
+		candidates: candidates, candidateArguments: []any{groupDIssueNamed, groupACut}}
+}
+
 // The reads of the asof shadows at groupACut, each of the fixture's rows of one table: the
 // statements of asof's TestTheShadowsUseTheirIndexes.
 const (
@@ -446,6 +478,18 @@ const (
 	groupDCommentsRead  = `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`
 	groupDMessagesRead  = `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`
 	groupDDocumentsRead = `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`
+)
+
+// The reads at groupACut that the search at a cut and the reads of an ask's events at a cut make
+// through owner lookups of their own: an ask's events (asof.AskEventsAtCut), and the tests of a
+// window's ask, comment and message that read the item's present row by its id under row security
+// (asof.AskUnchangedAfter, asof.CommentUnchangedAfter, asof.MessageUnchangedAfter).
+var (
+	groupDCutLiteral       = asof.CutAt(groupACut).Literal()
+	groupDAskEventsRead    = `select e.id, e.type from ` + asof.AskEventsAtCut("$1::text[]", groupDCutLiteral)
+	groupDAskUnchanged     = `select ` + asof.AskUnchangedAfter("k", groupDCutLiteral) + ` from public.asks k where k.id = $1::uuid`
+	groupDCommentUnchanged = `select ` + asof.CommentUnchangedAfter("c", groupDCutLiteral) + ` from public.comments c where c.id = $1::uuid`
+	groupDMessageUnchanged = `select ` + asof.MessageUnchangedAfter("m", groupDCutLiteral) + ` from public.messages m where m.id = $1::uuid`
 )
 
 // The EXPLAINs of groups D and E shared by more than one index: refs.Edges into the document
@@ -494,34 +538,53 @@ var indexDisposition = map[string]indexUse{
 			candidates: "dispatch_text_version_matches", candidateArguments: []any{groupAQuery, groupACut}}}}},
 	"asks_open_approval_documents": {group: "A", readers: []indexReader{
 		// The docs package's own read (docs/approval_ask.go) is on the system store.
-		{at: "api/reviews.go var openApprovalAsksStatement", form: indexFormOwnerCandidates,
+		{at: "api/reviews.go const openApprovalAsksStatement", form: indexFormOwnerCandidates,
 			explain: &indexExplain{fixture: groupAFixture(append(slices.Clone(groupADocumentRows), groupAApprovalAskRows, groupAPendingListMoved("asks_open_approval_documents"))...),
 				statement: openApprovalAsksStatement, arguments: []any{[]string{groupADocument}}, viewer: groupAViewer,
 				candidates: "dispatch_open_approval_asks", candidateArguments: []any{[]string{groupADocument}}}},
 	}},
 	"events_person_words_destinations": {group: "A", readers: []indexReader{
 		{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
 				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
 		{at: "sessionanswers/sessionanswers.go destinationPredicate, at a cut", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsIndexesBuilt, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
 				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
+		groupAFewWordsRead,
 	}},
 
 	// B: HNSW, whose order keeps the index under row security. A fixture of a few vectors is read
 	// whole and sorted whatever the statement says, so each EXPLAIN runs with sequential scans and
 	// sorts off, as search_index_test.go's plans of the same statements do: the claim is that row
 	// security leaves the statement's order on the index, which a plan that could not use the index
-	// would answer with a sequential scan whatever those settings say.
+	// would answer with a sequential scan whatever those settings say. Search's document and comment
+	// arms walk embeddings_cosine, and its issue, ask and message arms each walk the index of its own
+	// kind's vectors (migrations 20261206023335 to 20261206023337, searchMeaningArmIndexes), as does
+	// the related-item check's cross-project leg, which reads the ask windows.
 	"embeddings_cosine": {group: "B", readers: []indexReader{
 		{at: "api/search.go server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+	}},
+	"embeddings_cosine_issue": {group: "B", readers: []indexReader{
+		{at: "api/search.go searchMeaningIssueArm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+	}},
+	"embeddings_cosine_ask_part": {group: "B", readers: []indexReader{
+		{at: "api/search.go buildSearchMeaningBody's ask arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
 			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
 		{at: "api/related_other_projects.go server.relatedOtherProjects", form: indexFormKept, explain: &indexExplain{
 			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: relatedOtherProjectsSQL,
 			arguments: []any{embed.Literal(queryVector()), "OTHER", groupAModel, searchMeaningFloor, contracts.SearchKindDepth}, viewer: groupAViewer}},
+	}},
+	"embeddings_cosine_message_block": {group: "B", readers: []indexReader{
+		{at: "api/search.go buildSearchMeaningBody's message arm, through server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
 	}},
 
 	// C: uuid-to-text casts. Every read compares the table's typed column itself, the id read as a
@@ -627,15 +690,22 @@ var indexDisposition = map[string]indexUse{
 	// (F3). The reads at a past time (asof's shadows) are the statements of asof's
 	// TestTheShadowsUseTheirIndexes, each named by the lookup it reads the index through.
 	"events_ask_payload_id": {group: "D", readers: []indexReader{
-		{at: "api/inbox_queries.go const inboxAskEditsStatement (loadInboxAskEdits)", form: indexFormOwnerLookup,
-			explain: withLookup(groupDStatement(inboxAskEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
+		// Every read of an ask resolves each ask's opening event: the asks are read under row
+		// security, and the lowest id of each one's events through an owner-run lookup function.
+		{at: "events/identity.go const openedEventIDsStatement (OpenedEventIDs, QueueOpenedEventIDs)", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: groupDFixture, viewer: groupCViewer, holding: "dispatch_ask_opened_event_ids",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := events.OpenedEventIDs(ctx, q, []string{groupCAsk})
+					return err
+				},
+				candidates: "dispatch_ask_opened_event_ids", candidateArguments: []any{[]string{groupCAsk}}}},
+		{at: "api/inbox_queries.go const askEditsStatement (loadAskEditsByAsk)", form: indexFormOwnerLookup,
+			explain: withLookup(groupDStatement(askEditsStatement, []string{groupCAsk}), "dispatch_ask_edit_events", groupCAsk)},
 		{at: "api/asks.go var askAnswersStatement (loadAskAnswersByAsk)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(askAnswersStatement, []string{groupCAsk}), "dispatch_ask_answered_events", []string{groupCAsk})},
-		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_opened_by_session_at", form: indexFormOwnerLookup,
-			explain: withLookup(groupDAtCut(groupDFollowersRead, groupCAsk), "dispatch_ask_opened_by_session_at", groupCAsk, groupACut)},
 		// The session answers read of group A's step: answer_events reads the ask.answered events
 		// of the asks its own events name through an owner-run lookup function.
-		{at: "sessionanswers/sessionanswers.go const itemSources", form: indexFormOwnerLookup,
+		{at: "sessionanswers/sessionanswers.go const presentAnswerEvents", form: indexFormOwnerLookup,
 			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAAnsweredEventRows), statement: sessionAnswersAnswerEvents,
 				arguments: []any{[]string{groupAAsk}}, viewer: groupAViewer,
 				candidates: "dispatch_ask_answered_events", candidateArguments: []any{[]string{groupAAsk}}}},
@@ -650,6 +720,8 @@ var indexDisposition = map[string]indexUse{
 				candidates: "dispatch_ask_edit_events", candidateArguments: []any{groupCAsk}}},
 	}},
 	"events_ask_state": {group: "D", readers: []indexReader{
+		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_opened_by_session_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDFollowersRead, groupCAsk), "dispatch_ask_opened_by_session_at", groupCAsk, groupACut)},
 		{at: "asof/shadows_asks.go asksShadow, through dispatch_ask_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDAsksRead, groupCIssue), "dispatch_ask_state_at", groupCAsk, groupACut)},
 		{at: "asof/shadows_asks.go asksShadow, through dispatch_ask_handed_back_at", form: indexFormOwnerLookup,
@@ -658,6 +730,10 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDAtCut(asof.AsksWordingUnknownStatement, []string{groupCAsk}, groupACut), "dispatch_ask_state_after", groupCAsk, groupASince)},
 		{at: "asof/shadows_asks.go var AskAnchorBlocksNotGivenStatement, through dispatch_ask_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(asof.AskAnchorBlocksNotGivenStatement, []string{groupCAsk}, groupACut), "dispatch_ask_state_at", groupCAsk, groupACut)},
+		{at: "asof/shadows_asks.go AskEventsAtCut, through dispatch_ask_events_at", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDAskEventsRead, []string{groupCAsk}), "dispatch_ask_events_at", groupCAsk, groupACut)},
+		{at: "asof/shadows_asks.go AskUnchangedAfter, through dispatch_ask_unchanged_after", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDAskUnchanged, groupCAsk), "dispatch_ask_unchanged_after", groupCAsk, groupACut)},
 	}},
 	"events_comment_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go commentsShadow, through dispatch_comment_state_at", form: indexFormOwnerLookup,
@@ -670,14 +746,32 @@ var indexDisposition = map[string]indexUse{
 			explain: withLookup(groupDAtCut(asof.CommentAnchorBlocksNotGivenStatement, []string{groupCComment}, groupACut), "dispatch_comment_state_at", groupCComment, groupACut)},
 		{at: "asof/shadows_posts.go var CommentBodiesNotGivenStatement, through dispatch_comment_rewrite_after", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(asof.CommentBodiesNotGivenStatement, []string{groupCComment}, groupACut), "dispatch_comment_rewrite_after", groupCComment, groupASince)},
+		{at: "asof/shadows_posts.go CommentUnchangedAfter, through dispatch_comment_unchanged_after", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDCommentUnchanged, groupCComment), "dispatch_comment_unchanged_after", groupCComment, groupACut)},
 	}},
 	"events_message_state": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_posts.go messagesShadow, through dispatch_message_state_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDMessagesRead, groupCIssue), "dispatch_message_state_at", groupCMessage, groupACut)},
+		{at: "asof/shadows_posts.go MessageUnchangedAfter, through dispatch_message_unchanged_after", form: indexFormOwnerLookup,
+			explain: withLookup(groupDAtCut(groupDMessageUnchanged, groupCMessage), "dispatch_message_unchanged_after", groupCMessage, groupACut)},
 	}},
 	"events_ask_follower": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_asks.go askFollowersShadow, through dispatch_ask_follows_at", form: indexFormOwnerLookup,
 			explain: withLookup(groupDAtCut(groupDFollowersRead, groupCAsk), "dispatch_ask_follows_at", groupCAsk, groupACut)},
+	}},
+	// main's candidate reads of an issue at a cut (20261205233000, 20261205233001): each reads
+	// the keys of the issues whose whole-issue events name the issue through an owner-run function
+	// that applies events' policy to each (F3, 20261206113010), and the statement reads each
+	// candidate by its key under row security.
+	"events_issue_parent": {group: "D", readers: []indexReader{
+		{at: "api/issue_queries.go issueCandidateChildren (issueChildrenStatementAtCut), through asof.IssuesNamingParent and dispatch_issues_naming_parent", form: indexFormOwnerCandidates,
+			explain: groupDCandidatesAtCut(issueChildrenStatementAtCut, "dispatch_issues_naming_parent")},
+		{at: "api/issue_queries.go issueCandidateChildren (issueProgressLateralAtCut, in issueRowStatementAtCut), through asof.IssuesNamingParent and dispatch_issues_naming_parent", form: indexFormOwnerCandidates,
+			explain: groupDCandidatesAtCut(issueRowStatementAtCut, "dispatch_issues_naming_parent")},
+	}},
+	"events_issue_blocked_by": {group: "D", readers: []indexReader{
+		{at: "api/issue_queries.go var issueBlocksStatementAtCut, through asof.IssuesNamingBlocker and dispatch_issues_naming_blocker", form: indexFormOwnerCandidates,
+			explain: groupDCandidatesAtCut(issueBlocksStatementAtCut, "dispatch_issues_naming_blocker")},
 	}},
 	"events_artifact_renamed": {group: "D", readers: []indexReader{
 		{at: "asof/shadows_documents.go artifactsShadow, through dispatch_artifact_renamed_after", form: indexFormOwnerLookup,
@@ -685,8 +779,16 @@ var indexDisposition = map[string]indexUse{
 	}},
 	// The shadows read a comment's creating event through dispatch_comment_created_at, which
 	// events_comment_state serves, and a document's versions from artifact_versions.
-	"events_comment_created_id":      {group: "D", systemOnly: "no request read keys it: the graph census's backfill of comments and blocks (graphcensus/backfill_comments.go, backfill_blocks.go) reads it on the system store"},
-	"events_artifact_version_number": {group: "D", systemOnly: "no request read keys it: the graph census's backfill (graphcensus/backfill.go, backfill_blocks.go) reads it on the system store"},
+	"events_comment_created_id": {group: "D", systemOnly: "no request read keys it: the graph census's backfill of comments and blocks (graphcensus/backfill_comments.go, backfill_blocks.go) reads it on the system store"},
+	"events_artifact_version_number": {group: "D", readers: []indexReader{
+		{at: "decisionread/decisions.go versionEventRead (Decisions shaped links)", form: indexFormOwnerLookup,
+			explain: withLookup(&indexExplain{fixture: groupDFixture, viewer: groupCViewer,
+				holding: "dispatch_document_version_event",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := decisionread.Decisions(ctx, q, groupCActor, []decisionread.Node{{Kind: refs.BlockNodeKind, ID: groupDDocument + "#b1"}})
+					return err
+				}}, "dispatch_document_version_event", groupCArtifact, 1)},
+	}},
 	"events_ask_answered_by_user": {group: "D", readers: []indexReader{
 		// A person's reads of their own words.
 		{at: "api/answers.go var myAnswersStatement (readMyAnswers)", form: indexFormOwnerCandidates,
@@ -705,14 +807,10 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/issue_queries.go var issueMovedJoin (?moved=true)", form: indexFormOwnerLookup,
 			explain: withLookup(groupDStatement(listIssuesQuery, projectListingArguments(groupCProject, true)...), "dispatch_issue_backlog_move", groupCTextEnd)},
 	}},
-	// sessionanswers' destination arm over a window that holds few of a person's events, where its
-	// candidate function reads them through this index by time alone (groupAEvents says so).
-	"events_person_words_with_declines": {group: "D", readers: []indexReader{
-		{at: "sessionanswers/sessionanswers.go destinationPredicate, over a window of few of a person's events", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAPersonEventRows(groupAFewEvents)), statement: sessionAnswersDestinationArm,
-				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
-				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
-	}},
+	// sessionanswers' destination arm over a window that holds few of a person's events, which its
+	// candidate function reads through either index of a person's words under the read's keys
+	// (groupAFewWordsRead, personWordsKeyedBy).
+	"events_person_words_with_declines": {group: "D", readers: []indexReader{groupAFewWordsRead}},
 
 	// E: author and anchor expressions on content tables. The anchored_to arms of graph_edges and
 	// of the count read the asks and comments anchored to a document through an owner lookup keyed
@@ -819,6 +917,10 @@ var indexDisposition = map[string]indexUse{
 				_, _, err := delivery.MergedPullRequestOf(ctx, q, groupGRepo, groupCRead, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
+		{at: "delivery/window_facts.go readWindowPullRequests heads (ReadWindow)", form: indexFormOwnerLookup,
+			explain: withLookup(groupGWindowRecorded("dispatch_pull_request_heads_in_repo"), "dispatch_pull_request_heads_in_repo", groupGRepo)},
+		{at: "delivery/window_facts.go readWindowPullRequests reviews (ReadWindow)", form: indexFormOwnerLookup,
+			explain: withLookup(groupGWindowRecorded("dispatch_pull_request_head_of"), "dispatch_pull_request_head_of", groupGRepo, groupCRead)},
 	}},
 	"pull_request_heads_merged_head_ref": {group: "G", readers: []indexReader{
 		{at: "delivery/merge_holds.go var landingQuery (LandingOf)", form: indexFormOwnerLookup,
@@ -826,6 +928,13 @@ var indexDisposition = map[string]indexUse{
 				_, err := delivery.LandingOf(ctx, q, groupGRepo, groupGBranch, delivery.HeadAnswers{})
 				return err
 			}), "dispatch_pull_request_heads_merged_from", groupGRepo, groupGBranch)},
+	}},
+	// main's first deploy of a shipped pull request's repository (20261203080541), found by
+	// dispatch_repository_first_deploy (F2, 20261206113005) given the repository of the deploy the
+	// read joined under row security.
+	"deploys_repository_deployed": {group: "G", readers: []indexReader{
+		{at: "delivery/deploy_attribution.go const pullRequestShipColumns (ListPullRequestsInWindow and each read of a shipped pull request)", form: indexFormOwnerLookup,
+			explain: withLookup(groupGShippedRecorded, "dispatch_repository_first_deploy", groupGRepo)},
 	}},
 
 	// H: the rest, and every index the catalog holds that D6's table does not name.
@@ -847,6 +956,9 @@ var indexDisposition = map[string]indexUse{
 	"events_outbox_fresh": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_owner": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
 	"events_outbox_retry": {group: "H", systemOnly: "the outbox reads it on its own system pool"},
+	// The Legion facts consumer's partial index of an issue's status-bearing events: its predicate
+	// calls textlike and ->>, neither leakproof.
+	"events_issue_status_marks": {group: "H", systemOnly: "no request read keys it: the Legion facts consumer's read of the status marks of its trees' issues (legion/metrics/population.go readStatusMarks, which metrics.ReadIssues and metrics.ReadProject run from legionfacts.Run) reads it on the system pool"},
 	"delivery_run_warnings_pkey": {group: "H", readers: []indexReader{
 		{at: "api/delivery.go const firstToWarnStatement (firstToWarn)", form: indexFormKept,
 			explain: &indexExplain{viewer: groupCViewer, statement: firstToWarnStatement, arguments: []any{"org/repo", int64(7), []string{"deploy"}, "apply"}}},
@@ -855,7 +967,7 @@ var indexDisposition = map[string]indexUse{
 	// index: the partial index's predicate is the probe's own test word for word, which the planner
 	// proves under row security as it does for the owner, and the probe's index condition (kind,
 	// dead and model) is leakproof, so the request role keeps both indexes as the statement stands,
-	// the policy a filter of the one entry each probe reads (measured in this pod as for the owner).
+	// the policy a filter of the one entry each probe reads.
 	"embeddings_window_embedded_since": {group: "H", readers: []indexReader{
 		{at: "embedqueue/coverage.go var coverageReadStatement, the oldest embedded window of another model", form: indexFormKept,
 			explain: groupHCoverageProbe(`model = $1 and (`+groupHWindowEmbedded+`)`, groupHModel)},
@@ -879,6 +991,12 @@ var indexDisposition = map[string]indexUse{
 	"doc_ask_block_authors_block":    {group: "H", systemOnly: "read and written by the docs package (docs/ask_authors.go) on the system store"},
 	"block_refs_naming_no_node":      {group: "H", systemOnly: "read by the graph census's backfill (graphcensus/backfill_block_refs.go), a background job on the system store"},
 	"document_blocks_naming_no_node": {group: "H", systemOnly: "read by the graph census's backfill and the docs package's block index roll, on the system store"},
+	// The tables of GitHub's reads of a pull request (20261130131123 to 20261130131134): no
+	// statement of the request packages names pull_request_reads_owed or pull_request_texts, so no
+	// request read keys an index of either.
+	"pull_request_reads_owed_repo_number":  {group: "H", systemOnly: "no request read keys it: no statement of the request packages reads pull_request_reads_owed, whose rows the triggers of pull_request_heads write by its primary key; the boot's repository-rename pass (store/repo_rename_pass.go) reads the table by lower(repo) on the system store"},
+	"pull_request_texts_keys":              {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
+	"pull_request_texts_messages_not_read": {group: "H", systemOnly: "no statement of this release reads or writes pull_request_texts"},
 }
 
 // The fixture of group G: groupCRows stored pull request heads, each of a repository of its own
@@ -908,6 +1026,38 @@ var (
 func groupGRecorded(holding string, read func(ctx context.Context, q refs.Queryer) error) *indexExplain {
 	return &indexExplain{fixture: groupGFixture, viewer: groupCViewer, record: read, holding: holding}
 }
+
+// ReadWindow's heads are open and have real review rows, unlike the merged-head fixture above.
+func groupGWindowRecorded(holding string) *indexExplain {
+	fixture := append(slices.Clone(groupGFixture),
+		`update pull_request_heads set state = 'open'`,
+		`insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+			select lower(repo), number, 'alice', number, 'APPROVED', head_sha, now(), true from pull_request_heads`,
+		`analyze pull_request_heads, pull_request_reviews`)
+	return &indexExplain{fixture: fixture, viewer: groupCViewer, holding: holding,
+		record: func(ctx context.Context, q refs.Queryer) error {
+			_, err := delivery.ReadWindow(ctx, q, groupGRepo)
+			return err
+		}}
+}
+
+// groupGShippedRecorded is the EXPLAIN of the delivery timeline's read of the pull requests merged
+// in a window, each with the deploy that shipped it (delivery.ListPullRequestsInWindow), over
+// groupGFixture with a deploy of each fixture repository that shipped its stored pull request,
+// under groupCViewer.
+var groupGShippedRecorded = &indexExplain{viewer: groupCViewer, holding: "dispatch_repository_first_deploy",
+	fixture: append(slices.Clone(groupGFixture),
+		fmt.Sprintf(`insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
+			select 'org/repo-' || n, 'app', substr(md5(n::text) || md5(n::text), 1, 40), now() - interval '1 hour', 'route', '', '{"kind":"user","id":"alice"}'
+			from generate_series(1, %d) n`, groupCRows),
+		`insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+			select d.repo, split_part(d.repo, '-', 2)::integer, d.commit_sha, d.id from deploys d`,
+		`update delivery_pull_requests set merged_at = now() - interval '2 hours'`,
+		`analyze deploys, pull_request_deploys, delivery_pull_requests`),
+	record: func(ctx context.Context, q refs.Queryer) error {
+		_, err := delivery.ListPullRequestsInWindow(ctx, q, time.Now().Add(-3*time.Hour), time.Now())
+		return err
+	}}
 
 // groupHWindows is explain over groupDFixture with a window of each fixture document of kind
 // refs.DocumentWindowKind, under groupCViewer.
@@ -965,13 +1115,13 @@ const (
 	groupARows = 2000
 	// groupAEvents is how many events groupAEventRows writes: on groupARows of them the planner
 	// reads the window's events of a person through events_person_words_with_declines, by time
-	// alone, and keeps the session's (measured in this pod: that btree read cost 24 and the read
-	// of events_person_words_destinations 34 at 2,000 events; at 10,000, 113 against 34), the plan
-	// sessionanswers' comment names for a window that holds few of a person's events, not the
-	// plan of production's window.
+	// alone, and keeps the session's, the plan sessionanswers' comment names for a window that
+	// holds few of a person's events, not the plan of production's window. The price of that read
+	// by time grows with the events and that of a read of events_person_words_destinations does
+	// not, so the first is the cheaper at groupARows events and the second at groupAEvents.
 	groupAEvents = 10000
 	// groupAFewEvents is the events of a window that holds few of a person's events, which the
-	// planner reads through events_person_words_with_declines by time alone.
+	// planner reads through either index of personWordsKeyedBy under the read's keys.
 	groupAFewEvents = 200
 	// groupAAsk is the ask whose ask.answered event groupAAnsweredEventRows writes first.
 	groupAAsk = "00000000-0000-4000-8000-000000000001"
@@ -995,7 +1145,25 @@ var (
 	// groupAWord over every project, as runKeywordSearch binds them.
 	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
 	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
-	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, 0), groupACut)
+	groupASearchAtACut = inventoryAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, searchKinds(0)), groupACut)
+	// groupALaterVersionAtACut is groupASearchAtACut over groupALaterVersionRows, with the later
+	// version of each version its words match read through dispatch_text_version_later_at
+	// (store.TextVersions.Holds).
+	groupALaterVersionAtACut = &indexExplain{fixture: groupAFixture(groupALaterVersionRows), statement: groupASearchAtACut,
+		arguments: groupASearchArguments, viewer: groupAViewer, candidates: "dispatch_text_version_later_at"}
+	// groupALaterVersionRows writes groupARows comments of GINX-1 into the keyword table, the
+	// first holding groupAWord, each with groupALaterVersions versions a day apart, the newest a
+	// day before now, as production's table holds each edit of an item. At a cut after every
+	// version of an item, the plan made for the arguments' values prices the primary key and
+	// search_text_versions_item_start alike; the lookup runs its generic plan, made for no cut,
+	// which reads the item's index.
+	groupALaterVersionRows = fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), '%[1]s-1', '%[1]s', n * 10 + s, s,
+		       now() - (%[4]d + 1 - s) * interval '1 day', v.body, 'event', to_tsvector('english', v.body)
+		from generate_series(1, %[3]d) n cross join generate_series(1, %[4]d) s
+		cross join lateral (select case when n = 1 then 'A %[2]s remark' else 'Routine remark ' || n end as body) v`,
+		groupAProject, groupAWord, groupARows, groupALaterVersions)
+	groupALaterVersions = 5
 	// groupAProbeArguments bind relatedProbeSQL as probeRelatedCandidates binds it for GINX and
 	// groupAWord, excluding nothing.
 	groupAProbeArguments = []any{groupAProject, []string{groupAWord}, "", (*string)(nil)}
@@ -1022,7 +1190,7 @@ const sessionAnswersDestinationArm = `select e.type, e.payload->>'id' as id, e.p
 // sends it at groupACut: the events of the cut's candidate function, bounded by the cut too, read
 // by id under row security in the events shadow. That package's
 // TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow explains the read's whole text.
-var sessionAnswersDestinationArmAtCut = boundAtCut(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
+var sessionAnswersDestinationArmAtCut = inventoryAtCut(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
 		from events e
 		where e.id in (select found.id from dispatch_person_words_to_at_cut($2::text, $1::timestamptz, $3::timestamptz) found)
 		  and e.published_at <= $3::timestamptz`, groupACut)
@@ -1055,9 +1223,11 @@ func groupAExplain(fixture []string, statement string, arguments []any, candidat
 		candidates: candidates, candidateArguments: []any{groupAQuery, project}}
 }
 
-// boundAtCut is statement as the store sends it at cut: with the shadow of each table it names
-// (asof.Bind).
-func boundAtCut(statement string, cut time.Time) string {
+// inventoryAtCut is statement as the store sends it at cut: with the shadow of each table it names
+// (asof.Bind). It panics rather than fails a test, since the inventory's package-level EXPLAINs
+// bind their statements before any test runs; boundAtCut (issue_as_of_candidates_test.go) is the
+// form a test calls.
+func inventoryAtCut(statement string, cut time.Time) string {
 	bound, err := asof.Bind(statement, asof.CutAt(cut))
 	if err != nil {
 		panic(fmt.Sprintf("bind a statement of the index inventory at %s: %v", cut, err))
@@ -1133,11 +1303,25 @@ var (
 	// groupAEventRows writes groupAEvents comments' events of a person on GINX-1, each published to
 	// a session topic of its own, the first to groupATopic.
 	groupAEventRows = groupAPersonEventRows(groupAEvents)
+	// groupAEventsIndexesBuilt builds every index of events again after groupAEventRows, inside the
+	// EXPLAIN's own transaction, so the planner prices events_person_words_destinations on
+	// statistics of the fixture's rows alone. The planner prices a GIN index from the statistics its
+	// metapage holds (its pages, entry pages, data pages and entries), which only a vacuum and a
+	// build of the index write, never an analyze, and it trusts them, scaled by the index's growth,
+	// while the index has grown less than 4 times since they were written. The subtests before this
+	// one write events in rolled-back transactions, many of them of few keys (no destinations, one
+	// created_at a transaction), and an autovacuum of events after them records an index of many
+	// data pages and few entries. groupAEventRows grows that index less than 4 times, so the
+	// planner trusts it, prices the window's range on created_at (a partial match of btree_gin,
+	// which it counts as 100 entries) as a read of every data page, and plans the bodies of
+	// dispatch_person_words_to and dispatch_person_words_to_at_cut through
+	// events_person_words_with_declines. A build indexes the live rows alone, here the fixture's,
+	// since the earlier subtests' rows rolled back, and writes their statistics.
+	groupAEventsIndexesBuilt = `reindex table events`
 	// groupAEventsAnalyzed reads the events table's statistics again after groupAEventRows, inside
-	// the EXPLAIN's own transaction, so the planner prices the destinations index and the declines
-	// index on the fixture's rows, not on whatever an earlier subtest or an autovacuum left in the
-	// shared database's statistics (with them, the body of dispatch_person_words_to was once
-	// planned through events_person_words_with_declines).
+	// the EXPLAIN's own transaction, so the planner weighs the table's rows and columns on the
+	// fixture's, not on whatever an earlier subtest or an autovacuum left in the shared database's
+	// statistics. It writes no statistics a GIN index's price reads (groupAEventsIndexesBuilt).
 	groupAEventsAnalyzed = `analyze events`
 	// groupAAnsweredEventRows writes groupARows ask.answered events on GINX-1, each answering an
 	// ask of its own, the first groupAAsk.
@@ -1158,6 +1342,126 @@ func groupAPersonEventRows(count int) string {
 		select '%[1]s-1', n, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour', now(),
 		       array[case when n = 1 then '%[2]s' else 'agent.ginx-other-' || n end]
 		from generate_series(1, %[3]d) n`, groupAProject, groupATopic, count)
+}
+
+// groupAFewWordsRead is sessionanswers' destination arm over a window that holds few of a
+// person's events (groupAFewEvents), whose candidate function, dispatch_person_words_to, reads
+// them through either index of personWordsKeyedBy under the read's keys: the planner prices the
+// two near each other on so few events, and which one it takes moves with the statistics the
+// database holds. indexDisposition names it as a reader of both.
+var groupAFewWordsRead = indexReader{at: "sessionanswers/sessionanswers.go destinationPredicate, over a window of few of a person's events", form: indexFormOwnerCandidates,
+	explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAPersonEventRows(groupAFewEvents)), statement: sessionAnswersDestinationArm,
+		arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
+		candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}, keyedBy: personWordsKeyedBy}}
+
+// personWordsKeyedBy are the two indexes that serve dispatch_person_words_to's read of a person's
+// events in a window under the read's keys, each with the key columns its Index Cond must name:
+// events_person_words_with_declines, whose predicate is a person's events of the five types, by
+// the window's start (created_at); and events_person_words_destinations (20261125131000), of the
+// same events, by the containment of the session's topic (published_destinations) and the
+// window's start.
+var personWordsKeyedBy = map[string][]string{
+	"events_person_words_with_declines": {"created_at"},
+	"events_person_words_destinations":  {"published_destinations", "created_at"},
+}
+
+// requireReadKeyedBy fails t unless plan reads its rows only through the indexes of keyedBy, each
+// read with every key column keyedBy names for its index in its Index Cond: a Seq Scan, a read
+// through another index, and a read of one of them with a key left to a Filter each fail it,
+// naming subject and printing planJSON. It answers the first keyed read, and nil where it failed.
+func requireReadKeyedBy(t testing.TB, plan indexPlanNode, keyedBy map[string][]string, subject, planJSON string) *indexPlanNode {
+	t.Helper()
+	var keyed *indexPlanNode
+	failed := false
+	indexes := slices.Sorted(maps.Keys(keyedBy))
+	plan.find(func(node indexPlanNode) bool {
+		switch {
+		case node.NodeType == "Seq Scan":
+			t.Errorf("%s reads %s by a Seq Scan, through none of %v under its keys:\n%s", subject, node.RelationName, indexes, planJSON)
+			failed = true
+		case node.IndexName == "":
+		default:
+			columns, ok := keyedBy[node.IndexName]
+			if !ok {
+				t.Errorf("%s reads %s, none of %v:\n%s", subject, node, indexes, planJSON)
+				failed = true
+				return false
+			}
+			for _, column := range columns {
+				if !regexp.MustCompile(`\b` + regexp.QuoteMeta(column) + `\b`).MatchString(node.IndexCond) {
+					t.Errorf("%s reads %s with its key %s outside its Index Cond, as a Filter:\n%s", subject, node, column, planJSON)
+					failed = true
+				}
+			}
+			if keyed == nil {
+				keyed = &node
+			}
+		}
+		return false
+	})
+	if failed {
+		return nil
+	}
+	if keyed == nil {
+		t.Errorf("%s reads through none of %v:\n%s", subject, indexes, planJSON)
+	}
+	return keyed
+}
+
+// requirePersonWordsControlsFail holds requireReadKeyedBy to refusing two plans of
+// groupAFewWordsRead's corpus, each in the EXPLAIN's own transaction, which it rolls back: the
+// body of dispatch_person_words_to read as the request role, under events' row security, which
+// leaves the topic's containment to a Filter, with its window's start written as an expression no
+// index keys, so that key is a Filter too, and sequential scans off, so that the plan reads an
+// index of personWordsKeyedBy with its keys as Filters; and the body as the function runs it with
+// both indexes of personWordsKeyedBy dropped, which leaves the read no index under its keys.
+func requirePersonWordsControlsFail(t *testing.T, database *store.Store) {
+	t.Helper()
+	explain := groupAFewWordsRead.explain
+	ctx := context.Background()
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, explain.viewer))
+	if err != nil {
+		t.Fatalf("begin the controls' transaction under their viewer: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	setLocalRole(t, tx, "none")
+	for _, statement := range append(slices.Clone(explain.fixture), "analyze events") {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the controls' fixture (%s): %v", statement, err)
+		}
+	}
+	var body string
+	if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+		explain.candidates).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", explain.candidates, err)
+	}
+	const windowStart = "e.created_at >= $2"
+	if !strings.Contains(body, windowStart) {
+		t.Fatalf("the body of %s holds no %q to move to a Filter:\n%s", explain.candidates, windowStart, body)
+	}
+	refused := func(subject string, plan indexPlanNode, planJSON string) {
+		t.Helper()
+		explaintest.RequireControlFails(t, subject, "the control", "a read under its keys from a read with a key as a Filter or through no index of the read",
+			json.RawMessage(planJSON), func(tb testing.TB) { requireReadKeyedBy(tb, plan, personWordsKeyedBy, subject, planJSON) })
+	}
+	setLocalRole(t, tx, store.RequestRole)
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	plan, planJSON := explainedPlan(t, tx, strings.Replace(body, windowStart, "e.created_at + interval '0 seconds' >= $2", 1), explain.candidateArguments)
+	if plan.find(func(node indexPlanNode) bool { _, ok := personWordsKeyedBy[node.IndexName]; return ok }) == nil {
+		t.Fatalf("the read of a person's words with its keys as Filters reads no index of %v, so it shows no key as a Filter:\n%s", slices.Sorted(maps.Keys(personWordsKeyedBy)), planJSON)
+	}
+	refused("the read of a person's words under the request role with its keys as Filters", plan, planJSON)
+	setLocalRole(t, tx, "none")
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = default"); err != nil {
+		t.Fatalf("restore sequential scans: %v", err)
+	}
+	if _, err := tx.Exec(ctx, "drop index events_person_words_with_declines, events_person_words_destinations"); err != nil {
+		t.Fatalf("drop the indexes of a person's words in the controls' transaction: %v", err)
+	}
+	plan, planJSON = decodedIndexPlan(t, lookupBodyExplained(t, tx, explain.candidates, explain.candidateArguments))
+	refused("the read of a person's words with both its indexes dropped", plan, planJSON)
 }
 
 // plainIndexCondition is what plainIndexConditions holds of one statement of group I: its form,
@@ -1185,8 +1489,9 @@ var groupIYourOpenAsks = &indexExplain{viewer: groupCViewer, statement: yourOpen
 // post kind whole, over groupISearchAtACutFixture. Its window tests (searchAsOfMeaningBody)
 // compared a version's id and a graph node's with `c.id::text`, `k.id::text` and `m.id::text`, the
 // three conditions of group I the search found there, until F1 had each test compare the window's
-// own item and item_text (searchAsOfWindows); requireSearchAtACutWindowTestsKeyed holds each test
-// to a key on every table it reads.
+// own item and item_text (searchAsOfWindows). The comment arm applies the author rule in the
+// graph lookup's condition (refs.VisibleKindKeyed), keeping its primary-key read cheap on a small
+// graph too. requireSearchAtACutWindowTestsKeyed holds each test to a key on every table it reads.
 var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISearchAtACutFixture,
 	statement: groupISearchAtACutStatement(false),
 	arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel)}
@@ -1194,7 +1499,7 @@ var groupISearchAtACut = &indexExplain{viewer: groupCViewer, fixture: groupISear
 // groupISearchAtACutStatement is search's meaning statement at groupACut as the store sends it,
 // for a search that ranks each post kind first (ranksFirst) or for one that reads them whole.
 func groupISearchAtACutStatement(ranksFirst bool) string {
-	return boundAtCut(searchAsOfMeaningQuery(store.TextVersions{Cut: groupACut}, ranksFirst, 0), groupACut)
+	return inventoryAtCut(searchAsOfMeaningQuery(store.TextVersions{Cut: groupACut}, ranksFirst, searchKinds(0)), groupACut)
 }
 
 // groupISearchAtACutFixture is REFX with groupCRows issues, documents, asks, comments and
@@ -1274,10 +1579,7 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/documents.go DocumentIsCited #1":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
-	"refs/excerpts.go NextExcerptRetry #1":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
-	"refs/excerpts.go NextExcerptRetry #2":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
-	"refs/excerpts.go NextExcerptRetryAt #1":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
-	"refs/excerpts.go NextExcerptRetryAt #2":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
+	"refs/excerpts.go const staleExcerptDocumentsQuery #1":            {form: indexFormSystem, why: "the stale-excerpt walk's list of the documents it owes (refs.MarkStaleExcerpts), which only the excerpt reconciliation's first pass of each process runs, in batches on the system store (docs/reference_excerpts.go markStaleExcerpts); no request reads through it"},
 	"refs/rebuild.go sweepOrphans #1":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #2":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #3":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
@@ -1286,6 +1588,42 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #2": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #3": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
 	"api/suggestion_outcomes.go const suggestionActedOnByCitation #4": {form: indexFormSystem, why: "the suggestion outcome sweep, a background loop cmd/dispatch marks as system work"},
+	"access/session_projects_fill.go FillSessionProjects #1": {form: indexFormSystem,
+		why: "the start fill of session_projects, which only cmd/dispatch's fillSessionProjects runs, once per database while session_projects_filled holds no row, in a transaction on the system pool; no request reads through it"},
+}
+
+// The priorities read uses these plain indexes, which the sensitive-index catalog does not list.
+// Most fixture issues are not in flight. Each stored member has its own priority, so one id is selective.
+var priorityFieldsIndexFixture = append(slices.Clone(groupCFixture[:2]),
+	fmt.Sprintf(`update issues set status = 'in_progress' where project_key = '%s' and number = %d`, groupCProject, groupCRows),
+	fmt.Sprintf(`insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
+			last_seq, last_event_at, last_event_at_seq)
+		select 'priority-index-' || i.number, i.key, true, false, i.project_key, i.status, i.closed_at, i.claimed_by is not null,
+		       i.last_seq, i.last_event_at, i.last_event_at_seq
+		from issues i where i.project_key = '%s' and i.number < %d`, groupCProject, groupCRows),
+	`analyze projects, issues, priority_members, events, asks`)
+
+// requirePriorityFieldsReadsKeepTheirIndexes is the plain-index inventory of the stored-fields reads and their walking alternatives.
+func requirePriorityFieldsReadsKeepTheirIndexes(t *testing.T, database *store.Store) {
+	t.Helper()
+	fast := model.Viewer{Open: true, Sees: []string{groupCProject}}
+	for _, read := range []struct {
+		index, table, at, statement string
+		viewer                      model.Viewer
+	}{
+		{"priority_members_pkey", "priority_members", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"priority_members_pkey", "priority_members", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadQuery", priorityReadQuery, fast},
+		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryQuery", prioritySummaryQuery, fast},
+		{"issues_in_flight", "issues", "api/priority_queries.go var priorityReadWalkQuery", priorityReadWalkQuery, groupCViewer},
+		{"issues_in_flight", "issues", "api/priority_queries.go var prioritySummaryWalkQuery", prioritySummaryWalkQuery, groupCViewer},
+	} {
+		t.Run(read.index+"/"+read.at, func(t *testing.T) {
+			requireIndexKept(t, database, read.index, sensitiveIndex{table: read.table}, read.at, indexFormKept,
+				&indexExplain{fixture: priorityFieldsIndexFixture, statement: read.statement,
+					arguments: []any{[]string{"priority-index-1"}, []string{}}, viewer: read.viewer}, "")
+		})
+	}
 }
 
 // requestSQLPackages are the packages, under internal/dispatch, whose SQL a request runs on the
@@ -1369,9 +1707,13 @@ type sensitiveIndex struct {
 // Each is held to indexDisposition, one subtest an index: an index the map does not hold fails,
 // and so does an entry the catalog does not list; each request read that uses the index runs its
 // EXPLAIN under dispatch_app with a viewer set, on its fixture, and must use the index, and a
-// reader with no EXPLAIN fails naming itself; an index no request read uses says why. The last
-// subtest holds plan D6's second list, group I (plainIndexConditions), to a search of the request
-// packages' SQL.
+// reader with no EXPLAIN fails naming itself; an index no request read uses says why. A subtest
+// holds plan D6's second list, group I (plainIndexConditions), to a search of the request
+// packages' SQL, one holds the owner lookup of a keyword version's later version at a cut to
+// search_text_versions_item_start (groupALaterVersionAtACut), a plain index that the table's
+// policy takes from the request role, since it holds no project_key, and one holds the check of a
+// read of a person's words under its keys to refusing two plans that read them without their keys
+// (requirePersonWordsControlsFail).
 func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1455,6 +1797,17 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	t.Run("a_search_at_a_cut_keys_every_window_test", func(t *testing.T) {
 		requireSearchAtACutWindowTestsKeyed(t, database)
 	})
+	t.Run("a_search_at_a_cut_reads_each_later_version_through_its_item_index", func(t *testing.T) {
+		requireIndexKept(t, database, "search_text_versions_item_start", sensitiveIndex{table: "search_text_versions"},
+			"api/search_as_of.go searchAsOfVersions, through store.TextVersions.Holds and dispatch_text_version_later_at",
+			indexFormOwnerLookup, groupALaterVersionAtACut, "")
+	})
+	t.Run("the_priorities_stored_fields_reads_keep_their_indexes", func(t *testing.T) {
+		requirePriorityFieldsReadsKeepTheirIndexes(t, database)
+	})
+	t.Run("a_read_of_a_persons_words_with_a_key_as_a_filter_or_its_indexes_dropped_fails_its_check", func(t *testing.T) {
+		requirePersonWordsControlsFail(t, database)
+	})
 }
 
 // requireGraphEdgeLinksReadsKeyed holds each reader of graph_edge_links and the typed arms (plan
@@ -1476,10 +1829,14 @@ func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
 	}{
 		{"refs.Edges into a comment, keyed at its uuid", groupCInComment},
 		{"refs.Edges out of a comment, keyed at its uuid", groupCOutComment},
+		{"refs.Edges into an ask, keyed at its uuid", groupCInAsk},
+		{"refs.Edges out of an ask, keyed at its uuid", groupCOutAsk},
 		{"refs.Edges into a component", groupCInComponent},
 		{"refs.Edges out of a component", groupCOutComponent},
 		{"refs.Edges into an issue, keyed at a text end", groupCInIssue},
 		{"refs.Edges out of an issue, keyed at a text end", groupCEdgesHolding("from graph_edges g", "out", "issue", groupCTextEnd)},
+		{"refs.Edges into a document, keyed at its ref_key", groupCEdgesHolding("from graph_edges g", "in", "artifact", fmt.Sprintf("%s-%d/sheet-%d", groupCProject, groupCRead, groupCRead))},
+		{"refs.Edges into a session, keyed at its id", groupCEdgesHolding("from graph_edges g", "in", "session", fmt.Sprintf("agent-%d", groupCRead))},
 		{"refs.Outgoing of a document, keyed at its uuid as text", groupCOutgoing},
 	} {
 		explain := *read.explain
@@ -1619,6 +1976,41 @@ var (
 			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
 		`update comments set issue_key = null, artifact_id = ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid,
 			replies_to_block = 'comment/' || id::text || '#b1'`,
+		// Half the asks and their followers carry their graph node (so asks_node_address and
+		// ask_followers_node_address have rows to weigh in the tuple arm's exists probes, and
+		// graph_tuples holds ask anchored_to, owned_by, followed_by and shaped tuples), while the
+		// other half keep node_kind null (so the legacy asks and ask_followers arms weigh their
+		// rows too). Odd asks belong to their document and even asks are anchored to theirs.
+		fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'ask', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'artifact', '%[1]s-' || n || '/sheet-' || n, 'artifact', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'session', 'agent-' || n, 'session', 'project', 'live', now(), '{}'::jsonb, 0, null
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
+		fmt.Sprintf(`update asks set
+			issue_key = case when right(id::text, 12)::int %% 2 = 1 then null else issue_key end,
+			artifact_id = case when right(id::text, 12)::int %% 2 = 1 then ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid end,
+			anchor = case when right(id::text, 12)::int %% 2 = 0 then jsonb_build_object('artifact_id', '00000000-0000-4000-b000-' || right(id::text, 12)) end,
+			node_kind = case when right(id::text, 12)::int <= %[1]d then 'ask' end,
+			node_address = case when right(id::text, 12)::int <= %[1]d then id::text end`, groupCRows/2),
+		fmt.Sprintf(`update ask_followers set node_kind = 'ask', node_address = ask_id::text
+			where right(ask_id::text, 12)::int <= %[1]d`, groupCRows/2),
+		fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'),
+			       case when n %% 2 = 1 then 'owned_by' else 'anchored_to' end,
+			       'artifact', '%[1]s-' || n || '/sheet-' || n, now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n
+			union all
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'followed_by',
+			       'session', 'agent-' || n, now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n
+			union all
+			select 'ask', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'shaped',
+			       'block', '%[1]s/doc/sheet-' || n || '#b1', now(), '{}'::jsonb, 0
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows/2),
 		`update issues set parent_key = '`+groupCIssue+`' where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
 		`analyze issues`,
 		privateGraphFixture[len(privateGraphFixture)-1])
@@ -1731,8 +2123,9 @@ func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[
 // typed index that serves it in place of the inventory's; a read with none fails naming itself.
 // A read of F3, and a read of F2 that finds its rows through an owner-run lookup function, names
 // the index in that function's body, and its own plan must call that
-// function (indexExplain). index is empty for a statement of group I, whose EXPLAIN must name an
-// index of its own table and runs in production's collation.
+// function (indexExplain); a read whose explain sets keyedBy may take any index of it in that
+// body, each under the read's keys (requireReadKeyedBy). index is empty for a statement of group
+// I, whose EXPLAIN must name an index of its own table and runs in production's collation.
 func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
 	t.Helper()
 	switch form {
@@ -1778,6 +2171,12 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		}
 		plan, planJSON = explained.candidates, explained.candidatesJSON
 		where = "the plan of " + explain.candidates + "'s body"
+	}
+	if explain.keyedBy != nil {
+		if used := requireReadKeyedBy(t, plan, explain.keyedBy, fmt.Sprintf("%s (%s): %s", at, form, where), planJSON); used != nil {
+			t.Logf("%s (%s): %s keeps the read's keys: %s", at, form, where, used)
+		}
+		return
 	}
 	want := name
 	if keptBy != "" {
@@ -1878,10 +2277,11 @@ type explainedRead struct {
 // explainUnderRequestRole is the plan of explain's statement as the request role runs it: in a
 // transaction the request store begins under explain's viewer (storetest.Request, which sends the
 // role and the viewer's settings), rolled back, the fixture written and the table analyzed as the
-// owner (setLocalRole), then the request role taken again and the EXPLAIN. For a read of F3 it
-// explains first, in the same transaction, the body of its candidate function, read from pg_proc,
-// as the function runs it: as its owner, under the viewer's settings, bound to the read's
-// candidate arguments.
+// owner (setLocalRole), then the request role taken again and the EXPLAIN. For a read of F3, and a
+// read of F2 through a lookup function, it explains first, in the same transaction, the body of
+// that function as the function runs it (lookupBodyExplained): as its owner, under the viewer's
+// settings and under its own plan_cache_mode, bound to the read's candidate arguments where that
+// plan is made for them.
 func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) explainedRead {
 	t.Helper()
 	ctx := context.Background()
@@ -1903,12 +2303,7 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 	}
 	var read explainedRead
 	if explain.candidates != "" {
-		var body string
-		if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
-			explain.candidates).Scan(&body); err != nil {
-			t.Fatalf("read the body of %s: %v", explain.candidates, err)
-		}
-		read.candidates, read.candidatesJSON = explainedPlan(t, tx, body, explain.candidateArguments)
+		read.candidates, read.candidatesJSON = decodedIndexPlan(t, lookupBodyExplained(t, tx, explain.candidates, explain.candidateArguments))
 	}
 	setLocalRole(t, tx, store.RequestRole)
 	statement, arguments := explain.statement, explain.arguments
@@ -1931,6 +2326,12 @@ func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any) (
 	if err := tx.QueryRow(context.Background(), "explain (format json) "+statement, arguments...).Scan(&planJSON); err != nil {
 		t.Fatalf("explain %s: %v", statement, err)
 	}
+	return decodedIndexPlan(t, planJSON)
+}
+
+// decodedIndexPlan is the one plan of planJSON, the answer of EXPLAIN (format json), and its text.
+func decodedIndexPlan(t *testing.T, planJSON []byte) (indexPlanNode, string) {
+	t.Helper()
 	var plan []struct {
 		Plan indexPlanNode `json:"Plan"`
 	}
@@ -1938,6 +2339,39 @@ func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any) (
 		t.Fatalf("decode the EXPLAIN (%v): %s", err, planJSON)
 	}
 	return plan[0].Plan, string(planJSON)
+}
+
+// lookupBodyExplained is the answer of EXPLAIN (format json) of the body of the owner-run function
+// function, read from pg_proc, on tx as the function runs it: under tx's role and settings, and
+// under the plan_cache_mode the function sets (pg_proc.proconfig). A function that sets
+// force_generic_plan, as each lookup of migration 20261203222830 does, runs its generic plan
+// alone, made for no argument's value, which EXPLAIN (GENERIC_PLAN) reads with no argument bound,
+// so arguments go unused. Any other runs a plan made for its call's values at its first calls in a
+// session, which is the body explained bound to arguments.
+func lookupBodyExplained(t *testing.T, tx pgx.Tx, function string, arguments []any) []byte {
+	t.Helper()
+	ctx := context.Background()
+	var body string
+	var generic bool
+	if err := tx.QueryRow(ctx, `
+		select p.prosrc, 'plan_cache_mode=force_generic_plan' = any(coalesce(p.proconfig, '{}'))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, function).Scan(&body, &generic); err != nil {
+		t.Fatalf("read the body of %s: %v", function, err)
+	}
+	if !generic {
+		var planJSON []byte
+		if err := tx.QueryRow(ctx, "explain (format json) "+body, arguments...).Scan(&planJSON); err != nil {
+			t.Fatalf("explain the body of %s: %v", function, err)
+		}
+		return planJSON
+	}
+	// The simple protocol, which binds no parameter, so that EXPLAIN (GENERIC_PLAN) takes the
+	// body's parameters for its own and infers their types.
+	results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+body).ReadAll()
+	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+		t.Fatalf("explain the generic plan of %s's body: %d results, %v", function, len(results), err)
+	}
+	return results[0].Rows[0][0]
 }
 
 // plainIndexColumns is the names of the columns a plain key of an index of a table with a policy

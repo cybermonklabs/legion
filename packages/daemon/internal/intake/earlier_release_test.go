@@ -29,20 +29,25 @@ type earlierRelease struct {
 	events           []string
 }
 
-// leaveEarlierRelease creates the earlier release's Dispatch consumer on the issue family and
-// the project's merge-holds document, and its GitHub consumer with one filter per repository.
-// Dispatch and GitHub each acknowledge one event to establish a floor. Dispatch leaves
-// an issue and a document in flight, with an open failure on the document. The stream retains
-// more events, some of which match the filters the daemon uses at boot.
-func leaveEarlierRelease(t *testing.T, rig *heldRig) earlierRelease {
+// leaveEarlierRelease creates the earlier release's consumers. With rank, Dispatch has the issue
+// family and one project.updated filter for each rank project, including its own. Without it,
+// Dispatch has the issue family and merge-holds document. Dispatch and GitHub each acknowledge one
+// event to establish a floor. Dispatch leaves two events in flight and stores two more. The rank
+// shape leaves a project update both in flight and stored after the floor, for the new project
+// consumer to apply. The document shape leaves an open failure that narrowing must clear.
+func leaveEarlierRelease(t *testing.T, rig *heldRig, rank bool) earlierRelease {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	project := rig.spec.Project
 	dispatch, github, wake := dispatchConsumerName(project), githubConsumerName(project), wakeConsumerName(project)
 	document := "notifications.dispatch.document." + project + ".merge-holds-md."
+	dispatchFilters := []string{tableRow(project, "dispatch").Filter, document + ">"}
+	if rank {
+		dispatchFilters = []string{tableRow(project, "dispatch").Filter, projectUpdatedSubject(project), projectUpdatedSubject("RANK")}
+	}
 	for _, config := range []jetstream.ConsumerConfig{
-		{Durable: dispatch, FilterSubjects: []string{tableRow(project, "dispatch").Filter, document + ">"}},
+		{Durable: dispatch, FilterSubjects: dispatchFilters},
 		{Durable: github, FilterSubjects: []string{
 			githubRepositoryPrefix(ghrepo.MustParse("sjawhar/legion")) + ".>", githubRepositoryPrefix(ghrepo.MustParse("acme/widgets")) + ".>",
 		}},
@@ -59,6 +64,13 @@ func leaveEarlierRelease(t *testing.T, rig *heldRig) earlierRelease {
 	documentEvent := func(id string) []byte {
 		return envelopeJSON(t, id, "dispatch", `{"type":"artifact.version"}`)
 	}
+	pendingSubject, pendingEvent := documentSubject, documentEvent
+	if rank {
+		pendingSubject = projectUpdatedSubject(project)
+		pendingEvent = func(id string) []byte {
+			return envelopeJSON(t, id, "dispatch", fmt.Sprintf(`{"project":%q,"seq":7,"type":"project.updated","payload":{"key":%q}}`, project, project))
+		}
+	}
 
 	publish(t, rig.admin, issueSubject, issue("dispatch-applied-0"))
 	take(t, rig.stream, dispatch, 1, true)
@@ -66,24 +78,26 @@ func leaveEarlierRelease(t *testing.T, rig *heldRig) earlierRelease {
 	publish(t, rig.admin, subject, data)
 	take(t, rig.stream, github, 1, true)
 
-	publish(t, rig.admin, documentSubject, documentEvent("dispatch-document-1"))
+	publish(t, rig.admin, pendingSubject, pendingEvent("dispatch-document-1"))
 	publish(t, rig.admin, issueSubject, issue("dispatch-issue-1"))
 	delivered := take(t, rig.stream, dispatch, 2, false)
 	failed, err := delivered[0].Metadata()
-	if err != nil || delivered[0].Subject() != documentSubject {
-		t.Fatalf("first pending delivery on %s = %s (%v), want %s", dispatch, delivered[0].Subject(), err, documentSubject)
+	if err != nil || delivered[0].Subject() != pendingSubject {
+		t.Fatalf("first pending delivery on %s = %s (%v), want %s", dispatch, delivered[0].Subject(), err, pendingSubject)
 	}
-	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().NoteFailure(ctx, tx, record.IntakeMessage{Project: project, Consumer: dispatch, Subject: documentSubject,
-			StreamSeq: failed.Sequence.Stream, StoredAt: failed.Timestamp, Payload: delivered[0].Data(), EventSource: "dispatch",
-			EventID: "dispatch-document-1"}, 1, "document handler failed", time.Now())
-		return err
-	}); err != nil {
-		t.Fatalf("record the failed document delivery: %v", err)
+	if !rank {
+		if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().NoteFailure(ctx, tx, record.IntakeMessage{Project: project, Consumer: dispatch, Subject: documentSubject,
+				StreamSeq: failed.Sequence.Stream, StoredAt: failed.Timestamp, Payload: delivered[0].Data(), EventSource: "dispatch",
+				EventID: "dispatch-document-1"}, 1, "document handler failed", time.Now())
+			return err
+		}); err != nil {
+			t.Fatalf("record the failed document delivery: %v", err)
+		}
 	}
 
 	publish(t, rig.admin, issueSubject, issue("dispatch-issue-2"))
-	publish(t, rig.admin, documentSubject, documentEvent("dispatch-document-2"))
+	publish(t, rig.admin, pendingSubject, pendingEvent("dispatch-document-2"))
 	subject, data = pullRequestOpenedOn(t, "sjawhar/legion", 2)
 	publish(t, rig.admin, subject, data)
 	publish(t, rig.admin, legionWakeSubject, envelopeJSON(t, "listener-wake-left", "envoy",
@@ -91,6 +105,11 @@ func leaveEarlierRelease(t *testing.T, rig *heldRig) earlierRelease {
 
 	before := earlierRelease{dispatch: consumerInfo(t, rig.stream, dispatch), github: consumerInfo(t, rig.stream, github), failed: failed.Sequence.Stream,
 		events: []string{"dispatch-issue-1", "dispatch-issue-2", "listener-wake-left", "pr-opened-sjawhar/legion-2"}}
+	if rank {
+		before.events = append(before.events, rankEventID(project, "dispatch-document-1"), rankEventID(project, "dispatch-document-2"))
+		before.failed = 0
+		slices.Sort(before.events)
+	}
 	if before.dispatch.AckFloor.Stream == 0 || before.github.AckFloor.Stream == 0 || before.dispatch.NumAckPending != 2 {
 		t.Fatalf("Dispatch ack floor %d with %d awaiting an ack, GitHub ack floor %d; want nonzero floors and two in-flight Dispatch events",
 			before.dispatch.AckFloor.Stream, before.dispatch.NumAckPending, before.github.AckFloor.Stream)
@@ -158,10 +177,10 @@ func appliedEvents(t *testing.T, pool *pgxpool.Pool) []string {
 	return events
 }
 
-// requireTheirPlaceKept checks the in-place updates and runs intake. Every issue, GitHub and
-// wake delivery left for intake applies once. A redelivery of the document is acknowledged
-// without a fact, clearing its open failure. The later document outside the filter is not
-// delivered. The server refuses no call except the one allowed by the test row.
+// requireTheirPlaceKept checks the in-place updates and runs intake. Every issue, project update,
+// GitHub and wake delivery left for intake applies once. A redelivery of the document is
+// acknowledged without a fact, clearing its open failure. The later document outside the filter
+// is not delivered. The server refuses no call except the one allowed by the test row.
 func requireTheirPlaceKept(t *testing.T, rig *heldRig, earlier earlierRelease, consumers *Consumers, allowed string) {
 	t.Helper()
 	project := rig.spec.Project
@@ -180,7 +199,7 @@ func requireTheirPlaceKept(t *testing.T, rig *heldRig, earlier earlierRelease, c
 	defer stop()
 	// Wait until every public consumer has acknowledged its backlog.
 	testwait.Eventually(t, "every public consumer of the table with nothing left to deliver or to acknowledge", func() bool {
-		for _, row := range []string{"dispatch", "github", "wake"} {
+		for _, row := range []string{"dispatch", "project", "github", "wake"} {
 			if info := consumerInfo(t, rig.stream, tableRow(project, row).Name); info.NumPending != 0 || info.NumAckPending != 0 {
 				return false
 			}
@@ -204,55 +223,68 @@ func requireTheirPlaceKept(t *testing.T, rig *heldRig, earlier earlierRelease, c
 	}
 }
 
-// The held grant lets the boot update the earlier Dispatch and GitHub consumers in place.
-// Dispatch keeps only the issue filter, GitHub takes one filter for all repositories, and wake
-// keeps its filter. A refused update leaves the original Dispatch configuration and position
-// intact so the next boot can narrow it and apply the same backlog.
+// The held grant updates earlier consumers in place. The issue-only durable and the multi-filter
+// durable that also heard rank project updates both keep their place. The new project consumer
+// starts at the earlier Dispatch durable's ack floor + 1, so an update left unacknowledged and
+// another stored after the floor each apply once. A refused narrowing leaves the old durable
+// intact, and the next boot applies the same backlog.
 func TestTheIntakeKeepsItsPlaceOverAnEarlierReleasesConsumers(t *testing.T) {
 	t.Parallel()
-	t.Run("one boot", func(t *testing.T) {
-		t.Parallel()
-		rig := newHeldRig(t)
-		earlier := leaveEarlierRelease(t, rig)
-		consumers, err := OpenConsumers(context.Background(), rig.connect(t, "held"), rig.pool, rig.spec)
-		if err != nil {
-			t.Fatalf("OpenConsumers under the held grant over the earlier release's consumers: %v\n%s", err, rig.refusals())
+	for _, rank := range []bool{false, true} {
+		name := "issue and document durable"
+		if rank {
+			name = "main multi-filter rank durable"
 		}
-		if failure, found := intakeRecordOf(t, rig.pool, earlier.dispatch.Name, earlier.failed); !found || failure.GivenUp() {
-			t.Fatalf("the pending document's failure = %+v, %v; want it open on the Dispatch durable until acknowledgement", failure, found)
-		}
-		requireTheirPlaceKept(t, rig, earlier, consumers, "")
-	})
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("one boot", func(t *testing.T) {
+				t.Parallel()
+				rig := newHeldRig(t)
+				earlier := leaveEarlierRelease(t, rig, rank)
+				consumers, err := OpenConsumers(context.Background(), rig.connect(t, "held"), rig.pool, rig.spec)
+				if err != nil {
+					t.Fatalf("OpenConsumers under the held grant over the earlier release's consumers: %v\n%s", err, rig.refusals())
+				}
+				if !rank {
+					if failure, found := intakeRecordOf(t, rig.pool, earlier.dispatch.Name, earlier.failed); !found || failure.GivenUp() {
+						t.Fatalf("the pending document's failure = %+v, %v; want it open on the Dispatch durable until acknowledgement", failure, found)
+					}
+				}
+				requireTheirPlaceKept(t, rig, earlier, consumers, "")
+			})
 
-	t.Run("a boot that stops before the narrowing, and the next", func(t *testing.T) {
-		t.Parallel()
-		project := "CAPTURE"
-		dispatch := dispatchConsumerName(project)
-		narrowing := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + dispatch + "." + tableRow(project, "dispatch").Filter
-		seed, public := testnkeys.User(t)
-		rig := newHeldRig(t, testnatscallout.WithStaticUser(public, heldGrant(t, narrowing)))
-		earlier := leaveEarlierRelease(t, rig)
+			t.Run("a stopped boot and the next", func(t *testing.T) {
+				t.Parallel()
+				project := "CAPTURE"
+				dispatch := dispatchConsumerName(project)
+				narrowing := "$JS.API.CONSUMER.CREATE." + notificationStream + "." + dispatch + "." + tableRow(project, "dispatch").Filter
+				seed, public := testnkeys.User(t)
+				rig := newHeldRig(t, testnatscallout.WithStaticUser(public, heldGrant(t, narrowing)))
+				earlier := leaveEarlierRelease(t, rig, rank)
 
-		js := rig.connectStatic(t, seed, "stopped")
-		err := rig.awaitRefusedRequest(t, narrowing, func(ctx context.Context) error {
-			_, err := OpenConsumers(ctx, js, rig.pool, rig.spec)
-			return err
+				js := rig.connectStatic(t, seed, "stopped")
+				err := rig.awaitRefusedRequest(t, narrowing, func(ctx context.Context) error {
+					_, err := OpenConsumers(ctx, js, rig.pool, rig.spec)
+					return err
+				})
+				js.Conn().Close()
+				if !strings.Contains(err.Error(), dispatch) {
+					t.Fatalf("OpenConsumers without the narrowing = %v, want it stopped at %s", err, dispatch)
+				}
+				if info := consumerInfo(t, rig.stream, dispatch); !slices.Equal(info.Config.FilterSubjects, earlier.dispatch.Config.FilterSubjects) {
+					t.Fatalf("the Dispatch consumer filters %q after the stopped boot, want the earlier release's %q", info.Config.FilterSubjects, earlier.dispatch.Config.FilterSubjects)
+				}
+				if !rank {
+					if failure, found := intakeRecordOf(t, rig.pool, dispatch, earlier.failed); !found || failure.GivenUp() {
+						t.Fatalf("the pending document's failure = %+v, %v after the refused update; want it open on %s", failure, found, dispatch)
+					}
+				}
+				consumers, err := OpenConsumers(context.Background(), rig.connect(t, "rebooted"), rig.pool, rig.spec)
+				if err != nil {
+					t.Fatalf("OpenConsumers again after the stopped boot: %v\n%s", err, rig.refusals())
+				}
+				requireTheirPlaceKept(t, rig, earlier, consumers, narrowing)
+			})
 		})
-		js.Conn().Close()
-		if !strings.Contains(err.Error(), dispatch) {
-			t.Fatalf("OpenConsumers without the narrowing = %v, want it stopped at %s", err, dispatch)
-		}
-		if info := consumerInfo(t, rig.stream, dispatch); !slices.Equal(info.Config.FilterSubjects, earlier.dispatch.Config.FilterSubjects) {
-			t.Fatalf("the Dispatch consumer filters %q after the stopped boot, want the earlier release's %q", info.Config.FilterSubjects, earlier.dispatch.Config.FilterSubjects)
-		}
-		if failure, found := intakeRecordOf(t, rig.pool, dispatch, earlier.failed); !found || failure.GivenUp() {
-			t.Fatalf("the pending document's failure = %+v, %v after the refused update; want it open on %s", failure, found, dispatch)
-		}
-
-		consumers, err := OpenConsumers(context.Background(), rig.connect(t, "rebooted"), rig.pool, rig.spec)
-		if err != nil {
-			t.Fatalf("OpenConsumers again after the stopped boot: %v\n%s", err, rig.refusals())
-		}
-		requireTheirPlaceKept(t, rig, earlier, consumers, narrowing)
-	})
+	}
 }

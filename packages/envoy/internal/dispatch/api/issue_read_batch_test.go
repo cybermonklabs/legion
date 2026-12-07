@@ -413,10 +413,10 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. A request pool's
 // pipeline under a viewer, whose begin, viewer's settings and commit ride the caller's own round
-// trip, is counted as what its caller sent (storetest.RequestPipeline): one statement, or one
-// batch of the caller's statements. Beside that count it keeps the SQL of each statement a counted
-// batch's caller queued, as pgx reads the batch's results (TraceBatchQuery), so a test can say
-// which statements a batch held.
+// trip, is counted as what its caller sent (store.RequestPipeline): one statement, or one
+// batch of the caller's statements. Beside that count it keeps the SQL of each statement of a
+// counted batch, as pgx reads the batch's results (TraceBatchQuery), so a test can say which
+// statements a batch held: of a pipeline, the statements of its caller's batch alone.
 type roundTrips struct {
 	mu         sync.Mutex
 	statements []string
@@ -455,32 +455,40 @@ func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// callerStatements is the context key, in the context TraceBatchStart returns, of the statements
-// of a batch's caller whose results pgx has not read yet (*[]*pgx.QueuedQuery): every statement of
-// a batch its caller sent as it is, and the caller's batch a request pool's pipeline carries
-// between its begin and viewer's settings and its commit (storetest.RequestPipeline). A pipeline
-// that carries one statement alone holds none, since TraceBatchStart counts it as that statement.
-type callerStatements struct{}
+// pipelineBatch is the context key under which TraceBatchStart hands TraceBatchQuery, for a
+// request pool's pipeline (store.RequestPipeline), the SQL it keeps: its caller's batch's.
+type pipelineBatch struct{}
 
 func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	queued, pipelined := storetest.RequestPipeline(data.Batch)
-	if pipelined && len(queued) == 1 {
-		r.record(ctx, queued[0].SQL)
+	queued, pipelined := store.RequestPipeline(data.Batch)
+	if !pipelined {
+		r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
 		return ctx
 	}
-	r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
-	return context.WithValue(ctx, callerStatements{}, &queued)
+	// The pipeline's begin, settings and commit are results of the batch too, which pgx reads as
+	// it reads the caller's: TraceBatchQuery keeps the statements of the caller's batch alone, and
+	// none of a statement its caller sent on its own, which is no batch.
+	kept := map[string]bool{}
+	if len(queued) == 1 {
+		r.record(ctx, queued[0].SQL)
+	} else {
+		r.record(ctx, "batch of "+strconv.Itoa(len(queued))+" statements")
+		for _, query := range queued {
+			kept[query.SQL] = true
+		}
+	}
+	return context.WithValue(ctx, pipelineBatch{}, kept)
 }
 
-// TraceBatchQuery keeps the SQL of one statement of a counted batch's caller (callerStatements):
-// pgx calls it with the context TraceBatchStart returned, the request's own, for each result in
-// the batch's order, so the pipeline's begin, settings and commit are the results it leaves.
+// TraceBatchQuery keeps the SQL of one statement of a counted batch: pgx calls it with the
+// context TraceBatchStart returned, the request's own.
 func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	left, _ := ctx.Value(callerStatements{}).(*[]*pgx.QueuedQuery)
-	if ctx.Value(countedRead{}) == nil || left == nil || len(*left) == 0 || (*left)[0].SQL != data.SQL {
+	if ctx.Value(countedRead{}) == nil {
 		return
 	}
-	*left = (*left)[1:]
+	if kept, pipelined := ctx.Value(pipelineBatch{}).(map[string]bool); pipelined && !kept[data.SQL] {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)

@@ -591,8 +591,9 @@ func TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder(t *testing.T) {
 // production value: no test sets it, and it decides no verdict, since the row waits for the later
 // pass's step through the shared wait, never for a span, and its own move of the fake is what ends
 // the send. Each send so waits out two real pauses, after its first pass and after its second. The
-// context reports no deadline of the fake's (clock.WithShownTimeout), so each forward is given
-// roleForwardTimeout to wait (forwardWindow); the stand-in below answers at once.
+// context reports no deadline of the fake's (clock.WithShownTimeout), so each forward is given its
+// whole wait (forwardWindow: the rig client's request wait where it sets one, else
+// roleForwardTimeout); the stand-in below answers at once.
 func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, movedTo string) string {
 	t.Helper()
 	var scope *edgeScope
@@ -740,7 +741,8 @@ func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *test
 	item.SourceSession = sender
 	recorder := httptest.NewRecorder()
 	send := &roleSend{w: recorder, record: &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"}, d: rig.deps, ctx: t.Context(),
-		scope: scope, item: item, sender: senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), role: role, arrived: time.Now()}
+		scope: scope, item: item, sender: senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item), role: role, arrived: time.Now(),
+		form: answerOf(rig.deps.view(), roleProject(role))}
 	send.hold(roles.Resolution{State: roles.Live, Holder: sender, HolderState: session.Live,
 		Entry: session.SessionEntry{SessionID: sender, MachineID: "shared-listener", SelfSubscribed: true, Title: sender, Projects: []string{"PRIV"}}})
 	if send.shown.Holder != sender {

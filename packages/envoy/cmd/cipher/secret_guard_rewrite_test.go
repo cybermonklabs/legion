@@ -308,6 +308,16 @@ type sdkServer struct {
 	attempts map[string]int
 }
 
+// noBackoffRetryer is the SDK's standard retryer with no pause between attempts: its attempts
+// (retry.DefaultMaxAttempts) and the errors it retries stay the SDK's defaults, so a test's own
+// Secrets Manager client tries a call as often as the SDK's default retryer would, and waits out
+// no backoff between the tries.
+func noBackoffRetryer() aws.Retryer {
+	return retry.NewStandard(func(o *retry.StandardOptions) {
+		o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+	})
+}
+
 // startSDKServer serves script over local and answers a real SDK client for it, with no backoff
 // between retries.
 func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secretsmanager.Client, *sdkServer) {
@@ -387,9 +397,7 @@ func startSDKServer(t *testing.T, local *awstest.Local, script sdkScript) (*secr
 	sm := secretsmanager.New(secretsmanager.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String(srv.URL),
 		Credentials: credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "not-a-secret", ""),
-		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
-			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
-		}),
+		Retryer:     noBackoffRetryer(),
 	})
 	return sm, st
 }

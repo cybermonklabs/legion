@@ -72,6 +72,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 			"DISPATCH_REVIEWER_APP_ID": ciReconcileReviewerApp,
 			// Five minutes is longer than any test may wait for a pass.
 			"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1s",
+			"DISPATCH_TEST_CI_RECONCILE_AT_START": "1",
 		},
 	})
 	process.waitHealthy(t)
@@ -186,13 +187,15 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 // makeCIStateBucket makes envoy_ci_state on the test's NATS, as the Envoy listener makes it. The
 // pass binds that bucket through cistore.OpenWriter and creates none, so a process whose NATS
 // has no bucket writes nothing at all.
-func makeCIStateBucket(t *testing.T, natsURL string) {
+func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
-	if _, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour)); err != nil {
+	ci, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour))
+	if err != nil {
 		t.Fatalf("make the CI state bucket: %v", err)
 	}
+	return ci
 }
 
 // startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves

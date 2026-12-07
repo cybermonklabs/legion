@@ -99,14 +99,14 @@ func (s *session) captureSlots(ctx context.Context, command checker.Command, n i
 // ends first it returns nil and the output of a checker that never started.
 func (s *session) holdSlots(ctx context.Context, n int) (func(), checker.Output) {
 	if ctx.Err() != nil {
-		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
 	if s.slots == nil {
 		return func() {}, checker.Output{}
 	}
 	n = s.slots.weight(n)
 	if err := s.slots.acquire(ctx, n); err != nil {
-		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}
+		return nil, checker.Output{Code: -1, Problem: limitDetail(ctx, checker.Interrupted)}
 	}
 	return func() { s.slots.release(n) }, checker.Output{}
 }

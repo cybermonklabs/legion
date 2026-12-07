@@ -437,14 +437,12 @@ func (s *goingStreamSink) text() string {
 // frames read runs, and that read then answers the committed ending itself. On a connection that
 // prepared both, the batch runs the frames read and only then binds the state read, and
 // PostgreSQL takes a prepared statement's locks at its bind. So the server's store is one
-// connection (storetest.SingleConnection), and so is the request store the stream polls on
-// (Deps.Store, which storetest.Request opens no larger than the store beside it), whose one
-// connection every poll of the stream takes, and the row reads from it, between the stream's first
-// poll and its second, that both statements are prepared there. The row's own statements - the
-// staged ends_at, the ending's transaction and its reads of pg_locks and pg_stat_activity - run on
-// base, a second pool on the same database that the server never uses, so none of them takes the
-// stream's connection or waits behind it; recordGoingRequest and appendGoingEvent run on the
-// server's store before the stream opens.
+// connection (storetest.SingleConnection), which every poll of the stream takes, and the row
+// reads from it, between the stream's first poll and its second, that both statements are
+// prepared there. The row's own statements - the staged ends_at, the ending's transaction and its
+// reads of pg_locks and pg_stat_activity - run on base, a second pool on the same database that
+// the server never uses, so none of them takes the stream's connection or waits behind it;
+// recordGoingRequest and appendGoingEvent run on the server's store before the stream opens.
 //
 // The stream's wait between two reads runs on a fake (Deps.GoingStreamPollClock), so the row
 // picks the poll the lock meets: the stream's first poll, which found nothing past frame 2, has
@@ -468,10 +466,9 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	// The row proves its subject only where the stream's second frames read misses the ending
 	// and its state read answers it, so the stream reads its frames a third time: the server's
 	// store counts the stream's frames reads (goingFramesReads). That store is one connection
-	// (storetest.SingleConnection, which storetest.Traced reopens at one), and the request store
-	// the stream polls on, opened beside it, is one too, so every poll of the stream runs on the
-	// connection its first poll prepared both statements on. base, the pool it is opened from, is
-	// the row's own, and the server never takes a connection of it.
+	// (storetest.SingleConnection, which storetest.Traced reopens at one), so every poll of the
+	// stream runs on the connection its first poll prepared both statements on. base, the pool it
+	// is opened from, is the row's own, and the server never takes a connection of it.
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
@@ -504,10 +501,12 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	}()
 	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
 
-	// Between its two polls the stream holds no connection, so the request store's one connection
-	// is read here as the second poll will find it: its backend, which the row looks for among the
-	// lock's waiters below, and the frames read and the state read both prepared on it, which is
-	// what leaves the state read's lock to its bind, after the frames read has run.
+	// Between its two polls the stream holds no connection, so the server's one request
+	// connection, which every poll runs on (storetest.Request holds no more connections than the
+	// single one it is opened beside), is read here as the second poll will find it: its backend,
+	// which the row looks for among the lock's waiters below, and the frames read and the state
+	// read both prepared on it, which is what leaves the state read's lock to its bind, after the
+	// frames read has run.
 	var backend uint32
 	var prepared int
 	if err := deps.Store.Pool.QueryRow(ctx, `

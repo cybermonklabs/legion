@@ -179,9 +179,9 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // listeners' routes on that clock too (onStillClock), and so the warm one's registration consumer
 // calls once its delivery starts (startListenerDelivery): a fake that stands where it was made
 // until a row moves it, so no budget or read bound a route times on that clock ends a request
-// because the machine is slow, the send route's budget (listenerSendRequestBudget) among them. A
-// bound a route times on the wall clock (the publish route's role delivery window,
-// publishDeliveryWindow, and GET /v1/sessions' read bound) runs as it does in production. A row
+// because the machine is slow, the send route's budget (listenerSendRequestBudget) and the publish
+// route's role delivery window (publishDeliveryWindow) among them. A bound a route times on the
+// wall clock (GET /v1/sessions' read bound) runs as it does in production. A row
 // that asserts one of the bounds on the fake gives the listener a fake of its own and moves it
 // (rigClock.cold); trailingListeners leaves the routes on the real clock.
 //
@@ -278,6 +278,8 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},
+		// The view of envoy_private_projects of a listener over no bucket of its own.
+		privateProjects: allPublicView(),
 	}
 	// The role lane's forwards run off the handler, as main.go wires them (wireRoleForwarder).
 	config = wireTestRoleForwarder(t, config)
@@ -285,7 +287,7 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 	// (inactiveThresholdFor): nothing here waits one out, but no rig creates a consumer under a
 	// threshold the deployment would not.
 	delivery, err := connectSessionDelivery([]string{testnats.URL(t)},
-		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.logger)
+		inactiveThresholdFor(d.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval), d.client, config.privateProjects, d.sessions, config.logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
@@ -321,9 +323,9 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 // migratedDispatchDatabase is a Dispatch store on an empty database of this test's own carrying
 // every migration (Dispatch's storetest.Open), with the person whose writes the tests make
 // recorded. It is storetest's rather than internal/testpg's, which starts a container when
-// DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init reads
-// every process on the machine, and this test binary starts itself as the listener
-// (start_credential_wait_test.go's startListenerChild), so every such start would pay that init.
+// DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init walks
+// every process on the machine before any test of this binary runs (internal/testpg/testdb), and
+// every leg that runs this package would pay it.
 // Without the variable the row skips, as every Postgres-backed Dispatch test does, and storetest's
 // skip says what to set; CI's envoy-go-race job sets it for the step that runs this package.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
@@ -337,14 +339,8 @@ func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	return database
 }
 
-// dispatchMux is the real Dispatch API, built the way cmd/dispatch builds it, with the listener
-// under test as its ENVOY_URL and no bus to queue a targeted message on.
-func dispatchMux(t *testing.T, database *dispatchstore.Store, envoyURL string) http.Handler {
-	t.Helper()
-	return queueingDispatchMux(t, database, envoyURL, nil, nil)
-}
-
-// queueingDispatchMux is dispatchMux queueing a person's targeted message for a session no store
+// queueingDispatchMux is the real Dispatch API, built the way cmd/dispatch builds it, with the
+// listener under test as its ENVOY_URL, queueing a person's targeted message for a session no store
 // of the listener's holds through publisher, as cmd/dispatch queues it through its NATS client.
 // A nil publisher is the deployment with no NATS, which queues none. Its bounds and pauses run on
 // clk (DepsInput.Clock), the real clock when clk is nil, as every deployment's do.

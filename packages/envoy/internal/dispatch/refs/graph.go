@@ -115,7 +115,15 @@ func blockKindList(kinds ...string) string {
 // holds no block link, so its own edge stays; an ask's question part holds the links its row
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
-	holders := []string{documentBlockHolds(alias)}
+	return mentionHeldByABlock(alias, documentBlockHolds(alias))
+}
+
+// mentionHeldByABlock is heldByABlock with documentArm, the test that a block of the document the
+// mention edge alias comes from holds a link to its target, beside each item kind's block test
+// (blockHolds). heldByABlock and countHeldByABlock differ in that arm alone, so both build the
+// rest here and the edge list and the counts leave out the same mentions.
+func mentionHeldByABlock(alias, documentArm string) string {
+	holders := []string{documentArm}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
@@ -182,7 +190,9 @@ func uuidParam(expr string) string {
 
 // blockRefListed is whether the block_refs row alias is listed: the types test of a typed
 // block's pointer, made the way the arm of graph_edges that answers the row makes it, so a read
-// of the rows themselves and a read of the view cannot answer one link differently.
+// of the rows themselves and a read of the view cannot answer one link differently. target is
+// the node id of the block the link reaches: the row's own to_id, or, for a read that follows a
+// target no row holds through its moved_to tuples (refs.BlockLinks), the block it reaches there.
 //
 // A row that names its node is the tuple arm's (migration 20261109215947): a mention is listed
 // whatever its target's type, and a pointer only while block_ref_listed holds of the targets the
@@ -190,11 +200,14 @@ func uuidParam(expr string) string {
 // reaches every link of that attribute at its next read, with no pass over documents nobody
 // edits. A row that names no node, which a build before the store wrote, is the old block_refs
 // arm's, whose test reads the to_types the index copied into the row: such a row follows a
-// change of the targets only once a version is indexed again.
-func blockRefListed(alias string) string {
+// change of the targets only once a version is indexed again. Beyond a mention it tests no row's
+// kind, as the view does not, so a decision's decided_by and from_ask, whose attributes declare no
+// targets, are listed as graph_edges lists them; the references read admits only mentions and the
+// pointer kinds the schema declares (blockRefLinked).
+func blockRefListed(alias, target string) string {
 	return `(case when ` + alias + `.node_kind is null
-		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + alias + `.to_id)
-		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + alias + `.to_id) end)`
+		then ` + alias + `.to_types is null or block_ref_listed(` + alias + `.to_types, ` + target + `)
+		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + target + `) end)`
 }
 
 // documentBlockIDs is the node id of every current block of the document whose ref_key is the
@@ -241,29 +254,20 @@ const itemBlockCurrent = `b.position is not null`
 // written over the arm's rows aliased g. It reads the ids once, and then, for each id, every arm
 // of graph_edges that can end at a block of that kind through its own index of targets, keyed by
 // to_kind and to_id (a reply by replies_to_block), each with the view's own rule for a current
-// block (migration 20261105014808): a block's pointer while block_refs lists it, a link an item's
-// block holds while that block is current (itemBlockLinks), and a reply to an ask's part told
-// from one to a comment's block by its prefix. Each edge comes once: a node's block ids are
-// distinct, document_blocks being keyed by document and block and an item's blocks table holding
-// one row for each item and block id.
-//
-// A document block's link is read from its block_refs row whether the row names its node or not,
-// under the rule each kind of row is listed by (blockRefListed), as the out read of a document
-// reads the same rows: a row that names no node is the view's block_refs arm, and one that names
-// its node is the row the view's tuple arm answers that link only while it carries the node
-// (migration 20261109215947), so the row read here is that link whichever arm of the view would
-// answer it, through the one index of targets block_refs has.
-//
-// A block the acting person, whose credential the read binds at seen, may not see holds no edge
-// of the read: its id is tested once against the block kind's predicate (VisibleKind), before
-// any link table is read for it.
-func keyedBlockArm(blockKind, ids, source, seen string) string {
+// block (migration 20261105014808): a block's pointer while block_ref_listed lists it, a link an
+// item's block holds while that block is current (itemBlockLinks), and a reply to an ask's part
+// told from one to a comment's block by its prefix. The view's arm over block_refs answers only
+// the rows that name no node (rowNamesNoNode), and its tuple arm the links of the rows that do
+// (keyedTupleArm), so this reads both, each by the row's target, as the view answers them. Each
+// edge comes once: a node's block ids are distinct, document_blocks being keyed by document and
+// block and an item's blocks table holding one row for each item and block id.
+func keyedBlockArm(blockKind, ids, source string) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
 				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id`,
 		`select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
 				from block_refs b where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id
-				and ` + blockRefListed("b"),
+				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
 	}
 	for _, item := range itemKinds {
 		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
@@ -276,6 +280,7 @@ func keyedBlockArm(blockKind, ids, source, seen string) string {
 			arms = append(arms, blockRepliesArm(item))
 		}
 	}
+	arms = append(arms, keyedTupleArm(blockKind))
 	return `select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
 			from ` + ids + ` k (node_id)
 			cross join lateral (
@@ -283,7 +288,32 @@ func keyedBlockArm(blockKind, ids, source, seen string) string {
 				union all
 				`) + `
 			) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
-			where ` + VisibleKind(blockKind, "k.node_id", seen) + ` and ` + source
+			where ` + source
+}
+
+// keyedTupleArm is graph_edges' tuple arm (migration 20261125163554) for the edges that end at
+// the block k.node_id, of storage kind blockKind: the links of the block_refs rows that name their
+// node, read by the row's target through block_refs_to_source as the arm beside it reads the rows
+// that name none. Such a row is the projection of the tuple of the node it names (node_kind and
+// node_address), a block's link or an answered ask's shaped, and while the row stands the view
+// answers the edge from that node, as the tuple states it: while the newest tuple of its relation
+// asserts (graphstore.CurrentTupleRead, the reading currentTuple makes), while the node is not
+// gone, as the view's join to graph_nodes keeps it, and, for a pointer, while block_ref_listed
+// lists its target among the targets its attribute declares now. Its time and its sequence are
+// that tuple's, as the view answers them. The source's visibility is the read's filter of a
+// source, as for every other arm.
+func keyedTupleArm(blockKind string) string {
+	return `select b.node_kind, b.node_address, b.kind, b.to_kind, b.to_id, newest.at, newest.legacy_source_seq
+				from block_refs b
+				cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
+		`t.at, t.legacy_source_seq, t.asserted`,
+		`t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = b.kind
+					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+				) newest
+				where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id and b.node_kind is not null and newest.asserted
+				and (b.kind = 'mentions' or block_ref_listed(block_pointer_targets(b.node_address, b.kind), b.to_id))
+				and exists (select 1 from graph_nodes live
+					where live.kind = b.node_kind and live.id = b.node_address and live.state <> '` + graphstore.StateGone + `')`
 }
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
@@ -310,11 +340,15 @@ func blockRepliesArm(owner ItemKind) string {
 // kind replies naming a current block of the item of kind owner whose uuid is the numbered
 // parameter param: the reply is listed under that block, by its replies_to edge to it. The two
 // kinds are the same for a comment's blocks and a message's; an ask's thread is comments, so a
-// reply to one of its parts is a comment.
+// reply to one of its parts is a comment. The lateral behind offset 0 probes each block's replies
+// by replies_to_block = k.node_id through the partial index (comments_replies_to_block,
+// messages_replies_to_block), so under row security the planner never turns the IN into an unkeyed
+// Merge Join scanning every reply to any block.
 func repliesToABlockOf(replies, owner ItemKind, alias, param string) string {
 	tables, _ := replies.tables()
 	return `(` + alias + `.kind = 'replies_to' and ` + alias + `.from_kind = '` + string(replies) + `' and ` + alias + `.from_id in (
-		select r.id::text from ` + tables.items + ` r where r.replies_to_block in ` + itemBlockIDs(owner, param) + `))`
+		select r.id from ` + itemBlockIDs(owner, param) + ` k (node_id)
+		cross join lateral (select x.id::text from ` + tables.items + ` x where x.replies_to_block = k.node_id offset 0) r))`
 }
 
 // repliesFrom is the kind of item that replies to a block of an item of kind: a comment answers a
@@ -408,7 +442,9 @@ func componentID(address string) string {
 // view whose from end is an artifact's, an ask's, a comment's, a message's or a component's and
 // every arm whose to end is an ask's, a comment's, a message's or a component's is here, keyed on
 // that end: a read keyed there unions these with graph_edge_links, the view's arms whose kinds are
-// columns, and so reads every arm of graph_edges that can end at its node (edgesAt).
+// columns, and so reads every arm of graph_edges that can end at its node (edgesAt). It is the one
+// table of the view's typed arms: the backlink count reads its arms with a typed to end from it
+// (typedBacklinkArm), and TestTheTypedEdgeArmsAreTheViewsArmsWithATypedEnd holds it to the view.
 var typedEdgeArms = []typedEdgeArm{
 	{fromKind: "artifact", kind: "attached_to", toKind: "issue", table: `artifacts x`, where: `x.issue_key is not null`,
 		fromID: `x.id::text`, toID: `x.issue_key`, createdAt: `x.created_at`, fromKey: uuidEnd(`x.id`)},
@@ -649,6 +685,15 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
 // an ask citing the document from a part included (asksCitingTheDocument).
 //
+// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
+// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
+// to_id in those ids: the planner does not push that set into the view's arms, so that form read
+// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
+// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
+// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
+// anchored document, and it grew with every block link of that kind in the database. The arm over
+// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+//
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
 // no row of this read, and neither is one at a block who may not see. That is what keeps a
@@ -665,16 +710,9 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 // measured on this pod over the chain of 200 blocks, 6.9 ms a step of which 6.5 ms was that
 // planning, against 0.4 ms a step once the statement is one plan the connection keeps.
 //
-// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
-// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
-// to_id in those ids: the planner does not push that set into the view's arms, so that form read
-// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
-// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
-// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
-// anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index, or, for a
-// node whose id an arm keys by a typed column, graph_edge_links and that arm keyed by the typed
-// column (edgesAt), which is how the read keeps an index on every arm under row security.
+// Inbound block arms probe each link table by the current block ids (keyedBlockArm).
+// The node arm uses graph_edge_links plus typed-column probes where graph_edges' casts would
+// prevent index conditions under row security (edgesAt).
 func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
@@ -719,7 +757,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		case document:
 			arms += `
 			union all
-			` + keyedBlockArm("block", documentBlockIDs(id), source, seen)
+			` + keyedBlockArm("block", documentBlockIDs(id), VisibleKind("block", "g.to_id", seen)+` and `+source)
 			if query.WholeDocuments {
 				// An ask's row holds its question's links alone, so the only edge from an ask
 				// that cites the document in an option or in its answer is that part's.
@@ -730,7 +768,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		case itemBlocks:
 			arms += `
 			union all
-			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source, seen)
+			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), VisibleKind(item.BlockKind(), "g.to_id", seen)+` and `+source)
 		}
 	case query.Direction == "out" && document:
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
@@ -738,7 +776,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node
-			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b") + `
+			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") + `
 			and ` + VisibleKind("block", "b.from_node", seen) + ` and ` + VisibleEnd("b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
@@ -849,7 +887,9 @@ func Node(ctx context.Context, q Queryer, who model.Actor, kind, id string, byRe
 // any other kind, on a Gone entry and on a node that records no maker. AskPart is the type of a
 // part of an ask (AskParts), "" on every other target. DocumentName is the name of the project
 // document an ask or a comment is written on (projectDocumentName), on that item and on a block
-// of it, "" on an item of an issue and on every other target.
+// of it, "" on an item of an issue and on every other target. Status is the issue's status as
+// its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
+// since only an issue's node carries one (resolvedNode); every other target carries no status.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -859,6 +899,7 @@ type TargetName struct {
 	Author       *model.Actor
 	AskPart      string
 	DocumentName string
+	Status       string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -868,7 +909,8 @@ type TargetName struct {
 // that node; origins are the server's, whose dashboard URLs are references, so no cut splits
 // one. The targets are addressed as the to side of an edge addresses them (TargetOf), so an
 // artifact's id is its ref_key. A comment or a message, and a block of one, carries its post's
-// marks beside its name (TargetName). A deleted post's node stands, with the empty body its
+// marks beside its name (TargetName), and an issue its status, read in the statement that reads
+// the issue's title (loadIssueNodes). A deleted post's node stands, with the empty body its
 // delete left, so its name is "" beside its delete mark. An ask, a comment and a message, and a
 // block of one, carry their maker, a part of an ask its type, and an item of a project document
 // and a block of it that document's name (TargetName), each read by the statement that reads
@@ -877,16 +919,17 @@ type TargetName struct {
 // One entry per target that resolves for who: a target with no entry is one nothing addresses
 // now — its node was deleted, or its kind is one this build cannot address (resolveNodes) — or
 // one who may not see, which each kind's loader leaves out as it leaves out a node that does not
-// exist (visibility.go). A caller draws either as a reference whose target is gone. A block of a
-// deleted comment or message resolves to nothing too, since the delete indexes the empty body,
-// which takes every block out of its post (api's planEditedItem, in clearDeletedPostBody), but it
-// has an entry: Gone, with no name and its post's marks, the delete's and, where its author
-// edited the post before deleting it, the last edit's time, as a block read of it is refused
-// naming the deletion (api's itemBlockNotFound). That entry is read for who too, so a block of a
-// post who may not see has none. Each kind is read in one statement whatever the number of
-// targets, so a batch costs a statement per kind, not per target; a block of a comment or a
-// message that resolves to nothing, whose post targets does not name too, costs one statement
-// more per kind of post, which reads whether its post was deleted.
+// exist (visibility.go), a target reserved for an author who is not who among them, which answers
+// as an address nobody holds does (Node). A caller draws either as a reference whose target is
+// gone. A block of a deleted comment or message resolves to nothing too, since the delete indexes
+// the empty body, which takes every block out of its post (api's planEditedItem, in
+// clearDeletedPostBody), but it has an entry: Gone, with no name and its post's marks, the
+// delete's and, where its author edited the post before deleting it, the last edit's time, as a
+// block read of it is refused naming the deletion (api's itemBlockNotFound). That entry is read
+// for who too, so a block of a post who may not see has none. Each kind is read in one statement
+// whatever the number of targets, so a batch costs a statement per kind, not per target; a block
+// of a comment or a message that resolves to nothing, whose post targets does not name too, costs
+// one statement more per kind of post, which reads whether its post was deleted.
 func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
 	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
@@ -896,7 +939,7 @@ func TargetNames(ctx context.Context, q Queryer, who model.Actor, targets []Targ
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -1026,13 +1069,15 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 // excerpt, already cut. askPart is the type of a part of an ask (AskParts), on that part's node
 // alone, and documentName the name of the project document an ask or a comment is written on
 // (projectDocumentName), on that item's node and on the node of a block of it; each is "" on
-// every other node.
+// every other node. An issue's carries its status too, as its issues.status column stores it.
+// Only loadIssueNodes reads a status, so every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
 	text         string
 	refKey       string
 	askPart      string
 	documentName string
+	status       string
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1048,11 +1093,6 @@ func (n resolvedNode) name(origins text.Origins) string {
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may
 // see.
-//
-// The block, ask, comment and message loaders join issues, artifacts and artifact_versions by
-// lateral probes by key that each stop at their first row, so however many ids a read passes, the
-// planner cannot hash-join a sequential read of a whole table, as it did for a plain join to
-// issues from about 80 ids with 12,000 issues. Each of those loaders names its probes.
 func resolveNodes(ctx context.Context, q Queryer, who model.Actor, byRefKey bool, rows []edgeRow) (map[[2]string]resolvedNode, error) {
 	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
 }
@@ -1122,10 +1162,13 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 // loadIssueNodes resolves issue nodes. An issue is made by its creator; its last change is the
 // latest event that wrote its own fields (issue.created, issue.updated, issue.closed: a claim, a
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
-// issue, which has no versions.
+// issue, which has no versions, where q reads that parent: a parent no row of issues answers under
+// q's row security, one the reader does not see, reads as none, as a parent that does not exist
+// does. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
-		select i.key, i.project_key, i.title, i.created_by, i.created_at, i.parent_key, change.actor, change.created_at
+		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at,
+		       (select seen.key from issues seen where seen.key = i.parent_key), change.actor, change.created_at
 		from issues i
 		left join lateral (
 			select e.actor, e.created_at from events e
@@ -1138,27 +1181,37 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key, project, title string
+		var key, project, title, status string
 		var createdBy, changedBy []byte
 		var createdAt time.Time
 		var changedAt *time.Time
 		var parentKey *string
-		if err := rows.Scan(&key, &project, &title, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt); err != nil {
+		if err := rows.Scan(&key, &project, &title, &status, &createdBy, &createdAt, &parentKey, &changedBy, &changedAt); err != nil {
 			return fmt.Errorf("scan issue node: %w", err)
 		}
 		node := model.GraphNode{Kind: "issue", ID: key, IssueKey: new(key), Project: project, Ref: "dispatch://" + key, Parent: issueParent(parentKey)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, changedBy, changedAt, storedActor); err != nil {
 			return err
 		}
-		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title}
+		nodes[[2]string{"issue", key}] = resolvedNode{GraphNode: node, text: title, status: status}
 	}
 	return rows.Err()
 }
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node. The from side's uuids are
-// compared with artifacts.id itself, as canonical uuids, through the primary key (form F1, plan D6).
+// whose conversation owns it, else (a project document) to no node.
+// Canonical uuids compare to artifacts.id itself, keeping its primary-key index under row security.
+//
+// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
+// `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
+// answers in the document's place: the document plays no part in
+// its issue any more, and a citation of it stays valid and reaches what took its place, the issue
+// and its reads. The document read by its uuid is the document still, so its versions, its blocks
+// and its own edges stay readable. Whether a document is retired is read through a lateral join
+// that its limit keeps the planner from flattening, so that each document probes
+// artifact_retirements by its primary key, where an exists in the select list, like a flattened
+// join, is hashed over the whole table once the planner expects enough documents.
 func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	predicate, keys := `a.id = any($1::text[]::uuid[])`, CanonicalUUIDs(ids)
 	if byRefKey {
@@ -1166,30 +1219,42 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at
+		       a.created_by, a.created_at, latest.authors, latest.created_at, retirement.retired is not null
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) latest on true
+		left join lateral (
+			select true as retired from artifact_retirements r where r.artifact_id = a.id limit 1
+		) retirement on true
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), keys, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)
 	}
 	defer rows.Close()
+	// retiredIssues is the issue each retired document's address resolves to, by that address.
+	var retiredIssues map[string]string
 	for rows.Next() {
 		var id, refKey, project, slug, name, kind string
 		var issueKey, session *string
-		var primary bool
+		var primary, retired bool
 		var createdBy, authors []byte
 		var createdAt time.Time
 		var versionAt *time.Time
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt); err != nil {
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &retired); err != nil {
 			return fmt.Errorf("scan artifact node: %w", err)
 		}
 		lookup := id
 		if byRefKey {
 			lookup = refKey
+		}
+		if byRefKey && retired && issueKey != nil {
+			if retiredIssues == nil {
+				retiredIssues = make(map[string]string)
+			}
+			retiredIssues[lookup] = *issueKey
+			continue
 		}
 		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
@@ -1203,7 +1268,31 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 		}
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if len(retiredIssues) == 0 {
+		return nil
+	}
+	keys = make([]string, 0, len(retiredIssues))
+	for _, key := range retiredIssues {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	// The issue is read as the issue loader reads it, for who: an issue they may not see answers
+	// what an address nobody holds answers, as its own address would.
+	issues := make(map[[2]string]resolvedNode, len(keys))
+	if err := loadIssueNodes(ctx, q, who, "issue", false, keys, issues); err != nil {
+		return err
+	}
+	for lookup, key := range retiredIssues {
+		if issue, found := issues[[2]string{"issue", key}]; found {
+			nodes[[2]string{"artifact", lookup}] = issue
+		}
+	}
+	return nil
 }
 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
@@ -1213,7 +1302,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 // that version (blockFirstVersion); its last change is its changed version, by that version's
 // authors. It belongs to its document at its changed version.
 //
-// Its joins to artifacts and artifact_versions are lateral probes by key (resolveNodes).
+// Its joins to artifacts and artifact_versions are lateral probes by key (nodeLoader).
 func loadBlockNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	held, args := blockNodesAddressed(ids, who)
 	rows, err := q.Query(ctx, `
@@ -1336,12 +1425,9 @@ func anchorVersion(alias string) string {
 // An ask a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
-// Its joins to issues and artifacts are lateral probes by key (resolveNodes). The asks are read by
-// their uuid column itself, the ids bound as canonical uuids, through the primary key, and the id
-// of the document each belongs to is worked out in a sub-select run with offset 0, so the probe of
-// artifacts compares its primary key with a plain column: under row security an expression of the
-// ask's columns read out of jsonb in that probe's condition is held to be leaky, and artifacts is
-// read whole for every ask (form F1, plan D6).
+// The nodeLoader joins probe issues and artifacts by key. Canonical uuids probe asks' primary
+// key. An offset-0 subquery computes the document id before probing artifacts, so a non-leakproof
+// anchor expression does not turn that probe into a whole-table read under row security.
 func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	rows, err := q.Query(ctx, `
@@ -1421,10 +1507,8 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 // A comment a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
 //
-// Its joins to issues and artifacts are lateral probes by key (resolveNodes). The comments are read
-// by their uuid column itself, through the primary key, and the document each is written on is
-// worked out in a sub-select run with offset 0, so the probe of artifacts compares its primary key
-// with a plain column, as loadAskNodes' does (form F1, plan D6).
+// The nodeLoader joins probe issues and artifacts by key. Canonical uuids probe comments'
+// primary key; an offset-0 subquery computes the document id before the artifact probe.
 func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
@@ -1489,8 +1573,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 // belongs to that block, another reply to the message it answers, which shares its issue, and
 // another message to its issue; a direct message belongs to no node.
 //
-// Its join to issues is a lateral probe by key (resolveNodes). The messages are read by their uuid
-// column itself, the ids bound as canonical uuids, through the primary key (form F1, plan D6).
+// Its nodeLoader join probes issues by key. Canonical uuids probe messages' primary key.
 func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,

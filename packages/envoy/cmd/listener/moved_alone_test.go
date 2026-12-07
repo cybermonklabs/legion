@@ -1,7 +1,7 @@
 package main
 
-// moved_alone_test.go is check c-infra-6179-listener-moved-alone of dispatch://INFRA-6179: a
-// listener of this release, deployed alone beside a hub, Dispatch and broker that still run main.
+// moved_alone_test.go checks a listener of this release deployed alone beside a hub, Dispatch
+// and broker that still run main.
 // The listener is this build's binary, started as main.go starts it, on a hub whose listener user
 // holds main's listener grant, natsgrant.Listener, which this change does not alter (it is the
 // clustered hub's session listener's grant, core.ListenerPermissions), admitted either way main's
@@ -39,10 +39,10 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // mainsStreamSubjects are the subjects main's stream carries: the pinned row of generation 5, the
@@ -92,6 +92,11 @@ const (
 	movedAloneUpdateRefused   = "refused the update that adds this release's private forms"
 )
 
+// movedAloneRefusalLineSpan is how long a row waits, past the hub's log of a refusal, before it
+// counts the listener's lines: the listener writes its own line for a refusal once it reads the
+// refusal the hub sent, which on the rig's local connection takes milliseconds.
+const movedAloneRefusalLineSpan = 2 * time.Second
+
 // movedAloneRefusalMarks are the words a line carries when it reports something the hub refused:
 // the server's refusal of a subscription or a publish as nats.go reports it, the bus's reading of a
 // refused request (bus.ErrPublishDenied), and the server's refusal of the stream update
@@ -113,7 +118,7 @@ var movedAloneOverlap = natsgo.StreamConfig{Name: "MOVED_ALONE_PRIVATE", Subject
 //   - mains_grant_and_stream_by_seed: the hub's own configuration stores the listener's nkey seed,
 //     as today's static-user hubs do, and holds its user to natsgrant.Listener, main's grant, and
 //     ENVOY_NOTIFICATIONS stands as main's generation 5 configured it. A hub that stores a client's
-//     seed holds no private project (dispatch://INFRA-3862/spec#b-r-envoy-isolation), so the
+//     seed holds no private project, so the
 //     listener asks it neither for envoy_private_projects nor for the private role lanes: the
 //     hub's log holds no refusal of either (movedAloneHub.privateRequestsRefused), and the listener
 //     says so in one INFO line (privateProjectsBySeedLine). The listener starts and /readyz answers
@@ -127,7 +132,9 @@ var movedAloneOverlap = natsgo.StreamConfig{Name: "MOVED_ALONE_PRIVATE", Subject
 //     token, which the hub's auth service (natscallout) admits with natsgrant.Listener, as main's
 //     auth service answers a listener's entry. The listener asks for the bucket and subscribes the
 //     private role lanes, the hub refuses both (its log holds each refusal), and the listener logs
-//     each refusal at WARN, at most once over the run, and delivers as above, holding nothing.
+//     each refusal at WARN, at most once over the run, and delivers as above, holding nothing. Its
+//     self-health probe asks for the private role lanes again within the minute, the hub refuses
+//     that ask too, and the listener logs no second line of it.
 //   - stream_update_refused: by seed, as the first row, but the hub refuses the listener's stream
 //     update itself: a stream of its own holds every private name (movedAloneOverlap), so the
 //     server refuses the update that adds the private forms as overlapping it. Under main's grant,
@@ -214,6 +221,21 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 					t.Errorf("the hub refused the bucket %q and the private role lanes %q, want both asked for and refused under main's grant", bucket, lanes)
 				}
 				wants = append(wants, movedAloneRoleLaneRefused, movedAloneBucketRefused)
+				// The role lane asks for the private role lanes again at each self-health probe
+				// (checkRoleLane), the first one half a minute after the start, and the hub refuses
+				// that ask as it refused the first: the run then holds a refusal asked again
+				// within the minute of the first one's line, which the listener logs no line for
+				// (the bus's refusalThrottle). The hub logs the refusal before the listener reads
+				// it, so the count below waits a span past the hub's line, in which the listener's
+				// own line for it, were it to write one, reaches its output.
+				refusedAgain := testwait.Until(t, "the hub to refuse the private role lanes again, at the listener's self-health probe", func() ([]string, bool) {
+					_, again := hub.privateRequestsRefused()
+					return again, len(again) > len(lanes)
+				})
+				if took := time.Since(began); took >= time.Minute-movedAloneRefusalLineSpan {
+					t.Fatalf("UNKNOWN: the hub refused the private role lanes again (%q) %s after the listener started, too near the minute the listener logs a refusal once in for the span its line is waited for, so the row tests nothing of that once", refusedAgain, took.Round(time.Second))
+				}
+				testwait.Span(t, movedAloneRefusalLineSpan, "the listener is another process, and a refusal its throttle holds back leaves nothing in its output or the hub's state that shows it read the refusal, so only a span lets its line for the refusal, were it written, reach the output before the count")
 			}
 			if row.refusesUpdate {
 				wants = append(wants, movedAloneUpdateRefused)
@@ -312,8 +334,9 @@ func startMovedAloneHub(t *testing.T, admission movedAloneAdmission) *movedAlone
 			if raw != token {
 				return identity.Caller{}, errors.New("not the listener's token")
 			}
-			// The account as the listener's entry lists it, kind and all.
-			return identity.Caller{Account: services[0].Account, IssuedAt: issued, Expiry: issued.Add(movedAloneTokenLife)}, nil
+			// The account as the listener's entry was listed, kind and all.
+			account := identity.Account{Kind: services[0].Account.Kind, Address: movedAloneAccount}
+			return identity.Caller{Account: account, IssuedAt: issued, Expiry: issued.Add(movedAloneTokenLife)}, nil
 		},
 		Log: slog.New(slog.DiscardHandler),
 	})

@@ -4,12 +4,13 @@
 // # Durable consumers
 //
 // The daemon of project P reads the notification stream, ENVOY_NOTIFICATIONS, through the durable
-// consumers of its table (natsgrant.DaemonConsumers): legion-go-<P>-dispatch, legion-go-<P>-github,
-// legion-go-<P>-wake, legion-go-<P>-private-dispatch and legion-go-<P>-private-wake, each on one
-// filter, and reads each Dispatch consumer's filter through a short-lived probe,
-// legion-go-<P>-dispatch-probe and legion-go-<P>-private-dispatch-probe (probes). How those names
-// reach the server is legion.yaml's `consumer_names` (config.Config.ConsumerNames,
-// ConsumerSpec.Names):
+// consumers of its table (natsgrant.DaemonConsumers): legion-go-<P>-dispatch, legion-go-<P>-project,
+// legion-go-<P>-github, legion-go-<P>-wake, legion-go-<P>-private-dispatch,
+// legion-go-<P>-private-project and legion-go-<P>-private-wake, each on one filter, and reads each
+// Dispatch consumer's filter through a short-lived probe, legion-go-<P>-dispatch-probe,
+// legion-go-<P>-project-probe, legion-go-<P>-private-dispatch-probe and
+// legion-go-<P>-private-project-probe (probes). How those names reach the server is legion.yaml's
+// `consumer_names` (config.Config.ConsumerNames, ConsumerSpec.Names):
 //
 // The daemon's rows in intake_consumers are its project's family, daemon/<P>
 // (consumernames.DaemonFamily): its sentinel is the row envoy.sentinel/daemon/<P> and each record

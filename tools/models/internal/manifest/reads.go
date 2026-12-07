@@ -1,9 +1,11 @@
 package manifest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,6 +44,27 @@ func PatchPaths(path string) (map[string]bool, error) {
 	return paths, nil
 }
 
+// AbsoluteLinkRefusal says why a fault must not patch one of the paths it
+// names, or "" when it may patch each of them. A fault may retarget only a
+// relative link: a scratch tree copies no absolute link, and the preimage of
+// such a patch is a path of the machine that wrote it.
+func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
+	for _, name := range slices.Sorted(maps.Keys(paths)) {
+		path := filepath.Clean(name)
+		full := filepath.Join(root, path)
+		info, err := os.Lstat(full)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(full)
+		if err != nil || !filepath.IsAbs(target) {
+			continue
+		}
+		return fmt.Sprintf("retargets %s, a symlink whose target %s is absolute; a fault may retarget only a relative link", path, target)
+	}
+	return ""
+}
+
 type readPath struct{ path, role string }
 type validationRead struct{ glob, model, role string }
 
@@ -71,7 +94,7 @@ func faultPatchPaths(model object) ([]readPath, error) {
 	return paths, nil
 }
 
-func validationPaths(m object, root string) ([]readPath, error) {
+func validationPaths(ctx context.Context, m object, root string, forCopy bool) ([]readPath, error) {
 	var paths []readPath
 	add := func(value any, role string) error {
 		if !relative(value) {
@@ -170,11 +193,86 @@ func validationPaths(m object, root string) ([]readPath, error) {
 			return nil, errors.New("bad Go test path")
 		}
 		module := filepath.Clean(test.text("module"))
-		paths = append(paths, readPath{module, goModuleDirectory},
-			readPath{filepath.Join(module, "go.mod"), "Go module file"},
-			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+		modFile := filepath.Join(module, "go.mod")
+		hasModule := RegularFile(filepath.Join(root, modFile))
+		paths = append(paths, readPath{module, goModuleDirectory})
+		if forCopy || !hasModule {
+			paths = append(paths, readPath{modFile, "Go module file"})
+		}
+		paths = append(paths, readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+		if hasModule {
+			workspace, err := Workspace(ctx, root, module)
+			if err != nil {
+				return nil, err
+			}
+			if forCopy {
+				// Nested commands need the full modules to validate every
+				// model. Copy the targets of linked go.mod files too.
+				for _, local := range workspace.Directories[1:] {
+					paths = append(paths, readPath{local, "Go workspace module"})
+				}
+				for _, local := range workspace.Directories {
+					pin := filepath.Join(local, "go.mod")
+					read, err := workspace.Resolve(pin)
+					if err != nil {
+						return nil, err
+					}
+					if read != pin {
+						paths = append(paths, readPath{read, "Go module file"})
+					}
+				}
+			} else {
+				// The CI gate lists the compiled packages separately. The
+				// workspace walk adds metadata, not module source trees.
+				pins, err := workspace.ModulePins()
+				if err != nil {
+					return nil, err
+				}
+				for _, pin := range pins {
+					paths = append(paths, readPath{pin, "Go module pin"})
+				}
+			}
+			for _, input := range workspace.Inputs {
+				if forCopy || workspace.links[input] != "" {
+					paths = append(paths, readPath{input, "Go replacement path"})
+				}
+			}
+			for _, missing := range workspace.Missing {
+				role := "Go replacement target"
+				if filepath.Base(missing) == "go.mod" {
+					role = "Go module pin"
+				}
+				paths = append(paths, readPath{missing, role})
+			}
+		}
 	}
 	return paths, nil
+}
+
+// ValidationInputs lists the source paths a nested command needs to load the
+// complete manifest before it applies model selection.
+func ValidationInputs(ctx context.Context, root string) ([]string, error) {
+	m, err := read(root)
+	if err != nil {
+		return nil, err
+	}
+	var inputs []string
+	for _, item := range m.models {
+		model, ok := item.(object)
+		if !ok {
+			return nil, errors.New("expected a model object")
+		}
+		paths, err := validationPaths(ctx, model, root, true)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			if path.role != goModuleDirectory && !(path.role == "fault patch target" && path.path == ".") {
+				inputs = append(inputs, path.path)
+			}
+		}
+	}
+	return inputs, nil
 }
 
 // A path's first unspellable component and everything below it are covered by
@@ -190,7 +288,7 @@ func globSpelling(root, path string) string {
 }
 
 // manifestReads reads just enough of the manifest to derive paths, without validation or output.
-func manifestReads(root string) ([]validationRead, error) {
+func manifestReads(ctx context.Context, root string) ([]validationRead, error) {
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
@@ -210,19 +308,23 @@ func manifestReads(root string) ([]validationRead, error) {
 		if !ok {
 			return nil, v.error("id", "expected a model id")
 		}
-		paths, err := validationPaths(model, root)
+		paths, err := validationPaths(ctx, model, root, false)
 		if err != nil {
 			return nil, v.error("", err.Error())
 		}
 		for _, p := range paths {
-			// The module's existence is checked, but only go.mod and the
-			// named package inside it are inputs to validation.
+			// The module's existence is checked, but its directory is not
+			// a source input.
 			if p.role == goModuleDirectory {
 				continue
 			}
 			path := p.path
 			full := filepath.Join(root, path)
 			switch {
+			case p.role == "Go replacement path":
+			case p.role == "Go module pin":
+				// Keep the pin even when absent; the CI reader covers it
+				// at its nearest existing parent until it is created.
 			case fileKind(full, "file"):
 			case !fileKind(full, "path"):
 				path = filepath.Join(nearestExistingParent(root, path), "**")
@@ -242,8 +344,8 @@ func manifestReads(root string) ([]validationRead, error) {
 }
 
 // DerivedReads returns the sorted, deduplicated glob file consumed by the text-checks gate.
-func DerivedReads(root string) (string, error) {
-	entries, err := manifestReads(root)
+func DerivedReads(ctx context.Context, root string) (string, error) {
+	entries, err := manifestReads(ctx, root)
 	if err != nil {
 		return "", err
 	}

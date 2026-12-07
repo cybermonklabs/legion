@@ -1,3 +1,5 @@
+/** @stack real the picker's rows come from the server's search and its registry read, and the row
+ *  that reaches another project's node is that search answering across projects */
 import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
@@ -13,11 +15,13 @@ import {
   getArtifactText,
   syncArchitectureSource,
 } from "./api";
+import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
+import { modKey } from "./keyboard-palette";
 import {
   commentField,
   documentHit,
@@ -479,7 +483,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     // Ctrl+K reference dialog is imported nowhere" holds that the dialog's module is gone.
     await field.fill("");
     await openRefPicker(field, "@ca");
-    await field.press("Control+k");
+    await field.press(`${await modKey(page)}+k`);
     await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
     await expect(page.getByRole("dialog")).toHaveCount(1);
@@ -762,7 +766,8 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
 });
 
 // SLOW(>=2s): a project, an issue and a priority, then the four pages that hold the seven boxes
-// the writing list leaves without a picker, each written into at every door.
+// the writing list leaves without a picker, each written into at every door; Settings' group
+// members box for an existing group needs a group, which the test makes there.
 test("each box the writing list leaves without a picker opens none at any door", async ({
   browser,
 }) => {
@@ -808,25 +813,6 @@ test("each box the writing list leaves without a picker opens none at any door",
     await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
     await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
 
-    // A new group's members, and then that group's members as its owner edits them.
-    await page.goto("/settings#groups-heading");
-    const groups = page.getByRole("region", { name: "Groups", exact: true });
-    const newMembers = groups.getByRole("textbox", {
-      name: "Member emails (separate with commas or lines)",
-    });
-    await expectNone("access-group-create-members", newMembers);
-    await groups.getByRole("textbox", { name: "Group name" }).fill("picker-free");
-    await newMembers.fill("riley@example.test");
-    await groups.getByRole("button", { name: "New group" }).click();
-    const group = groups.getByRole("row").filter({
-      has: page.getByRole("rowheader", { name: "picker-free", exact: true }),
-    });
-    await group.getByRole("button", { name: "Edit members" }).click();
-    await expectNone(
-      "access-group-edit-members",
-      group.getByRole("textbox", { name: "Member emails for picker-free" })
-    );
-
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);
     await expectIssuePageDrawn(page);
@@ -834,6 +820,24 @@ test("each box the writing list leaves without a picker opens none at any door",
     const issueTitle = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expectNone("issue-title", issueTitle);
     await page.keyboard.press("Escape");
+
+    await page.goto("/settings#groups-heading");
+    const groups = page.getByRole("region", { name: "Groups", exact: true });
+    const newMembers = groups.getByRole("textbox", {
+      name: "Member emails (separate with commas or lines)",
+    });
+    await expectNone("access-group-create-members", newMembers);
+    await groups.getByRole("textbox", { name: "Group name" }).fill("release-reviewers");
+    await newMembers.fill("riley@example.test");
+    await groups.getByRole("button", { name: "New group" }).click();
+    const group = groups.getByRole("row").filter({
+      has: page.getByRole("rowheader", { name: "release-reviewers", exact: true }),
+    });
+    await group.getByRole("button", { name: "Edit members" }).click();
+    await expectNone(
+      "access-group-edit-members",
+      groups.locator("[data-access-group-edit-members]")
+    );
 
     // Every box whose rows the list leaves all without a picker is reached here, but Threads'
     // two, which issue-page-threads.e2e.ts reaches with the rest of Threads.
@@ -892,6 +896,58 @@ test("in the document body `#` and a space make a heading, and the picker the `#
     await alice.close();
   }
 });
+
+for (const trigger of ["@", "#", "[["] as const) {
+  // SLOW(>=2s): seed two picker targets, open the live spec and wait for the saved reference.
+  test(`in the document body the keyboard takes a row of the \`${trigger}\` picker`, async ({
+    page,
+  }) => {
+    const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n`);
+    const candidates = new Map<string, string>();
+    for (const suffix of ["alpha", "beta"]) {
+      const title = `Keyboard ${suffix}`;
+      if (trigger === "@") {
+        candidates.set(`Agents: ${title}`, `dispatch://agent/keyboard-${suffix}`);
+      } else if (trigger === "#") {
+        const issue = await createIssue({ project: "CORE", title });
+        candidates.set(`Issues: ${title}`, `dispatch://${issue.key}`);
+      } else {
+        const { artifact } = await createProjectDocument("CORE", {
+          content: "A document the keyboard can pick.\n",
+          name: `${title}.md`,
+        });
+        candidates.set(`Documents: ${artifact.name}`, `dispatch://CORE/artifact/${artifact.slug}`);
+      }
+    }
+    if (trigger === "@") {
+      await setLiveSessions(
+        ["alpha", "beta"].map((suffix) => ({
+          session_id: `keyboard-${suffix}`,
+          title: `Keyboard ${suffix}`,
+        }))
+      );
+    }
+
+    await openSpec(page, document.owner.issue, ANCHOR);
+    await placeCaret(page, "after", ANCHOR);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(`${trigger}Keyboard`);
+    const list = refPicker(page);
+    const rows = list.getByRole("option");
+    await expect
+      .poll(async () => new Set(await pickerRows(list)))
+      .toEqual(new Set(candidates.keys()));
+    await expect(rows.first()).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("ArrowDown");
+    await expect(rows.nth(1)).toHaveAttribute("aria-selected", "true");
+    // One read is safe here: the poll above settled both rows, and the selection moved already.
+    const picked = candidates.get((await pickerRows(list))[1]);
+    if (picked === undefined) throw new Error("The selected row was not a seeded reference");
+    await page.keyboard.press("Enter");
+    await expect(list).toHaveCount(0);
+    await expect.poll(() => savedDocument(page, document), { timeout: 10_000 }).toContain(picked);
+  });
+}
 
 // SLOW(>=2s): seed the reference world, then open the issue composer and its live document.
 test("a delivering comment picker omits non-routable sessions that the document can cite", async ({

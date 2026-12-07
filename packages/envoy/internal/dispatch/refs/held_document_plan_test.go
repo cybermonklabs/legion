@@ -60,7 +60,7 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	tuples := make([]graphstore.Tuple, 0, 2*heldDocumentPlanBlocks)
 	for index := range heldDocumentPlanBlocks {
 		address := blockNodeAddress(refKey, fmt.Sprintf("b%05d", index))
-		node := blockNode(address, IndexedVersion{RefKey: refKey, Writer: who}, at, graphstore.StateLive)
+		node := blockNode(address, IndexedVersion{RefKey: refKey, Writer: who}, at, graphstore.StateLive, BlockSupertag)
 		node.SourceEvent = cause
 		nodes = append(nodes, node)
 		tuples = append(tuples,
@@ -157,7 +157,7 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 // state after it: the members joined to graph_nodes plainly, under that same test.
 var heldDocumentJoinBefore = []explaintest.Part{
 	{
-		Name: "the join to graph_nodes", Opens: "cross join lateral (", Closes: "left join lateral (",
+		Name: "the join to graph_nodes", Opens: "cross join lateral (", Closes: "where node.state <> ",
 		Text: "join graph_nodes n on n.kind = '" + BlockNodeKind + "' and n.id = member.id\n\t\t\tand n.state <> '" +
 			graphstore.StateGone + "'\n\t\t",
 	},

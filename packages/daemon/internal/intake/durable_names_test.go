@@ -462,7 +462,7 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	private := tableRow(spec.Project, "private-wake")
 	const tries = 4
 	for try := 1; try <= tries; try++ {
-		if _, err := d.open(context.Background(), private); !errors.Is(err, consumernames.ErrConsumerLimit) {
+		if _, _, err := d.open(context.Background(), private, nil); !errors.Is(err, consumernames.ErrConsumerLimit) {
 			t.Fatalf("try %d: open %s at the cap = %v, want the cap's refusal", try, private.Name, err)
 		}
 		d.mu.Lock()
@@ -941,8 +941,8 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if want := tableNames(spec.Project); !slices.Equal(names, want) {
 		t.Fatalf("Lag names %v, want the logical names %v", names, want)
 	}
-	if lags[1].Waiting != 1 {
-		t.Fatalf("Lag of %s waits %d, want the one message published", github, lags[1].Waiting)
+	if waits := lags[slices.Index(names, github)].Waiting; waits != 1 {
+		t.Fatalf("Lag of %s waits %d, want the one message published", github, waits)
 	}
 
 	current := currentName(t, pool, github)

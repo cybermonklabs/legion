@@ -824,6 +824,11 @@ func holdV2SchemaToFields(t *testing.T, name string, goType reflect.Type, schema
 	fields := openAPIJSONFields(goType)
 	declared := map[string]bool{}
 	for _, field := range fields {
+		// A field no answer carries is left out of the document (unservedFields, the emitter's
+		// interceptProp), so no property holds it.
+		if _, unserved := unservedFields[rawFieldKeyOf{goType, field.name}]; unserved {
+			continue
+		}
 		declared[field.name] = true
 		property, holds := properties[field.name]
 		if !holds {
@@ -1011,6 +1016,15 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	}
 	if got["ANSWER_NOT_KEPT"] != "*" {
 		t.Errorf("components.x-refusal-codes gives ANSWER_NOT_KEPT %v, want *: its status is the call's", got["ANSWER_NOT_KEPT"])
+	}
+	for name := range credentialCreationRows {
+		method, pattern, _ := strings.Cut(name, " ")
+		if !strings.HasPrefix(pattern, "/api/v2/") {
+			continue
+		}
+		if status := document.Paths[pattern][strings.ToLower(method)].RefusalCodes[apicode.BrowserSignInRequired.Name()]; status != float64(http.StatusForbidden) {
+			t.Errorf("%s lists BROWSER_SIGN_IN_REQUIRED at %v, want 403", name, status)
+		}
 	}
 
 	operations := 0

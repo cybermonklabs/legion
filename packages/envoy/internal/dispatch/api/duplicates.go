@@ -156,7 +156,10 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // the function reads the GIN index as its owner, narrows by the project ($1), applies the viewer
 // rule of its table's policy and answers keys, by which the statement reads each issue and
 // document under row security. The rule is the policy's own, so the limit of five candidates
-// counts no issue the filer cannot read and loses none it can.
+// counts no issue the filer cannot read and loses none it can. Each kind's probes are taken in a
+// materialized CTE of their own (issue_matches, document_matches), so each function runs once a
+// term, whatever order the planner gives the joins to issues and artifacts, as search's arms take
+// theirs (matchedOnce).
 //
 // Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
 // per-candidate `sum(idf) from term_weights where search @@ tq` - because that tests each
@@ -182,17 +185,25 @@ with term_weights as (
     from unnest($2::text[], $3::float8[]) w(lexeme, idf)
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
-hits as (
-  select i.key, w.lexeme, w.idf
+issue_matches as materialized (
+  select w.lexeme, w.idf, found.key
     from term_weights w
     cross join lateral dispatch_issue_matches(w.tq, $1) found
-    join issues i on i.key = found.key
+),
+document_matches as materialized (
+  select w.lexeme, w.idf, found.artifact_id
+    from term_weights w
+    cross join lateral dispatch_document_matches(w.tq, $1) found
+),
+hits as (
+  select i.key, w.lexeme, w.idf
+    from issue_matches w
+    join issues i on i.key = w.key
    where i.status <> 'done' and i.key <> all($4::text[])
   union
   select i.key, w.lexeme, w.idf
-    from term_weights w
-    cross join lateral dispatch_document_matches(w.tq, $1) found
-    join artifacts a on a.id = found.artifact_id and a.kind = 'doc' and a.is_primary
+    from document_matches w
+    join artifacts a on a.id = w.artifact_id and a.kind = 'doc' and a.is_primary
     join issues i on i.key = a.issue_key
    where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
 ),

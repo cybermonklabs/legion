@@ -207,6 +207,7 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:    database,
+		Request:  storetest.Request(t, database),
 		Events:   events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Origins:  testOrigins,

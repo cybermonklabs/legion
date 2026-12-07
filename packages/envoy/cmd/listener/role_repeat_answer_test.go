@@ -46,7 +46,7 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 	rig := newSenderLimitRig(t)
 	rig.limit(600, 20)
 
-	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+	forwards := rig.interceptForwards(func(_ int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 		return forward()
 	})
 
@@ -133,9 +133,9 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 		t.Cleanup(func() { rig.deps.delivery = saved })
 		inProcess := fmt.Errorf("%w: %w", bus.ErrForwardNotStored,
 			&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-		made := rig.interceptForwards(func(n int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		made := rig.interceptForwards(func(n int, forward func() (func() (contracts.StoredAck, error), error)) (func() (contracts.StoredAck, error), error) {
 			if n == 1 {
-				return func() (bus.StoredAck, error) { return bus.StoredAck{}, inProcess }, nil
+				return func() (contracts.StoredAck, error) { return contracts.StoredAck{}, inProcess }, nil
 			}
 			return forward()
 		})

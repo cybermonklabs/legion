@@ -90,8 +90,8 @@ const SECTION_TOP_UNDER_GRANTS = 1300;
  *  rectangle the placement measures and the page's scroll are stated here: Settings brings the
  *  section into view through `placeInView` (`features/doc/readers-place.ts`), which measures
  *  what the browser's own `scrollIntoView()` would do and writes it through the page's
- *  `scrollBy`. `placements` is where each of those writes left the page. The section the
- *  address names is `section`, Architecture sources unless a row names another. */
+ *  `scrollBy`. `placements` is where each of those writes left the page. `section` is the id of
+ *  the heading the address names, the one element the layout gives a place down the page. */
 function installPageLayout(section: string = ARCHITECTURE_SOURCES_HEADING_ID): {
   placements: number[];
   restore: () => void;
@@ -171,7 +171,7 @@ test("Settings scrolls to Groups after the full member identity arrives", async 
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
-      <MemoryRouter initialEntries={[`/settings#${GROUPS_HEADING_ID}`]}>
+      <MemoryRouter initialEntries={["/settings#groups-heading"]}>
         <QueryClientProvider client={queryClient}>
           <SettingsPage />
         </QueryClientProvider>
@@ -186,8 +186,7 @@ test("Settings scrolls to Groups after the full member identity arrives", async 
       member_kind: "full",
       scopes: ["person", "approve"],
     });
-    await waitFor(() => expect(window.scrollY).toBe(SECTION_TOP));
-    expect(screen.getByRole("heading", { name: "Groups" }).id).toBe(GROUPS_HEADING_ID);
+    await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
     expect(screen.queryByRole("heading", { name: "Members" })).not.toBeInTheDocument();
   } finally {
     cleanup();

@@ -20,15 +20,18 @@ export type LegionRole = (typeof LEGION_ROLES)[number];
 /** A phase worker's claim role. This is a string; `isStepRole` checks the grammar at runtime. */
 export type LegionStepRole = string;
 
-/** The design-gate steps a Legion deployment can gate, each naming one document of a root issue
- * a person must approve before the tree's work runs: `decisions` names the issue's decisions
- * document, `criteria` its Verification document, `spec` its primary document.
- *
- * One tuple serves both wire contracts that carry these words — the daemon's own API
- * (`legion-api.ts`) and the list it publishes onto its Dispatch project row
- * (`dispatch-api.ts`) — so a step added here reaches both schemas and every message built from
- * them rather than two lists kept in step by hand. */
-export const GATED_STEPS = ["decisions", "criteria", "spec"] as const;
+/** The design-gate steps a Legion deployment gates, each naming one document of a root issue a
+ * person must approve before the tree's work runs: `criteria` its Verification document, `spec`
+ * its primary document. The daemon's own API (`legion-api.ts`) and pi-legion's `register_gate`
+ * take this list. The `decisions` step is gone: decisions are nodes of the spec. */
+export const DESIGN_GATE_STEPS = ["criteria", "spec"] as const;
+
+/** The steps a Dispatch project row's `gated_steps` may hold as this build reads it: the
+ * design-gate steps and `decisions`, which a Dispatch server of the release before still
+ * answers. This build writes `decisions` nowhere.
+ */
+// kept for one release: contract-read-side
+export const GATED_STEPS = ["decisions", ...DESIGN_GATE_STEPS] as const;
 
 /** The scale of a plan's rating, `planRating`: the whole numbers from 1 (the plan cost the work)
  * to 5 (the plan fit the work). This is its one definition. The plugin's `plan_rating`, the
@@ -68,11 +71,28 @@ export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
 }
 
+/** The names of the step grammar an issue pod uses for itself, which no role a deployment defines
+ * may take: the launcher's own log prefix, the test database program's and the Go runtime's crash
+ * lines of the launcher (`launcher`, `legion-testpg`, `panic`, `runtime`), and the pod's own
+ * entries of its roles directory (`testpg`, `workload-identity`, `session-writer`). The Go daemon's
+ * `claim.PodNames` is its twin, which its loader refuses as a role's name. */
+const POD_NAMES: readonly string[] = [
+  "launcher",
+  "legion-testpg",
+  "panic",
+  "runtime",
+  "testpg",
+  "workload-identity",
+  "session-writer",
+];
+
 /** Whether a claim of an issue can be on `role`: each of Legion's six, and each role a deployment
- * defines, a name of `^[a-z][a-z0-9-]{0,31}$`. The controller is none: its claim holds no issue.
- * The one definition of a role of the step grammar; the Go daemon's `claim.IsRole` is its twin. */
+ * defines, a name of `^[a-z][a-z0-9-]{0,31}$` that is none of `POD_NAMES`. The controller is none:
+ * its claim holds no issue. The one definition of a role of the step grammar. It takes `sub-owner`,
+ * the name the Go daemon reserves for a task's sub-owner, whose `claim.IsRole` refuses that name
+ * besides the controller's and `POD_NAMES`, so the daemon builds no token of it. */
 export function isStepRole(role: string): boolean {
-  return role !== "controller" && STEP_ROLE.test(role);
+  return role !== "controller" && !POD_NAMES.includes(role) && STEP_ROLE.test(role);
 }
 
 export function isLegionProjectToken(project: string): boolean {

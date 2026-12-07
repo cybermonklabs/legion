@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -1023,13 +1022,17 @@ func (h *reachHub) deleteConsumer(t *testing.T, name string) {
 }
 
 // sampleOf is a subject c's filter holds, on which the test stores a message for c: the filter
-// itself when it names one subject, else the filter with its last token, >, read as one token.
+// itself when it names one subject, else the filter with each wildcard token, * anywhere or a
+// last >, read as the one token "reach".
 func sampleOf(t *testing.T, c natsgrant.DaemonConsumer) string {
 	t.Helper()
-	subject := c.Filter
-	if prefix, wildcard := strings.CutSuffix(c.Filter, ">"); wildcard {
-		subject = prefix + "reach"
+	tokens := strings.Split(c.Filter, ".")
+	for i, token := range tokens {
+		if token == "*" || (token == ">" && i == len(tokens)-1) {
+			tokens[i] = "reach"
+		}
 	}
+	subject := strings.Join(tokens, ".")
 	if strings.ContainsAny(subject, "*>") || !c.Holds(subject) {
 		t.Fatalf("%s's filter %s gives no subject to store a message on: %s", c.Name, c.Filter, subject)
 	}
@@ -1253,13 +1256,12 @@ func verifyPlatformTokens(tokens ...string) func(context.Context, string) (ident
 		if !slices.Contains(tokens, raw) {
 			return identity.Caller{}, errors.New("the token did not verify")
 		}
-		account, err := natscred.Identity(raw)
+		address, err := natscred.Identity(raw)
 		if err != nil {
 			return identity.Caller{}, err
 		}
-		return identity.Caller{
-			Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: issued.Add(time.Hour),
-		}, nil
+		account, err := config.ParseAccount("the platform token", address, address)
+		return identity.Caller{Account: account, IssuedAt: issued, Expiry: issued.Add(time.Hour)}, err
 	}
 }
 

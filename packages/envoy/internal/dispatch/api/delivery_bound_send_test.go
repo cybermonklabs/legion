@@ -146,7 +146,7 @@ func TestABoundSendTakesAnUnpinnedAttemptAndPinsTheSessionItsTargetResolvedTo(t 
 		t.Fatalf("open the unpinned attempt 1: %v", err)
 	}
 
-	attempt, err := direct.deliverMessageResuming(store.WithViewer(context.Background(), personViewer(t, database, "alice")), message, "steer", alice, nil, 1)
+	attempt, err := direct.deliverMessageWith(store.WithViewer(context.Background(), personViewer(t, database, "alice")), message, "steer", alice, nil, 1, nil)
 	if err != nil {
 		t.Fatalf("bound send of the unpinned attempt 1: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestABoundSendOfADeletedMessageWithNoAttemptOpensNoneAndSendsNothing(t *tes
 		t.Fatalf("delete the message: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 
-	_, err = direct.deliverMessageResuming(store.WithViewer(context.Background(), personViewer(t, database, "alice")), message, "steer", alice, nil, 1)
+	_, err = direct.deliverMessageWith(store.WithViewer(context.Background(), personViewer(t, database, "alice")), message, "steer", alice, nil, 1, nil)
 	if !errors.Is(err, errAttemptNotPending) {
 		t.Fatalf("bound send of the deleted message's first attempt: err=%v, want errAttemptNotPending", err)
 	}
@@ -266,7 +266,7 @@ func TestACommentResumeSendsNothingBesideALiveSenderAndTakesTheAttemptOnceItLaps
 // The urgency a targeted message was sent with lives on its attempt row
 // (message_deliveries.urgency, migration 0158), and the claim of a bound send reads it from there
 // (pendingMessageDelivery). The delivery sweep therefore carries no urgency of its own - its
-// resumeOwedDelivery hands deliverMessageResuming the attempt's number and nothing else - and a
+// resumeOwedDelivery hands deliverMessageWith the attempt's number and nothing else - and a
 // stranded urgent message it resumes still reaches the listener as urgent, not as a plain steer.
 func TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()

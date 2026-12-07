@@ -351,7 +351,11 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 // Every project it changes is logged on a line of its own, with the mode it ran in and how many
 // items it applied, which is what says on a running server that the pass read a queue rather than
 // every item of every project.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
+	ctx = store.WithSystemWork(ctx)
 	started := time.Now()
 	projects, err := searchTermStatsProjects(ctx, pool)
 	if err != nil {
@@ -412,7 +416,11 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 // searchTermStatsLease for one interval, so one process refreshes per interval however many serve
 // the database; leases is required, as it is of every leased loop. The ticks are
 // duty.RunLeased's, a ticker's: the first at the moment the call starts, then one each interval.
+//
+// It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
+// statements under it run on the system pool whatever context its caller hands it (plan D3).
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+	ctx = store.WithSystemWork(ctx)
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		RefreshEverySearchTermStats(ctx, pool)
 	})
@@ -590,13 +598,7 @@ select l.lexeme, l.tf, quote_literal(l.lexeme),
 // viewer rule of its table's policy, and answers keys, by which the exists reads each row under
 // row security and tests the exclusions. A function is planned on its own, for every row it
 // matches, so the document arm's lexeme test is costed for every document it matches and the GIN
-// index answers it, which `offset 0` held when the arm tested the vector itself: folded into the
-// exists around it, the arm was costed as the search for a single row, for which a scan of the
-// whole table starts cheapest, and that scan then detoasted one document vector after another
-// until it met a match - a cost paid again for every lexeme the arms before it left unanswered,
-// which made a probe of twenty rare words cost seconds. Answered from the index, the probe read
-// tens of milliseconds at twenty rare lexemes on the measurement database where the release before
-// that change read about ten seconds.
+// index answers it.
 //
 // An item on no document (an issue's comment or ask) is never the excluded document's, so the
 // document test applies only when $4 names one: `is distinct from` a null $4 would leave out

@@ -27,6 +27,7 @@ import (
 // the first row is refused project_access_unknown; check the member kind before it, and the second
 // row is refused member_kind_unknown; the test fails naming that label.
 func TestARefusalOfTheBrokersTokenBeforeAnyAnswerIsNamedSo(t *testing.T) {
+	t.Parallel()
 	refused := func(context.Context, string, string) (projectaccess.Answer, error) {
 		return projectaccess.Answer{}, dispatchread.ErrBrokerRefused
 	}

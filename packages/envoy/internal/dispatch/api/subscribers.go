@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // subscriber is a session whose persisted Envoy interests include an issue's
@@ -34,6 +36,10 @@ import (
 // is no longer what makes a subscriber live: a stalled session is listed, named unresponsive,
 // and still receives - its events wait for it - which is what a reader of this list needs to
 // tell from an ended one. State is empty for a session the registry holds no record of.
+//
+// A session the reader does not see (access.SessionClause) reads as a session id that neither the
+// registry nor the listener's session cache knows (subscribersOf): its interest row's Topics,
+// Removable and Via, the row's updated_at as LastSeen, an empty Title, Live false and no State.
 type subscriber struct {
 	SessionID string   `json:"session_id"`
 	Title     string   `json:"title"`
@@ -127,8 +133,12 @@ func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, base s
 
 // subscribersOf is every session whose Envoy interests deliver the events published under base,
 // newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
-// GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. It writes
-// the listener's refusal itself and answers false.
+// GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. Each
+// matching interest row is listed, and a session the request's viewer does not see
+// (hiddenSubscriberSessions) is listed as a session id that neither the registry nor the
+// listener's session cache knows is: it takes nothing from either, so its row's updated_at is its
+// last_seen, which the list is sorted by. It writes the listener's refusal, and a failed read of
+// that sight, itself and answers false.
 func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base string) ([]subscriber, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -151,28 +161,41 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		registered[session.SessionID] = session
 	}
 
-	result := make([]subscriber, 0)
+	// The interest rows whose topics deliver base's events, each holding only those topics.
+	matching := interests[:0]
 	for _, interest := range interests {
-		matched := matchingTopics(interest.Topics, base)
-		if len(matched) == 0 {
-			continue
+		if interest.Topics = matchingTopics(interest.Topics, base); len(interest.Topics) > 0 {
+			matching = append(matching, interest)
 		}
-		entry := subscriber{SessionID: interest.SessionID, Topics: matched, LastSeen: interest.UpdatedAt}
-		// A listener that restarted since the session died, or one that predates the field,
-		// sends no last_seen; the row's own updated_at is then the closest it has.
-		if interest.LastSeen > 0 {
-			entry.LastSeen = interest.LastSeen
-		}
-		if exact := exactTopics(matched, base); len(exact) > 0 {
+	}
+	hidden, err := hiddenSubscriberSessions(r.Context(), s.maskPool(), matching)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+
+	result := make([]subscriber, 0, len(matching))
+	for _, interest := range matching {
+		entry := subscriber{SessionID: interest.SessionID, Topics: interest.Topics, LastSeen: interest.UpdatedAt}
+		if exact := exactTopics(interest.Topics, base); len(exact) > 0 {
 			entry.Removable = true
 		} else {
-			entry.Via = matched[0]
+			entry.Via = interest.Topics[0]
 		}
-		if session, ok := registered[interest.SessionID]; ok {
-			entry.Title = session.Title
-			entry.State = session.State
-			entry.Live = session.State == envoy.StateLive
-			entry.LastSeen = session.LastSeen
+		// A session the viewer does not see takes neither the listener's heartbeat nor the
+		// registry's record, as a session id neither of them knows takes none.
+		if !hidden[interest.SessionID] {
+			// A listener that restarted since the session died, or one that predates the field,
+			// sends no last_seen; the row's own updated_at is then the closest it has.
+			if interest.LastSeen > 0 {
+				entry.LastSeen = interest.LastSeen
+			}
+			if session, ok := registered[interest.SessionID]; ok {
+				entry.Title = session.Title
+				entry.State = session.State
+				entry.Live = session.State == envoy.StateLive
+				entry.LastSeen = session.LastSeen
+			}
 		}
 		result = append(result, entry)
 	}
@@ -183,6 +206,21 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		return result[left].SessionID < result[right].SessionID
 	})
 	return result, true
+}
+
+// hiddenSubscriberSessions is the set of the sessions of interests that the request's viewer does
+// not see (hiddenDeliverySessions: the session rule access.SessionClause, which the agents list
+// keeps too), read in one statement through q under that viewer. A context with no viewer, and a
+// viewer that sees every project, read nothing and build no list of ids.
+func hiddenSubscriberSessions(ctx context.Context, q queryer, interests []listenerwire.InterestRow) (map[string]bool, error) {
+	if viewer, ok := store.ViewerFrom(ctx); !ok || viewer.SeesEveryProject() {
+		return nil, nil
+	}
+	ids := make([]string, len(interests))
+	for index, interest := range interests {
+		ids[index] = interest.SessionID
+	}
+	return hiddenDeliverySessions(ctx, q, ids)
 }
 
 func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {

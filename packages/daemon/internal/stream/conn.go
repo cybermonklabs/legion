@@ -411,12 +411,12 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-// AdoptWorkingCopy asks the shim to set the author of its workspace's working copy. The shim
-// runs the command within timeout; the answer is awaited for that plus the RPC timeout, the
-// round trip (worker-rpc.ts:492-505).
-func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, timeout time.Duration) error {
+// AdoptWorkingCopy asks the shim to set the author of the working copy of the task whose branch
+// is branch, "" for the issue's own. The shim runs the command within timeout; the answer is
+// awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505).
+func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) error {
 	id := rand.Text()
-	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
@@ -475,12 +475,16 @@ func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout ti
 }
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag on
-// origin holds. The shim runs its two jj reads within timeout; the answer is awaited for that plus
-// the RPC timeout, the round trip. A shim built before the read forwards it to OMP, whose
-// unknown-command answer is a refusal like the shim's own.
-func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration) (runtime.WorkspaceWork, error) {
+// origin holds, leaving out mergedHeads, the final heads of the issue's merged pull requests, and
+// their ancestors (shimwire.WorkspaceWork.MergedHeads). The shim runs its jj reads within timeout;
+// the answer is awaited for that plus the RPC timeout, the round trip. A frame the wire refuses,
+// more heads than shimwire.MaxWorkspaceWorkMergedHeads or a head that is not a commit id among
+// them, is the read's error and is not sent. A shim built before the read forwards it to OMP, whose
+// unknown-command answer is a refusal like the shim's own; a shim built before the heads ignores
+// them.
+func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	id := rand.Text()
-	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds())}
+	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
 	if err := frame.Validate(); err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}

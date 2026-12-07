@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,9 +35,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-const heldIntakeProject = "CAPTURE"
+const heldIntakeProject = "PRIV"
 const heldRoleExceptions = "notifications.envoy.exceptions.notifications.role."
-const heldIssueSubject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
+const heldIssueSubject = "notifications.dispatch.issue.PRIV.PRIV-3.issue.updated"
 
 // heldHoldWaits is the words of the line a position reading logs for a Dispatch consumer that is
 // not open and whose probe is unconfirmed.
@@ -102,6 +103,8 @@ func requireHeldGrantCalls(t *testing.T, table []natsgrant.DaemonConsumer) {
 // Each run also holds an admission hold over a private Dispatch filter the daemon cannot read
 // (requireAHoldWaitsOnAnUnreadPrivateFilter), whose probe's unconfirmed readings are the only ones
 // the run allows.
+// Before Run starts, adding and removing RANK changes no JetStream request. While Run runs, only
+// the update published between the add and remove applies. PRIV's own updates apply in both forms.
 func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 	// Not parallel: Lag's production info requests have a two-second bound, a wall-clock bound the load of tests beside it can cross. Do not add competing rows.
 	table, err := natsgrant.DaemonConsumers(heldIntakeProject)
@@ -134,6 +137,7 @@ func TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry(t *testing.T) {
 			hub := testnatscallout.Start(t, row.service+"="+intake.GrantAccount, intake.GrantToken, options...)
 			logs := &testlog.Buffer{}
 			spec := intake.GrantConsumerSpec(logs)
+			spec.Project = heldIntakeProject
 			// A normal NAK fits inside the first hour. The two-hour retry below falls past
 			// the retention cutoff, without shortening the stream's actual retention.
 			spec.RetentionMargin = natsgrant.NotificationStreamMaxAge - time.Hour
@@ -276,7 +280,15 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 			}
 		}
 	}
-	js, err := jetstream.New(conn)
+	var requestMu sync.Mutex
+	var requests []string
+	js, err := jetstream.New(conn, jetstream.WithClientTrace(&jetstream.ClientTrace{
+		RequestSent: func(subject string, _ []byte) {
+			requestMu.Lock()
+			requests = append(requests, subject)
+			requestMu.Unlock()
+		},
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,8 +317,27 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	}
 	consumers := open()
 	requireHeldConsumerTable(t, stream, table)
+	// The trace records the real connection's API requests, including the boot's own. Neither
+	// update before Run may hide a consumer call that Run would otherwise race with.
+	for _, projects := range [][]string{{"RANK"}, nil} {
+		requestMu.Lock()
+		before := len(requests)
+		requestMu.Unlock()
+		if before == 0 {
+			t.Fatal("the JetStream trace recorded no boot request")
+		}
+		if err := consumers.SetRankProjects(projects); err != nil {
+			t.Fatalf("SetRankProjects before Run: %v", err)
+		}
+		requestMu.Lock()
+		sent := slices.Clone(requests[before:])
+		requestMu.Unlock()
+		if len(sent) != 0 {
+			t.Fatalf("SetRankProjects(%v) before Run sent JetStream requests %q, want none", projects, sent)
+		}
+	}
 
-	issue := intake.GrantIssueEnvelope(t)
+	issue := heldIssueEnvelope(t)
 	dispatchRow := heldConsumerFor(t, table, heldIssueSubject)
 	wakeEnvelope := func(id string) []byte {
 		return intake.GrantEnvelope(t, id, "envoy", fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
@@ -318,6 +349,9 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		consumer := heldConsumerFor(t, table, subject)
 		ack := intake.GrantPublish(t, admin, subject, intake.GrantEnvelopeWithID(t, data, id))
 		last[consumer.Name] = ack
+		if strings.Contains(subject, ".project.updated") {
+			id = "rank:" + spec.Project + ":" + id
+		}
 		applied = append(applied, id)
 		return ack
 	}
@@ -325,7 +359,12 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		publish(subject, "public-"+id, data)
 		return publish(subjectforms.PrivateSubject(spec.Project, subject), "private-"+id, data)
 	}
-	lastIssue := publishBoth(heldIssueSubject, "issue", issue)
+	publishBoth(heldIssueSubject, "issue", issue)
+	projectSubject := "notifications.dispatch.project." + spec.Project + ".project.updated"
+	projectEnvelope := func(project, id string) []byte {
+		return intake.GrantEnvelope(t, id, "dispatch", fmt.Sprintf(`{"project":%q,"seq":6,"type":"project.updated","payload":{"key":%q}}`, project, project))
+	}
+	lastDispatch := publishBoth(projectSubject, "project", projectEnvelope(spec.Project, "project"))
 	publish("notifications.github.sjawhar.legion.pr.42", "github", intake.GrantGitHubEnvelope(t, "pr-opened.json"))
 	publishBoth(intake.GrantWakeSubject, "wake", wakeEnvelope("wake"))
 	for _, row := range table {
@@ -341,8 +380,8 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(lastIssue.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the last Dispatch event at %d, not the later wakes", target, err, lastIssue.Sequence)
+	if err != nil || target != int64(lastDispatch.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the last Dispatch event at %d, not the later wakes", target, err, lastDispatch.Sequence)
 	}
 	behind, err := consumers.ReconcilePosition(ctx)
 	if err != nil || behind.Reached(target) {
@@ -352,12 +391,12 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 		t.Fatalf("DispatchPosition before Run = %+v, %v; want behind target %d", pos, err, target)
 	}
 
-	engine, admission := holdBehind(t, pool, spec, "CAPTURE-900", target, behind)
+	engine, admission := holdBehind(t, pool, spec, "PRIV-900", target, behind)
 
 	var githubFailed bool // Only the one GitHub consumer calls this branch, once at a time.
 	stop := intake.GrantRun(t, consumers, intake.GrantHandler(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 		switch fact.(type) {
-		case intake.DispatchIssue, intake.ListenerWake:
+		case intake.DispatchIssue, intake.ProjectUpdated, intake.ListenerWake:
 		case intake.PullRequestOpened:
 			if !githubFailed {
 				githubFailed = true
@@ -371,6 +410,27 @@ func exerciseHeldIntake(t *testing.T, adminConn, conn *nats.Conn, spec intake.Co
 	defer stop()
 	for _, row := range table {
 		intake.GrantAssertAcknowledged(t, stream, row.Name, last[row.Name])
+	}
+	// Wait for each acknowledgement before changing the decoder's set: each update is judged
+	// under the set it was published for, not a later set that won a delivery race.
+	rankSubject := "notifications.dispatch.project.RANK.project.updated"
+	rankRow := heldConsumerFor(t, table, rankSubject)
+	for i, projects := range [][]string{nil, {"RANK"}, nil} {
+		if i != 0 {
+			if err := consumers.SetRankProjects(projects); err != nil {
+				t.Fatalf("SetRankProjects while Run runs: %v", err)
+			}
+		}
+		id := fmt.Sprintf("rank-change-%d", i)
+		ack := intake.GrantPublish(t, admin, rankSubject, projectEnvelope("RANK", id))
+		intake.GrantAssertAcknowledged(t, stream, rankRow.Name, ack)
+		if i == 1 {
+			applied = append(applied, "rank:"+spec.Project+":"+id)
+		}
+		got := intake.GrantAppliedEvents(t, pool)
+		if slices.Contains(got, "rank:"+spec.Project+":"+id) != (i == 1) {
+			t.Fatalf("RANK update %d: applied events %q; want only the update between addition and removal applied", i, got)
+		}
 	}
 	stop()
 	slices.Sort(applied)
@@ -560,7 +620,7 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 	if err != nil {
 		t.Fatalf("OpenConsumers with %s's creates refused: %v", row.Name, err)
 	}
-	issue := intake.GrantIssueEnvelope(t)
+	issue := heldIssueEnvelope(t)
 	public := intake.GrantPublish(t, admin, heldIssueSubject, intake.GrantEnvelopeWithID(t, issue, "public-unread"))
 	first := intake.GrantPublish(t, admin, privateSubject, intake.GrantEnvelopeWithID(t, issue, "private-unread"))
 	last := intake.GrantPublish(t, admin, privateSubject, intake.GrantEnvelopeWithID(t, issue, "private-last"))
@@ -579,7 +639,7 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 	if err != nil || !behind.Unread || behind.Reached(target) {
 		t.Fatalf("ReconcilePosition = %+v, %v; want unread and behind target %d", behind, err, target)
 	}
-	engine, admission := holdBehind(t, pool, spec, "CAPTURE-901", target, behind)
+	engine, admission := holdBehind(t, pool, spec, "PRIV-901", target, behind)
 	apply := func(id string, position intake.DispatchConsumerPosition) {
 		t.Helper()
 		if _, err := intake.ApplyFact(ctx, pool, "dispatch", id, position, engine, admission); err != nil {
@@ -658,6 +718,12 @@ func requireAHoldWaitsOnAnUnreadPrivateFilter(t *testing.T, admin jetstream.JetS
 	}
 	close(applyLater)
 	stop()
+}
+
+// heldIssueEnvelope is the existing issue fixture renamed to this test's private project.
+func heldIssueEnvelope(t *testing.T) []byte {
+	t.Helper()
+	return []byte(strings.ReplaceAll(string(intake.GrantIssueEnvelope(t)), "CAPTURE", heldIntakeProject))
 }
 
 // heldConsumerFor selects the table row for a published fixture, not a hard-coded durable name.

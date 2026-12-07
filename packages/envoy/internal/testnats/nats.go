@@ -54,13 +54,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Image is ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.10 (.github/ci-images.yaml), whose
-// server, v2.10.29, Envoy refuses to run its session consumers on (natsversion.Refusal): a test
-// names it only for a behaviour of that server itself, the listener's refusal of it among them,
-// and the consumer cap's on a server older than 2.15. The envoy-go CI job reads this declaration
-// and pulls the image before its first test step, so no test reaches the registry mid-run; keep it
-// a single-line string constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
+// Image is one of the NATS server images Envoy's test containers run, beside HubImage,
+// VMHubImage and LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1
+// (.github/ci-images.yaml), the release the VM hub runs. The envoy-go CI job reads this
+// declaration and pulls the image before its first test step, so no test reaches the registry
+// mid-run; keep it a single-line string constant.
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
 // copy of nats:2.15.3-alpine (.github/ci-images.yaml). The envoy-go and envoy-infra-go CI jobs read
@@ -76,10 +75,22 @@ const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b
 // single-line string constant.
 const VMHubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:2ae57dfba3063d5e25fecb75256118c0882a1a2d2cf7d0fba17a7c701df956f6"
 
-// Images are the NATS server images the real-server tests run Envoy on, each with the short name
-// its subtest takes: the hub's alone, since Envoy requires a server whose scan of a consumer's
-// stored messages reads every filter (natsversion), which nats:2.10 is not.
-var Images = []struct{ Name, Ref string }{{"hub", HubImage}}
+// LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
+// refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
+// v2.15.0 the listener requires that a test can still start. A test names it only for a behaviour
+// of that server itself: the listener's refusal of it and that refusal's control
+// (session_consumer_scan_live_test.go), and internal/bus's natslive rows that read the
+// consumer-cap behaviour of a server that caps no stream which sets none, and that refuses a
+// change of MaxConsumers on a stream it already holds. The envoy-go CI job reads this declaration
+// and pulls the image before its first test step; keep it a single-line string constant.
+const LegacyImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f"
+
+// Images are the two NATS server images the real-server tests run Envoy on, Image and HubImage,
+// each with the short name its subtest takes: nats:2.15.1 and the clustered hub's
+// nats:2.15.3-alpine, two official variants that take their configuration by different default
+// commands and paths. No nats:2.10 is among them: Envoy requires a server whose scan of a
+// consumer's stored messages reads every filter (natsversion), which nats:2.10 is not.
+var Images = []struct{ Name, Ref string }{{"2.15.1", Image}, {"hub", HubImage}}
 
 var (
 	mainRuns      bool
@@ -317,8 +328,8 @@ func deleteStreams(t testing.TB, uri string) {
 }
 
 // Server is a nats-server running in this test process, reached through a relay this process owns.
-// Every helper of this package that starts a server returns one, and start is the only thing that
-// makes one.
+// Every helper of this package that starts a server returns one, and startIn is the only thing
+// that makes one.
 type Server struct {
 	// store is the server's JetStream store, configPath its configuration file and args the
 	// arguments it was started with: a restart and a reload read the configuration again from that
@@ -729,14 +740,23 @@ const hostOnlyConfig = "host: 127.0.0.1\n"
 // its command line after it (so -js for JetStream, -DV for the protocol trace), behind a relay
 // holding the port of the URL it returns, and returns it once it accepts connections. When the
 // test ends the server is shut down, the relay closed and the server's directory removed; until
-// then AwaitConsumerStored finds the server by the relay address its URL names. It is the one
-// place a server of this package is made: every helper here is a call on it.
+// then AwaitConsumerStored finds the server by the relay address its URL names. It makes the
+// server's directory, which holds its configuration file and its JetStream store, in the default
+// directory for temporary files (os.TempDir).
 func start(t testing.TB, config string, serverArgs []string) *Server {
+	t.Helper()
+	return startIn(t, "", config, serverArgs)
+}
+
+// startIn is start with the server's directory made in parent, or in the default directory for
+// temporary files when parent is "". It is the one place a server of this package is made: every
+// helper here is a call on it, through start but for StartOnMemoryFilesystem.
+func startIn(t testing.TB, parent, config string, serverArgs []string) *Server {
 	t.Helper()
 	if config == "" {
 		config = hostOnlyConfig
 	}
-	dir, err := os.MkdirTemp("", "testnats")
+	dir, err := os.MkdirTemp(parent, "testnats")
 	if err != nil {
 		t.Fatalf("make the server's directory: %v", err)
 	}
@@ -1257,21 +1277,29 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 }
 
 // ConnectSeed connects to uri as the nkey user whose seed is seed, or with no credential when seed
-// is "", with main's one-second connect timeout (connectSeedTimeout) and no reconnect, then opts,
-// and returns the connection or the server's answer: a test that expects a refusal reads it from
-// the error. It makes one try, whose dial and handshake that timeout bounds, which a caller may
-// replace by passing natsgo.Timeout among opts; a test whose verdict needs the server's answer
-// connects through AwaitConnectSeed instead.
+// is "", with no reconnect and a connect timeout of half of what is left of the test's wait
+// (connectSeedTimeout), then opts, and returns the connection or the server's answer: a test that
+// expects a refusal reads it from the error. It makes one try at each server uri names and no
+// second at any of them, so a server that counts its connects counts this one once; a caller may
+// replace the timeout by passing natsgo.Timeout among opts.
+// For a counted attempt, pass a single server URL. Use AwaitConnectSeed when retries are acceptable.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
-	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout), natsgo.NoReconnect()}, seedOptions(t, seed)...)
+	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout(t)), natsgo.NoReconnect()}, seedOptions(t, seed)...)
 	return natsgo.Connect(uri, append(options, opts...)...)
 }
 
-// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout), main's one second: it
-// bounds the try's dial through nats.go's own dialer and its handshake (nats.go v1.55.0
-// nats.go:2017-2021, 2944).
-const connectSeedTimeout = time.Second
+// connectSeedTimeout is ConnectSeed's connect timeout (natsgo.Timeout): half of what is left of
+// the test's wait (left), since nats.go spends it once on the try's dial, through the net.Dialer it
+// builds from it, and again on its handshake (nats.go v1.55.0 nats.go:2017-2021, 2944), so a try at
+// one server ends by the end of the wait; with no deadline (-timeout 0) it is no bound a test can
+// reach. A fixed bound such as one second ends a connect on a loaded runner with "i/o timeout"
+// before the server's answer comes, and a test then reads that timeout as the answer: the callout
+// cluster test as an admission, the loopback test's control as a dial that did not reach its
+// server, and the grant test as an admin the server would not take. A try at each of several
+// servers takes it anew, so a list of servers that each give no answer can hold a connect past the
+// wait.
+func connectSeedTimeout(t testing.TB) time.Duration { return left(t) / 2 }
 
 // seedOptions is the option that signs a connect as the nkey user whose seed is seed, or none when
 // seed is "".
@@ -1294,8 +1322,9 @@ func seedOptions(t testing.TB, seed string) []natsgo.Option {
 // AwaitConnectSeed is ConnectSeed made until the end of a wait on a server's own fact (until,
 // testDeadline), for a test whose verdict needs the server's answer to the connect: the
 // connection, or the server's refusal, which it returns as ConnectSeed returns them. Each try sets
-// nats.go's default timeout (2 s) in place of ConnectSeed's second: it bounds the try's handshake
-// (processConnectInit, nats.go v1.55.0 nats.go:2944), and the try's dial takes the same (endDial).
+// nats.go's default timeout (2 s) in place of ConnectSeed's (connectSeedTimeout): it bounds the
+// try's handshake (processConnectInit, nats.go v1.55.0 nats.go:2944), and the try's dial takes the
+// same (endDial).
 // On a loaded machine a server that answers can answer later than that. So a try that ends on a
 // timeout (timedOut) is made again, and a slow answer costs the test time and not its result; a
 // server that never answers fails the test at the wait's end, naming the wait and its last try's

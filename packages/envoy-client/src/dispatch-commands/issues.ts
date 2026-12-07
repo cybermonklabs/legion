@@ -739,11 +739,8 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
 
 /** Whether a call prints JSON that a program reads without the CLI's own lines. */
 export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { project, json } = args;
-  return (
-    json === true &&
-    (tool === "dispatch_issues" || (tool === "dispatch_results" && project === undefined))
-  );
+  const { json } = args;
+  return json === true && (tool === "dispatch_issues" || tool === "dispatch_results");
 }
 
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
@@ -933,10 +930,10 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded
  *  against it, and at a cut the checks and results recorded by then; or, with `project`, the
- *  results CI jobs stored for checks of the spec files, of which Dispatch keeps no history, so
- *  `--as-of` with `project` is refused before any request (`resultsProblem`). `--at` is refused
- *  with a cut before this runs: beside `--as-of` before any request (`check.ts`), and under a
- *  token's cut right after whoami (`readAtCut`). */
+ *  results CI jobs and Dispatch's own reads of CI-results runs stored for checks of the spec
+ *  files, of which Dispatch keeps no history, so `--as-of` with `project` is refused before any
+ *  request (`resultsProblem`). `--at` is refused with a cut before this runs: beside `--as-of`
+ *  before any request (`check.ts`), and under a token's cut right after whoami (`readAtCut`). */
 export async function resultsCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {

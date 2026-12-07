@@ -5,6 +5,8 @@ import { flushSync } from "react-dom";
 import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
   bgTransparent,
   pageLabelChip,
@@ -32,11 +34,9 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { statusGlyph, statusTone } from "./issue-status";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { StatusGlyph } from "./StatusGlyph";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress } from "./waiting";
 

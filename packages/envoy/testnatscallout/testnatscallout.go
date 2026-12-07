@@ -59,15 +59,6 @@ import (
 // called by several at once.
 type Verifier func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
 
-// The kinds of account a service's platform identity token names, as the broker's settings spell
-// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
-// here rather than taken from a provider package, which only the identity registries name
-// (identity/boot's TestEachProviderStaysInItsPackage).
-const (
-	kubernetesAccountKind identity.Kind = "kubernetes"
-	googleAccountKind     identity.Kind = "google"
-)
-
 // Option is one change to the hub Start or StartCluster runs, beside the services it lists and the
 // verifier of their tokens.
 type Option func(*options)
@@ -144,6 +135,15 @@ func WithStaticUser(publicKey string, grant natsgrant.Permissions) Option {
 		}})
 	}
 }
+
+// The kinds of account a service's platform identity token names, as the broker's settings spell
+// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
+// here rather than taken from a provider package, which only the identity registries name
+// (identity/boot's TestEachProviderStaysInItsPackage).
+const (
+	kubernetesAccountKind identity.Kind = "kubernetes"
+	googleAccountKind     identity.Kind = "google"
+)
 
 // Hub is a NATS server running in the test process with the real auth service in front of it
 // (Start): every client that is not one of the server's static users is admitted, or refused, by

@@ -383,11 +383,11 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-stored")
 		var ids []string
 		refused := make(chan int, 2)
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 			ids = append(ids, msgID)
 			if len(ids) <= 2 {
 				refused <- len(ids)
-				return bus.StoredAck{}, inProcess
+				return contracts.StoredAck{}, inProcess
 			}
 			return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 		}
@@ -444,10 +444,10 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-refused")
 		publishes := 0
 		refused := make(chan int, 8)
-		publish := func(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+		publish := func(context.Context, string, contracts.Envelope, string) (contracts.StoredAck, error) {
 			publishes++
 			refused <- publishes
-			return bus.StoredAck{}, inProcess
+			return contracts.StoredAck{}, inProcess
 		}
 		clk := clocktest.New(time.Now())
 		cfg := harness.config
@@ -511,11 +511,11 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		const ownRole = role + "-own-send"
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+ownRole, "kept-in-process-own-send")
 		sends := 0
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string) (contracts.StoredAck, error) {
 			sends++
 			ack, err := harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 			if sends == 1 && err == nil {
-				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
 			}
 			return ack, err
 		}
@@ -1343,8 +1343,8 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 }
 
 // The kept-role sweep's walk (walkKeptCopies) reads the kept copies in both forms of the kept
-// lanes, the public one and a closing or private project's (private.<P>.<kept subject>, D8 of
-// dispatch://INFRA-6179): a role whose copies are kept in a private project's form is walked as its
+// lanes, the public one and a closing or private project's (private.<P>.<kept subject>): a role
+// whose copies are kept in a private project's form is walked as its
 // own role, and a role with copies in both forms has every copy under its one role, in stream
 // order. The walk's last copy, which the next pass's start rests on when no lane holds it
 // (keptRoleSweep.advance), is the newest copy of either form.

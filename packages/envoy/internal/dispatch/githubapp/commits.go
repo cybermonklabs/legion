@@ -13,6 +13,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -38,7 +39,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	return body, status, nil
 }
 
-// pollResponseLimit bounds the body of the conditional reads below, in place of the generic
+// PollResponseLimit bounds the body of polled GitHub reads, in place of the generic
 // responseLimit (1 MiB), which a head with many check runs would fail at every pass, for ever.
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
@@ -47,7 +48,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // is past it is no failure of the pass that reads it: the pass skips that head, counts it and
 // logs it (cireconcile's headFailed). The other reads are far smaller (a page of 100 pull
 // requests is well under it) and share it, since one bound is one thing to reason about.
-const pollResponseLimit = 16 << 20
+const PollResponseLimit = 16 << 20
 
 // objectsPerPage is the page size the polled reads ask GitHub for, its own maximum: a head with
 // few checks is then one request, and a page holding exactly this many says another page may
@@ -57,9 +58,9 @@ const objectsPerPage = 100
 // readConditionalRepositoryJSON is readRepositoryJSON made conditional: it sends the ETag the
 // caller remembered from this path's last answer and returns the answer's own ETag beside the
 // body, with 304 Not Modified handled, since the caller reads that status itself. It reads
-// within pollResponseLimit rather than responseLimit.
+// within PollResponseLimit rather than responseLimit.
 func (c *Client) readConditionalRepositoryJSON(ctx context.Context, token, path, repoFull, etag string) ([]byte, int, string, error) {
-	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, pollResponseLimit)
+	body, status, header, err := c.ReadConditionalWithin(ctx, token, path, etag, PollResponseLimit)
 	if err != nil {
 		return nil, status, "", err
 	}
@@ -100,6 +101,18 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	return nil
 }
 
+// ErrCompareNotFound is GitHub's answer that it cannot compare the pair CommitOnBranch asks about:
+// the compare's 404 that is no rate limit, always wrapped together with ErrRepositoryUnreadable,
+// and its 422 whose message begins `No commit found`, wrapped together with the error any 422 is.
+// GitHub answers the 404 for a commit or a comparison it does not have in a repository it can read
+// and for a repository the installation cannot see, so only a caller that knows the repository
+// readable may take it for an answer about the pair (delivery's attribution step). No other answer
+// is it, any other 422 included. The 422 `not_available` is no failure at all but CommitOnBranch's
+// answer "does not hold" (compareNotAvailable). GitHub documents 422 as "Validation failed, or the
+// endpoint has been spammed", so a throttled compare carries the status of a commit it does not
+// have, and only the body tells them apart.
+var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
+
 // CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
 // GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
 // "ahead" and "diverged" both mean the branch does not contain sha.
@@ -109,8 +122,24 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 // to 300 files with their patches, which can put page 1 over the client's 1 MiB limit, while
 // every page carries status.
 //
-// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable. GitHub also returns
-// 404 for a missing commit, so a 404 does not prove that the branch lacks the commit.
+// GitHub's 422 whose errors name the Comparison `not_available` ("Sorry, this diff is taking too
+// long to generate", testdata/compare-not-available.json) means the branch does not contain sha
+// too, and answers false with no error, as "ahead" does. The compare is three-dot: GitHub builds
+// its diff from the merge base of branch and sha to sha. Where branch contains sha, that merge base
+// is sha itself, so the diff is empty, and an empty diff is never too long to generate. So GitHub
+// answers `not_available` only where branch does not contain sha, and a caller stores that answer
+// as it stores any other (delivery's commit_holds keeps it for good).
+//
+// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
+// ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
+// test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
+// the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
+// branch lacks the commit nor that the App cannot read the repository. Any other 422 returns
+// GitHub's status (StatusError), with ErrCompareNotFound wrapped together with it where the message
+// begins `No commit found`, and alone where it begins with anything else. This read decides how
+// GitHub's answer to the compare is classed: the `not_available` answer, the pair's failure it tags
+// ErrCompareNotFound, and every other failure, which it leaves untagged. A caller reads that tag
+// (delivery's pairFailure).
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
@@ -121,8 +150,21 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	// on its own so a `/` in a branch name travels as %2F.
 	path := repoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
-	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	// readRepositoryJSON's read, made in place: the body of a failed answer, which that read does not
+	// return, is what tells GitHub's 422 for the pair, and its 422 `not_available`, from its other
+	// 422s.
+	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
+		return false, err
+	}
+	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
+		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
+			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
+			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
+		}
+		if status == http.StatusUnprocessableEntity && compareNotAvailable(body) {
+			return false, nil
+		}
 		return false, err
 	}
 	var comparison struct {
@@ -132,6 +174,29 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
+}
+
+// compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
+// diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
+// GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to
+// generate." (testdata/compare-not-available.json). A body that is not JSON, or whose errors name
+// no such comparison, is not it.
+func compareNotAvailable(body []byte) bool {
+	var answer struct {
+		Errors []struct {
+			Resource string `json:"resource"`
+			Code     string `json:"code"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	for _, refusal := range answer.Errors {
+		if refusal.Resource == "Comparison" && refusal.Code == "not_available" {
+			return true
+		}
+	}
+	return false
 }
 
 // HasCommit answers whether the repository holds sha

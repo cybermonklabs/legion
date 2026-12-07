@@ -265,7 +265,9 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	// queued below, so the attempts it settles are set in the answer as it leaves them, and each
 	// one's receipt is built from that. The settle refuses should a row no longer stand as this
 	// read found it (queueDeletedPostSettlement).
-	if err := s.hydrateWrittenMessage(r.Context(), tx, &message); err != nil {
+	// They are read as stored, since the settle and its receipts keep the true state; the answer is
+	// then masked as every read of the message is (maskMessageDeliveryReads).
+	if err := s.hydrateStoredWrittenMessage(r.Context(), tx, &message); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -279,6 +281,10 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
 		receipts = append(receipts, messageDeliveryReceipt(message, message.Author, *attempt, ""))
+	}
+	if err := s.maskMessageDeliveryReads(r.Context(), tx, &message); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	// The clear, the settle, its receipts, the event and its stamp go in one batch, in the order
 	// the delete makes them.

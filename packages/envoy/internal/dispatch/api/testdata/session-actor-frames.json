@@ -1,0 +1,8 @@
+{
+  "$.$defs.messagePayload.properties.reply_block.anyOf[0].properties.deleted_by.properties.origin.properties.session_title": {
+    "probe": "TestAFrameQuotesADeletedPostAsItsReadersSightAllows"
+  },
+  "$.$defs.commentPayload.properties.reply_block.anyOf[0].properties.deleted_by.properties.origin.properties.session_title": {
+    "reason": "Targeted mention frames reuse the stored comment.created payload; only body, truncation and edited_at refresh (api/comment_delivery.go:903-904,1223-1239,1255-1275). Creation refuses a deleted quote parent (api/comment_create.go:447-458), and the new named block has no deletion marks (api/reply_blocks.go:52-63). This exact creation-frame quote title cannot occur; comment frame actors/authors remain probed."
+  }
+}

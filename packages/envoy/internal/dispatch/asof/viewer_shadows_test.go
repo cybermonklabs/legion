@@ -28,20 +28,21 @@ var shadowKeyTables = map[string][]string{
 	"issue_external_links":     {"issues"},
 	"issue_components":         {"issues", "issue_components"},
 	"priority_tuples":          {"priority_tuples"},
-	"projects":                 {"projects", "repo_projects"},
-	"repo_projects":            {"repo_projects"},
+	"projects":                 {"projects"},
 	"asks":                     {"asks", "comments"},
 	"ask_followers":            {"asks", "comments"},
 	"comments":                 {"comments", "post_body_history"},
 	"messages":                 {"messages", "post_body_history"},
 	"comment_deliveries":       {"comment_deliveries", "comments"},
 	"message_deliveries":       {"message_deliveries", "messages"},
-	"artifacts":                {"artifacts"},
+	"artifacts":                {"artifacts", "artifact_retirements"},
+	"artifact_retirements":     {"artifact_retirements", "artifacts"},
 	"artifact_versions":        {"artifact_versions"},
 	"artifact_reviews":         {"artifact_reviews"},
 	"check_results":            {"check_results"},
 	"check_result_retractions": {"check_result_retractions"},
-	"graph_tuples":             {}, // its shadow holds no row and reads none (emptyAtEveryCut)
+	// graphTuplesShadow answers no row at every cut (`where false`), so it scans no table.
+	"graph_tuples": {},
 }
 
 // planRelations names, sorted and once each, every relation a plan of EXPLAIN (format json) scans,
@@ -77,10 +78,8 @@ func planRelations(t *testing.T, explained []byte) []string {
 // an owner-run function keyed by those rows, so a plan under the request role reads no other table
 // with row security. At a cut of now, each shadow answers a viewer exactly the rows its table
 // answers that viewer at the present: none of a private project the viewer does not see, so no
-// owner-run step hands it a row of another scope, and every one of a project it sees. A shadow
-// that holds no row at any cut (emptyAtEveryCut) answers no viewer a row.
-// Each table a read at a cut reads with no shadow (asof.CutReadTables) is read under its own row
-// security.
+// owner-run step hands it a row of another scope, and every one of a project it sees. Each table a
+// read at a cut reads with no shadow (asof.CutReadTables) is read under its own row security.
 //
 // The seed is a row of every shadowed table in the project ASOF (seedEveryShadowedTable), made
 // private.
@@ -162,11 +161,15 @@ func TestEveryShadowKeepsTheViewer(t *testing.T) {
 				if err := request.Pool.QueryRow(asof.WithCut(viewed, cut), "select count(*) from "+table).Scan(&atTheCut); err != nil {
 					t.Fatalf("%s: count %s at a cut of now: %v", name, table, err)
 				}
-				switch {
-				case emptyAtEveryCut[table] && atTheCut != 0:
-					t.Errorf("%s: the %s shadow at a cut of now answers %d rows, and it holds none at any cut",
-						name, table, atTheCut)
-				case !emptyAtEveryCut[table] && atTheCut != present:
+				// graph_tuples' shadow intentionally answers no row at any cut (graphTuplesShadow):
+				// a read at a cut takes no fact off a tuple.
+				if table == "graph_tuples" {
+					if atTheCut != 0 {
+						t.Errorf("%s: the graph_tuples shadow at a cut of now answers %d rows, want 0", name, atTheCut)
+					}
+					continue
+				}
+				if atTheCut != present {
 					t.Errorf("%s: the %s shadow at a cut of now answers %d rows, and the table at the present %d: a read at a cut must keep the viewer",
 						name, table, atTheCut, present)
 				}

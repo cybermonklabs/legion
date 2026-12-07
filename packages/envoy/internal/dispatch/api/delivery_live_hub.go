@@ -33,13 +33,12 @@ type deliveryLiveConn interface {
 }
 
 // deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's, with the viewer the socket's caller resolved to at the
-// upgrade. A view's recompute reads under the viewer of the subscription that opened it
-// (deliveryLiveSpec.viewer), so the delivery tables' policies decide what it holds (plan D11). A
-// subscription that names none, which only the hub's own callers make, opens a view the hub reads
-// as the server's own work. Views are shared by their view alone: with no private project and no
-// limited member every viewer sees every project, so every subscriber of a view reads it alike;
-// keying a view by its subscriber's sight is dispatch://INFRA-6668's (plan D11).
+// its resume decoded as a delivery view's, with the viewer of the socket's caller as it subscribes.
+// The viewer keys the view, so a view is shared only by subscribers who see alike, and its
+// recompute reads under it, so the delivery tables' policies decide what it holds
+// (deliveryLiveSpec.sighted). A viewer that sees every project, and a subscription that names
+// none, which only the hub's own callers make, share the view every such reader shares and read it
+// as the server's own work, as every view was read before a project could be private.
 type deliverySubscription struct {
 	Sub    string
 	View   DeliveryLiveView
@@ -60,11 +59,15 @@ type deliverySubscription struct {
 // changes, and a page keeps the last one it was sent, so a socket that was down at a change, or a
 // page that held no delivery view then, would otherwise show the old one for good. Nothing follows
 // before the hub knows a verdict: the first is set silently, from the read that answers the first
-// snapshot (recompute).
+// snapshot, and the verdict of a freshness row the hub heard while that read ran follows it when
+// the two differ (recompute).
 // While delivery is not configured the sub is told DELIVERY_NOT_CONFIGURED once and stays open,
 // and the settings' first save answers its snapshot. A sub id conn already holds is replaced. The
 // first sub of a hub with none starts a generation (deliveryHub); once the server's lifetime has
 // ended no generation starts and the frame is answered nothing, as the socket closes with 1012.
+// The view is the one subscribers of the frame's sight share (deliveryLiveSpec.sighted): a view
+// naming a project or an issue its viewer does not see answers as one naming a missing one, since
+// its read finds neither.
 func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
 	if refusal != nil {
@@ -72,6 +75,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
+	spec = spec.sighted(frame.Viewer)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -112,7 +116,6 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	}
 	view := g.views[spec.key]
 	if view == nil {
-		spec.viewer = frame.Viewer
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
@@ -150,6 +153,23 @@ func (h *deliveryHub) Close(conn deliveryLiveConn) {
 	}
 	for id := range h.generation.conns[conn] {
 		h.dropLocked(conn, id)
+	}
+}
+
+// End drops every sub conn holds and sends each its ended frame, for reason: the socket's caller
+// came to see otherwise (refreshSight), so each view it held was keyed and read by a sight it no
+// longer has. The socket then lets go of those subs (liveSocket.letGoOfHubEnded). The page
+// subscribes each again, and the subscribe keys it by the sight the socket holds then. Nothing
+// more of a view a sub held reaches conn: the hub sends under the lock this takes.
+func (h *deliveryHub) End(conn deliveryLiveConn, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.generation == nil {
+		return
+	}
+	for id := range h.generation.conns[conn] {
+		h.dropLocked(conn, id)
+		conn.Send(liveEnded(id, reason))
 	}
 }
 
@@ -259,8 +279,10 @@ type hubGeneration struct {
 	// for. The relay subscription is taken apart (seedEvents), so neither waits on the horizon.
 	ready chan struct{}
 	// Each wake holds at most one pending signal: what it asks for covers every signal before it.
-	wakeWork, wakeChanges, connected chan struct{}
-	barrier                          chan chan struct{}
+	// wakeFreshness asks the intake to read the freshness row again once a read of it after a
+	// LISTEN failed (readFreshness).
+	wakeWork, wakeChanges, wakeFreshness, connected chan struct{}
+	barrier                                         chan chan struct{}
 	// feeds hands the intake the relay subscription seedEvents took. It has no slot: a hand-over
 	// completes only as the intake takes it, so a subscription is always either the intake's, which
 	// it cancels as it returns, or still seedEvents', which cancels it once g has ended. A slot
@@ -292,10 +314,13 @@ type hubGeneration struct {
 	// generation.
 	p0Heard map[string]bool
 	// fresh is the freshness row as last heard, and sent the verdict last sent; known is false
-	// until the first recompute sets them, silently.
+	// until the first recompute sets them, silently. heard counts the freshness rows applied from a
+	// notification or from the read after a LISTEN (hearFreshnessLocked), so a read that began
+	// before one of them leaves the row it applied in place (readFreshness, recompute).
 	fresh deliveryFreshnessHeard
 	sent  deliveryFreshnessVerdict
 	known bool
+	heard int64
 }
 
 // hubClock is the hub's clock: what time it is, and a timer At arms, which waits from the clock's
@@ -399,9 +424,9 @@ type deliveryLiveSpec struct {
 	// issue is the issue a legion_issue view shows (DeliveryLiveView.Issue), which a write of one
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
-	// viewer is the viewer the view's own read runs under (deliveryHub.read): that of the
-	// subscription that opened the view (deliverySubscription.Viewer), or nil for a view the hub
-	// reads as the server's own work. It is no part of key.
+	// viewer is the viewer the view's recompute reads under (deliveryHub.read), whose sight its key
+	// holds (sighted); nil for a view every reader that sees every project shares, which the hub
+	// reads as the server's own work.
 	viewer *model.Viewer
 	key    string
 }
@@ -424,7 +449,7 @@ type deliveryFreshnessVerdict struct {
 
 // deliveryHubNote is one thing the hub did, for a test's observe.
 type deliveryHubNote struct {
-	what  string // "recompute begin", "recompute position", "recompute read", "recompute end", "connected", "feed ready", "events seeded", "event", "feed closed"
+	what  string // "recompute begin", "recompute position", "recompute read", "recompute end", "connected", "feed ready", "events seeded", "event", "feed closed", "notified"
 	view  string // the view's key
 	cause string
 	sent  int
@@ -434,6 +459,8 @@ type deliveryHubNote struct {
 	// eventID is the event an "event" note applied, or the head a "feed ready" or "events seeded"
 	// note's feed began at.
 	eventID int64
+	// channel and payload are the notification a "notified" note's onNotify routed.
+	channel, payload string
 }
 
 const (
@@ -498,7 +525,7 @@ func (h *deliveryHub) startLocked() *hubGeneration {
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
-		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), connected: make(chan struct{}, 1),
+		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
 		barrier: make(chan chan struct{}),
 		feeds:   make(chan hubEventFeed),
 		views:   map[string]*deliveryView{},
@@ -556,7 +583,9 @@ func (h *deliveryHub) note(n deliveryHubNote) {
 // onNotify routes one notification to g, on the listener's goroutine: a change wakes the intake's
 // catch-up of the change log, a freshness row is applied at once, reading nothing, a read of a
 // Legion daemon or a write of its setting marks that project's Legion views, and a write of a run
-// marks the legion_issue views of its issue.
+// marks the legion_issue views of its issue. Once it has, it notes the notification ("notified")
+// for a test's observe, with no lock held; the note does nothing in production, where observe is
+// nil. A Legion notification's marks are made by then; a change's are the intake's to make later.
 func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 	switch channel {
 	case delivery.ChangesChannel:
@@ -568,6 +597,7 @@ func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
 	case workflowstore.RunsChannel:
 		h.dirtyLegionIssue(g, payload)
 	}
+	h.note(deliveryHubNote{what: "notified", channel: channel, payload: payload})
 }
 
 // dirtyLegionProject marks every Legion view of the project whose Legion daemon Dispatch just

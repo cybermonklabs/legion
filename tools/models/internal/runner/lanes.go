@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -102,6 +103,15 @@ func (s *session) time(model, stage, bounds string, elapsed *time.Duration, used
 		return
 	}
 	s.results.Time(model, stage, bounds, elapsed, used)
+}
+
+// output writes a check's console output, in stage order where the stage records into a lane.
+func (s *session) output(text string) {
+	if s.lane != nil {
+		s.lane.write(func(p *session) { p.output(text) })
+		return
+	}
+	fmt.Fprint(s.Stdout, text)
 }
 
 func (s *session) goEvents(events []string) {

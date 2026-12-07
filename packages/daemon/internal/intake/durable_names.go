@@ -342,48 +342,56 @@ func (d *durableNames) close() {
 // open settles row's durable, whose table name is its logical name, and returns the consumer the
 // record selects, with this boot's configuration (consumerConfig: the row's one filter and the
 // acknowledgement window), bound on that consumer's own connection: it creates one when the record
-// selects none, or the one selected is gone (consumernames.Names.Ensure), and updates the one
-// selected otherwise, keeping the start it was created with, as openConsumer does for a fixed name.
-// It then writes the consumer's floor as the record's last floor, and closes the connections of
-// the logical name's other generations. A failed Ensure closes only the connections of the names
-// the record retired and of its open candidate (drop): what the record selects is not known then,
-// and a consumer Run reads from stays bound to its own connection, so a failed open of a private
-// consumer stops nothing and Run tries it again (retryPrivate).
-func (d *durableNames) open(ctx context.Context, row natsgrant.DaemonConsumer) (jetstream.Consumer, error) {
+// selects none, or the one selected is gone (consumernames.Names.Ensure), a first one at the
+// daemon's first-create rule (first, which starts it just after after where after is not nil), and
+// updates the one selected otherwise, keeping the start it was created with, as openConsumer does
+// for a fixed name. The floor it returns is the acknowledgement floor of the one selected, as read
+// before the update, and nil where this open created it. It then writes the consumer's floor as
+// the record's last floor, and closes the connections of the logical name's other generations. A
+// failed Ensure closes only the connections of the names the record retired and of its open
+// candidate (drop): what the record selects is not known then, and a consumer Run reads from stays
+// bound to its own connection, so a failed open of a private consumer stops nothing and Run tries
+// it again (retryPrivate).
+func (d *durableNames) open(ctx context.Context, row natsgrant.DaemonConsumer, after *uint64) (jetstream.Consumer, *uint64, error) {
 	config := consumerConfig(row, d.ackWait)
 	logical := config.Durable
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
-	sel, _, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: first(row)})
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: first(row, after)})
 	if err != nil {
 		d.drop(sel.Record)
-		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
+		return nil, nil, d.failed(logical, sel, consumernames.OperationCreate, err)
 	}
 	defer d.keep(logical, sel.Record.Current)
 	current := sel.Record.Current
 	info := sel.Info
 	if info == nil {
 		if info, err = (durableServer{d}).Info(ctx, current); err != nil {
-			return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
+			return nil, nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 		}
+	}
+	var floor *uint64
+	if !created {
+		held := info.AckFloor.Stream
+		floor = &held
 	}
 	js, err := d.on(ctx, current)
 	if err != nil {
-		return nil, d.failed(logical, sel, operationUpdate, err)
+		return nil, nil, d.failed(logical, sel, operationUpdate, err)
 	}
 	selected := d.physicalConfig(config, current)
 	selected.DeliverPolicy, selected.OptStartSeq, selected.OptStartTime = info.Config.DeliverPolicy, info.Config.OptStartSeq, info.Config.OptStartTime
 	consumer, err := js.UpdateConsumer(ctx, notificationStream, selected)
 	if err != nil {
-		return nil, d.failed(logical, sel, operationUpdate, fmt.Errorf("update %s: %w", current, err))
+		return nil, nil, d.failed(logical, sel, operationUpdate, fmt.Errorf("update %s: %w", current, err))
 	}
 	if err := d.recordLastFloor(ctx, logical, current, consumer.CachedInfo()); err != nil {
 		// The last floor only narrows what a missing current replays; without it the record's
 		// start, which is lower, governs. The line is the operator's, and the boot goes on.
 		d.failed(logical, sel, consumernames.OperationLastFloor, err)
 	}
-	return consumer, nil
+	return consumer, floor, nil
 }
 
 // recordLastFloor writes info's ack floor as logical's last floor, read from current on this
@@ -453,10 +461,18 @@ func (d *durableNames) failed(logical string, sel consumernames.Selection, call 
 // message of its filter, DeliverAll, since no public consumer delivers private messages. It reads
 // nothing: NativeFirstCreate saves the created consumer's own delivered sequence + 1 as the
 // record's start for a recovery, and a create that never reached the server is made natively
-// again, as the fixed names make it a moment later.
-func first(row natsgrant.DaemonConsumer) func(context.Context) (consumernames.Start, error) {
+// again, as the fixed names make it a moment later. A row that starts after another consumer
+// (DaemonConsumer.StartsAfter), with after that consumer's floor as its open read it before the
+// update (openPublic), starts instead just after it, by start sequence, as createConsumer starts a
+// fixed name: an earlier release delivered the row's messages on that consumer, so each it has
+// not acknowledged is delivered here. That start is no native one, so the protocol holds it to no
+// later than the cutover boundary (consumernames.Names.Ensure) and saves it as the record's start.
+func first(row natsgrant.DaemonConsumer, after *uint64) func(context.Context) (consumernames.Start, error) {
 	start := consumernames.Start{Native: consumernames.NativeNew}
-	if row.Private {
+	switch {
+	case after != nil:
+		start = consumernames.Start{Seq: *after + 1}
+	case row.Private:
 		start.Native = consumernames.NativeAll
 	}
 	return func(context.Context) (consumernames.Start, error) { return start, nil }

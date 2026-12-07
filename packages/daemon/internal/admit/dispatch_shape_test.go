@@ -126,7 +126,7 @@ func shapeAdmission(t *testing.T, cap int) *Admission {
 
 // shapeRoot records root as the running root of its own tree in shapeProject at its own priority,
 // as p0Tree records a tree whose design gate is approved: its lifecycle open and the root in
-// accepting, which holds no slot.
+// accepting without a live binding, so it takes no slot.
 func shapeRoot(t *testing.T, pool *pgxpool.Pool, root string, priority record.Priority) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: shapeProject,
@@ -171,6 +171,7 @@ func resolvedName(resolved record.Resolved) string {
 // records a running child at. The updates Dispatch appends on a child for a write above it (J3)
 // reach the record one after the other.
 func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// log is the file of the event log, http the name the HTTP bodies share
@@ -260,7 +261,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("write the status of %s: %v", tc.key, err)
 				}
-				applyFact(t, pool, admission, "own-status-write", intake.OwnStatusWrite(written))
+				applyFact(t, pool, admission, "own-status-write", intake.OwnStatusWrite(written, "", ""))
 				check(t, pool, "the status write")
 			})
 		})
@@ -286,6 +287,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 // cap a holder below P0 fills: no Legion tree fallback makes it P0, and its record holds no
 // resolved priority. The same update carrying an own P0 starts it outside the cap.
 func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
+	t.Parallel()
 	update := string(shapeUpdate(t, "acme-1549-after-0.json"))
 	for _, tc := range []struct {
 		name   string

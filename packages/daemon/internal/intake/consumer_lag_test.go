@@ -149,7 +149,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // Every read OpenConsumers, Lag, the reconcile target and the position make goes through a
 // consumer of the daemon's own, or a probe's create: under a static user of the hub holding the
 // held grant (natsgrant.WithinProjects), which grants no call on the stream itself (no STREAM.*,
-// no DIRECT.GET), Lag lists the five consumers in table order, with their waiting counts and
+// no DIRECT.GET), Lag lists the seven consumers in table order, with their waiting counts and
 // stalled flags and nothing unavailable. The last acknowledgement time
 // is zero until the server processes an acknowledgement and known even while an earlier message
 // waits. The target and a reconcile's position answer too, and the server refuses the user

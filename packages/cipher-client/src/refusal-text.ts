@@ -69,6 +69,10 @@ const SCOPE_LIST = `${SCOPE_WORD}(?:, ${SCOPE_WORD}){0,7}`;
 /** The exchange policy's one sentence of what a session name may be (Go's `exchange.SessionRule`). */
 const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
+/** The exchange policy's sentence refusing a session that only a Legion daemon's own entry fixes
+ *  (Go's `exchange.DaemonSessionRule`). */
+const DAEMON_SESSION_RULE =
+  "that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself";
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -101,10 +105,13 @@ const POLICY_SENTINELS = {
   projectsFixed: "exchange: the request names projects other than the one its entry gives",
   projectsNoPerson: "exchange: a token that names no person names no project",
   twoEntries: "exchange: two entries list this identity",
+  // The two below are sent by a broker before the release where a restricted member's machine
+  // login and Dispatch sign-in take a list of projects under the scope `person`; no broker of that
+  // release or later sends them, and they stay so that this client prints an older broker's reason.
   restrictedOneProject: "exchange: a restricted member's machine login names exactly one project",
+  restrictedSignIn: "exchange: a restricted member's Dispatch sign-in is given no token",
   approverKindUnknown:
     "exchange: the machine login's approver is of no member kind the decision was told",
-  restrictedSignIn: "exchange: a restricted member's Dispatch sign-in is given no token",
 } as const;
 
 function policy(sentinel: keyof typeof POLICY_SENTINELS, format: string, ...slots: string[]) {
@@ -136,6 +143,12 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     K8S_ACCOUNT,
     NUMBER,
     SESSION_RULE
+  ),
+  policy(
+    "sessionInvalid",
+    "the registration of %s names a session %s",
+    K8S_ACCOUNT,
+    DAEMON_SESSION_RULE
   ),
   policy(
     "noEntry",
@@ -267,6 +280,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     IDENTITY
   ),
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
+  policy("sessionInvalid", "%s named a session %s", IDENTITY, DAEMON_SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not a non-empty string", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not %s", CLAIM, CLAIM_FORM),
@@ -292,6 +306,8 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     JOB_LIST,
     PROJECT_SLOT
   ),
+  // A restricted member's machine login asking for no project or for several, as a broker before
+  // the release of the `person` scope for restricted members refused it; no later broker does.
   policy(
     "restrictedOneProject",
     "%s is a restricted member, who sees only the projects that name them, and the trade asked for %d; set AGENT_SECRETS_PROJECTS to the one project this session works on",
@@ -307,7 +323,8 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     PERSON_SLOT,
     NUMBER
   ),
-  // A restricted member's Dispatch sign-in, which would act in every project its person reaches.
+  // A restricted member's Dispatch sign-in, as a broker before the release of the `person` scope for
+  // restricted members refused it; no later broker does.
   policy(
     "restrictedSignIn",
     "%s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead",
@@ -339,6 +356,10 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  // A machine login's trade while Dispatch cannot be asked what kind of member its approver is
+  // (`approverUnreachable`): the broker's sentence now, and the one a broker before the release of
+  // the `person` scope for restricted members sends, kept so that this client prints that reason.
+  "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell how long the token may live; try again\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The token names the project ${PROJECT_SLOT}, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,

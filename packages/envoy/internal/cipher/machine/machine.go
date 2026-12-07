@@ -94,7 +94,8 @@ var (
 	// the machine makes a new key and logs in with it. The record stays pending.
 	ErrKeyBindsReadToken = errors.New("a live read token is bound to this machine login's key, and a key that signs launcher proofs is bound to no read token: make a new key and log in with it")
 	// ErrScopesRequired refuses an approval of a Dispatch sign-in that did not state its approved
-	// scope set, including the empty set. The API answers it 400 SCOPES_REQUIRED.
+	// scope set, including the empty set, or a box-approve decision that grants anything other
+	// than approve alone. The API answers it 400 SCOPES_REQUIRED.
 	ErrScopesRequired = errors.New("a Dispatch sign-in approval requires scopes")
 	// ErrScopeNotAsked refuses the approval of a Dispatch sign-in that names a scope the sign-in
 	// did not ask for. The API answers it 400 SCOPE_NOT_ASKED.
@@ -102,9 +103,9 @@ var (
 	// ErrMachineLoginTakesNoScopes refuses the approval of a machine login that carries scopes,
 	// the empty list included. The API answers it 400 SCOPE_NOT_ASKED, as ErrScopeNotAsked.
 	ErrMachineLoginTakesNoScopes = errors.New("a machine login takes no scopes")
-	// ErrDenialTakesNoScopes refuses a denial that carries scopes, the empty list included, of a
-	// Dispatch sign-in or of a machine login: a denial grants nothing, so it names nothing to
-	// grant, and Dispatch forwards scopes on an approval alone. The API answers it 400
+	// ErrDenialTakesNoScopes refuses a denial that carries scopes, the empty list included. A
+	// denial grants nothing, so it names nothing to grant, and Dispatch forwards scopes on an
+	// approval alone. The API answers it 400
 	// SCOPES_ON_DENIAL. Nothing is decided, and the record stays pending.
 	ErrDenialTakesNoScopes = errors.New("a denial takes no scopes")
 	// ErrNotLive is Refreshed's and Live's refusal for a launcher credential that is revoked or
@@ -891,6 +892,7 @@ func (s *Service) recordState(ctx context.Context, recordID string) (state, cred
 // (enroll.LiveCredential.DispatchScopes).
 type RecordView struct {
 	RecordID       string
+	Kind           string
 	Host           string
 	Service        string // "" for a personal (non-service) login
 	Approver       string
@@ -899,19 +901,25 @@ type RecordView struct {
 	DispatchScopes *[]string
 	CreatedAt      time.Time
 	ExpiresAt      time.Time
+	// These fields are set only for a box sign-in's request to add approve.
+	MachineAccount string
+	Thumbprint     string
+	DecidedAt      *time.Time
 }
 
 // LookupByCode resolves a pending machine login by its confirmation code, for the operator's own
 // UI: the code its terminal or dashboard shows.
+// It reads a box-approve request only when no machine login or Dispatch sign-in has that code.
 func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, error) {
+	code = oauth.NormalizeUserCode(code)
 	var id, canonical, approver string
 	var createdAt, expiresAt time.Time
 	var asked *[]string
 	err := s.Store.Pool.QueryRow(ctx, `select id, body, approver, created_at, expires_at, dispatch_scopes from credential_requests
-		where code=$1 and kind='launcher_credential' order by created_at desc limit 1`, oauth.NormalizeUserCode(code)).
+		where code=$1 and kind='launcher_credential' order by created_at desc limit 1`, code).
 		Scan(&id, &canonical, &approver, &createdAt, &expiresAt, &asked)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return RecordView{}, ErrNotFound
+		return s.lookupSignInApprove(ctx, code)
 	}
 	if err != nil {
 		return RecordView{}, err
@@ -930,6 +938,7 @@ func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, er
 		return RecordView{}, err
 	}
 	return RecordView{
+		Kind:     record.KindLauncherCredential,
 		RecordID: id, Host: detail.Identifier, Service: detail.Service, Approver: approver,
 		State: state, CredentialID: credentialID, DispatchScopes: asked, CreatedAt: createdAt, ExpiresAt: expiresAt,
 	}, nil

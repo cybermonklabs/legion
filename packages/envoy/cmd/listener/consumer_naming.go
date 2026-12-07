@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // fixedNamingRetry is how long a fixed-mode start waits before it reads the selection bucket's
@@ -154,30 +155,31 @@ func sentinelRefusal(err error) (reason string, ok bool) {
 // not done", consumernames.Admit), the last two naming the sentinel's key too. nil with no client
 // yet, in the fixed mode, for a read that tells nothing (no answer, a timeout: the bind retries
 // it), and over an admitted sentinel.
-func startingSelectionHealth(ctx context.Context, client *bus.Client) map[string]interface{} {
+func startingSelectionHealth(ctx context.Context, client *bus.Client) *listenerwire.Health {
 	if client == nil || client.ConsumerNames() != consumernames.ModeFresh {
 		return nil
 	}
 	state, err := client.SelectionStore().State(ctx)
-	body := map[string]interface{}{
-		"status":         "not_ready",
-		"bucket":         consumernames.SessionBucket,
-		"consumer_names": string(consumernames.ModeFresh),
+	body := &listenerwire.Health{
+		Status:        listenerwire.HealthNotReady,
+		Bucket:        consumernames.SessionBucket,
+		ConsumerNames: string(consumernames.ModeFresh),
 	}
 	switch reason, refused := sentinelRefusal(err); {
 	case errors.Is(err, consumernames.ErrNoStore):
-		body["reason"] = "missing"
+		body.Reason = "missing"
 	case refused:
-		body["reason"], body["key"] = reason, consumernames.SentinelKey
+		body.Reason, body.Key = reason, consumernames.SentinelKey
 	case err != nil:
 		return nil
 	default:
 		if err = consumernames.Admit(state); err == nil {
 			return nil
 		}
-		body["reason"], body["key"], body["cutover"] = "cutover not done", consumernames.SentinelKey, state.Cutover
+		cutover := state.Cutover
+		body.Reason, body.Key, body.Cutover = "cutover not done", consumernames.SentinelKey, &cutover
 	}
-	body["error"] = dependencyUnavailable("session consumer selection bucket "+consumernames.SessionBucket, err)
+	body.Error = dependencyUnavailable("session consumer selection bucket "+consumernames.SessionBucket, err)
 	return body
 }
 
@@ -188,16 +190,16 @@ func startingSelectionHealth(ctx context.Context, client *bus.Client) map[string
 // which runs after the rebuild: then the caches are current, and the answer names the "cutover
 // marker read" with the selection bucket and the sentinel's key, so neither the answer nor the
 // paging alarm sends an operator to watchers that are fine.
-func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err error, extra map[string]interface{}) {
+func hookStallHealth(stall time.Duration, hookErr error) (dependency string, err error, extra listenerwire.Health) {
 	dependency, step := "KV watch rebuild", "rebuild"
 	if errors.Is(hookErr, bus.ErrMarkerRead) {
 		dependency, step = "cutover marker read", "read"
-		extra = map[string]interface{}{"bucket": consumernames.SessionBucket, "key": consumernames.SentinelKey}
+		extra = listenerwire.Health{Bucket: consumernames.SessionBucket, Key: consumernames.SentinelKey}
 	}
 	err = fmt.Errorf("no %s has succeeded for %s", step, stall.Round(time.Second))
 	if hookErr != nil {
 		// The last failure says what is broken; the stall, for how long. A run still in flight
-		// past the grace has no error of its own, and writeDependencyHealth needs one, so then the
+		// past the grace has no error of its own, and dependencyHealth needs one, so then the
 		// stall is the whole report.
 		err = fmt.Errorf("%w (%w)", hookErr, err)
 	}

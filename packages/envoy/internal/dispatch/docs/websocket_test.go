@@ -355,6 +355,7 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadErr: errors.New("load failed")},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -385,6 +386,7 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadUpdate: []byte{0xff}},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -710,7 +712,7 @@ func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
 			service, artifactID := newTestService(t)
 			// The refused socket's close takes the service's close-frame span (closeRefusedSocket),
 			// which ends at the shared give-up rather than production's one second of the wall clock.
-			service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
+			service.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
 			seedServiceText(t, service, artifactID, "before")
 			test.corrupt(t, service, artifactID)
 			httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
@@ -742,6 +744,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
+		Request:  storetest.Request(t, database),
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
@@ -787,6 +790,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	service := New(Deps{
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
+		Request:  storetest.Request(t, database),
 		Settle:   time.Hour,
 		Clock:    fake,
 	})
@@ -851,6 +855,7 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), appendErr: errors.New("append failed")},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
@@ -883,6 +888,7 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: &failingOnceVersionedStore{VersionedStore: NewPgVersioned(database)},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

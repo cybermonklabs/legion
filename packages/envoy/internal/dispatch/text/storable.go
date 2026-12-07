@@ -22,7 +22,6 @@ func StorableReplacement(value string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(value, "\uFFFD"), "\x00", "\uFFFD")
 }
 
-// StorableBytes is Storable for text held as bytes, such as an uploaded file.
 func StorableBytes(value []byte) bool {
 	return bytes.IndexByte(value, 0) < 0 && utf8.Valid(value)
 }
@@ -76,7 +75,6 @@ func NulInJSON(prefix string, data []byte) (place, value string, found bool) {
 				at = fmt.Sprintf("%s[%d]", frame.path, frame.elements)
 				frame.elements++
 			case nextName:
-				// The token is a member's name; its value is the next one.
 				name, _ := token.(string)
 				frame.member, frame.next = NulEscaped(name), nextValue
 				if frame.path != "" {
@@ -111,9 +109,6 @@ func NulInJSON(prefix string, data []byte) (place, value string, found bool) {
 	}
 }
 
-// jsonFrame is an array or an object NulInJSON reads inside: where it stands, what the token read
-// next stands for in it, its count of elements read for an array, and, for an object, the path of
-// the member whose name was read last.
 type jsonFrame struct {
 	path     string
 	next     jsonNext
@@ -121,8 +116,6 @@ type jsonFrame struct {
 	member   string
 }
 
-// jsonNext is what the token read next inside a jsonFrame stands for: an array's next element,
-// an object's next member name, or the value of the member just named.
 type jsonNext int
 
 const (

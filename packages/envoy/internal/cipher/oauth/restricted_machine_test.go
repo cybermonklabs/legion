@@ -35,10 +35,6 @@ func TestARestrictedTokenEndsWithinTheBound(t *testing.T) {
 	}
 }
 
-// oneProjectRule is what the refusal of a restricted member's trade that names no project, or
-// several, says.
-const oneProjectRule = "a restricted member's machine login names exactly one project"
-
 // machineTrade is a dev box session's trade of its machine login's token, asking for the projects
 // raw spells, with the key the machine logged in with.
 func (f *exchangeFixture) machineTrade(t *testing.T, machine, raw string, key *ecdsa.PrivateKey) (int, map[string]any) {
@@ -76,18 +72,11 @@ func (f *exchangeFixture) introspectedLifetime(t *testing.T, token string) time.
 	return time.Until(time.Unix(answer.ExpiresAt, 0))
 }
 
-// TestARestrictedMembersMachineTradeIsNamedToItsOneProject: a machine login whose approver Dispatch
-// calls a restricted member trades for a token of the named scope listing exactly the one project
-// it asked for, which Dispatch gives neither the person nor the approve scope; and the token lives
-// the lesser of exchange.RestrictedLifetime and BROKER_ACCESS_TOKEN_SECONDS, by its answer's
-// expires_in and by its introspection's exp alike. A trade asking for no project, or for two, is
-// refused naming the rule, and one asking for a project the person does not see is refused as
-// every trade is.
-//
-// Controls: mint the person scope in Set.Machine for every approver, and the first row fails
-// naming the scope; drop the lifetime cap with BROKER_ACCESS_TOKEN_SECONDS at 3600, and the
-// lifetime row fails naming the hour.
-func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
+// TestARestrictedMembersMachineTradeListsItsProjects checks the person scope and the project list
+// for a restricted member's machine trade. A token lives at most exchange.RestrictedLifetime or
+// BROKER_ACCESS_TOKEN_SECONDS, whichever is shorter. Every listed project must still be visible.
+// Removing the cap lets the 3600-second row mint a token that lives too long.
+func TestARestrictedMembersMachineTradeListsItsProjects(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		lifetime time.Duration
@@ -109,9 +98,9 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 			status, body := f.machineTrade(t, machine, project, key)
 			token := accessTokenOf(t, status, body)
 			answer, err := f.provider.Introspect(context.Background(), token)
-			if err != nil || !answer.Active || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
-				t.Fatalf("a restricted member's trade asking for %s introspects as %+v (%v), want project scope %s naming exactly [%s]",
-					project, answer, err, oauthwire.ProjectScopeNamed, project)
+			if err != nil || !answer.Active || answer.ProjectScope != oauthwire.ProjectScopePerson || !slices.Equal(answer.Projects, []string{project}) {
+				t.Fatalf("a restricted member's trade asking for %s introspects as %+v (%v), want project scope %s naming [%s]",
+					project, answer, err, oauthwire.ProjectScopePerson, project)
 			}
 			if answer.Person != person || answer.Session != "ada-devbox" {
 				t.Fatalf("Introspect = %+v, want the session ada-devbox acting for %s", answer, person)
@@ -123,16 +112,55 @@ func TestARestrictedMembersMachineTradeIsNamedToItsOneProject(t *testing.T) {
 				t.Fatalf("the token's introspected exp is %s away, want at most %s", got, c.want)
 			}
 
-			for _, asked := range []string{"", "PRIV " + project} {
-				status, body := f.machineTrade(t, machine, asked, key)
-				refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", oneProjectRule)
-				if description, _ := body["error_description"].(string); !strings.Contains(description, "AGENT_SECRETS_PROJECTS") {
-					t.Fatalf("the refusal of a trade asking for %q reads %q, want it to say how to name the one project", asked, description)
+			for _, tc := range []struct {
+				asked string
+				want  []string
+			}{
+				{"", nil},
+				{"PRIV " + project, []string{project, "PRIV"}},
+			} {
+				status, body := f.machineTrade(t, machine, tc.asked, key)
+				f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, tc.want)
+				if got := expiresIn(t, body); got > c.want {
+					t.Fatalf("the trade asking for %q expires in %s, want at most %s", tc.asked, got, c.want)
 				}
 			}
-			status, body = f.machineTrade(t, machine, "SECRET", key)
+			status, body = f.machineTrade(t, machine, "PRIV SECRET", key)
 			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "The token names a project its person cannot see: SECRET.")
 		})
+	}
+}
+
+// A restricted member's Dispatch sign-in still gets its consented scopes on the wire.
+// The trade accepts an empty list or several visible projects and keeps the lifetime cap.
+func TestARestrictedMembersDispatchSignInTradeListsItsProjects(t *testing.T) {
+	access := newFakeAccess()
+	access.kinds[person] = projectaccess.MemberRestricted
+	f := newExchangeFixture(t, func(cfg *oauth.Config) {
+		cfg.DispatchSignIn = true
+		cfg.Exchange.Projects = access
+		cfg.AccessLifetime = time.Hour
+	})
+	key := newKey(t)
+	scopes := []string{oauthwire.ScopePerson, oauthwire.ScopeP0}
+	signIn := f.signInToken(t, key, person, scopes)
+	for _, tc := range []struct {
+		asked string
+		want  []string
+	}{
+		{"", nil},
+		{"PRIV " + project, []string{project, "PRIV"}},
+	} {
+		form := withProjects(exchangeForm(signIn, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), tc.asked)
+		status, body := f.exchange(t, form, key)
+		token := accessTokenOf(t, status, body)
+		f.introspectsProjects(t, token, oauthwire.ProjectScopeConsented, tc.want)
+		if got := f.introspected(t, token).Scope; got != strings.Join(scopes, " ") {
+			t.Errorf("the sign-in trade asking for %q has OAuth scope %q, want %v", tc.asked, got, scopes)
+		}
+		if got := expiresIn(t, body); got > exchange.RestrictedLifetime {
+			t.Errorf("the sign-in trade asking for %q expires in %s, want at most %s", tc.asked, got, exchange.RestrictedLifetime)
+		}
 	}
 }
 
@@ -267,9 +295,9 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 }
 
 // TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind: the trade of a
-// machine login asks Dispatch what kind of member its approver is before it decides the token's
-// scope. A refusal of the broker's own account token, and a member kind the broker does not know,
-// are refused server_error, and none of those trades stores a token. The outage itself, a trade
+// machine login asks Dispatch what kind of member its approver is before deciding the token's
+// lifetime. A refusal of the broker's own account token or an unknown kind yields server_error.
+// Neither trade stores a token. The outage itself, a trade
 // refused temporarily_unavailable while Dispatch cannot be asked whoever approved the login, is the
 // K3 table's cannot-be-reached cells (TestK3TradesByDispatchState) and
 // TestAK3OutageRefusesAMachineTradeWhoeverApprovedIt.
@@ -293,7 +321,7 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	// The count's own control: the trade Dispatch answers again is stored, and counted.
 	access.set(func(a *fakeAccess) { a.kinds[person] = projectaccess.MemberRestricted })
 	status, body = f.machineTrade(t, machine, project, key)
-	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopeNamed, []string{project})
+	f.introspectsProjects(t, accessTokenOf(t, status, body), oauthwire.ProjectScopePerson, []string{project})
 	if stored := f.tokensOf(t, "ada-devbox"); stored != 1 {
 		t.Fatalf("the trade answered once Dispatch answers again stored %d tokens, want 1", stored)
 	}

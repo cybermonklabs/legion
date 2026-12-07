@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,6 +110,9 @@ func HandlerLimitFor(ackWait time.Duration) (limit time.Duration, derived bool) 
 type ConsumerSpec struct {
 	Project      string
 	Repositories []ghrepo.Repository
+	// RankWatch reports whether an issue of another project or one of its blockers matters
+	// to admission's rank read. Nil leaves other projects' issues untouched.
+	RankWatch func(key string, blockers []string) bool
 	// Renames is the deployment's repository equivalence (`repository_renames`,
 	// config.Config.RepositoryRenames): a pull request recorded under the name its repository
 	// moved from is the one a fact naming the repository it moved to names (recordedPullRequest,
@@ -299,12 +303,13 @@ func (r *RetryLater) Unwrap() error { return r.Err }
 // refuses to boot instead of booting with no intake. Every public consumer is open once
 // OpenConsumers returns; a private one is open once one of its creates went through
 // (openPrivate), which Run tries again until one does. repos is the set GitHub intake hears and
-// decodes, which SetRepositories replaces under mu. pool is the Postgres every fact is applied on
-// and every consumer's position is kept in (consumer_positions). names is how each consumer is
-// reached, chosen once by ConsumerSpec.Names: fixedNaming on the fixed names, durableNames on
-// fresh ones. Every open of a consumer goes through its open, and every read of one through its
-// info (consumerInfo): on fixed names each read is its own CONSUMER.INFO, and each create or
-// update names the consumer and its one filter in its subject (js.CreateConsumer,
+// decodes, which SetRepositories replaces under mu, and ranked the projects beside the daemon's own
+// whose project updates it applies, which SetRankProjects replaces under mu. pool is the Postgres
+// every fact is applied on and every consumer's position is kept in (consumer_positions). names is
+// how each consumer is reached, chosen once by ConsumerSpec.Names: fixedNaming on the fixed names,
+// durableNames on fresh ones. Every open of a consumer goes through its open, and every read of one
+// through its info (consumerInfo): on fixed names each read is its own CONSUMER.INFO, and each
+// create or update names the consumer and its one filter in its subject (js.CreateConsumer,
 // js.CreateOrUpdateConsumer); on fresh names each reads and opens the consumer the logical name's
 // selection record selects. probes are the probes of the Dispatch consumers' filters, which read
 // the reconcile target and confirm an idle with no read of the stream (probes). remade is the open
@@ -322,6 +327,7 @@ type Consumers struct {
 
 	mu       sync.Mutex
 	repos    []ghrepo.Repository
+	ranked   []string
 	catchUps catchUps
 }
 
@@ -460,8 +466,13 @@ func (t *tableConsumer) opened(handle jetstream.Consumer, at time.Time) {
 // (durable_names.go).
 type consumerNaming interface {
 	// open settles row's durable, named by its table name, and returns the consumer to read, with
-	// this boot's configuration (consumerConfig).
-	open(ctx context.Context, row natsgrant.DaemonConsumer) (jetstream.Consumer, error)
+	// this boot's configuration (consumerConfig), and the acknowledgement floor the stream held for
+	// it before this open updated it, nil where this open created it. A durable it creates with no
+	// start of its own, no stored position on fixed names and no selection record on fresh ones,
+	// starts just after after where after is not nil, on fresh names no later than the cutover
+	// boundary (first): after is the floor, so read, of the consumer row starts after
+	// (DaemonConsumer.StartsAfter, openPublic).
+	open(ctx context.Context, row natsgrant.DaemonConsumer, after *uint64) (consumer jetstream.Consumer, floor *uint64, err error)
 	// info is the info of the durable whose table name is name, read fresh, creating nothing.
 	info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
 	// watch runs beside Run until ctx ends; an error it returns ends Run.
@@ -499,16 +510,18 @@ type Pool interface {
 // with no stored position starts at the next message (createConsumer), so a first daemon does
 // not replay retained history into admission. The Dispatch listing covers the state up to the
 // public consumer's start. The consumer covers later events, including those published while the
-// listing is read. A missing consumer with a stored position starts at its last applied message.
+// listing is read. A missing consumer with a stored position starts at its last applied message,
+// and one with none whose row starts after another consumer (DaemonConsumer.StartsAfter) just after
+// that consumer's acknowledgement floor (openPublic).
 //
 // On fresh names (ConsumerSpec.Names) each durable is the consumer its selection record selects,
 // opened the same way but never under its table name: one the record does not select yet is
-// created at a fresh name, a public one at the next message and a private one at the first
-// retained message of its filter, and one the record selects and the stream no longer holds is
-// created again at the start the record proves, never by time (durable_names.go). Each open writes
-// the consumer's floor into its record. On fixed names the boot reads the cutover marker before
-// any consumer call, and refuses a store the operator's convert has converted
-// (refuseConvertedStore).
+// created at a fresh name, a public one at the next message, or just after the floor of the
+// consumer its row starts after (first), and a private one at the first retained message of its
+// filter, and one the record selects and the stream no longer holds is created again at the start
+// the record proves, never by time (durable_names.go). Each open writes the consumer's floor into
+// its record. On fixed names the boot reads the cutover marker before any consumer call, and
+// refuses a store the operator's convert has converted (refuseConvertedStore).
 //
 // Then the private consumers' first creates run concurrently, each within privateCreateBound
 // (openPrivate). One that does not go through neither fails OpenConsumers nor stops the boot: it
@@ -652,15 +665,26 @@ func consumerDeleteSubject(name string) string {
 
 // openPublic opens each public consumer in table order through the naming (consumerNaming.open).
 // It updates an existing consumer in place and stops at the first read, create or update that
-// fails.
+// fails. A row that starts after another consumer (DaemonConsumer.StartsAfter) and is missing
+// starts just after that consumer's acknowledgement floor as the stream held it before this boot
+// updated it: the table opens the consumer it starts after first, and its open reads its floor
+// before its update.
 func (c *Consumers) openPublic(ctx context.Context) error {
+	floors := map[string]uint64{}
 	for _, consumer := range c.table {
 		if consumer.Private {
 			continue
 		}
-		handle, err := c.names.open(ctx, consumer.DaemonConsumer)
+		var after *uint64
+		if floor, found := floors[consumer.StartsAfter]; found && consumer.StartsAfter != "" {
+			after = &floor
+		}
+		handle, floor, err := c.names.open(ctx, consumer.DaemonConsumer, after)
 		if err != nil {
 			return c.notOpened(consumer.Name, err)
+		}
+		if floor != nil {
+			floors[consumer.Name] = *floor
 		}
 		consumer.opened(handle, c.spec.Now())
 	}
@@ -681,7 +705,7 @@ func (c *Consumers) notOpened(name string, err error) error {
 func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bool {
 	try, cancel := context.WithTimeout(ctx, privateCreateBound)
 	defer cancel()
-	handle, err := c.names.open(try, consumer.DaemonConsumer)
+	handle, _, err := c.names.open(try, consumer.DaemonConsumer, nil)
 	if err == nil {
 		consumer.opened(handle, c.spec.Now())
 		return true
@@ -692,6 +716,34 @@ func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bo
 			"consumer", consumer.Name, "project", c.spec.Project, "retry", c.spec.PrivateRetry.String(), "error", err)
 	}
 	return false
+}
+
+// SetRankProjects replaces the projects, beside the daemon's own, whose project.updated the intake
+// applies: the projects its delivery rank reads (internal/daemon's readDeliveryRank). It makes no
+// JetStream call: the project consumer hears every project's update (its one filter,
+// notifications.dispatch.project.*.project.updated), and the decoder gives no fact for an update
+// of a project that is neither the daemon's own nor in this set (decodeMessage), so a project
+// added here needs no consumer create or update and no grant of its own. An update of it
+// delivered before the add was acknowledged as it passed, and one delivered after it is applied.
+// A key that is no project key is refused, with an error that names it, and changes nothing.
+func (c *Consumers) SetRankProjects(projects []string) error {
+	for _, project := range projects {
+		if !claim.IsProjectKey(project) {
+			return fmt.Errorf("%q is no project key", project)
+		}
+	}
+	ranked := slices.Compact(slices.Sorted(slices.Values(projects)))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ranked = ranked
+	return nil
+}
+
+// rankProjects is the set SetRankProjects last set, sorted with no repeat.
+func (c *Consumers) rankProjects() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ranked
 }
 
 // SetRepositories replaces the repositories GitHub intake hears: the set the decoder accepts an
@@ -720,9 +772,10 @@ func (c *Consumers) repositories() []ghrepo.Repository {
 }
 
 // Records is what a replay and a discard of this project's give-ups read of the intake
-// (NewGiveUps): the pool, the consumers' spec, and the repositories GitHub intake hears now.
+// (NewGiveUps): the pool, the consumers' spec, the repositories GitHub intake hears now, and the
+// projects beside the daemon's own whose updates it applies now.
 func (c *Consumers) Records() Records {
-	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories}
+	return Records{Pool: c.pool, Spec: c.spec, Repositories: c.repositories, RankProjects: c.rankProjects}
 }
 
 // readConsumer reads the consumer named name (CONSUMER.INFO), nil with no error where the stream
@@ -736,12 +789,13 @@ func (f *fixedNaming) readConsumer(ctx context.Context, name string) (jetstream.
 }
 
 // openConsumer applies row's single filter. It updates an existing consumer in place, preserving
-// its start policy and delivery position, or creates it if missing. The request subject names the
-// consumer and its filter.
-func (f *fixedNaming) openConsumer(ctx context.Context, row natsgrant.DaemonConsumer, existing jetstream.Consumer) (jetstream.Consumer, error) {
+// its start policy and delivery position, or creates it if missing (createConsumer), after, where
+// not nil, being the acknowledgement floor of the consumer row starts after (StartsAfter). The
+// request subject names the consumer and its filter.
+func (f *fixedNaming) openConsumer(ctx context.Context, row natsgrant.DaemonConsumer, existing jetstream.Consumer, after *uint64) (jetstream.Consumer, error) {
 	config := consumerConfig(row, f.spec.AckWait)
 	if existing == nil {
-		return f.createConsumer(ctx, row, config)
+		return f.createConsumer(ctx, row, config, after)
 	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
@@ -758,7 +812,12 @@ func (f *fixedNaming) openConsumer(ctx context.Context, row natsgrant.DaemonCons
 //     up, never for a message acknowledged without a transaction, so on a quiet project an old
 //     position is no sign of loss. The start is checked on the consumer's own first message
 //     (checkStart);
-//  2. the next message for a public consumer, so it does not replay retained history into
+//  2. just after after, the acknowledgement floor of the consumer row starts after
+//     (DaemonConsumer.StartsAfter) as the stream held it before this boot updated it, where that
+//     consumer exists: an earlier release delivered row's messages on it, so every one it has not
+//     acknowledged, delivered or stored after its floor, is delivered here, and one it applied out
+//     of order above the floor is delivered again and dropped as a duplicate (processed_events);
+//  3. the next message for a public consumer, so it does not replay retained history into
 //     admission, or the first retained message of the filter for a private consumer (DeliverAll),
 //     since no public consumer delivers private messages.
 //
@@ -766,7 +825,7 @@ func (f *fixedNaming) openConsumer(ctx context.Context, row natsgrant.DaemonCons
 // Read those failures into remade so a successful delivery clears them (remadeFailures). A consumer
 // that starts at the next message replays none of them. The sweep gives up those it moves past.
 // No start requires a read of stream state.
-func (f *fixedNaming) createConsumer(ctx context.Context, row natsgrant.DaemonConsumer, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+func (f *fixedNaming) createConsumer(ctx context.Context, row natsgrant.DaemonConsumer, config jetstream.ConsumerConfig, after *uint64) (jetstream.Consumer, error) {
 	project, logger := f.spec.Project, f.spec.Logger
 	at, stored, err := storedStreamTime(ctx, f.pool, row.Name)
 	if err != nil {
@@ -785,6 +844,12 @@ func (f *fixedNaming) createConsumer(ctx context.Context, row natsgrant.DaemonCo
 			"consumer", row.Name, "start", at.UTC().Format(time.RFC3339Nano))
 		checkStart(consumer, logger, row.Name, at)
 		return consumer, nil
+	}
+	if after != nil {
+		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, *after+1
+		logger.Info("intake: a missing durable consumer is created just after the acknowledgement floor of the earlier consumer that delivered its messages",
+			"consumer", row.Name, "earlier", row.StartsAfter, "start_seq", config.OptStartSeq)
+		return f.js.CreateConsumer(ctx, notificationStream, config)
 	}
 	config.DeliverPolicy = jetstream.DeliverNewPolicy
 	if row.Private {
@@ -1243,7 +1308,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer *tableConsumer
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		run := consumerRun{spec: c.spec, consumer: consumer.DaemonConsumer, repositories: c.repositories(), pool: c.pool,
+		run := consumerRun{spec: c.spec, consumer: consumer.DaemonConsumer, repositories: c.repositories(), ranked: c.rankProjects(), pool: c.pool,
 			maxAge: natsgrant.NotificationStreamMaxAge, names: names, remade: c.remade, dropped: dropped}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			consumer.progress.handle(c.spec.Now())
@@ -1482,7 +1547,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			message, "consumer", run.consumer.Name, "filter", run.consumer.Filter)
 		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
 	}
-	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, message.Data())
+	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.ranked, message.Data(), spec.RankWatch)
 	if err != nil {
 		return run.undecodable(ctx, message, metadata, err)
 	}
@@ -1521,10 +1586,12 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// reason a message that does not decode is given up above it: it does nothing, and the
 	// keeper, its ticker and the deadline would be the whole of its cost. Every consumer hears
 	// more of these than of anything else — the Dispatch durable takes every project's issue
-	// events, the GitHub durable every repository's events, and decodeMessage answers with no fact
-	// for another project's key, for a repository GitHub intake does not hear, and for every event
-	// type the workflow does not read. It is also how a message of a repository taken out of the
-	// heard set ends its open failure: delivered again, it decodes to no fact.
+	// events, the project consumer every project's updates, the GitHub durable every repository's
+	// events, and decodeMessage answers with no fact for another project's key that no rank watch
+	// takes, for an update of a project that is neither the daemon's own nor ranked
+	// (SetRankProjects), for a repository GitHub intake does not hear, and for every event type the
+	// workflow does not read. It is also how a message of a repository taken out of the heard set
+	// ends its open failure: delivered again, it decodes to no fact.
 	if decoded.Fact == nil {
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}

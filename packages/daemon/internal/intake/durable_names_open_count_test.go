@@ -30,7 +30,7 @@ func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
 	defer d.close()
 	github := tableRow(spec.Project, "github")
 	for i := range 2 {
-		if _, err := d.open(context.Background(), github); err != nil {
+		if _, _, err := d.open(context.Background(), github, nil); err != nil {
 			t.Fatalf("open %d of %s: %v", i+1, github.Name, err)
 		}
 	}

@@ -142,12 +142,14 @@ export const issueFields = {
   updated_at: z.string(),
   closed_at: z.string().nullable(),
   primary_artifact_id: z.string(),
-  /** The issue's Verification document, the one created as `verification.md`, its Plan, the one
-   *  created as `plan.md`, and its decisions document, the one created as `decisions.md`
-   *  (`Artifact.role`); `""` when the issue holds none. Absent from a Dispatch older than
-   *  document roles, and `decisions_artifact_id` from one older than the design gate's steps. */
+  /** The issue's Verification document, the one created as `verification.md`, and its Plan, the
+   *  one created as `plan.md` (`Artifact.role`); `""` when the issue holds none. Absent from a
+   *  Dispatch older than document roles. */
   verification_artifact_id: z.string().optional(),
   plan_artifact_id: z.string().optional(),
+  /** The id of the issue's decisions document while it stands, `""` once the decisions step
+   *  retires it. No reader of this build reads it; a page of the release before does. */
+  // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
 };
@@ -250,6 +252,7 @@ export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
  * valid event header, and `forced` is read loosely for the same reason.
  */
 export const IssueEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   title: issueFields.title.optional(),
   labels: issueFields.labels.optional(),
   status: issueFields.status.optional(),
@@ -272,6 +275,7 @@ export const IssueEventPayloadSchema = z.object({
  * topic receives the event so it learns it no longer holds the work.
  */
 export const issueClaimEventPayloadFields = {
+  withheld: referenceChangesFields.withheld,
   key: z.string(),
   status: z.string(),
   repo: z.string().nullable(),
@@ -308,17 +312,19 @@ export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>
 
 /**
  * `issue.role_holders_changed`: the Legion daemon's publication of an issue's role holders
- * (`PUT /api/v1/issues/{key}/role-holders`) changed the set. `holders` is the set it stored and
- * `previous_holders` the set it replaced, each in the route's order (Legion's six in workflow
- * order, then each role the deployment defines by name); the event's actor is the
- * daemon's session and its `created_at` the time of the write, so the issue's log says which
- * session held each role at a past time. A publication that stores the set already stored appends
- * none, and the log holds no change made before the release that writes the event. Quiet: it
+ * (`PUT /api/v1/issues/{key}/role-holders`) changed the fold, one session per role. `holders` is
+ * the fold it stored and `previous_holders` the fold it replaced, each in the route's order
+ * (Legion's six in workflow order, then each role the deployment defines by name); the event's
+ * actor is the daemon's session and its `created_at` the time of the write, so the issue's log says
+ * which session held each role at a past time. A publication that leaves the fold as it stands
+ * appends none, and the log holds no change made before the release that writes the event. Quiet: it
  * wakes nobody. Strict: the Go writer (`issueRoleHoldersChange` in
- * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits exactly these three fields.
+ * `packages/envoy/internal/dispatch/api/issue_role_holders.go`) emits the three required fields.
+ * A shared bus copy can shorten either holder list and name it in optional `withheld`.
  */
 export const IssueRoleHoldersChangedEventPayloadSchema = z
   .strictObject({
+    withheld: referenceChangesFields.withheld,
     key: z.string(),
     holders: z.array(IssueRoleHolderRecordSchema),
     previous_holders: z.array(IssueRoleHolderRecordSchema),
@@ -433,9 +439,31 @@ export const IssuePullRequestAttributionEventPayloadSchema = z
     from: z.string().nullable(),
     to: z.string().nullable(),
     source: z.string(),
+    withheld: referenceChangesFields.withheld,
   })
   .readonly();
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
+>;
+
+/** `issue.pull_request_closed`: Dispatch closed a pull request and posted the GitHub comment
+ *  named here. The event goes on the attributed issue. `status` is the issue's status at the
+ *  close; `since` is when the issue entered that status, or the pull request's GitHub update
+ *  time for the `idle` rule. */
+export const IssuePullRequestClosedEventPayloadSchema = z
+  .strictObject({
+    repo: z.string(),
+    number: z.number().int(),
+    url: z.string(),
+    rule: z.enum(["done", "backlog", "idle"]),
+    status: z.string(),
+    since: z.iso.datetime(),
+    comment_id: z.number().int(),
+    comment_url: z.string(),
+  })
+  .readonly();
+
+export type IssuePullRequestClosedEventPayload = z.output<
+  typeof IssuePullRequestClosedEventPayloadSchema
 >;

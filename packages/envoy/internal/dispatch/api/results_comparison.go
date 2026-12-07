@@ -53,10 +53,11 @@ func (s *server) resultsNow() time.Time {
 // A `before_merge` check is compared with every pull request head Dispatch holds for the
 // check's own issue (delivery.Attributor.HeadsAttributedTo), open or merged: the pull requests
 // attributed to it, and those its external links name in a repository it does not resolve to,
-// which the attribution can never give it. The issue a result was recorded on counts for nothing
-// here, so a child's pull request never answers for a check of its parent. A child carrying part
-// of a parent's requirement proves it with a check of its own whose `serves` names that
-// requirement.
+// which the attribution can never give it. A check CI proves that names its repository in
+// `ci_repo` is compared with the heads of that repository alone (headBases, R3). The issue a
+// result was recorded on counts for nothing here, so a child's pull request never answers for a
+// check of its parent. A child carrying part of a parent's requirement proves it with a check of
+// its own whose `serves` names that requirement.
 //
 // An `after_merge` check is compared with the branch the check's issue's newest merged pull
 // request merged into, and with the repository's default branch where the work has reached it,
@@ -147,7 +148,7 @@ type comparisonReader struct {
 	at             string
 	repos          map[string]repositoryAnswer
 	defaults       map[string]defaultBranchAnswer
-	bases          map[[2]string]comparison
+	bases          map[[3]string]comparison
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -290,7 +291,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
-		bases:        map[[2]string]comparison{},
+		bases:        map[[3]string]comparison{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
@@ -359,10 +360,20 @@ func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
 	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
-// comparedWith is the bases of one check, read once per issue and `when`: two `before_merge`
-// checks of one issue compare with the same heads, and two `default_branch` checks with the
-// same branch. Every head GitHub had to be asked for is in that memo before the first check
-// is answered (learn), so the two checks name one list and not two.
+// comparedWith is the bases of one check, read once per issue, `when` and repository scope: two
+// `before_merge` checks of one issue compare with the same heads, and two `default_branch` checks
+// with the same branch. Every head GitHub had to be asked for is in that memo before the first
+// check is answered (learn), so the two checks name one list and not two.
+//
+// The scope is the repository a check CI proves names in `ci_repo`, under its canonical name and
+// lower-cased (ciRepoScope), and "" for every other check: such a check compares with that
+// repository's heads alone (headBases), so two checks naming one repository share one list, and
+// neither shares the list of a check that names none. The read sets check.CI for exactly the
+// checks CI proves (deriveCIResults) before it answers any check (answer), so the scope is the
+// scope of the check it answers. learn reads the bases before that, unscoped for every
+// `before_merge` check; a check CI proves holds no recorded result for learn to place, so that
+// read places nothing of it, and the memo it leaves under the unscoped key is the one an ordinary
+// check reads.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -370,7 +381,8 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
-	key := [2]string{check.IssueKey, check.When}
+	scope := c.server.ciRepoScope(check)
+	key := [3]string{check.IssueKey, check.When, scope}
 	for {
 		if c.headGeneration != c.fills.generation {
 			c.clearHeadComparisons()
@@ -379,7 +391,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 		compared, held := c.bases[key]
 		if !held {
 			if check.When == docs.CheckWhenBeforeMerge {
-				compared = c.headBases(ctx, check.IssueKey)
+				compared = c.headBases(ctx, check.IssueKey, scope)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}

@@ -832,6 +832,18 @@ func (rig *specWriterRig) publish(t *testing.T, issue string, holders []issueRol
 	}
 }
 
+// publishSession publishes issue's whole by-session set through the role-holder-session-set route,
+// so a role can hold two sessions.
+func (rig *specWriterRig) publishSession(t *testing.T, issue string, holders []issueRoleHolderSetEntry) {
+	t.Helper()
+	project := legionProjectOf(issue)
+	response := bearerRequest(t, rig.handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-session-set",
+		map[string]any{"holders": holders, "actor": daemonSessionOf(project)})
+	if response.Code != http.StatusOK {
+		t.Fatalf("rig: the daemon of %s publishes %v by session on %s: status=%d body=%s", project, holders, issue, response.Code, response.Body.String())
+	}
+}
+
 // quiet waits until no document owes a settlement, moving the server's document clock to each
 // settlement it armed (awaitNoSettlementOwedOn), and no write the server left running past its
 // answer is still running. It is the file's one wait for a settlement: every helper of the file
@@ -2235,11 +2247,13 @@ func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 		})
 	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.c.key, "notes.md", "The notes of the child issue.\n\n"+specWriterAsk(noted)).Artifact.ID
 	rig.quiet(t)
+	// A copy's source is held on the ask's node, and the text route serves it in the asks member,
+	// never on the block's opening line (agentText).
 	for _, held := range []struct{ document, block string }{{spec, copied}, {notes, noted}} {
-		stamp := `copied_from="` + rig.asks[held.block] + `"`
-		if live, version := documentTexts(t, rig.handler, held.document); !strings.Contains(live, stamp) || !strings.Contains(version, stamp) {
-			t.Fatalf("rig: once no document owes a settlement, the copy of %s in %s does not hold %s in both its live text %q and its latest version %q",
-				held.block, held.document, stamp, live, version)
+		source := `copied_from="` + rig.asks[held.block] + `"`
+		if text := agentText(t, rig.handler, held.document); !strings.Contains(text, source) {
+			t.Fatalf("rig: once no document owes a settlement, the asks member of %s does not name the source of its copy of %s, %s:\n%s",
+				held.document, held.block, source, text)
 		}
 	}
 
@@ -2673,7 +2687,7 @@ func (rig *specWriterRig) requireRefusedWith(t *testing.T, status int, code stri
 // versionsOf is how many versions the document id holds.
 func (rig *specWriterRig) versionsOf(t *testing.T, id string) int {
 	t.Helper()
-	return specVersionCount(t, rig.database, id)
+	return uploadedVersionCount(t, rig.database, id)
 }
 
 // commentState is a comment's row as it is stored: whether it is resolved, and, for a suggestion,
@@ -2931,4 +2945,33 @@ func (rig *specWriterRig) marked(t *testing.T, project string) bool {
 		t.Fatalf("rig: read whether %s is marked: %v", project, err)
 	}
 	return marked
+}
+
+// TestSpecWriteLetsASecondArchitectSessionWriteTheSpec: the spec-writer check reads the architect by
+// session (issue_role_session_holders), so a second session that holds an issue's architect role —
+// one the one-session-per-role fold drops — may write the issue's spec, as the issue's architect
+// does. A check reading the fold (issue_role_holders) refuses it.
+func TestSpecWriteLetsASecondArchitectSessionWriteTheSpec(t *testing.T) {
+	t.Parallel()
+	server := newSpecWriterServer(t, testServerOptions{})
+	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
+	claim := claimTokenOf(rig.c.key, "architect")
+	second := "ses-2nd-architect-" + strings.ToLower(rig.project)
+	rig.publishSession(t, rig.c.key, []issueRoleHolderSetEntry{
+		{Role: "architect", Session: rig.cArchitect, Claim: claim, WorksStep: true},
+		{Role: "architect", Session: second},
+		{Role: "tester", Session: rig.cTester},
+	})
+	rig.quiet(t)
+	requireHeldRole(t, rig.database, rig.c.key, second, "architect")
+	var foldArchitect string
+	for _, holder := range readRoleHolders(t, rig.handler, rig.c.key).Holders {
+		if holder.Role == "architect" {
+			foldArchitect = holder.Session
+		}
+	}
+	if foldArchitect != rig.cArchitect {
+		t.Fatalf("the fold's architect of %s is %q, want the claim holder %q so the second is the fold's loser", rig.c.key, foldArchitect, rig.cArchitect)
+	}
+	rig.requireEditTaken(t, second, rig.c, "spec.md")
 }

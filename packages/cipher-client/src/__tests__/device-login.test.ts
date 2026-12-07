@@ -1438,13 +1438,12 @@ test("a trade refused for its session or its projects is not refreshed and trade
         "belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own."
       ),
     ],
-    // A restricted member's machine login naming no project or several, which the broker's
-    // exchange policy holds to exactly one (`exchange.ErrRestrictedOneProject`).
+    // A restricted member's machine login naming no project or several, as a broker before the
+    // release of the `person` scope for restricted members refused it (`ErrRestrictedOneProject`,
+    // since removed): no later broker sends it, so it is written out as that broker sent it.
     [
       "invalid_request",
-      sentAs(
-        "is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on."
-      ),
+      "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: a restricted member's machine login names exactly one project: ada@example.com is a restricted member, who sees only the projects that name them, and the trade asked for 2; set AGENT_SECRETS_PROJECTS to the one project this session works on.",
     ],
     // A pod session no registration names yet, which a later trade cures, not a refresh.
     ["invalid_grant", `${POD_SESSION_NOT_REGISTERED}: no registration names ses-laptop-1 yet`],

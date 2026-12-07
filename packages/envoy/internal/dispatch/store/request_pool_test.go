@@ -31,14 +31,42 @@ var (
 	seesPublic = model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
 )
 
-// deploymentWideCoverageTables are main's search coverage tables (20261124011834): deployment-wide
-// counts of every project, which only the release before this one reads and writes while both
-// builds run (plan departure 16), so the role migration revokes every privilege dispatch_app takes
-// on them, and on the delta table's identity sequence (deploymentWideCoverageSequence).
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled"}
+// deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
+// the role migration revokes from dispatch_app: main's three search coverage tables
+// (20261124011834, plan departure 16), search_items (20261201082431, written only on the system
+// pool and read by nothing in this release), main's pull_request_closes (20261202061244, read
+// and written only on the system pool) and main's three tables of the merge window's evaluator,
+// merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
+// (20261129191113), each read and written only on the system pool.
+// The fields fill's progress table, priority_members_fields_fill, also uses only the system pool.
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "pull_request_closes",
+	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts"}
 
-// deploymentWideCoverageSequence is the identity sequence of search_coverage_deltas.
-const deploymentWideCoverageSequence = "search_coverage_deltas_id_seq"
+// deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,
+// pull_request_closes and merge_window_post_attempts, whose privileges the role migration revokes
+// from dispatch_app too.
+var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq", "merge_window_post_attempts_id_seq"}
+
+// ownerRunWriters calls each function of schema public that runs as its owner (security definer),
+// is no trigger function and writes a table, with arguments that make it write nothing a test
+// reads: user_threads_record returns before any write for a thread of no issue and no document;
+// delivery_change_log writes one log row, which the caller's rollback takes back; the three
+// recomputes are given no issue, or an issue and a session no row holds;
+// search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
+// made; and the question map's four bumps are given no key, so each returns before it reads a row.
+// 20261206113100_dispatch_app_role takes PUBLIC's EXECUTE from each.
+var ownerRunWriters = []string{
+	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
+	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",
+	"select 1 from public.priority_members_recompute('{}'::text[], null::text, false)",
+	"select 1 from public.search_coverage_issue_refresh('NONE-1')",
+	"select 1 from public.recompute_issue_session('NONE-1', 'no-session')",
+	"select 1 from public.issue_resolved_recompute('{}'::text[], false)",
+	"select 1 from public.question_document_bump(null::uuid)",
+	"select 1 from public.question_owner_bump(null::text, null::uuid)",
+	"select 1 from public.question_project_bump(null::text)",
+	"select 1 from public.question_version_bump(null::uuid, null::integer)",
+}
 
 // requestPoolFixture is the database the request pool's rows share: a migrated database whose
 // pool is the system pool, PUB (public) and PRIV (private, owned by alice) each holding an issue
@@ -112,7 +140,7 @@ func seedRequestPoolProject(t *testing.T, ctx context.Context, s *Store, key, vi
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: made}
 	exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, $2, $3, 'Ship it?', $4, $5)`,
 		askID, issueKey, encode(alice), encode(ask.Options), made)
-	event("ask.opened", model.NewAskEventPayload(ask, model.ReferenceChanges{}))
+	event("ask.opened", model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""))
 
 	commentID := "00000000-0000-4000-8000-0000000000c" + suffix
 	comment := model.Comment{ID: commentID, IssueKey: &issueKey, Author: alice, Body: "A comment of " + key, CreatedAt: made,
@@ -387,7 +415,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			if err := rows.Scan(&name, &kind, &first, &second, &third, &fourth); err != nil {
 				t.Fatalf("read %s's privileges: %v", requestRole, err)
 			}
-			if slices.Contains(deploymentWideCoverageTables, name) || name == deploymentWideCoverageSequence {
+			if slices.Contains(deploymentWideCoverageTables, name) || slices.Contains(deploymentWideCoverageSequences, name) {
 				continue
 			}
 			if kind != "S" {
@@ -411,9 +439,10 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 
 	// The architect's condition on plan departure 16
 	// (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): dispatch_app holds no
-	// privilege on main's three search coverage tables: a read and a write of each, and a use of the
-	// delta table's identity sequence, under a viewer that sees every project are refused (42501),
-	// so no request reads a total of every project.
+	// privilege on main's three search coverage tables, nor on the other tables of class X, which
+	// hold rows of every project: a read and a write of each, and a use of the delta table's
+	// identity sequence, under a viewer that sees every project are refused (42501), so no request
+	// reads a total or a row of every project.
 	t.Run("the_deployment_wide_coverage_tables_refuse_the_request_role", func(t *testing.T) {
 		request := f.requestPool(t)
 		for _, table := range deploymentWideCoverageTables {
@@ -426,7 +455,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				t.Fatalf("read %s's privileges on %s: %v", requestRole, table, err)
 			}
 			if granted {
-				t.Errorf("%s holds a privilege on %s, want none: it counts the items of every project", requestRole, table)
+				t.Errorf("%s holds a privilege on %s, want none: it holds rows of every project", requestRole, table)
 			}
 			refused := func(what string, err error) {
 				t.Helper()
@@ -440,20 +469,22 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			_, err := request.Exec(WithViewer(ctx, seesBoth), "delete from public."+pgx.Identifier{table}.Sanitize())
 			refused("a write", err)
 		}
-		var next int64
-		if err := request.QueryRow(WithViewer(ctx, seesBoth), `select nextval('public.`+deploymentWideCoverageSequence+`')`).Scan(&next); err == nil {
-			t.Errorf("%s took %d from %s, the identity sequence of search_coverage_deltas, want 42501 (permission denied)", requestRole, next, deploymentWideCoverageSequence)
-		} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-			t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, deploymentWideCoverageSequence, err)
-		}
-		var sequenceGranted bool
-		if err := f.system.Pool.QueryRow(ctx, `
-			select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
-			requestRole, "public."+deploymentWideCoverageSequence).Scan(&sequenceGranted); err != nil {
-			t.Fatalf("read %s's privileges on %s: %v", requestRole, deploymentWideCoverageSequence, err)
-		}
-		if sequenceGranted {
-			t.Errorf("%s holds a privilege on %s, the identity sequence of search_coverage_deltas, want none", requestRole, deploymentWideCoverageSequence)
+		for _, sequence := range deploymentWideCoverageSequences {
+			var next int64
+			if err := request.QueryRow(WithViewer(ctx, seesBoth), `select nextval('public.`+sequence+`')`).Scan(&next); err == nil {
+				t.Errorf("%s took %d from %s, an identity sequence of a table of class X, want 42501 (permission denied)", requestRole, next, sequence)
+			} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, sequence, err)
+			}
+			var sequenceGranted bool
+			if err := f.system.Pool.QueryRow(ctx, `
+				select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
+				requestRole, "public."+sequence).Scan(&sequenceGranted); err != nil {
+				t.Fatalf("read %s's privileges on %s: %v", requestRole, sequence, err)
+			}
+			if sequenceGranted {
+				t.Errorf("%s holds a privilege on %s, an identity sequence of a table of class X, want none", requestRole, sequence)
+			}
 		}
 	})
 
@@ -544,7 +575,14 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reserve a lease connection: %v", err)
 		}
-		owner("the system pool's Leases", leases)
+		// The lease pool hands its callers a LeasePool, whose statements run on a connection
+		// they acquire from it, as duty.Exclusive's do.
+		leased, err := leases.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire a lease connection: %v", err)
+		}
+		owner("the system pool's Leases", leased)
+		leased.Release()
 		listener, err := system.Listener(ctx)
 		if err != nil {
 			t.Fatalf("the system pool's Listener: %v", err)
@@ -839,18 +877,20 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// The architect's condition on the read login
-	// (dispatch://INFRA-6168/comment/376a9599-69a3-4712-86c9-8be45209fcac): the read login of
-	// Dispatch's database (agent-infra's legion/dispatch-read.sh) holds no table SELECT on people or
-	// agent_tokens, only SELECT on each of their columns but people.refresh_token and
-	// agent_tokens.token_hash, and no grant on a table a release makes until the CronJob that gives
-	// its grants runs after the deploy. A role with those grants, SELECT on every other table of
-	// schema public and none on a table a migration after this release's start makes
-	// (tablesMadeSinceThisRelease), reads a row of each other table that holds a policy, with no
-	// viewer setting, and is refused (42501) on none: no policy reads a withheld column, a whole row
-	// of either table or a table this release makes but through a function that runs as its owner.
-	// Its own read of each withheld column and of each new table is refused, so a policy that read
-	// one would fail here.
+	// The read login of Dispatch's database (the deployment repository's Dispatch read script)
+	// holds no table SELECT on people or agent_tokens, only SELECT on each of their columns but
+	// people.refresh_token and agent_tokens.token_hash, and no grant on a table a release makes
+	// until the CronJob that gives its grants runs after the deploy. A role with those grants,
+	// SELECT on every other table of schema public and none on a table a migration after this
+	// release's start makes (tablesMadeSinceThisRelease), reads a row of each other table that
+	// holds a policy, with no viewer setting, and is refused (42501) on none: no policy reads a
+	// withheld column, a whole row of either table or a table this release makes but through a
+	// function that runs as its owner. Its own read of each withheld column and of each new table
+	// is refused, so a policy that read one would fail here. And it may call no function that runs
+	// as its owner and writes a table (ownerRunWriters), each with arguments that would write
+	// nothing a test reads, in a transaction rolled back: each call is refused (42501, permission
+	// denied for the function), since the role migration takes PUBLIC's EXECUTE from each, so a
+	// role that holds SELECT alone writes no table through one.
 	t.Run("a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer", func(t *testing.T) {
 		tables := policyTables(t, ctx, f.system)
 		fresh := tablesMadeSinceThisRelease(t, ctx, f.system)
@@ -958,6 +998,14 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		if len(refused) > 0 {
 			t.Errorf("a role with the read login's grants, and no viewer setting, is refused (42501) on %d of the %d tables that hold a policy and that no migration of this release makes: %s",
 				len(refused), read, strings.Join(refused, ", "))
+		}
+		for _, call := range ownerRunWriters {
+			err := readAsRole(call)
+			if err == nil {
+				t.Errorf("%s ran %q, a function that runs as its owner and writes a table, want 42501 (permission denied for function): a role that holds SELECT alone writes through it", role, call)
+			} else if message, denied := permissionDenied(err); !denied || !strings.Contains(message, "permission denied for function") {
+				t.Errorf("%s's call %q answered %v, want 42501 (permission denied for function)", role, call, err)
+			}
 		}
 	})
 
@@ -1390,6 +1438,40 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			t.Errorf("AsOwner over a rule that fails answered %v, want the rule's error", err)
 		}
 		asTheViewer("after AsOwner over a rule that failed")
+	})
+
+	// A context that ends inside fn ends before AsOwner's switch back is sent: pgx answers that
+	// statement on the client and sends nothing, so the transaction is still open, as the owner.
+	// AsOwner rolls it back, so the caller's next statement on it, sent under a context that has not
+	// ended, is refused (pgx.ErrTxClosed) rather than run as the owner.
+	t.Run("as_owner_rolls_back_a_transaction_whose_context_ended_before_the_switch_back", func(t *testing.T) {
+		request := f.requestPool(t)
+		live := WithViewer(ctx, seesPublic)
+		ending, cancel := context.WithCancel(live)
+		defer cancel()
+		tx, err := request.Begin(ending)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(live)
+		var inside string
+		err = AsOwner(ending, tx, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ending, `select current_user::text`).Scan(&inside); err != nil {
+				return err
+			}
+			cancel()
+			return nil
+		})
+		if inside != f.login {
+			t.Fatalf("inside AsOwner the rule ran as %q, want the owner %s: the case needs a transaction AsOwner switches", inside, f.login)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("AsOwner whose context ended inside the rule answered %v, want the switch back's failure, context.Canceled", err)
+		}
+		var after string
+		if err := tx.QueryRow(live, `select current_user::text`).Scan(&after); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("after AsOwner failed to put %s back, the next statement on its transaction ran as %q (%v), want it refused with pgx.ErrTxClosed: the transaction rolled back, not left open as the owner", requestRole, after, err)
+		}
 	})
 
 	// AsOwner decides whether to switch the role by the settings its transaction began with:

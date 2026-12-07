@@ -249,7 +249,7 @@ func (s *server) commentAnchorRefreshEvent(ctx context.Context, tx pgx.Tx, comme
 	row := comment
 	row.Mentions, row.Deliveries = []model.Mention{}, []model.CommentDelivery{}
 	if stored {
-		hydrated, err := s.hydrateCommentSideTables(ctx, tx, everyReader, []model.Comment{row})
+		hydrated, err := s.hydrateStoredCommentSideTables(ctx, tx, everyReader, []model.Comment{row})
 		if err != nil {
 			return nil, fmt.Errorf("load refreshed comment %q: %w", comment.ID, err)
 		}

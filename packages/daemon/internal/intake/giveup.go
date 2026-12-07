@@ -184,7 +184,8 @@ func readRemadeFailures(ctx context.Context, pool store.TxPool, project, consume
 }
 
 // consumerRun is what consumeMessage reads beside the message: the consumers' spec, the table's row
-// of the consumer that delivered it, the repositories GitHub intake hears now, the pool, how long
+// of the consumer that delivered it, the repositories GitHub intake hears now, the projects beside
+// the daemon's own whose updates it applies now (Consumers.SetRankProjects), the pool, how long
 // the stream keeps a message (natsgrant.NotificationStreamMaxAge, 0 for ever), the issue names the
 // consumer read (issueNames), the open failures of the consumers made again in this boot
 // (remadeFailures), and the checks settlements whose drop the consumer logged
@@ -193,6 +194,7 @@ type consumerRun struct {
 	spec         ConsumerSpec
 	consumer     natsgrant.DaemonConsumer
 	repositories []ghrepo.Repository
+	ranked       []string
 	pool         store.TxPool
 	maxAge       time.Duration
 	names        *issueNames

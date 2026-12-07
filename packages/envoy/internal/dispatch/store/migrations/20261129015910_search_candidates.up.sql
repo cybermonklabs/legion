@@ -72,6 +72,21 @@
 -- and the function applies no rule of its own; the statement reads each event it answers by key
 -- under row security, so an event events' policy hides is no row of it.
 --
+-- Its body names the asks' ids and the four types of events_ask_payload_id's own predicate in a
+-- subquery of its own, which offset 0 keeps from being pulled up, and tests ask.answered outside
+-- it, as the lookups of 20261203222830 do. The one type ask.answered also proves the predicate of
+-- events_issue_ask_turns (20261204124953), a partial index of every ask.opened, ask.handed_back,
+-- ask.answered and ask.resolved event by issue, which keys nothing the body reads. In the generic
+-- plan the planner cannot count the ids, takes them to match a few rows, and with that type
+-- beside the ids adds a read of that whole index to narrow them (a BitmapAnd): a read with no
+-- index condition of every ask-turn event of the log at each call
+-- (sessionanswers.TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex). The four types
+-- prove the predicate of events_ask_payload_id and of no other index of events:
+-- events_issue_ask_turns holds no ask.edited event, and events_ask_state holds only events whose
+-- created_at is not null, which no condition of the body says. So no plan of the body can read
+-- either of them. The subquery also reads the opening, resolution and edit events of each ask it
+-- is given, a few rows for each ask, and the test of the type outside it drops them.
+--
 -- Each is stable, so it reads its caller's snapshot, and pins search_path to pg_catalog, public,
 -- naming every table by its schema, so a caller's search_path cannot hand it another table. A
 -- function is parallel safe where every rule it calls is (dispatch_sees_project), and left
@@ -195,6 +210,10 @@ $$;
 create function public.dispatch_ask_answered_events(asks text[]) returns table (id bigint)
 language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
 as $$
-	select e.id from public.events e
-	where e.type = 'ask.answered' and e.payload->>'id' = any($1)
+	select r.id from (
+		select e.id, e.type from public.events e
+		where e.payload->>'id' = any($1)
+			and e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
+		offset 0) r
+	where r.type = 'ask.answered'
 $$;

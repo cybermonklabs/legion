@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_MEANING_TIMEOUT,
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
@@ -58,6 +59,32 @@ describe("searchAnswer: degraded wording", () => {
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
     expect(details.degraded).toBe("meaning_timeout");
+  });
+
+  test("labels keyword results at a cut after the meaning statement times out", () => {
+    // `dispatch search --as-of` hands searchAnswer the cut; a search at a cut whose meaning
+    // statement ran out answers its keyword hits at the cut marked as one of the present does.
+    // A hit at a cut can leave out its snippet (`Dispatch-As-Of-Absent`), and its line then names
+    // the cut in the snippet's place, under the same notice.
+    const cut = "2026-11-15T16:30:00Z";
+    const { snippet: _snippet, ...leftOut } = hit;
+    const search = {
+      ...fakeSearchResponse([leftOut as SearchResult], { took_ms: 9 }),
+      degraded: SEARCH_DEGRADED_MEANING_TIMEOUT,
+    };
+    const { text, details } = searchAnswer(
+      search,
+      "astrolabe",
+      undefined,
+      "http://dispatch.test",
+      cut
+    );
+    expect(text.split("\n")).toEqual([
+      '1 result for "astrolabe" (9 ms)',
+      "Searched by keyword only: meaning search timed out.",
+      `LEGION-2 [triage] Astrolabe - comment: snippet left out at ${cut} -> http://dispatch.test/issues/LEGION-2/spec#comment-2`,
+    ]);
+    expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_TIMEOUT);
   });
 
   test("names the degraded reason even when the fallback finds nothing", () => {
@@ -257,7 +284,7 @@ describe("searchAnswer: where an ask hit stands", () => {
   test("a closing reason's later lines are indented under the hit, as an answer's are", () => {
     const resolution = {
       kind: "resolved" as const,
-      reason: "Settled in the spec.\r\nSee the decision block.\n\nNo further work.",
+      reason: "Settled in the spec.\r\nSee the ask block.\n\nNo further work.",
       actor: { kind: "user" as const, id: "ada@example.com" },
       at: "t3",
     };
@@ -266,7 +293,7 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHeader,
       askLine,
       "  Closed with no answer: resolved by user ada@example.com at t3: Settled in the spec.",
-      "    See the decision block.",
+      "    See the ask block.",
       "    ",
       "    No further work.",
     ]);
@@ -282,7 +309,7 @@ describe("searchAnswer: where an ask hit stands", () => {
       askHeader,
       askLine,
       "  Closed after an answer: resolved by user ada@example.com at t3: Settled in the spec.",
-      "    See the decision block.",
+      "    See the ask block.",
       "    ",
       "    No further work.",
       "  Last answer by ada@example.com at t1 · options chosen: none",

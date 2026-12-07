@@ -245,6 +245,7 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 // broker's own tailnet name, which the release does not bind, stays, and so does every other fixed
 // entry. A grant bound to a host outside the tailnet keeps `.ts.net`.
 func TestAFixedNoProxyEntryOverABoundHostIsDropped(t *testing.T) {
+	t.Parallel()
 	environ := []string{"AGENT_SECRETS_URL=https://secrets.example-tailnet.ts.net"}
 	entries := func(hosts ...string) []string {
 		return strings.Split(airlockNoProxy(environ, testRelease("DISPATCH_RESULTS_TOKEN", hosts, map[string]string{"value": testAirlockPlaceholder})), ",")
@@ -802,7 +803,7 @@ func TestPrepareAirlockFallsBackToTheTemporaryDirectory(t *testing.T) {
 // that calls it is one internal/testtmp's placement check refuses, since that is how a test
 // comes to place a directory wherever it runs.
 func TestTheSharedTemporaryRootNamesThisUser(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at airlock_test.go:798).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	joined := func(environ []string) string {
 		base, elements := airlockRootParts(environ)
 		return filepath.Join(base, elements[0], elements[1])
@@ -891,7 +892,7 @@ func TestPrepareAirlockRefusesARootThatIsASymbolicLink(t *testing.T) {
 // A parent another user owns is the same hole and cannot be made here, since this test runs as
 // one unprivileged user; the mode is the shape of it this pod can stand up.
 func TestPrepareAirlockRefusesAParentOthersCanWriteIn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at airlock_test.go:897).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	for _, row := range []struct {
 		name   string
 		shared bool

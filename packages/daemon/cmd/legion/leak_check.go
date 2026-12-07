@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
@@ -87,7 +89,7 @@ func leakCheckCommand(use string, words int, usage, short string, do func(ctx co
 // PATH, the guard reads the destination's visibility with the real gh itself, as `legion gh`
 // routes that read (ghGuardRead), and starts no `legion gh` for it; elsewhere it runs `gh` from
 // PATH.
-func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) int {
+func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) (status int) {
 	remote, url := args[0], args[1]
 	what := leakguard.PushName(remote)
 	updates, err := leakguard.ParseUpdates(leakCheckStdin)
@@ -99,14 +101,35 @@ func runLeakCheckPrePush(ctx context.Context, args []string, stderr io.Writer) i
 		return leakCheckReport(ctx, stderr, "", &leakguard.SetupFailure{What: what, Why: "the repository the hook runs in could not be read", Err: err})
 	}
 	var guardTLS guardTLSTimeout
+	environ := ghRoutedEnviron(os.Environ())
+	env := environmentOf(environ)
+	call, err := newGhCall(env, stderr)
+	call.kind, call.command = ghKindPrePush, "leak-check pre-push"
+	call.repository = leakguard.RepoFromURL(url)
+	if ghroute.CallerToken(env) == "" {
+		dir := env["GH_CONFIG_DIR"]
+		owner, name, _ := strings.Cut(call.repository, "/")
+		if call.repository != "" {
+			if routed, err := ghroute.DirFor(env["LEGION_GH_OWNERS_DIR"], owner, name); err == nil {
+				dir = routed
+			}
+		}
+		call.owner = ghCallOwner(env, dir, owner)
+	}
+	defer func() { call.end(status) }()
+	if err != nil {
+		fmt.Fprintln(stderr, "legion leak-check: "+err.Error())
+		return 2
+	}
 	guard := leakguard.New(leakguard.Options{
-		Curl: leakguardCurl, RoleState: ghRoleStateBase, GhRead: ghGuardRead(processEnvironment()),
-		OnTLSTimeout: guardTLS.told,
+		Curl: leakguardCurl, BeforeCurl: call.curlRead(ghKindPrePush),
+		RoleState: ghRoleStateBase, GhRead: ghGuardRead(env, call.relays, call.guardRepository), Env: environ,
+		OnVisibility: call.guardAnswered, OnTLSTimeout: guardTLS.told, Stderr: stderr,
 	})
 	if guard.StaysLocal(ctx, dir, url) {
 		return leakguard.StatusClean
 	}
-	status := leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
+	status = leakCheckReport(ctx, stderr, "", guard.Push(ctx, leakguard.PushRequest{
 		Dir:     dir,
 		Remote:  remote,
 		URL:     url,
@@ -138,6 +161,9 @@ func runLeakCheckText(ctx context.Context, args []string, stderr io.Writer) int 
 // prints nothing here, and so does one cleared with no rule file named: the guard then ran the
 // shared check alone, where one runs, and the daemon's boot has said once that the deployment
 // names no rule file.
+// Separately, a push can print one `legion leak-check:` line if the guard could not read a fork
+// parent, and one if it could not remove a scratch repository. Neither line refuses the push.
+//
 // A refusal prints the guard's own report. One by the private-name rules — the deployment's rule
 // file, which LEGION_PRIVATE_NAME_RULES_FILE names — shows, for each finding, the record, the
 // rule's description, the text that matched and the line it stands on: the agent about to make

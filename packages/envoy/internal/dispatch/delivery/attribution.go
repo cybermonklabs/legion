@@ -376,7 +376,7 @@ const attributionCandidateBound = 25
 // security no index serves lower(l.url), so dispatch_issue_links_at_url makes it, as the owner,
 // through that index, and applies issue_external_links' policy, and each source reads the links it
 // answers by their URL, through issue_external_links_url, under row security (plan D6, group G).
-// The citations' term looks the same spellings up through the same function (attributionCitedHeld).
+// The citations' term compares the same spellings the same way (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
 // repository (attributionCitedHeld, which the enclosing statement defines before this), as the
@@ -425,10 +425,11 @@ func attributionCandidates(renames refs.Renames, c attributionColumns) string {
 // arm reads only its own two arrays: the statements over stored rows join the term to the batch
 // by the pull request (attributionRowTerms), and the statement of one pull request reads the
 // term's one row. An arm that joined the term itself read every row of it for each pull request,
-// a cost that grew with the batch times the issues the term held. The links of each cited URL are
-// found as attributionCandidates finds them: dispatch_issue_links_at_url looks its spellings up
-// through issue_external_links_url_lower, as the owner, applying issue_external_links' policy, and
-// the term reads the links it answers by their URL under row security.
+// a cost that grew with the batch times the issues the term held. The links of each citation are
+// looked up by dispatch_issue_links_at_url, as the owner, through issue_external_links_url_lower,
+// over every spelling of its URL, and read by their URL under row security
+// (issue_external_links_url), as the link source's are: under row security no index serves
+// lower(l.url) in the statement itself.
 func attributionCitedHeld(renames refs.Renames, c attributionColumns) string {
 	return `cited_held as materialized (
 		with recursive cited as (
@@ -620,9 +621,11 @@ func resolvedCandidatesQuery(renames refs.Renames) string {
 // statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
 // the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
 // from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own.
+// Attributor from pairs of its own. mergeWindow is the repositories the merge window runs for
+// (WithMergeWindow), none by default.
 type Attributor struct {
 	renames         refs.Renames
+	mergeWindow     []string
 	candidatesQuery string
 	batchQuery      string
 	resolvedQuery   string
@@ -646,6 +649,16 @@ func NewAttributor(renames refs.Renames) *Attributor {
 	}
 }
 
+// WithMergeWindow gives a the repositories the merge window runs for: the boot's
+// DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
+// it does not. They are the one list that says which open pull requests a link change owes the
+// window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
+// same list (cmd/dispatch's main, api.NewDeps). It answers a.
+func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
+	a.mergeWindow = slices.Clone(repos)
+	return a
+}
+
 // canonical is repo under the name it is called today (refs.Renames.Canonical).
 func (a *Attributor) canonical(repo string) string {
 	return a.renames.Canonical(repo)
@@ -665,8 +678,8 @@ type attributionCandidate struct {
 // stored inputs of the pull request at url, in repo, best first, each marked held or not: the
 // whole ranked list of that source, so a caller that must skip a candidate can take the next
 // rather than make a second read.
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, pool *store.Pool, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
-	rows, err := pool.Query(ctx, a.candidatesQuery,
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db Querier, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+	rows, err := db.Query(ctx, a.candidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
 	if err != nil {

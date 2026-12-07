@@ -9,16 +9,13 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
-// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `roles.<name>.prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
-// against the file's directory and kept as a path. What sits at that path is read at boot, by
-// ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, ReadRolePrompt, the daemon's read of
-// the private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
-// configuration loads on a machine that has none of the files it names; `legion config check`
-// then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
-// at each launch, so an edit of one needs no restart.
+// Load resolves path keys against the file's directory and keeps them as paths. It checks that
+// the prompt files in `role_prompt_files` can be read and are not blank, but keeps no words.
+// Boot and `legion config check` (daemon.CheckStart) read the other files the configuration names
+// too, including the prompt files of hooks and of roles the deployment defines. The daemon
+// reads instructions and role prompt files again at each launch, so an edit needs no restart,
+// and reads `envoy_daemon_token_file` at each clean stop of a role's session alone
+// (notify.HTTPPublisher.StopsAs).
 package config
 
 import (
@@ -43,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -184,6 +182,10 @@ type Config struct {
 	// spends that one allowance, so a deployment sets it near 1 divided by the number of daemons
 	// sharing the installation. It is at least MinGitHubGraphQLShare and at most 1 (readShare).
 	GitHubGraphQLShare float64
+	// GitHubSessionRESTBudget is github_session_rest_budget: the positive hourly REST allowance
+	// for each agent session, told to every daemon-launched role, including the controller, as
+	// ghconfig.SessionRESTBudgetVariable. The default is ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
@@ -193,6 +195,12 @@ type Config struct {
 	// EnvoyTokenFile is the Envoy bearer's file, "" when none; every pane receives the token as
 	// a 0600 file of its own.
 	EnvoyTokenFile string
+	// EnvoyDaemonTokenFile is the file holding a token of the daemon's own platform identity, which
+	// its clean stop of a role's session presents to the Envoy listener in EnvoyTokenFile's place
+	// (notify.HTTPPublisher.StopsAs), read afresh at each stop and never handed to a pod, "" when
+	// the file names none. The loader refuses it naming a file a pod receives
+	// (checkEnvoyDaemonTokenFile).
+	EnvoyDaemonTokenFile string
 	// NatsNkeySeedFile is the file holding the NATS nkey user seed every pane receives, and the
 	// daemon connects as when it has neither a service token (NatsDaemonServiceTokenFile, else
 	// NATS_DAEMON_SERVICE_TOKEN_FILE) nor a seed of its own, "" when the file names none
@@ -229,8 +237,8 @@ type Config struct {
 	GitHubApps                  GitHubApps
 	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
 	Linger time.Duration
-	// ProductionCheckBound is how long a closed issue's production check stays open after the
-	// close before its last look (`production_check_hours`, 14 days by default): the check's
+	// ProductionCheckBound is how long a merged issue's production check stays open from its
+	// opening before its last look (`production_check_hours`, 14 days by default): the check's
 	// bound_at is its open plus this, and the look that starts there is the last one, told that
 	// the bound is up. Nothing waits on a deploy: a look is due at the moment the checking agent
 	// named for itself, at the retry of a look nobody reported, or at this bound.
@@ -289,6 +297,13 @@ type Config struct {
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
+	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
+	// session to Dispatch, where it lets that session's broker credential make work of the project
+	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
+	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
+	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
+	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	ControllerP0 bool
 	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
 	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
 	// or not steps still arrive in the turn, and counts the end against the session
@@ -318,6 +333,9 @@ type Config struct {
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
 	// leaves out names those alone. Nil while the file names none.
 	RoleConfigFiles map[claim.Role][]string
+	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
+	// Paths are resolved against legion.yaml. Nil while the file names none.
+	RolePromptFiles map[claim.Role]RolePromptFile
 	// WorkerStallBackstops is `worker_stall_backstop_hours`: how long after a role's recorded
 	// last step the daemon ends the turn that step belongs to itself, by role, 0 being the
 	// backstop off for that role (INFRA-1274). A role the file leaves out is not here and runs
@@ -461,7 +479,7 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
-	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and sends the architect a pr-blocked notice, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
+	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 }
@@ -509,6 +527,8 @@ type fileConfig struct {
 	EnvoyURL             *string
 	NatsURLs             []string
 	EnvoyTokenFile       *string
+	// EnvoyDaemonTokenFile is `envoy_daemon_token_file`.
+	EnvoyDaemonTokenFile *string
 	NatsNkeySeedFile     *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
@@ -546,6 +566,7 @@ type fileConfig struct {
 	ReviewRoundCap           *int
 	Controller               *string
 	ConsumerNames            *string
+	ControllerP0             *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
@@ -553,6 +574,7 @@ type fileConfig struct {
 	RoleTypes                []plan.Type
 	WorkerBackends           map[claim.Role]runtime.Backend
 	RoleConfigFiles          map[claim.Role][]string
+	RolePromptFiles          map[claim.Role]string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
 	LeakCheck                *fileLeakCheck
@@ -565,20 +587,34 @@ type fileConfig struct {
 	Warnings []string
 }
 
+type loadPurpose uint8
+
+const (
+	loadRuntime loadPurpose = iota
+	loadValidation
+	loadLookup
+)
+
 // Load reads the daemon's complete runtime configuration, Warnings among it. App private-key
 // commands and secrets resolve only after the YAML's non-secret validation has passed.
 func Load(path string, env func(string) string) (Config, error) {
-	return load(path, env, true)
+	return load(path, env, loadRuntime)
 }
 
 // LoadForValidation checks a configuration without executing its App private-key commands or
 // secrets reads, and answers its Warnings as Load does. It is the Go equivalent of the shipped
 // daemon's `legion config check` path.
 func LoadForValidation(path string, env func(string) string) (Config, error) {
-	return load(path, env, false)
+	return load(path, env, loadValidation)
 }
 
-func load(path string, env func(string) string, resolveAppKeys bool) (Config, error) {
+// LoadForLookup validates the settings and resolves their paths without reading source files
+// or obtaining App credentials. Operator commands use it to find the daemon or its database.
+func LoadForLookup(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadLookup)
+}
+
+func load(path string, env func(string) string, purpose loadPurpose) (Config, error) {
 	if env == nil {
 		env = os.Getenv
 	}
@@ -603,8 +639,20 @@ func load(path string, env func(string) string, resolveAppKeys bool) (Config, er
 		return Config{}, err
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
-	if err != nil || !resolveAppKeys || file.GitHubApps == nil {
-		return cfg, err
+	if err != nil {
+		return Config{}, err
+	}
+	if purpose != loadLookup {
+		for _, role := range rolePromptFileRoles {
+			if file, ok := cfg.RolePromptFiles[role]; ok {
+				if _, err := file.Read(role); err != nil {
+					return Config{}, err
+				}
+			}
+		}
+	}
+	if purpose != loadRuntime || file.GitHubApps == nil {
+		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
 	if err != nil {
@@ -1268,6 +1316,9 @@ func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {
 		if strings.HasPrefix(env, "AGENT_SECRETS_") {
 			return nil, fmt.Errorf("%s names %s: an AGENT_SECRETS_* variable is the runtime's (AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR) or the daemon's own agent-secrets machine login, and is never exported into an agent's environment", key, named)
 		}
+		if env == ghconfig.SessionRESTBudgetVariable {
+			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name", key, env)
+		}
 		if slices.Contains(paneGitHubEnv, env) {
 			return nil, fmt.Errorf("%s names %s, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them), so a provider key may not use that name", key, env)
 		}
@@ -1645,12 +1696,16 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := resolveStage3(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
+	if err := checkEnvoyDaemonTokenFile(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := resolveRoles(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}
 	if err := resolveControllerLaunch(file, &cfg); err != nil {
 		return Config{}, err
 	}
+	resolveControllerP0(file, &cfg)
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1662,6 +1717,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
+	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err
@@ -1770,6 +1830,19 @@ func resolveConsumerNames(file fileConfig, cfg *Config) error {
 	}
 	cfg.ConsumerNames = mode
 	return nil
+}
+
+// controllerP0WithoutBroker is the warning of `controller_p0: true` beside a shared Dispatch token.
+const controllerP0WithoutBroker = "setting controller_p0 changes nothing while dispatch_token_broker is not true: Dispatch lets the controller make work P0 only with a broker credential that proves the controller's session, and the daemon publishes that session only under dispatch_token_broker"
+
+// resolveControllerP0 settles `controller_p0`, off unless the file sets it true. Beside a shared
+// Dispatch token it is taken with a warning rather than refused, so a deployment can turn it on
+// before it moves to dispatch_token_broker, and the two changes need not ship together.
+func resolveControllerP0(file fileConfig, cfg *Config) {
+	cfg.ControllerP0 = file.ControllerP0 != nil && *file.ControllerP0
+	if cfg.ControllerP0 && !cfg.DispatchTokenBroker {
+		cfg.Warnings = append(cfg.Warnings, controllerP0WithoutBroker)
+	}
 }
 
 // checkProviderKeyFiles refuses a `provider_keys` entry naming a file (`file:/abs/path`) under
@@ -1961,6 +2034,9 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	if file.EnvoyTokenFile != nil {
 		cfg.EnvoyTokenFile = underConfig(*file.EnvoyTokenFile, configDir)
 	}
+	if file.EnvoyDaemonTokenFile != nil {
+		cfg.EnvoyDaemonTokenFile = underConfig(*file.EnvoyDaemonTokenFile, configDir)
+	}
 	if file.NatsNkeySeedFile != nil {
 		cfg.NatsNkeySeedFile = underConfig(*file.NatsNkeySeedFile, configDir)
 	}
@@ -1969,6 +2045,55 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 	}
 	if file.NatsDaemonServiceTokenFile != nil {
 		cfg.NatsDaemonServiceTokenFile = underConfig(*file.NatsDaemonServiceTokenFile, configDir)
+	}
+	return nil
+}
+
+// podSecret is a file of the configuration whose contents a launch carries: the key that names
+// it, the file, and what of a pod holds what it reads.
+type podSecret struct {
+	key, file, holder string
+}
+
+// podSecrets are the files of the configuration whose contents a launch carries: the launch
+// secrets (internal/daemon's launchSecrets), the NATS seed among them, which a pod reads from the
+// providers Secret's key of the same name (internal/daemon's providersSecrets); the Dispatch
+// bearer each launch is handed a copy of, and the shared one a launch into a pod built before
+// dispatch_token_broker gets; and each provider key read from a file, which every pane's Oh My Pi
+// receives in its environment.
+func podSecrets(cfg Config) []podSecret {
+	secrets := []podSecret{
+		{"envoy_token_file", cfg.EnvoyTokenFile, "every launch carries as ENVOY_TOKEN"},
+		{"nats_nkey_seed_file", cfg.NatsNkeySeedFile, "every launch carries as NATS_NKEY_SEED, a key of the providers Secret under runtime kubernetes"},
+		{cfg.PrivateNameRulesNamedBy, cfg.PrivateNameRulesFile, "every launch carries as its leak guard's rules"},
+		{"dispatch_token_file", cfg.DispatchTokenFile, "every launch carries a copy of"},
+		{"dispatch_token_transition_file", cfg.DispatchTokenTransitionFile, "a launch into a pod built before dispatch_token_broker carries"},
+	}
+	for i, key := range cfg.ProviderKeys {
+		secrets = append(secrets, podSecret{providerEntryNamed(key.Env, i+1), key.File, "every pane's Oh My Pi receives in its environment"})
+	}
+	return secrets
+}
+
+// checkEnvoyDaemonTokenFile refuses an envoy_daemon_token_file that names a file whose contents a
+// launch carries (podSecrets), naming both keys and never the path: the daemon's own token would
+// then reach every pod, and the listener removes, for that token, the registration of any session
+// of the daemon's projects. The paths are compared as the loader settled them, cleaned, so a link
+// or a second mount of one token is not seen here. It refuses the key too where the daemon presents
+// its own broker token to the listener (ListenerPresentsBrokerToken): every call presents that
+// token then, the clean stop included, so the file would never be read.
+func checkEnvoyDaemonTokenFile(cfg Config) error {
+	if cfg.EnvoyDaemonTokenFile == "" {
+		return nil
+	}
+	own := filepath.Clean(cfg.EnvoyDaemonTokenFile)
+	for _, secret := range podSecrets(cfg) {
+		if secret.file != "" && filepath.Clean(secret.file) == own {
+			return fmt.Errorf("envoy_daemon_token_file names the file %s names, whose contents %s; the daemon's own token reaches no pod, so give it a file of its own", secret.key, secret.holder)
+		}
+	}
+	if cfg.ListenerPresentsBrokerToken() {
+		return errors.New("envoy_daemon_token_file is set beside runtime.kubernetes.agent_secrets.exchange_audience with no envoy_token_file, under which the daemon presents its own broker token on every call to the Envoy listener, its clean stop of a role's session included, and never reads that file: leave envoy_daemon_token_file out, or set envoy_token_file")
 	}
 	return nil
 }

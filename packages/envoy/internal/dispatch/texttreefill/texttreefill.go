@@ -296,8 +296,6 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int) (filled, er
 	}
 }
 
-// batched is what one batch did: how many texts it took, the moment its cursor now stands at,
-// and whether it was the last batch there is to take.
 type batched struct {
 	texts   int
 	through time.Time
@@ -405,8 +403,6 @@ func headMoments(ctx context.Context, fill *store.Pool, through time.Time) ([]ti
 	return head, nil
 }
 
-// candidate is one row that holds a stored text: the kind of row it is and the key that reads it
-// back - the row's id, and for a component the project it belongs to too.
 type candidate struct {
 	kind  string
 	owner string
@@ -481,7 +477,6 @@ func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids
 	return nil, fmt.Errorf("read the stored texts of %q: no such kind of row", kind)
 }
 
-// textColumn reads one text column of one kind of row.
 func textColumn(ctx context.Context, fill *store.Pool, kind, query string, args ...any) ([]string, error) {
 	rows, err := fill.Query(ctx, query, args...)
 	if err != nil {

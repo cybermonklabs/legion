@@ -21,9 +21,9 @@ import (
 // joined, a comment's thread root's author, a message's author, the sessions a document credits,
 // the sessions a person's reply under a comment reaches and where the read found each
 // (loadCommentRecipients, threadRecipient), the sessions an issue's primary document credits
-// (loadPrimaryDocumentAuthors), what a new comment's mentions did (mentionDeliveries), and which
-// of a comment's mentions failed (mentionFallbackKeys). A comment or message that does not exist
-// answers no author, found false.
+// (loadPrimaryDocumentAuthors), what a new comment's mentions did (mentionDeliveries), which of a
+// comment's mentions failed (mentionFallbackKeys), and whether a session may be shown a project's
+// event (sees). A comment or message that does not exist answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
 	rootCommentAuthor(commentID string) (model.Actor, bool, error)
@@ -42,6 +42,14 @@ type lookup interface {
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
 	threadLeaves(commentID string) ([]string, error)
+	// judgedBy names the project an event's destinations are judged against
+	// (destinations.withheld), so the batch reads that project's sight for every session its
+	// lookups answer as well as for the sessions its routes name (lookups.loadSight).
+	judgedBy(project string)
+	// sees answers whether sessionID may be sent an event of project on its own subject
+	// (access.SessionSeesProjectClause). A pair the batch did not judge is an error, never an
+	// answer.
+	sees(sessionID, project string) (bool, error)
 }
 
 // wanted is the lookup a batch's first pass over its events runs: it answers nothing and records
@@ -49,9 +57,12 @@ type lookup interface {
 // ask for the same ids whatever the answers are, so a second pass over resolved lookups asks for
 // exactly these. editMentions holds the comments only mentionFallbackKeys asked for, which the
 // batch reads in the same statements as mentions and leaves out of its readings
-// (lookups.editOnly).
+// (lookups.editOnly). sessions and projects are the sessions the routes named and the projects
+// the events are judged against, whose sight the batch reads (lookups.loadSight); sees answers
+// every session seen, so the first pass asks for every destination the second may.
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
+	sessions, projects                                                                   map[string]struct{}
 }
 
 func newWanted() *wanted {
@@ -60,6 +71,7 @@ func newWanted() *wanted {
 		messages: map[string]struct{}{}, documents: map[string]struct{}{},
 		threads: map[string]struct{}{}, issues: map[string]struct{}{}, mentions: map[string]struct{}{},
 		editMentions: map[string]struct{}{}, leaves: map[string]struct{}{},
+		sessions: map[string]struct{}{}, projects: map[string]struct{}{},
 	}
 }
 
@@ -108,6 +120,16 @@ func (w *wanted) threadLeaves(commentID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) judgedBy(project string) {
+	w.projects[project] = struct{}{}
+}
+
+func (w *wanted) sees(sessionID, project string) (bool, error) {
+	w.sessions[sessionID] = struct{}{}
+	w.projects[project] = struct{}{}
+	return true, nil
+}
+
 // unansweredRecipients is a recipient read - the sessions a reply under a comment reaches, the
 // sessions an issue's primary document credits, the sessions a document credits - that an event's
 // destinations needed and whose read of its id failed (loadRecipients). The event's list ends
@@ -125,7 +147,9 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // primaries by the issue's key. failed holds each id no read answers - an id that is no uuid,
 // which the column it is read from refuses (validIDs; a thread's is not failed but has no entry),
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
-// with the error the event's destinations then report.
+// with the error the event's destinations then report. sight is what the batch read of its
+// sessions' sight (readLookups), and nil for a lookups read alone (loadLookups), whose sees then
+// answers an error for every pair (batchSight.covers).
 type lookups struct {
 	asks      map[string][]string
 	roots     map[string]json.RawMessage
@@ -139,6 +163,7 @@ type lookups struct {
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
 	failed   map[string]error
+	sight    *batchSight
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -219,6 +244,8 @@ func (l *lookups) threadLeaves(commentID string) ([]string, error) {
 	}
 	return l.leaves[id], nil
 }
+
+func (l *lookups) judgedBy(string) {}
 
 // readings is what the batch read of each comment's mentions, in no order: what the holders of
 // the roles their unpinned attempts target are resolved for (resolveUnpinnedRoleMentions). The

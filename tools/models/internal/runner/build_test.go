@@ -93,11 +93,12 @@ func TestBuildGoStartsTheTestBinaryRunningNoTest(t *testing.T) {
 	}
 }
 
-// BuildGo shares with run's check of the entry at the deep depth what goEnv gives both: the deep
-// depth's Go inputs, and its seeds and cases in place of the ones the caller exported. The fixture's
-// session and BuildGo start from the same environment, the caller's, so the two environments here
-// match variable for variable, but for the scratch tree each names; what run adds to its own
-// session's environment is outside this test.
+// BuildGo shares with run's check of the entry at the deep depth what goEnv gives both: the tree's
+// own workspace, the depth's name, the deep depth's Go inputs, and its seeds and cases in place of
+// the ones the caller exported. The fixture's session and BuildGo start from the same environment,
+// the caller's, so the two environments here match variable for variable, but for the scratch tree
+// and the work directory each names; what run adds to its own session's environment is outside
+// this test.
 func TestBuildGoSharesTheDeepDepthsInputsSeedsAndCasesWithRun(t *testing.T) {
 	t.Setenv("LEGION_MODEL_SEEDS", "not-from-depth")
 	t.Setenv("LEGION_MODEL_CASES", "not-from-depth")
@@ -123,12 +124,13 @@ func TestBuildGoSharesTheDeepDepthsInputsSeedsAndCasesWithRun(t *testing.T) {
 	if len(tests) != 2 || !slices.Contains(tests[0].Args, "-json") || !slices.Contains(tests[1].Args, "^$") {
 		t.Fatalf("go tests %v, want run's check, then the fill", tests)
 	}
-	// Each variable, with the command's own scratch tree named <tree>.
+	// Each variable, with the command's own scratch tree named <tree> and the work directory that
+	// holds the tree <work>.
 	inTree := func(c checker.Command) map[string]string {
 		tree := strings.TrimSuffix(c.Dir, string(filepath.Separator)+"mod")
 		env := map[string]string{}
 		for key, value := range c.Env {
-			env[key] = strings.ReplaceAll(value, tree, "<tree>")
+			env[key] = strings.ReplaceAll(strings.ReplaceAll(value, tree, "<tree>"), filepath.Dir(tree), "<work>")
 		}
 		return env
 	}
@@ -146,22 +148,45 @@ func TestBuildGoSharesTheDeepDepthsInputsSeedsAndCasesWithRun(t *testing.T) {
 	if built["LEGION_MODEL_SEEDS"] != "7,11" || built["LEGION_MODEL_CASES"] != "5" || built["LEGION_MODEL_INPUTS"] != "<tree>/fixed/data.json" {
 		t.Fatalf("the fill's seeds %q, cases %q, inputs %q; want the deep depth's", built["LEGION_MODEL_SEEDS"], built["LEGION_MODEL_CASES"], built["LEGION_MODEL_INPUTS"])
 	}
+	if built["GOWORK"] != "<tree>/go.work" || built["MODELS_DEPTH"] != "deep" || built["LEGION_TEST_MODEL_TRACE_CACHE"] != "<work>/traces" {
+		t.Fatalf("the fill's workspace %q, depth %q, trace cache %q; want the tree's, deep and the work directory's", built["GOWORK"], built["MODELS_DEPTH"], built["LEGION_TEST_MODEL_TRACE_CACHE"])
+	}
 }
 
 // A build-go fill leaves run's go test nothing to compile: after it, the check's go test of the same
-// entry compiles no package, the test main included, and only links. The control is run's go test
-// on a cache that holds only the package's dependencies, which compiles the package and its test
-// main.
+// entry compiles no package, the test main included, and only links. The test imports a module the
+// root go.work replaces with a relative path: Go puts each replacement's path as written into the
+// test main's build information, which the compile's action ID hashes, and the tree keeps the
+// checkout's relative text, so the fill's tree and the check's, two directories, write it the same.
+// The exception the README names: where the test also imports a module its go.mod replaces by an
+// absolute path, which each tree writes as its own absolute path, the check compiles the test main
+// again, and only it. The control is run's go test on a cache that holds only the package's
+// dependencies, which compiles the package and its test main.
 func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
-	compiled := func(t *testing.T, fill bool) []string {
+	compiled := func(t *testing.T, fill, absolute bool) []string {
 		t.Helper()
 		s, m, _ := fixture(t)
 		m.GoTests[0].Tags, m.GoTests[0].Run = nil, "^TestComp$"
 		s.Capture, s.Packages = nil, nil
+		root, err := filepath.EvalSymlinks(s.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// A package no earlier test built, so the cache holds none of its own entries.
 		unique := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) + strconv.FormatInt(time.Now().UnixNano(), 10)
-		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n")
-		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport \"testing\"\n\nconst unique = \""+unique+"\"\n\nfunc TestComp(t *testing.T) { _ = unique }\n")
+		file(t, s.Root, "go.work", "go 1.21\n\nuse ./mod\n\nreplace example.com/"+unique+"/lib => ./lib\n")
+		requires, replaces, imports, uses := "\texample.com/"+unique+"/lib v0.0.0\n", "", "\t\"example.com/"+unique+"/lib\"\n", "lib.V"
+		if absolute {
+			requires += "\texample.com/" + unique + "/dep v0.0.0\n"
+			replaces = "\nreplace example.com/" + unique + "/dep => " + filepath.Join(root, "dep") + "\n"
+			imports, uses = "\t\"example.com/"+unique+"/dep\"\n"+imports, uses+", dep.V"
+		}
+		file(t, s.Root, "mod/go.mod", "module example.com/"+unique+"\n\ngo 1.21\n\nrequire (\n"+requires+")\n"+replaces)
+		for _, name := range []string{"lib", "dep"} {
+			file(t, s.Root, name+"/go.mod", "module example.com/"+unique+"/"+name+"\n\ngo 1.21\n")
+			file(t, s.Root, name+"/"+name+".go", "package "+name+"\n\nconst V = \""+unique+"\"\n")
+		}
+		file(t, s.Root, "mod/checks/main_test.go", "package checks\n\nimport (\n\t\"testing\"\n\n"+imports+")\n\nfunc TestComp(t *testing.T) { _ = []string{"+uses+"} }\n")
 		if fill {
 			if err := s.Runner.BuildGo(t.Context(), []manifest.Model{m}); err != nil {
 				t.Fatal(err)
@@ -198,10 +223,13 @@ func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 		}
 		return packages
 	}
-	if got := compiled(t, true); len(got) != 0 {
+	if got := compiled(t, true, false); len(got) != 0 {
 		t.Errorf("after the fill, run's go test compiled %v, want nothing", got)
 	}
-	if got := compiled(t, false); len(got) == 0 {
+	if got := compiled(t, false, false); len(got) == 0 {
 		t.Error("control: without the fill, run's go test compiled nothing, so this test cannot see a compile")
+	}
+	if got := compiled(t, true, true); len(got) != 1 || !strings.HasSuffix(got[0], "/checks.test") {
+		t.Errorf("after the fill, with an absolute replacement, run's go test compiled %v, want the test main alone", got)
 	}
 }

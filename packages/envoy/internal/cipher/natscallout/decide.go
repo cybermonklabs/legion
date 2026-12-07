@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -47,23 +48,31 @@ type Deps struct {
 	// names: its account, and when the token was issued and expires.
 	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
 	// Exchange is the person and the projects the broker's own exchange list gives account, and
-	// false for an account no entry lists (identity.Registry.MappedForAccount). Access is Dispatch's
-	// answer about one project for one person, and MemberKind Dispatch's member kind of one person
-	// with the moment that answer rests on (projectaccess.Client.Access and MemberKindAsOf). A
-	// daemon entry written with "-" is held to its exchange projects by these three (scopeGrant);
-	// with any of them nil, every such entry is refused. A decision never calls Access or
-	// MemberKind: the service asks them in the background and decides on the answers it holds
-	// (heldAccess). Access's Answer must carry AskedAt through as projectaccess.Client set it: a
-	// refusal of the broker's token clears only on an answer asked after it, and a zero AskedAt
-	// counts as asked now, so a wrapper that builds a new Answer without it would let a kept answer
-	// clear the refusal. MemberKind's moment must be MemberKindAsOf's too: the service ages the kind
-	// from it, and a zero moment from the start of the refresh that read it, so a wrapper that drops
-	// it would hold a full kind the client kept for longer than the client serves it.
+	// false for an account no entry lists (identity.Registry.MappedForAccount). Access is
+	// Dispatch's answer about one project for one person, and MemberKind Dispatch's member kind of
+	// one person with the moment that answer rests on (projectaccess.Client.Access and
+	// MemberKindAsOf). A daemon entry written with "-" is held to its exchange projects by these
+	// three (scopeGrant); with any of them nil, every such entry is refused. A decision never calls
+	// Access or MemberKind: the service asks them in the background and decides on the answers it
+	// holds (heldAccess). Access's Answer must carry AskedAt through as projectaccess.Client set
+	// it: a refusal of the broker's token clears only on an answer asked after it, and a zero
+	// AskedAt counts as asked now, so a wrapper that builds a new Answer without it would let a
+	// kept answer clear the refusal. MemberKind's moment must be MemberKindAsOf's too: the service
+	// ages the kind from it, and a zero moment from the start of the refresh that read it, so a
+	// wrapper that drops it would hold a full kind the client kept for longer than the client
+	// serves it.
 	Exchange   func(account string) (person string, projects []string, ok bool)
 	Access     func(ctx context.Context, project, person string) (projectaccess.Answer, error)
 	MemberKind func(ctx context.Context, person string) (kind string, asOf time.Time, err error)
-	// Now is time.Now unless a test replaces it.
+	// Now is the wall clock for proofs, token and hold expiries, the age of a held answer
+	// (projectaccess.KeptAnswerTTL), operator lifetime and the issueless allowance. It is time.Now
+	// unless a test replaces it.
 	Now func() time.Time
+	// Clock times requests (arrival, budget deadline and remaining budget, the hub's wait, and
+	// recorded duration), the heartbeat, Livez and the tally log intervals. Nil, which every
+	// deployment leaves it, is clock.Real(). A fake's deadline context reports no deadline for
+	// hold.Gate.checkUntil to read, so a test that passes a fake uses no hold gate.
+	Clock clock.Clock
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
 	// counted: a line for each kind at most once a minute and one more as the replica closes, each
 	// key with its first event's detail, which for a refusal names the connection's host, and never
@@ -89,6 +98,14 @@ func (d Deps) now() time.Time {
 		return time.Now()
 	}
 	return d.Now()
+}
+
+// clock is Clock, or clock.Real() where Clock is nil.
+func (d Deps) clock() clock.Clock {
+	if d.Clock == nil {
+		return clock.Real()
+	}
+	return d.Clock
 }
 
 // Request is what the server asks about one connection, read from its authorization request.
@@ -218,10 +235,19 @@ func credentialKind(req Request) string {
 // reader's reads every stream's and consumer's names and infos and no message, and is held to no
 // project: config.ParseNATSServices takes a jsread entry only with *, so scopeGrant passes it
 // whole. The leader step-down service's is natsgrant.StepDown, which asks the leader of the
-// notification stream or of one of its consumers to step down and reads nothing, and is held to no
-// project: config.ParseNATSServices takes a stepdown entry only with *, so scopeGrant passes it
-// whole. An edge listener's entry has no grant here, since scopeGrant refuses it. The operator's
-// is the hold row's phase's, which decideOperator reads, and is none of this function's.
+// notification stream or of one of its consumers to step down and reads nothing, and is held to
+// no project: config.ParseNATSServices takes a stepdown entry only with *, so scopeGrant passes it
+// whole. The OSS Verify find-index runner's is natsgrant.OSSVFind, which reads the info of its one
+// durable of the notification stream, pulls its messages and acknowledges them, and creates no
+// consumer; the Job that makes that durable is answered with natsgrant.OSSVFindConsumers, which
+// creates or updates it and reads its info. Each names a consumer of the notification stream,
+// which serves every project, and is held to no project: config.ParseNATSServices takes an
+// ossv-find or ossv-find-consumers entry only with *, so scopeGrant passes it whole. These three
+// are the sets a hub renders, with nothing added: each names the notification stream in every
+// JetStream call, so none reaches the private projects bucket's stream, and none publishes or
+// subscribes a notification subject or denies a lane. An edge listener's entry has no grant here,
+// since scopeGrant refuses it. The operator's is the hold row's phase's, which decideOperator
+// reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -241,6 +267,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.JSReadAnswer()
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
+	case config.NATSOSSVFind:
+		return natsgrant.OSSVFind()
+	case config.NATSOSSVFindConsumers:
+		return natsgrant.OSSVFindConsumers()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}

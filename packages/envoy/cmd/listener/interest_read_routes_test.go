@@ -71,7 +71,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "interests", path: "/v1/interests/", missStatus: http.StatusNotFound, budget: sendRequestBudget,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"))
+				return adminInterestsHandler(state.clk(), state.registry, state.sessions, allPublicView, "", nil, nil, logging.New("test"))
 			},
 		},
 	} {
@@ -98,7 +98,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 				t.Fatalf("the interest cache holds %s, want a read-through to the bucket", missed)
 			}
 
-			state := &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions, clock: fake}
+			state := &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions, clock: fake, delivery: allPublicDelivery()}
 			handler := row.handler(state)
 			get := func(path string) <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, path, nil))

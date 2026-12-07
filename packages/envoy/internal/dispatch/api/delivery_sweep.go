@@ -36,7 +36,7 @@ import (
 // comment commits and stays claimed while its send waits on its recipient's lane (mentionSender),
 // so a live process's queue is never swept out of order. A pending attempt a later retry
 // delivered the write in the place of is that retry's to answer, and the sweep sends the attempt
-// it found owed and no other (deliverMessageResuming and claimCommentDeliveryAttempt, bound to
+// it found owed and no other (deliverMessageWith and claimCommentDeliveryAttempt, bound to
 // its number). A keyed send whose process died between its message's commit and its first attempt
 // has no attempt at all; its key's recovery point names the message, and its first attempt is
 // owed once the key's holder is gone. Only an earlier release leaves such a row: this release's
@@ -62,7 +62,7 @@ import (
 //
 // Of two senders that both find an attempt owed - this sweep and a repeat under the write's key, or
 // the sweeps of two processes - the one that claims it sends and the other finds it taken and
-// sends nothing (deliverMessageResuming, claimCommentDeliveryAttempt).
+// sends nothing (deliverMessageWith, claimCommentDeliveryAttempt).
 
 // deliverySweepBatch bounds how many attempts of each kind one pass resumes, so a pass after a
 // crash that stranded many is bounded too; the rest are the next pass's. The attempts nothing can
@@ -91,10 +91,14 @@ const (
 )
 
 // What an owed attempt is, spelled once for the reads that send it and the ones that settle it.
-// Each reads the attempt row as d; owedCommentAttempt carries its own window
-// (model.MentionSweepWindow), and an owed message attempt is the server's (owedMessageAttempt). A
-// var block, not a const one, because each is built from the claim lease's interval at init.
+// Each reads the attempt row as d; $1 is DeliveryDuplicateWindow, in seconds, for the message
+// predicates, while owedCommentAttempt carries its own window (model.MentionSweepWindow). A var
+// block, not a const one, because each is built from the claim lease's interval at init.
 var (
+	owedMessageAttempt = `d.state = 'pending' and ` + model.DeliveryClaimFreeSQL + `
+		and d.created_at < now() - ` + model.DeliveryClaimLapseInterval + `
+		and d.created_at > now() - make_interval(secs => $1)
+		and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
 	// owedCommentAttempt is model.OwedMentionAttemptSQL, built from the same lease the outbox's
 	// split of a pending attempt reads (model.MentionResumedSQL, which counts beside the attempts
 	// this sweep sends every attempt past that lease that is not abandoned - one queued behind a
@@ -146,18 +150,6 @@ var (
 		order by k.created_at
 		limit $3`
 )
-
-// owedMessageAttempt is what an owed message attempt is, read as d, with $1 DeliveryDuplicateWindow
-// in seconds: its message's latest attempt, pending, its claim lapsed (messageClaimFreeSQL), and
-// opened more than that lapse ago and less than the window ago. Both ages are judged by this
-// server's lapse of a message's claim (messageClaimLapseInterval): model.DeliveryClaimLapse on
-// every server the deployment builds, and a test's own where it set one.
-func (s *server) owedMessageAttempt() string {
-	return `d.state = 'pending' and ` + s.messageClaimFreeSQL() + `
-		and d.created_at < now() - ` + s.messageClaimLapseInterval() + `
-		and d.created_at > now() - make_interval(secs => $1)
-		and d.attempt = (select max(attempt) from message_deliveries l where l.message_id = d.message_id)`
-}
 
 // owedDelivery is one attempt the sweep resumes, bound to its number: a message's, or a comment
 // mention's.
@@ -247,7 +239,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 			ResolvedMention{Target: owed.target, Delivery: owed.delivery}, comment.Author,
 			attemptClaim{attempt: owed.attempt}, s.newTakeoverRetry())
 		if held != nil {
-			s.mentions.enqueue(ctx, held.send(created, comment.Author, s.newTakeoverRetry()))
+			s.mentions.enqueue(ctx, held.send(created, comment.Author, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
 		}
 		return err
 	}
@@ -259,7 +251,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 	if owed.requestedBy != nil {
 		actor = *owed.requestedBy
 	}
-	if _, err := s.deliverMessageResuming(ctx, message, owed.delivery, actor, nil, owed.attempt); err != nil &&
+	if _, err := s.deliverMessageWith(ctx, message, owed.delivery, actor, nil, owed.attempt, nil); err != nil &&
 		!errors.Is(err, errAttemptNotPending) {
 		return err
 	}
@@ -275,7 +267,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select d.message_id::text, d.attempt, d.delivery, d.requested_by
 		from message_deliveries d
-		where `+s.owedMessageAttempt()+`
+		where `+owedMessageAttempt+`
 		order by d.created_at
 		limit $2
 	`, window, s.sweepBatchSize())

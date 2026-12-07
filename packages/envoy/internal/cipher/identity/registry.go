@@ -150,8 +150,8 @@ func (r *Registry) ReadSubject(subject string) Subject {
 }
 
 // MappedForAccount is the person and the projects this configuration gives a token minted for one
-// account (exchange.Set.MappedProjects), and false for an account no provider's listing names.
-// The account is written as a deployment writes one (config.ParseAccount):
+// account (exchange.Set.MappedProjects), and false for an account no provider's listing names. The
+// account is written as a deployment writes one (config.ParseAccount):
 // "system:serviceaccount:<namespace>:<name>" is the Kubernetes provider's, any other spelling its
 // own provider's, and each provider spells the principal its listings are keyed by
 // (Provider.Principal). It reads the one policy the providers' listings build, so a grant made
@@ -161,7 +161,7 @@ func (r *Registry) ReadSubject(subject string) Subject {
 func (r *Registry) MappedForAccount(account string) (person string, projects []string, ok bool) {
 	for _, p := range r.providers {
 		if principal := p.Principal(account); principal != "" {
-			if person, projects, ok := r.policy.MappedProjects(principal); ok {
+			if person, projects, ok = r.policy.MappedProjects(principal); ok {
 				return person, projects, true
 			}
 		}

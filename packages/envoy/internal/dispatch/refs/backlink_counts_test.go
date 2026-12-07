@@ -9,11 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -149,6 +150,37 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		insert into ask_followers (ask_id, session_id) values ($1::uuid, 'session-backlink')
 	`, anchoredAsk)
 
+	// The same three relations as the store holds them for an ask whose row names its node: an
+	// ask on the notes document, anchored on it and owned by it, and a
+	// session that follows it, each stated on the ask's node, the rows marked. graph_edges' old
+	// arms leave these rows to the tuple arm, and the count reads the store's tuples for them.
+	// The answered ask's tie to a block, its shaped, is the store's alone: a block_refs row of the
+	// spec's block marked with the ask's node, as the writer of an ask block's links marks it.
+	storedAsk := scanFixture(t, tx, "create the ask the store holds", `
+		insert into asks (artifact_id, author, question, anchor)
+		values ($1::uuid, '{"kind":"user","id":"alice"}', 'held by the store?', jsonb_build_object('artifact_id', $1::text))
+		returning id::text
+	`, notesID)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	stated := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
+	nodes, tuples, _ := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
+		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
+	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
+	tuples = append(tuples,
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.TupleFollowedBy,
+			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true},
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: "shaped",
+			ToKind: BlockNodeKind, ToID: notesRef + "#b1", At: stated, Who: alice, Asserted: true})
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("state the ask the store holds: %v", err)
+	}
+	execFixture(t, tx, "mark the ask the store holds", `
+		update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid
+	`, storedAsk)
+	execFixture(t, tx, "follow the ask the store holds", `
+		insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::uuid, 'session-stored', 'ask', $1)
+	`, storedAsk)
+
 	// components: part_of, depends_on; issue_component_members: affects.
 	sourceID := scanFixture(t, tx, "create the architecture source", `
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -188,6 +220,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 		values ($1::uuid, 'b1', $2, 'block', $3, 'mentions', 1)
 	`, specID, specBlock, notesBlock)
+	execFixture(t, tx, "tie the ask the store holds to the notes block", `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+		values ($1::uuid, 'b1', $2, 'block', $3, 'shaped', 1, 'ask', $4)
+	`, specID, specBlock, notesBlock, storedAsk)
 
 	// comment_blocks: a comment block's part_of; comment_block_refs: its mentions. b3 is the
 	// block a later revision removed, which keeps its row with no position and its reference.
@@ -498,7 +534,7 @@ func backlinkExclusionCases(toKind string) [][]string {
 
 // A count read arm by arm is the view's count. For every node kind this build resolves, under no
 // exclusion and under each exclusion the kind's arms carry, BacklinkCounts answers exactly what
-// the whole view answers over the same addresses (docstest.ViewBacklinkCountSQL over graph_edges).
+// the whole view answers over the same addresses (refstest.ViewBacklinkCountSQL over graph_edges).
 //
 // The fixture's rows make the comparison able to fail rather than merely agree: one node is
 // pointed at through several arms, so a dropped arm shows as a lower count; the issue cited
@@ -552,7 +588,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				want := docstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				want := refstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
@@ -904,6 +940,115 @@ func armTexts(arms []graphViewArm) []string {
 	}
 	slices.Sort(texts)
 	return texts
+}
+
+// typedEdgeArms is the one table of graph_edges' arms with a typed end, which refs.Edges' keyed
+// reads (edgesAt) and the backlink count's typed arms (typedBacklinkArm) both read, so it is held
+// to the view's own text as backlinkArms and graph_edge_links are: graph_edges' text, parsed back
+// into one arm per top-level UNION ALL (parseGraphViewArms), gives every arm whose from_id or to_id
+// the view writes as a cast or a concatenation, in the view's order, and each must be the arm of
+// typedEdgeArms at its place, in its kinds, the relation it reads first, which of its ends are
+// typed (the ends typedEdgeArms keys), and the words of its from_id, to_id and created_at and of
+// its own predicates (typedArmWords). The joins are not compared: typedEdgeArms reads a join on a
+// computed expression through a sub-select of its own (typedEdgeArm.computed), which the view
+// writes as a lateral, and the keyed reads' plan rows hold what those joins read.
+func TestTheTypedEdgeArmsAreTheViewsArmsWithATypedEnd(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var definition string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_edges definition: %v", err)
+	}
+	arms := parseGraphViewArms(t, definition)
+	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
+	if len(texts) != len(arms) {
+		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
+	}
+	var viewed []string
+	for index, arm := range arms {
+		items, where := viewArmItemsAndPredicates(t, index, texts[index])
+		fromID, toID, createdAt := items[1], items[4], items[5]
+		fromTyped, toTyped := typedArmItem(fromID), typedArmItem(toID)
+		if !fromTyped && !toTyped {
+			continue
+		}
+		viewed = append(viewed, armWordsLine(arm.fromKind, arm.kind, arm.toKind, arm.table, fromTyped, toTyped, fromID, toID, createdAt, where))
+	}
+	declared := make([]string, 0, len(typedEdgeArms))
+	for _, arm := range typedEdgeArms {
+		table, _, _ := strings.Cut(arm.table, " ")
+		declared = append(declared, armWordsLine(arm.fromKind, arm.kind, arm.toKind, table, arm.fromKey.keyed(), arm.toKey.keyed(),
+			arm.fromID, arm.toID, arm.createdAt, arm.where))
+	}
+	if !slices.Equal(declared, viewed) {
+		t.Errorf("typedEdgeArms is not graph_edges' arms with a typed end, in the view's order.\nthe view:\n  %s\ntypedEdgeArms:\n  %s\n"+
+			"Change typedEdgeArms (refs/graph.go) with the view: refs.Edges, refs.ReferencedBy and the backlink count read it.",
+			strings.Join(viewed, "\n  "), strings.Join(declared, "\n  "))
+	}
+}
+
+// viewArmItemsAndPredicates is the seven select items of one arm of pg_get_viewdef's
+// pretty-printed graph_edges, each without the trailing comma and the name it fills (` AS <name>`),
+// and the arm's own predicates: its top-level WHERE, which that form opens at two spaces' indent
+// and continues on every line after it, empty for an arm with none.
+func viewArmItemsAndPredicates(t *testing.T, index int, text string) ([]string, string) {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
+	where := ""
+	for at, line := range lines[1:] {
+		if strings.HasPrefix(line, "   FROM ") {
+			for _, rest := range lines[1+at:] {
+				if predicate, found := strings.CutPrefix(rest, "  WHERE "); found {
+					where = predicate
+				} else if where != "" {
+					where += " " + rest
+				}
+			}
+			break
+		}
+		items = append(items, strings.TrimPrefix(line, "    "))
+	}
+	if len(items) != 7 {
+		t.Fatalf("arm %d of graph_edges selects %d items; want the view's 7:\n%s", index+1, len(items), text)
+	}
+	for position, item := range items {
+		items[position] = armItemName.ReplaceAllString(strings.TrimSuffix(item, ","), "")
+	}
+	return items, where
+}
+
+// typedArmItem reports whether a select item of graph_edges writes a typed end: a cast to text of
+// a typed column (an item's uuid) or a concatenation of a component's project and id.
+func typedArmItem(item string) bool {
+	return strings.Contains(item, "::") || strings.Contains(item, "||")
+}
+
+// armWordsLine is one typed arm as the words the view's text and typedEdgeArms are both read to
+// (armWords).
+func armWordsLine(fromKind, kind, toKind, table string, fromTyped, toTyped bool, fromID, toID, createdAt, where string) string {
+	return fmt.Sprintf("%s %s %s, from %s, typed from %t to %t, from_id %q, to_id %q, created_at %q, where %q",
+		fromKind, kind, toKind, table, fromTyped, toTyped, armWords(fromID), armWords(toID), armWords(createdAt), armWords(where))
+}
+
+// armItemName matches the name a select item fills (` AS <name>`); armQualifier the alias or
+// relation a column is qualified with; armLiteralCast a string literal's cast to text, which the
+// catalogue prints and the Go text leaves out.
+var (
+	armItemName    = regexp.MustCompile(` AS \w+$`)
+	armQualifier   = regexp.MustCompile(`\b[a-z_][a-z0-9_]*\.`)
+	armLiteralCast = regexp.MustCompile(`('[^']*')::text`)
+)
+
+// armWords is SQL as words the catalogue's text and typedEdgeArms' are both read to: lower case,
+// each literal's ::text cast, each column's qualifier, each identifier's quotes (the catalogue
+// quotes a keyword, "position") and every parenthesis taken out, and the spaces between the words
+// made one.
+func armWords(sql string) string {
+	words := armLiteralCast.ReplaceAllString(strings.ToLower(sql), "$1")
+	words = armQualifier.ReplaceAllString(strings.ReplaceAll(words, `"`, ""), "")
+	return strings.Join(strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(words)), " ")
 }
 
 // armLiteralItem matches a select item that writes a literal, `'<value>'::text AS <name>`, and

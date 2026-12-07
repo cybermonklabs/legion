@@ -49,9 +49,16 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // one short statement, and one that is not is answered from the kept bytes when the cache holds
 // them, having built, encoded and compressed nothing (list_answers.go).
 //
-// What the validator does not cover is the handful of fields an ask event's payload is given at
-// read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
-// route gives: the 304 a reader holding the ETag is answered, and the kept bytes
+// Only a reader that sees every project takes either shortcut. Any other reader (sightBound) is
+// shown a page that its sight decides beyond the issue's rows: each delivery to a session it does
+// not see is masked (maskDeliveryEvents), and each ask's referenced_by_count leaves out the
+// backlinks it may not see. That sight moves with no append to this feed, so such a reader's page
+// is read whole on every request, under no validator of metadata and from no kept bytes, and goes
+// out under a validator of its own bytes (writeSightBoundListAnswer).
+//
+// What the validator of metadata does not cover is the handful of fields an ask event's payload is
+// given at read time from rows elsewhere (attachAskEventFields). The validator decides both
+// answers this route gives: the 304 a reader holding the ETag is answered, and the kept bytes
 // (listAnswers.answer) a reader who sends no validator at all is written, which is a fresh page
 // load. So what follows is what either reader can be shown after it moved, and before this
 // change a fresh load always read all of it current.
@@ -61,11 +68,12 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     is also read as the acting person (refs.QueueBacklinkCounts, which drops an edge whose
-//     source that person may not see), while this key names no person, so the kept bytes carry
-//     the count the reader that filled them was given. Every node Dispatch writes today is
-//     visible to everyone who may read its project (refs/visibility.go), so the two readings
-//     are one; a node kind reserved for its author would have to be named in this key.
+//     is also read as the reader (refs.QueueBacklinkCounts, which drops an edge whose source the
+//     reader may not see), so two readers of one feed can be given two counts. Only a reader that
+//     sees every project is answered from the validator or the kept bytes, and every such reader
+//     is given one count, since every node Dispatch writes today is visible to everyone who may
+//     read its project (refs/visibility.go); a node kind reserved for its author would have to be
+//     named in the kept key.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -108,9 +116,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
+	bound := sightBound(r)
 	var key listAnswerKey
 	issueHeld := false
-	if !atCut {
+	if !atCut && !bound {
 		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -147,6 +156,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if atCut {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	if bound {
+		s.writeSightBoundListAnswer(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, key, encoded, issueHeld)
@@ -497,7 +510,15 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 	if err := s.attachPostMarks(ctx, pool, events); err != nil {
 		return nil, err
 	}
-	return events, nil
+	// A reader reads a receipt of a session it does not see as one of a session id that does not
+	// exist (maskDeliveryEvents), and an issue it does not see as one that does not exist
+	// (maskIssueEvents); a read with no viewer, the relay's page, reads them as stored.
+	masked, changed, err := s.maskDeliveryEvents(ctx, pool, events)
+	if err != nil {
+		return nil, err
+	}
+	masked, _, err = s.maskIssueEvents(ctx, pool, masked, changed)
+	return masked, err
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's
@@ -512,9 +533,9 @@ var askEventKinds = func() map[string]bool {
 
 // postBodyEventKinds is the kind of post each event kind's payload is about: the kind whose
 // table the payload's `id` names, and whose own body the payload carries under `body`. They are
-// what attachPostMarks marks: every other kind of either post carries no body of its own. The
-// receipts carry no text of the post at all (comment.delivery, message.delivery, message.accepted,
-// whose payload names the message under message_id and holds no text of it), and a delete event
+// what attachPostMarks marks: every other kind of either post carries no body of its own.
+// Receipts carry no text of the post (comment.delivery, message.delivery, message.accepted and
+// message.withdrawn). The message receipts name the message under message_id. A delete event
 // (comment.deleted, message.deleted) is built from the post with its body cleared and carries no
 // text of the post a reply answers either (deleteEventReplyBlock). The other events of a reply
 // also carry the text of the post it answers, which the event log keeps (reply_body and

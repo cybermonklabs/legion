@@ -160,7 +160,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	started := time.Now()
 	h.mu.Lock()
 	view.computing = true
-	spec, epoch := view.spec, g.epoch
+	spec, epoch, heard := view.spec, g.epoch, g.heard
 	h.mu.Unlock()
 	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
@@ -221,13 +221,23 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			break
 		}
 		if !g.known {
-			// The first verdict is set silently, from the first settings read.
+			// The first verdict is set silently from the read, whose body was just sent. The
+			// verdict's error is cut as a notification cuts it (freshnessError), while the body
+			// keeps the whole text, so a frame and a notification name one text. A freshness row
+			// heard since the recompute began (heard) is kept in place of the read's, which may be
+			// older: the notifications, in commit order, and the read after each LISTEN reach the
+			// newest row without it (readFreshness). The kept row is judged against the read's, so
+			// the subs the body answered are sent its verdict.
+			kept := g.fresh
 			g.fresh = deliveryFreshnessHeard{
 				lastEventAt: read.settings.LastEventAt, lastReconcileAt: read.settings.LastReconcileAt,
-				lastError: read.settings.LastError, unfetchable: read.unfetchable,
+				lastError: freshnessError(read.settings.LastError), unfetchable: read.unfetchable,
 			}
-			g.sent = g.verdictLocked(now)
-			g.known = true
+			g.sent, g.known = g.verdictLocked(now), true
+			if g.heard != heard {
+				g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = kept.lastEventAt, kept.lastReconcileAt, kept.lastError
+				h.judgeLocked(g, now)
+			}
 		} else {
 			g.fresh.unfetchable = read.unfetchable
 			h.judgeLocked(g, now)
@@ -262,9 +272,10 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 //
 // The change position and the open P0 issues are the server's own reads, under the mark g's
 // context carries: positions in the whole change log, and a set every view's marks share, which no
-// one viewer's sight may narrow. The view's own read runs under the viewer the view holds
-// (deliveryLiveSpec.viewer), so the policies of the rows it reads decide what it holds; a view that
-// holds none reads as the server's own work.
+// one viewer's sight may narrow. The view's own read runs under the viewer its key holds
+// (deliveryLiveSpec.sighted), so the policies of the rows it reads decide what it holds, and a
+// project or an issue that viewer does not see reads as a missing one; a view of a viewer that sees
+// every project reads as the server's own work.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()

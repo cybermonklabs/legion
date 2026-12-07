@@ -94,12 +94,13 @@ const (
 	// PrivateProjectsBucket holds one key per closing or private project, the project's key,
 	// whose value names the project's Slack channels and the people who see it, and the one key
 	// limited-members, whose value names each limited member with the projects that person sees
-	// (internal/privatebucket, the values' one Go shape, whose Bucket this is). A project's key
-	// exists exactly while the project is closing or private: Dispatch writes the bucket, and the
-	// listeners read it to hold each message of such a project to the sessions that see it. It is
-	// deliberately in no list of the buckets a static grant reaches (ListenerBuckets): only the
-	// auth service grants its calls, so a hub that runs none refuses both its write and its read,
-	// which both sides read as no project being closing or private and no person being limited.
+	// (the public package privatebucket, the values' one Go shape, whose Bucket this is). A
+	// project's key exists exactly while the project is closing or private: Dispatch writes the
+	// bucket, and the listeners read it to hold each message of such a project to the sessions that
+	// see it (cmd/listener/private_projects.go). It is deliberately in no list of the buckets a
+	// static grant reaches (ListenerBuckets): only the auth service grants its calls, so a hub that
+	// runs none refuses both its write and its read, which both sides read as no project being
+	// closing or private and no person being limited.
 	PrivateProjectsBucket = "envoy_private_projects"
 )
 
@@ -207,7 +208,7 @@ const NotificationTopicPrefix = "notifications."
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
 // ExceptionSubject is the subject of the exception that reports on a message stored or sent on
-// subject, in the message's own form (D8 of dispatch://INFRA-6179): ExceptionTopicPrefix and
+// subject, in the message's own form: ExceptionTopicPrefix and
 // subject for a public one, and for a name in a private project's form, private.<P>.<S>
 // (contracts.SplitPrivate), private.<P>. then ExceptionTopicPrefix and S, so a private project's
 // failed delivery is reported in that project's form. It is the one builder of an exception's
@@ -232,7 +233,7 @@ func anyPrivateForm(subject string) string {
 
 // InEitherForm is subjects followed by the private form of each under any project
 // (private.*.<subject>): every name a message of one of them is stored under, whichever project's
-// form a writer gave it (D8 of dispatch://INFRA-6179). A reader that does not know the project of
+// form a writer gave it. A reader that does not know the project of
 // the session or role it reads for reads each of these, and the stream carries each subject it
 // carries in both forms (streamCarriedSubjects). Each call returns a fresh slice.
 func InEitherForm(subjects ...string) []string {
@@ -264,7 +265,7 @@ type FirstStoredSinceReader interface {
 
 // NextInEitherForm is the first message the stream holds at or after seq on subject in either of
 // its forms (InEitherForm): subject itself, and its private form under any project, which a
-// closing or private project's messages are stored under (D8 of dispatch://INFRA-6179). It is the
+// closing or private project's messages are stored under. It is the
 // read of a reader that does not know which form the project of what it reads took at each write.
 // One read is made of each form, one after the other and each through reader, so each is bounded
 // as reader bounds it, and the lower sequence is the answer; a read that answers a message at seq
@@ -335,8 +336,8 @@ func readInEitherForm(subject string, latest bool, floor uint64, read func(form 
 // readers of such a list on a session's consumer filter (RoleLane, OverlapsPrivateStreamSubject
 // and, through it, ReachesPrivateStreamSubject), which weigh every topic of the filter and every
 // filter its reduction makes, cut the list, so a topic in the public form, as nearly every one of
-// them is, is weighed against as many subjects as before the lists carried both forms
-// (dispatch://INFRA-6179), and its comparisons split no more subjects.
+// them is, is weighed against the public subjects alone, half the list, and its comparisons split
+// no subject of the private form.
 func formsInReach(both []string, topic string) []string {
 	if strings.HasPrefix(topic, NotificationTopicPrefix) {
 		return both[:len(both)/2]
@@ -380,7 +381,7 @@ const DispatchLegionStateDurable = "legion-state-events"
 // DispatchLegionStatePrivateDurable is the stream's durable consumer Dispatch's Legion state
 // intake binds beside DispatchLegionStateDurable, over every Legion daemon's state lane in a
 // private project's form, private.*.notifications.legion.*.state (internal/dispatch/legion,
-// intake.go; dispatch://INFRA-6179, D14). It is a durable of its own because a second filter on
+// intake.go). It is a durable of its own because a second filter on
 // DispatchLegionStateDurable would change that durable's create subject, which a grant that
 // predates this durable does not hold.
 const DispatchLegionStatePrivateDurable = "legion-state-private-events"
@@ -734,8 +735,8 @@ func listenerOwnLanePrefix(lane string) string {
 var publicCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
 
 // streamCarriedSubjects is every subject the stream itself carries: each of publicCarriedSubjects,
-// then the private form of each under any project (private.*.<subject>, D13 of
-// dispatch://INFRA-6179), which a private project's message of that family is stored under. No
+// then the private form of each under any project (private.*.<subject>), which a private
+// project's message of that family is stored under. No
 // role lane is carried in either form (roleLaneSubjects).
 var streamCarriedSubjects = InEitherForm(publicCarriedSubjects...)
 
@@ -1146,7 +1147,7 @@ var streamCfg = &nats.StreamConfig{
 
 // roleLaneSubjects are the role lanes and their exceptions twin, each in both forms
 // (InEitherForm): a role message of a private project travels on the private form of its role
-// lane (private.<P>.notifications.role.<role>, D13 of dispatch://INFRA-6179). They travel over
+// lane (private.<P>.notifications.role.<role>). They travel over
 // core NATS and the stream must never retain them, in either form.
 var roleLaneSubjects = InEitherForm(
 	contracts.RoleTopicPrefix+">",
@@ -1403,7 +1404,8 @@ const (
 // WARN and serves on (Client.ensureStream): that stream carries every subject a public message is
 // stored on, and a client refuses a publish whose name the deployed stream does not capture
 // (DeployedStreamCaptures), which no hub that refuses the update meets, since none holds a private
-// project (D15 of dispatch://INFRA-6179). The keeper asks again every period (keepStream). A
+// project: Dispatch writes no key on a hub that refuses the bucket. The keeper asks again every
+// period (keepStream). A
 // refusal of any other update - one that also raises the copies, the byte limit or the consumer
 // cap, adds the id, or drops or replaces a deployed subject, the role lanes' included - and a
 // refused create of a stream that does not exist still end the ensure, named as above.
@@ -1443,9 +1445,10 @@ const (
 // with no election held, drew no answer within its 5 s. A start that ended its wait on the new
 // leader's name lost its first publish too, while that leader had not yet applied its first entry
 // as leader (leaderNotServing). Its lines, the reconciliation's and those of its waits, go to
-// logger.
+// logger. The start's hang guard is startHangGuard unless ctx carries another, the client's own
+// (WithStartHangGuard, Client.ensureStream, withStartGuard).
 func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
-	ctx, cancel := hangGuard(ctx, startHangGuard)
+	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
@@ -1559,6 +1562,25 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	return update.sent.Subjects, nil
+}
+
+// startGuardKey is the context key of the start's hang guard a client's ensure of the stream arms
+// (withStartGuard).
+type startGuardKey struct{}
+
+// withStartGuard is ctx carrying guard as the start's hang guard ensureStreamWithConfig arms: the
+// client's own (WithStartHangGuard, Client.ensureStream), carried as its clock is (withWaitClock).
+func withStartGuard(ctx context.Context, guard time.Duration) context.Context {
+	return context.WithValue(ctx, startGuardKey{}, guard)
+}
+
+// startGuardOf is the start's hang guard ctx carries (withStartGuard), or startHangGuard when it
+// carries none or one of zero or less.
+func startGuardOf(ctx context.Context) time.Duration {
+	if guard, ok := ctx.Value(startGuardKey{}).(time.Duration); ok && guard > 0 {
+		return guard
+	}
+	return startHangGuard
 }
 
 // newerBuild reports whether info's stream carries the settings of a newer build, one that stamped
@@ -1714,10 +1736,11 @@ type streamUpdate struct {
 //     that does not is sent it again, for as long as ctx lasts, so an update the server dropped
 //     cannot fail the step at the caller's JetStream wait. Each send waits that MaxWait, a hang
 //     guard of one send, and the step ends on a server that never answers only when ctx does,
-//     which every caller bounds: a start's or a keeper pass's hang guard (startHangGuard), the
-//     session reaper's RequestTimeout. An update sent again while the one before it is still
-//     proposed is checked against that proposal (streamAssignmentOrInflight, v2.15.1), so a raise
-//     sent again stacks on the raise in flight rather than choosing another peer set;
+//     which every caller bounds: a start's or a keeper pass's hang guard (startHangGuard, unless
+//     WithStartHangGuard or withKeeperStepGuard set another), the session reaper's RequestTimeout.
+//     An update sent again while the one before it is still proposed is checked against that
+//     proposal (streamAssignmentOrInflight, v2.15.1), so a raise sent again stacks on the raise in
+//     flight rather than choosing another peer set;
 //   - a refusal of the update's subjects as overlapping an existing stream (overlapRefused), which
 //     every nats-server before v2.12.5 can give the later of two updates of one stream: the server
 //     reads the stream's assignment, releases its lock to check the new configuration, and then
@@ -1813,10 +1836,11 @@ func maxConsumersRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
 }
 
-// unanswered reports whether err is a JetStream request's wait running out with no answer, rather
-// than the server's refusal.
+// unanswered reports whether err is a JetStream request that drew no answer, rather than the
+// server's refusal: its wait ran out (nats.ErrTimeout, context.DeadlineExceeded), or it was lost
+// with its connection (ErrRequestLostWithConnection).
 func unanswered(err error) bool {
-	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
 // refusedSettings is err, the server's answer to request, a create (deployed nil) or an update of

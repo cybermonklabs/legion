@@ -378,7 +378,7 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 		delete(f.depth("ci"), "exhaustive")
 		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
 		delete(f.prop(1), "depths")
-		f.valid(1) // deep checks it in TLC.
+		f.valid(1)
 		delete(f.depth("deep"), "exhaustive")
 		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
 	})
@@ -388,7 +388,7 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 		delete(f.depth("ci"), "exhaustive")
 		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
 		delete(f.prop(0), "depths")
-		f.valid(1) // deep checks it in TLC.
+		f.valid(1)
 		delete(f.depth("deep"), "exhaustive")
 		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
 	})
@@ -729,6 +729,22 @@ func TestNonapplyingPatchNamesPatch(t *testing.T) {
 	f.write(path, fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -1,1 +1,1 @@\n-a line the fixture model does not hold\n+a line in its place\n", fixtureMain, fixtureMain))
 	f.fault()["patch"] = path
 	f.refused("faults[0].patch", "patch does not apply")
+}
+
+// A fault may retarget only a relative link: the scratch tree copies no
+// absolute link, and such a patch holds a path of the machine that wrote it.
+func TestFaultOnAbsoluteLinkNamesPatch(t *testing.T) {
+	f := newFixture(t)
+	f.write("lib/go.mod", "module example.com/lib\n")
+	f.write("lib-two/go.mod", "module example.com/lib\n")
+	old, retarget := filepath.Join(f.root, "lib"), filepath.Join(f.root, "lib-two")
+	if err := os.Symlink(old, filepath.Join(f.root, "choice")); err != nil {
+		t.Fatal(err)
+	}
+	path := fixtureDir + "/faults/retarget.patch"
+	f.write(path, fmt.Sprintf("--- a/choice\n+++ b/choice\n@@ -1 +1 @@\n-%s\n\\ No newline at end of file\n+%s\n\\ No newline at end of file\n", old, retarget))
+	f.fault()["patch"] = path
+	f.refused("faults[0].patch", "retargets choice, a symlink whose target "+old+" is absolute; a fault may retarget only a relative link")
 }
 
 func TestPatchLineEndingsReachGitApply(t *testing.T) {

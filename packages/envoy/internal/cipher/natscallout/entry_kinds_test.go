@@ -76,6 +76,7 @@ func answeredEntries(t *testing.T) []answeredEntry {
 	signer := newHoldSigner(t)
 	var rows []answeredEntry
 	for i, entry := range services {
+		// Each entry is asked for with the CONNECT user its kind takes (config.NATSService.User).
 		req := serviceRequest(entry.Account.Address)
 		req.User = entry.User()
 		if entry.Kind != config.NATSOperator {
@@ -110,13 +111,16 @@ func admittedGrant(row answeredEntry) natsgrant.Permissions {
 // held to no project (Dispatch's, a listener's and the webhook listener's with every project's
 // private form, a daemon's natsgrant.DaemonAnswer of its account, the measurement job's, the
 // JetStream reader's and the operator's with the private projects bucket's stream denied, the
-// leader step-down service's natsgrant.StepDown, the operator's of each phase of the writer hold,
-// the probe's natsgrant.HoldProbe); a daemon entry written with - with the daemon's grant held to
-// its exchange projects (natsgrant.WithinProjects); an edge listener's entry refused
-// edge_listener; and a dispatch, listener or webhook-listener entry written with - refused
-// held_to_projects. The kinds are read from config's source (declaredValues), so a kind added
-// there with no row here fails this test, and so does a row config no longer accepts.
+// operator's of each phase of the writer hold, the probe's natsgrant.HoldProbe, and the leader
+// step-down service's, the OSS Verify find-index runner's and its durable's Job's, natsgrant.StepDown,
+// OSSVFind and OSSVFindConsumers, each asked for with its kind's CONNECT user); a daemon entry
+// written with - with the daemon's grant held to its exchange projects (natsgrant.WithinProjects);
+// an edge listener's entry refused edge_listener; and a dispatch, listener or webhook-listener
+// entry written with - refused held_to_projects. The kinds are read from config's source
+// (declaredValues), so a kind added there with no row here fails this test, and so does a row
+// config no longer accepts.
 func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
+	t.Parallel()
 	session := must(natsgrant.Session("ses_a"))
 	admitted := func(grant func(config.NATSService) natsgrant.Permissions) func(config.NATSService) (natsgrant.Permissions, string, string) {
 		return func(entry config.NATSService) (natsgrant.Permissions, string, string) { return grant(entry), "", "" }
@@ -145,6 +149,8 @@ func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 		"measure/-/*":             admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.MeasureAnswer() }),
 		"jsread/-/*":              admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.JSReadAnswer() }),
 		"stepdown/-/*":            admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.StepDown() }),
+		"ossv-find/-/*":           admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.OSSVFind() }),
+		"ossv-find-consumers/-/*": admitted(func(config.NATSService) natsgrant.Permissions { return natsgrant.OSSVFindConsumers() }),
 		"operator/-/* (released)": operator(natsgrant.OperatorPhaseReleased),
 		"operator/-/* (prepare)":  operator(natsgrant.OperatorPhasePrepare),
 		"operator/-/* (held)":     operator(natsgrant.OperatorPhaseHeld),
@@ -188,6 +194,7 @@ var (
 // The control drops a private deny from an answer (natsgrant.ListenerAnswer's
 // private.*.notifications.dispatch.>): the listener's row fails, naming it.
 func TestEveryAnswerThatDeniesALaneDeniesItsPrivateForm(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, laneDenies)
 	require.Equal(t, []string{"private.*.notifications.dispatch.>", "private.*.notifications.github.>"}, privateLaneDenies)
 	denying := 0
@@ -297,6 +304,7 @@ func reachOf(grant natsgrant.Permissions) bucketReach {
 // controls, each run by hand: give the session's or a daemon's answer $KV.envoy_private_projects.>,
 // a call on KV_envoy_private_projects, or _INBOX.>, and its row fails.
 func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) {
+	t.Parallel()
 	writers := []string{"dispatch/example-machine/*"}
 	readers := []string{"listener/example-machine/*", "webhook-listener/example-machine/*"}
 	rows := answeredEntries(t)

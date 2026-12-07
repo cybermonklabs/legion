@@ -13,9 +13,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 
@@ -164,7 +166,8 @@ const RoleTopicPrefix = "notifications.role."
 // committed that queued state events, in sequence order, in one message or, past the message bound,
 // in several (legionStateMessage, packages/contracts/src/legion-api.ts; the outbox's stateEvents
 // executor splits them): each change of what Dispatch observes of an issue (its phase, tree, slot,
-// waitingOn or a role's claim), each change of the admission block, and the boot event that opens
+// waitingOn, stepRole or a role's claim; a move from one step of the deployment to another moves
+// stepRole and no phase), each change of the admission block, and the boot event that opens
 // each run. Dispatch reads it from a durable of its own and writes its observations from it. token
 // is the project token panes are told as LEGION_PROJECT
 // (packages/pi-legion/src/controller-session.ts), never the Dispatch project key, which each
@@ -187,13 +190,44 @@ type Publisher interface {
 type HTTPPublisher struct {
 	baseURL string
 	token   string
-	client  *http.Client
+	// stopTokenFile is `envoy_daemon_token_file`, the file of a token of the daemon's own platform
+	// identity that DeleteSession presents in token's place, "" for none (StopsAs).
+	stopTokenFile string
+	client        *http.Client
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
 // (`envoy_token_file`), sent on every publish; "" sends none, for a listener that requires none.
 func New(baseURL, token string) *HTTPPublisher {
 	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
+}
+
+// NewWithTransport creates a publisher for one Envoy listener whose every request goes through
+// transport, which presents the daemon's credential: its own broker token, `Authorization: DPoP`
+// beside a proof of the request's URL (cipherclient.NewTokenTransport), where the daemon holds no
+// Envoy bearer (config.Config.ListenerPresentsBrokerToken). The publisher sets no Authorization of
+// its own. It follows no redirect: a 3xx is the listener's answer, read as every other answer that
+// is not the route's is, so the token and a proof of it are sent to the listener's URL and to no
+// URL a redirect names.
+func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+		Timeout: requestTimeout, Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+// StopsAs has p's DeleteSession present the token in file, `envoy_daemon_token_file`, in place of
+// p's own bearer, and answers p. That token is of the daemon's own platform identity (a projected
+// ServiceAccount token, or a Google identity token), which the listener's
+// ENVOY_LEGION_DAEMON_PRINCIPALS names with the projects the daemon serves, so the listener
+// removes the registration of a session of a closing or private project for this daemon's stop
+// and for no pane's. The file is read again before each stop, since such a token rotates. Every
+// other call keeps p's bearer, and "" leaves DeleteSession on it too. It is for a publisher New
+// made: NewWithTransport's transport sets the Authorization of every request, the stop's included,
+// and the daemon's configuration names no such file beside it (config's checkEnvoyDaemonTokenFile).
+func (p *HTTPPublisher) StopsAs(file string) *HTTPPublisher {
+	p.stopTokenFile = file
+	return p
 }
 
 // Publish posts the listener envelope that preserves the outbox row's idempotent delivery key.
@@ -471,13 +505,13 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // decode, a 404 naming no holder under any reason but unclaimed, its own 500
 // (listenerwire.FaultStatus, a claim record it cannot decode on this route), and any status but
 // 200, 404 and an outage — is a *RoleLookupRefused, a fault an operator fixes. A listener it
-// cannot reach, an answer whose body could not be read to its end (unreadAnswer), and every
-// listener outage status (listenerwire.Outage, which says where each comes from) are plain errors
-// the caller waits on and asks again about; the wait is bounded by the caller's own. The
-// listener answers from a direct get of its role-claim bucket, which a lagging copy of the bucket
-// can answer for the milliseconds after a claim write: the race any read of the bucket has, and a
-// forget made on such an answer is no worse than one made a moment earlier (review round 16 of
-// #4220, #64).
+// cannot reach and an answer whose body could not be read to its end (unreadAnswer) are plain
+// errors, and every listener outage status (listenerwire.Outage, which says where each comes
+// from) is a *RoleLookupOutage, which carries the status: asking again can clear each of them, and
+// a caller that waits on one bounds the wait itself. The listener answers from a direct get of
+// its role-claim bucket, which a lagging copy of the bucket can answer for the milliseconds after
+// a claim write: the race any read of the bucket has, and a forget made on such an answer is no
+// worse than one made a moment earlier.
 func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -524,7 +558,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
 	}
 	if listenerwire.Outage(response.StatusCode) {
-		return "", "", fmt.Errorf("look up the holder of role %s: listener returned %s: %s", role, response.Status, excerpt(body, cut))
+		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
 	}
 	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
 }
@@ -544,6 +578,18 @@ type RoleLookupRefused struct {
 func (e *RoleLookupRefused) Error() string {
 	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d): %s", e.Status, e.Reason)
 }
+
+// RoleLookupOutage is a role lookup the listener, or a server in front of it, answered with an
+// outage status (listenerwire.Outage, which says where each comes from), which asking again a
+// little later can clear (RoleHolder). Status is the answer's HTTP status, so a caller that waits
+// out only some of those statuses can tell which one it got, and Answer is the answer's status
+// line and an excerpt of its body, which the error names.
+type RoleLookupOutage struct {
+	Status int
+	Answer string
+}
+
+func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
 
 // excerpt is body as an error names it, where cut says whether its read was cut
 // (redact.ReadBounded): trimmed, and no longer than refusalBodyLimit. The body is the listener's,
@@ -619,8 +665,14 @@ type DeleteConditions struct {
 // registry that holds no record for the session answers 404: it is already gone, which is the
 // outcome asked for, so that is no failure.
 //
-// The two conditions it carries, and why neither alone would do, are on DeleteConditions.
+// The two conditions it carries, and why neither alone would do, are on DeleteConditions. It
+// presents the daemon's own token where StopsAs named its file (stopToken), and p's bearer
+// otherwise; a token file that cannot be read sends no stop.
 func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, conditions DeleteConditions) (SessionDeleted, error) {
+	token, err := p.stopToken()
+	if err != nil {
+		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, err)
+	}
 	target := fmt.Sprintf("%s/v1/sessions/%s?if_not_registered_after=%d",
 		p.baseURL, url.PathEscape(session), conditions.NotRegisteredAfter.UnixMilli())
 	if conditions.ClientInstanceID != "" {
@@ -630,8 +682,8 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	if err != nil {
 		return SessionDeleted{}, fmt.Errorf("build the session delete for %s: %w", session, redact.RequestError(listenerServer, target, err))
 	}
-	if p.token != "" {
-		request.Header.Set("Authorization", "Bearer "+p.token)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
@@ -659,4 +711,25 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	}
 	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, response.Status, excerpt(body, cut))
+}
+
+// stopToken is the bearer DeleteSession presents: the token in stopTokenFile, read at this call,
+// where StopsAs named one, and p's own bearer otherwise. The file is read as the daemon reads every
+// secret's pointer (config.ReadSecretPointer, which this package sits below): its contents
+// trimmed, and a file that is missing, unreadable or blank a failure naming the key, never a
+// fallback to p's bearer, which the listener refuses for a session of a closing or private
+// project. The token never appears in an error.
+func (p *HTTPPublisher) stopToken() (string, error) {
+	if p.stopTokenFile == "" {
+		return p.token, nil
+	}
+	contents, err := os.ReadFile(p.stopTokenFile)
+	if err != nil {
+		return "", fmt.Errorf("envoy_daemon_token_file names a file that could not be read: %w", fileerr.Err(err))
+	}
+	token := strings.TrimSpace(string(contents))
+	if token == "" {
+		return "", fmt.Errorf("envoy_daemon_token_file names %s, which is empty", p.stopTokenFile)
+	}
+	return token, nil
 }

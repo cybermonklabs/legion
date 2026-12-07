@@ -25,7 +25,7 @@
 //	agent-secrets unenroll --helper --enrollment <id>
 //	agent-secrets machine login|login-status|list [--json]|revoke <credential_id>
 //	agent-secrets grant list [--json]|revoke <grant_id>
-//	agent-secrets login
+//	agent-secrets login [--approve]
 //	agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]
 //	agent-secrets identity [--source]
 //	agent-secrets renew [--pod-token-file FILE | --sign-in]
@@ -52,8 +52,8 @@
 // client and the machine identity settings from ~/.config/agent-secrets/config, where a variable
 // that is set wins (config.go). AGENT_SECRETS_ENROLL_WAIT (a duration, default 20s) bounds how
 // long a call waits while a box's launcher is still enrolling it. AGENT_SECRETS_APPROVE_URL
-// (Dispatch's origin) makes `machine login` print the Dispatch page
-// where a person types its code, and nothing else: a pending secret request (request, status, the
+// (Dispatch's origin) makes `machine login` and `login --approve` print the Dispatch page
+// where a person types the code. It sets no other page: a pending secret request (request, status, the
 // exec form's wait) names the approver the broker names, and the record's page on the secrets
 // broker that the broker's own answer carries as approve_url. The exec form's child keeps
 // AGENT_SECRETS_URL, AGENT_SECRETS_KEY_DIR and AGENT_SECRETS_HELPER_SOCK, since it is the same
@@ -161,8 +161,8 @@ var commands = []command{
 		"List the live grants of your sessions and those you approved, under this machine's login:\neach one's id, secrets, how it was granted, who approved it, who decided it (the model judge\nfor a grant it approved), its session and operator, and when it expires. Dispatch's Live\ngrants page lists the same."},
 	{"grant revoke", "agent-secrets grant revoke <grant_id>",
 		"End a grant. From your own shell, end it as its operator or approver, under this\nmachine's login, as Dispatch's Live grants page does; ending an automatic grant also\nmakes its session ask before it gets those secrets again. Inside a session, end a grant\ngiven to the broker identity this session signs as, as `revoke` does; any other grant is\nrefused NOT_YOURS, or answered as an unknown grant (NOT_FOUND) when it is a private\nproject's grant this session does not name."},
-	{"login", "agent-secrets login",
-		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for."},
+	{"login", "agent-secrets login [--approve]",
+		"Sign in on this machine as yourself: print the code to type in at Google, then record the\nsign-in at the secrets broker, which binds it to a box key this machine makes. Every session\nof yours on this machine then acts as you. A second person signs in beside you, and\nAGENT_SECRETS_PERSON then says which of you a session acts for.\nWith --approve, request Dispatch's approve scope for this sign-in. The command prints the\nDispatch page, a confirmation code, and a short box-key thumbprint. Sign in to Dispatch in\nyour browser to decide. Confirm only if the box key on the page matches the one printed."},
 	{"register", "agent-secrets register [--wait SECONDS] [--session-id ID] [--projects KEYS] [--exec -- COMMAND [ARGS...]]",
 		"Register a machine session with agent-secrets-helper. With --exec, register this process and\nrun COMMAND as this same process, so it and everything it starts are that session. Without\n--exec, name the session this process runs inside, or else the session launcher (omp) above\nit, never this process, which ends with the command; with neither, exit 1 and say to relaunch\nunder --exec. With --session-id, the session keeps one broker identity — and the requests and\ngrants bound to it — across a restart of the helper or of the machine, rather than enrolling\nafresh as a new pid; run it again with the id from inside a session that could not name one\nat launch. With --projects (default AGENT_SECRETS_PROJECTS), the session names the Dispatch\nprojects it works on, fixed at its first register."},
 	{"identity", "agent-secrets identity [--source]",
@@ -204,8 +204,8 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
   AGENT_SECRETS_HELPER_SOCK  a machine session's agent-secrets-helper socket
   AGENT_SECRETS_ENROLL_WAIT  how long a call waits while a box's launcher is still enrolling it
                              (default 20s)
-  AGENT_SECRETS_APPROVE_URL  Dispatch's address; machine login names the page under it where the
-                             operator types the code
+  AGENT_SECRETS_APPROVE_URL  Dispatch's address. machine login and login --approve use it to
+                             print the page where the person enters the code.
   OMP_SESSION_ID             the agent session the broker names and notifies if a pending request
                              expires; falls back to ENVOY_SESSION_ID, then CLAUDE_CODE_SESSION_ID,
                              so a harness that sets one of those instead still names its session
@@ -424,7 +424,7 @@ func cmdGroup(group string, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case "machine login":
-		return cmdMachineLogin(args[1:], stdout, stderr)
+		return cmdMachineLogin(clock.Real(), args[1:], stdout, stderr)
 	case "machine login-status":
 		return cmdMachineLoginStatus(args[1:], stdout, stderr)
 	case "machine list":
@@ -809,18 +809,19 @@ const jsonFlag = "print the broker's response body verbatim: every field as the 
 // nextBackoff advances the backoff the poll loops of this package keep: two seconds, doubling
 // to a ten-second cap. `machine login` sleeps it between reads of its helper; the exec form's
 // wait sleeps it only after a read the broker did not hold (a broker from before ?wait=, or a
-// failed read). The renewer's own step is leasetime.NextBackoff, which the broker's lease bound
-// walks it by; these polls are nobody's lease, and a change made to move that floor is not a
-// change to how often either of them asks.
+// failed read). The renewers' own step is leasetime's NextBackoff (renewLoop's, its model's),
+// which the broker's lease bound walks them by; these polls are nobody's lease, and a change made
+// to move that floor is not a change to how often either of them asks.
 func nextBackoff(cur time.Duration) time.Duration {
 	return min(2*cur, 10*time.Second)
 }
 
-// pollBackoff is the exec form's sleep before its next status read, after one that came back
-// undecided before the wait it asked had run out (its backoff). Nothing in this program replaces
-// it: exec_wait_test.go builds agent-secrets with one more file that does, recording each sleep
-// the loop asks for, so a row can tell a loop that sleeps after a held answer by that sleep
-// itself, whatever the machine's load.
+// pollBackoff is the sleep of the two poll loops that call it before their next read: the exec
+// form's wait, after a status read that came back undecided before the wait it asked had run out
+// (its backoff), and machine login's, between two login-status reads of its helper. Nothing in
+// this program replaces it: exec_wait_test.go builds agent-secrets with one more file that does,
+// recording each sleep a loop asks for, so a row can tell a loop that sleeps after a held answer by
+// that sleep itself, whatever the machine's load.
 var pollBackoff = time.Sleep
 
 // pollNow is the exec form's clock for its wait: the moment its deadline is set from, what is
@@ -893,6 +894,41 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 // renew
 // ---------------------------------------------------------------------------
 
+// renewTestSecondVar is the setting that gives agent-secrets renew's loop a test's time unit: a
+// duration from 1ms to 1s that stands in for each second of the waits it keeps (renewModel). Only
+// a test's build takes it (renewTestSecondAllowed), and only from the environment: the settings
+// file refuses it (loadClientConfig).
+const renewTestSecondVar = "AGENT_SECRETS_RENEW_TEST_SECOND"
+
+// renewTestSecondAllowed is false in every ordinary build of agent-secrets, so each refuses
+// renewTestSecondVar. Only a build with the tag cipher_test_time_unit sets it true
+// (renew_test_unit.go), and only tests make that build.
+var renewTestSecondAllowed = false
+
+// renewModel is the model renewLoop times its waits by: leasetime.Production, unless
+// renewTestSecondVar, read from the environment alone, gives a unit to stand in for its second
+// (leasetime.Model.Scale), which a pod's or a box's renewal of a test's build takes. An ordinary
+// build refuses the setting, and a sign-in's renewal (signIn) refuses it in any build: its
+// renewer (cmdRenewSignIn) keeps production's waits, and would ignore it. No refusal prints the
+// value.
+func renewModel(signIn bool) (leasetime.Model, error) {
+	raw := os.Getenv(renewTestSecondVar)
+	if raw == "" {
+		return leasetime.Production(), nil
+	}
+	if !renewTestSecondAllowed {
+		return leasetime.Model{}, fmt.Errorf("%s is for tests alone and is refused by this build; unset it", renewTestSecondVar)
+	}
+	if signIn {
+		return leasetime.Model{}, fmt.Errorf("%s does not apply to --sign-in; unset it", renewTestSecondVar)
+	}
+	unit, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || unit < time.Millisecond || unit > time.Second {
+		return leasetime.Model{}, fmt.Errorf("%s is no duration from 1ms to 1s %s; unset it", renewTestSecondVar, valueNotPrinted)
+	}
+	return leasetime.Production().Scale(unit), nil
+}
+
 // cmdRenew renews this session's enrollment until interrupted. With --pod-token-file (a pod; the
 // Legion worker shim passes the projected token file the runtime mounts) every renewal reads the
 // file again and sends its contents as pod_token, since the kubelet rotates the token in place;
@@ -904,7 +940,9 @@ func cmdKeygen(args []string, stdout, stderr io.Writer) int {
 // that cannot succeed; every other refusal, POD_IDENTITY_MISMATCH and POD_TOKEN_EXPIRED among
 // them, retries. With --sign-in it is the renewer of this machine's sign-in instead, which the
 // commands of the person who signed in start themselves and which stops once nothing needs the
-// enrollment (cmdRenewSignIn, signin_renewer.go).
+// enrollment (cmdRenewSignIn, signin_renewer.go). AGENT_SECRETS_RENEW_TEST_SECOND that this build
+// or form does not take (renewModel) is a usage error, before the session is read or anything is
+// sent.
 func cmdRenew(args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, map[string]bool{"pod-token-file": true})
 	flags := newFlagSet("renew", stderr)
@@ -915,6 +953,11 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(positional) > 0 {
 		fmt.Fprintln(stderr, "agent-secrets renew: no arguments are accepted")
+		return exitUsageError
+	}
+	model, err := renewModel(*signIn)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets renew: %v\n", err)
 		return exitUsageError
 	}
 	if *signIn {
@@ -942,7 +985,7 @@ func cmdRenew(args []string, stdout, stderr io.Writer) int {
 			return exitUsageError
 		}
 	}
-	return renewLoop(ctx, newClient(base), signer, enrollmentID, *podTokenFile, stderr, time.After)
+	return renewLoop(ctx, newClient(base), signer, enrollmentID, *podTokenFile, model, stderr, clock.Real())
 }
 
 // tokenUnreadable is the ERROR a pod's renewer prints when it cannot read its token: it sends
@@ -955,9 +998,21 @@ func tokenUnreadable(enrollmentID string, err error) string {
 
 // renewLoop renews enrollmentID until ctx ends or the broker refuses it for good. podTokenFile
 // is a pod's projected token file, read again before every renewal because the kubelet rotates
-// it in place, and "" is every other session's renewal, which carries no body.
-func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, stderr io.Writer, after func(time.Duration) <-chan time.Time) int {
-	backoff := leasetime.RenewBackoffInitial
+// it in place, and "" is every other session's renewal, which carries no body. It waits by clk's
+// Sleep alone, as model times it: model.BackoffInitial after a failed renewal, doubling to
+// model.BackoffMax (model.NextBackoff), and after one that renewed a third of the lease left
+// (leasetime.RenewAfter), read on clk against the lease's end the broker answered, or a third of
+// model.Unit when that end has already passed. cmdRenew runs it on renewModel's model
+// (leasetime.Production in every ordinary build) and clock.Real: 2, 4, 8, 10, 10 … seconds after
+// failures, and a third of the lease, or of a second. Where the broker answered a failed renewal
+// 503 ISSUER_UNAVAILABLE, it waits the wait that answer asked for where that is longer than its
+// backoff (apiError.RetryAfter, a minute at most): the broker answers so when it could not check
+// the pod's token because its issuer's key set could not be read, and asks for no renewal before
+// then. Only that answer of the broker's own is read: a broker that does not serve answers no such
+// code, so through a gap in its serving renew keeps the backoff the broker's lease bound walks
+// (leasetime), whatever wait a front door's 503 names.
+func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podTokenFile string, model leasetime.Model, stderr io.Writer, clk clock.Clock) int {
+	backoff := model.BackoffInitial
 	for {
 		var token string
 		var tokenErr error
@@ -973,33 +1028,35 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 			if ctx.Err() != nil {
 				return 0
 			}
+			wait := backoff
 			var refused *apiError
-			if errors.As(err, &refused) && refused.Permanent() {
-				fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
-				return exitRenewRefused
+			if errors.As(err, &refused) {
+				if refused.Permanent() {
+					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
+					return exitRenewRefused
+				}
+				if refused.Code == issuerUnavailable {
+					wait = max(wait, refused.RetryAfter)
+				}
 			}
 			if tokenErr != nil {
-				fmt.Fprintf(stderr, "agent-secrets renew: %s; retrying in %s\n", tokenUnreadable(enrollmentID, tokenErr), backoff)
+				fmt.Fprintf(stderr, "agent-secrets renew: %s; retrying in %s\n", tokenUnreadable(enrollmentID, tokenErr), wait)
 			} else {
-				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", err, backoff)
+				fmt.Fprintf(stderr, "agent-secrets renew: %v; retrying in %s\n", err, wait)
 			}
-			select {
-			case <-ctx.Done():
+			if clk.Sleep(ctx, wait) != nil {
 				return 0
-			case <-after(backoff):
 			}
-			backoff = leasetime.NextBackoff(backoff)
+			backoff = model.NextBackoff(backoff)
 			continue
 		}
-		backoff = leasetime.RenewBackoffInitial
-		lease := time.Until(expires)
+		backoff = model.BackoffInitial
+		lease := expires.Sub(clk.Now())
 		if lease <= 0 {
-			lease = time.Second
+			lease = model.Unit
 		}
-		select {
-		case <-ctx.Done():
+		if clk.Sleep(ctx, leasetime.RenewAfter(lease)) != nil {
 			return 0
-		case <-after(leasetime.RenewAfter(lease)):
 		}
 	}
 }

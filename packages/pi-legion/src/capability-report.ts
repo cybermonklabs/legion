@@ -488,9 +488,7 @@ const GITHUB_PROBE_CWD = "/";
 
 /** The role's own GitHub identity through GraphQL `viewer`, never REST `GET /user`: a role's `gh`
  * runs on its App's installation token, which GitHub answers `GET /user` to with 403 "Resource not
- * accessible by integration", and `{viewer{login}}` is how such a token reads its own identity —
- * the read the repository's proofs make (`internal/api/real_github_test.go`,
- * `scripts/e2e/stage4b-sandbox-tree.sh`).
+ * accessible by integration". `{viewer{login}}` reads the bot login instead.
  *
  * A role's gh is `legion gh`, and the row hands it two names of its own (cmd/legion's runGh),
  * which change neither the command nor its argv. LEGION_GH_STEP_FILE names a file in a directory

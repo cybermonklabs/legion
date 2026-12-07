@@ -58,6 +58,12 @@ var keyedWriteGuardStops = map[string]string{
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
 	// same rows; a failure is only logged, and the result is never undone for it.
 	"api.server.readThroughPullRequests": "stores what GitHub says about a commit's pull requests, after the result marked its key",
+	// The post-commit mark an issue write leaves on the open or merged head rows of the pull
+	// requests whose links it changed (delivery.Attributor.LeaveLinkedHeadsUnread): it runs as the
+	// owner after that issue write's own transaction committed and marked the key; setting
+	// checked_at = null again changes nothing; a failure is only logged, and the write is never
+	// undone for it.
+	"api.server.leaveRelinkedHeadsUnread": "marks linked pull request heads unread after the issue write marked its key; idempotent and only logged on failure",
 	// A document's newest version at a cut, read in one batch of one or two selects on the bare pool
 	// (versionAtTheCut), only where the context carries a cut: by the text read (documentText),
 	// which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share through
@@ -80,12 +86,6 @@ var keyedWriteGuardAllowed = map[string]string{
 	// The suggestions a write offered, recorded after that write's own transaction committed and
 	// marked the key; a failure is only logged, and the write is never undone for it.
 	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
-	// The head rows of the pull requests whose links a committed issue write changed, left unread
-	// after that write's transaction committed and marked the key (api's leaveRelinkedHeadsUnread).
-	// It is idempotent, a failure is only logged, and a repeat after a crash between the commit and
-	// it answers KEY_COMMITTED without the mark, which is the stated process-death limit: the link
-	// then reaches the row at the pull request's next event.
-	"delivery.Attributor.LeaveLinkedHeadsUnread": "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged",
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
 	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
@@ -101,6 +101,13 @@ var keyedWriteGuardAllowed = map[string]string{
 	// and an admission deletes the rows of every process that is no member, so a count a crash
 	// left behind is cleared rather than replayed.
 	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
+	// The listener's answer, stored for every process (route_roster), which a write that judges a
+	// session's sight refreshes before its transaction opens (refreshSightRecord, which runs
+	// refreshListenerRecord on a context taken from the server's lifetime, never the request's).
+	// It is the server's own listener record, never the request's write: a stored answer replaces
+	// one only when it was sent later (storeRouteRosterQuery), so a repeat after a crash stores the
+	// newer answer or nothing, and no Idempotency-Key is involved.
+	"api.server.storeRouteRoster": "stores the server's own listener record on the server's lifetime context, newest sent_at winning, which no key marks",
 }
 
 // keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside

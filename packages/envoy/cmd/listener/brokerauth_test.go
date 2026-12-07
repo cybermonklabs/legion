@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The origin this file's listener is reached at: a loopback name, so the Host fence an open
@@ -248,17 +249,22 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 	caller := ciphertokentest.NewCaller(t)
 	stranger := ciphertokentest.NewCaller(t)
 	const (
-		personToken    = "access-token-of-a-person"
-		serviceToken   = "access-token-of-a-service"
-		jobNamedToken  = "access-token-of-a-named-job"
-		jobPublicToken = "access-token-of-a-public-job"
-		readOnlyToken  = "access-token-that-only-reads"
-		revokedToken   = "access-token-that-was-revoked"
-		unknownToken   = "access-token-the-broker-never-issued"
-		strangerToken  = "access-token-bound-to-another-key"
-		machineToken   = "access-token-of-a-machine-login"
+		personToken        = "access-token-of-a-person"
+		personApproveToken = "access-token-of-a-person-with-approve"
+		serviceToken       = "access-token-of-a-service"
+		jobNamedToken      = "access-token-of-a-named-job"
+		jobPublicToken     = "access-token-of-a-public-job"
+		readOnlyToken      = "access-token-that-only-reads"
+		revokedToken       = "access-token-that-was-revoked"
+		unknownToken       = "access-token-the-broker-never-issued"
+		strangerToken      = "access-token-bound-to-another-key"
+		machineToken       = "access-token-of-a-machine-login"
 	)
-	broker.Says(personToken, sessionAnswer("ses_person", "ada@example.com", caller.JKT()))
+	person := sessionAnswer("ses_person", "person@example.com", caller.JKT())
+	broker.Says(personToken, person)
+	personApprove := sessionAnswer("ses_person_approve", "person@example.com", caller.JKT())
+	personApprove.Scope = "person approve"
+	broker.Says(personApproveToken, personApprove)
 	broker.Says(serviceToken, serviceAnswer("ses_service", "example-fleet", caller.JKT()))
 	broker.Says(jobNamedToken, jobAnswer("ses_job_named", ciphertoken.ProjectScopeNamed, caller.JKT(), "ACME"))
 	broker.Says(jobPublicToken, jobAnswer("ses_job_public", ciphertoken.ProjectScopePublic, caller.JKT(), "PRIVA", "PRIVB"))
@@ -281,8 +287,13 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 		token      string
 		wantStatus int
 		wantReason string
+		// wantCode is the refusal body's code: BROKER_TOKEN_NOT_ACTIVE for a token the broker says
+		// is not live, which tells a client to drop it and trade again, and none for every other
+		// refusal.
+		wantCode string
 		// wantSession is the session the admitted caller is carried to the handler as.
 		wantSession string
+		wantPerson  string
 		wantService string
 	}{
 		{
@@ -292,6 +303,16 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:       personToken,
 			wantStatus:  http.StatusOK,
 			wantSession: "ses_person",
+			wantPerson:  person.Person,
+		},
+		{
+			name:        "admits a person approve token as its person's session",
+			configured:  true,
+			started:     true,
+			token:       personApproveToken,
+			wantStatus:  http.StatusOK,
+			wantSession: personApprove.Session,
+			wantPerson:  personApprove.Person,
 		},
 		{
 			name:        "admits a token naming a service and no person",
@@ -327,6 +348,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:      revokedToken,
 			wantStatus: http.StatusUnauthorized,
 			wantReason: "not_active",
+			wantCode:   "BROKER_TOKEN_NOT_ACTIVE",
 		},
 		{
 			name:       "refuses a token the broker never issued",
@@ -335,6 +357,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			token:      unknownToken,
 			wantStatus: http.StatusUnauthorized,
 			wantReason: "not_active",
+			wantCode:   "BROKER_TOKEN_NOT_ACTIVE",
 		},
 		{
 			name:       "refuses a proof signed by a key the token is not bound to",
@@ -416,7 +439,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 				})
 			}
 
-			apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, handler).ServeHTTP(recorder, request)
+			apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", &logged)}, handler).ServeHTTP(recorder, request)
 
 			if recorder.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d; body = %s", recorder.Code, tc.wantStatus, recorder.Body.String())
@@ -424,6 +447,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			if tc.wantStatus == http.StatusOK {
 				var admitted struct {
 					Session string `json:"session"`
+					Person  string `json:"person"`
 					Service string `json:"service"`
 					Bound   bool   `json:"bound"`
 				}
@@ -434,8 +458,9 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 				// is refused not_a_session), so the request the listener bound one for is
 				// exactly the one that wants a session back. The listener that takes no broker
 				// token binds none: it passed the request through untouched.
-				if admitted.Bound != (tc.wantSession != "") || admitted.Session != tc.wantSession || admitted.Service != tc.wantService {
-					t.Fatalf("the handler was handed %+v, want session %q and service %q", admitted, tc.wantSession, tc.wantService)
+				if admitted.Bound != (tc.wantSession != "") || admitted.Session != tc.wantSession ||
+					admitted.Person != tc.wantPerson || admitted.Service != tc.wantService {
+					t.Fatalf("the handler was handed %+v, want session %q, person %q and service %q", admitted, tc.wantSession, tc.wantPerson, tc.wantService)
 				}
 			} else if body := recorder.Body.String(); tc.wantStatus == http.StatusUnauthorized && strings.Contains(body, tc.wantReason) {
 				// Every refusal of a credential shares one 401 body: the class belongs in the
@@ -443,6 +468,14 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 				// two answers that refuse nobody — the starting 503 and the broker's own — say
 				// what they are, since each asks the caller to come back.
 				t.Fatalf("the refusal body names the failure class: %q", body)
+			} else if tc.wantStatus == http.StatusUnauthorized {
+				// The one 401 that carries a code is a token the broker says is not live, which
+				// a client drops and trades again for (Dispatch answers it the same), rather than
+				// present it until its renewal comes due.
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || refusal.Code != tc.wantCode || refusal.Error != "unauthorized" {
+					t.Fatalf("the refusal body is %s, want error unauthorized and code %q", body, tc.wantCode)
+				}
 			}
 			assertBrokerRejectionLog(t, logged.String(), tc.wantReason, tc.token, request.Header.Get("DPoP"))
 		})
@@ -467,14 +500,14 @@ func TestAPIAuthRefusesAReplayedProof(t *testing.T) {
 	replay.Header = signed.Header.Clone()
 
 	first := httptest.NewRecorder()
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, next).ServeHTTP(first, signed)
+	apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", io.Discard)}, next).ServeHTTP(first, signed)
 	if first.Code != http.StatusNoContent {
 		t.Fatalf("the first presentation: status = %d, want 204; body = %s", first.Code, first.Body.String())
 	}
 
 	second := httptest.NewRecorder()
 	var logged bytes.Buffer
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(second, replay)
+	apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(second, replay)
 	if second.Code != http.StatusUnauthorized {
 		t.Fatalf("the replayed proof: status = %d, want 401; body = %s", second.Code, second.Body.String())
 	}
@@ -493,7 +526,7 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	var logged bytes.Buffer
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).
+	apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", &logged)}, next).
 		ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`))
 
 	if recorder.Code != http.StatusServiceUnavailable {
@@ -503,6 +536,41 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 		t.Fatal("the 503 carries no Retry-After")
 	}
 	assertBrokerRejectionLog(t, logged.String(), "unavailable", token, "")
+}
+
+// TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken: the broker answers an
+// introspection 503 asking for a wait when it could not check the listener's own account token
+// because the key set of that token's issuer could not be read. The listener answers its caller
+// 503 asking for that wait, a wait past a minute included, so the caller does not send again
+// sooner than the broker asked; a 503 that names no wait is answered Retry-After: 1, as a broker
+// that answers nothing is. The stub replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
+func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, brokerRetryAfter, retryAfter string }{
+		{"the broker's 503 asking 5 s", "5", "5"},
+		{"the broker's 503 asking 90 s", "90", "90"},
+		{"the broker's 503 naming no wait", "", "1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := ciphertokentest.NewStubBroker(t)
+			caller := ciphertokentest.NewCaller(t)
+			const presented = "access-token-the-broker-could-not-check-its-caller-for"
+			broker.Answers(presented, keySetOutage(t, row.brokerRetryAfter).Write)
+			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+			recorder := httptest.NewRecorder()
+			var logged bytes.Buffer
+			apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logging.NewWithWriter("test-machine", &logged)}, next).
+				ServeHTTP(recorder, brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", presented, `{}`))
+
+			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != row.retryAfter {
+				t.Fatalf("status = %d, Retry-After %q, want 503 with Retry-After %q; body = %s",
+					recorder.Code, recorder.Header().Get("Retry-After"), row.retryAfter, recorder.Body.String())
+			}
+			assertBrokerRejectionLog(t, logged.String(), "unavailable", presented, "")
+		})
+	}
 }
 
 // A spent-proof store that did not answer is not a refusal of the caller's token either: the
@@ -522,7 +590,7 @@ func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	var logged bytes.Buffer
 	request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
-	apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
+	apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503; body = %s", recorder.Code, recorder.Body.String())
@@ -543,7 +611,7 @@ func TestAPIAuthDoesNotRetryADPoPPresentationAsABearer(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	tokens := listenerBrokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := apiAuth(listenerAPIAuth{token: shared, brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
+	handler := apiAuth(listenerAPIAuth{token: shared, brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
 	asDPoP := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	asDPoP.Host = "127.0.0.1:9020"
@@ -572,7 +640,7 @@ func TestAPIAuthLeavesARequestWithNoTokenToTheRuleItAlwaysHad(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	tokens := listenerBrokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
+	handler := apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
 	served := httptest.NewRecorder()
 	loopback := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
@@ -715,7 +783,7 @@ func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	tokens := listenerBrokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
+	handler := apiAuth(listenerAPIAuth{brokers: tokens, privateProjects: allPublicView(), logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
 	for _, authorization := range []string{"", "DPoP", "DPoP ", "Bearer something"} {
 		request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)

@@ -25,8 +25,12 @@
 -- GitHub proxy: an open viewer of a deployment with no private project reads every repository;
 -- otherwise a viewer reads a repository an issue of a project it sees resolves to (an issue's own
 -- repository, an ancestor's, or its project's default repository where an issue names none), and
--- an open viewer one that no issue of any project resolves to. Both read every project and issue
--- as their owner and answer only whether the viewer may read the row.
+-- an open viewer one that no issue of any project resolves to. It compares repositories without
+-- case, as GitHub does, by the lower case form of the name it is given, which is the form both
+-- columns it reads hold: projects.default_repo by its check, and issues.repo by the check
+-- issues_repo_lower (20261130181114, validated in 20261130181127), so the read keeps issues_repo.
+-- pull_request_heads and the delivery tables keep GitHub's own spelling. Both read every project
+-- and issue as their owner and answer only whether the viewer may read the row.
 --
 -- Four more owner-run rules decide the rows whose rule reads another policy's table, so no
 -- policy reads such a table under row security (two policies that read each other's tables would
@@ -50,11 +54,13 @@
 -- its spec, paid hundreds of times as dispatch_app while a project was private.
 -- dispatch_broadcast_visible is access.BroadcastClause, which reads the broadcast and every copy
 -- of it as the owner; a broadcast its own insert writes, which no row holds yet and no copy
--- follows, passes an open viewer and its sender, as the clause would once it is stored.
+-- follows, passes an open viewer and its sender, as the clause would once it is stored. It folds
+-- the author's login (dispatch_canonical_login) before it compares it with the viewer's person.
 -- dispatch_workflow_node_visible judges a workflow node by the issue it is part of, its issue
--- attribute or else its part_of tuple, read as the owner, through the project rule; a node that
--- names no issue yet (the store inserts it with no attribute and states its issue in the next
--- statement of the same transaction) passes only the viewer whose session or person made it.
+-- attribute or else its part_of tuple, read as the owner, through the project rule; the store
+-- inserts a node holding its issue attribute alone (workflowstore's putNode), so the rule judges
+-- it by that issue from its first statement, and a node that names no issue passes only the viewer
+-- whose session or person made it.
 -- dispatch_message_visible judges a message on no issue by its conversation's parties
 -- (access.PartyClause): its node's, read as the owner, else those graphstore.ThreadParties gives
 -- it from its thread root's author and target (read up in_reply_to as the owner), or its own
@@ -144,17 +150,22 @@ $$;
 
 -- dispatch_canonical_login is a login in its canonical form, model.CanonicalLogin's rule: every
 -- Unicode white space trimmed from both ends and the ASCII letters lowered, nothing else. Its body
--- is graphcensus.CanonicalLoginSQL over its argument, given as an escape string so the white space
--- it trims, characters a source file cannot show, is that same text
--- (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL holds it to it). user_threads_login and
--- Postgres's lower() fold a non-ASCII letter too (U+212A KELVIN SIGN to "k") and trim ASCII space
--- alone, so a login put through either can name a person other than the one graphstore names a
--- party and access.Resolve names the viewer's person. Each rule below that compares a stored login
--- with the viewer's person or the viewer's caller puts it through this one function. It is SQL,
--- immutable, neither security definer nor SET, so the statement that calls it inlines it.
+-- is graphcensus.CanonicalLoginSQL over its argument
+-- (store.TestDispatchCanonicalLoginIsCanonicalLoginSQL holds it to it), which builds each white
+-- space character it trims with chr() from its code point. The body is ASCII, so creating this
+-- function does not fail in a database whose encoding cannot hold those characters, such as
+-- SQL_ASCII, which store.TestTheMigrationRefusesADatabaseItCannotRead migrates through this file
+-- before 20261130131125 refuses it; calling the function there can still fail, as chr() raises
+-- for a code point too large for the encoding (above 127, or 255 in a single-byte one).
+-- user_threads_login and Postgres's lower() fold a non-ASCII letter too (U+212A KELVIN SIGN to
+-- "k") and trim ASCII space alone, so a login put through either can name a person other than the
+-- one graphstore names a party and access.Resolve names the viewer's person. Each rule below that
+-- compares a stored login with the viewer's person or the viewer's caller puts it through this one
+-- function. It is SQL, immutable, neither security definer nor SET, so the statement that calls it
+-- inlines it, and the planner folds the chr() calls, all immutable, to one constant.
 create function public.dispatch_canonical_login(login text) returns text
 language sql immutable parallel safe
-as E'select translate(btrim($1, ''\u0009\u000A\u000B\u000C\u000D\u0020\u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000''), ''ABCDEFGHIJKLMNOPQRSTUVWXYZ'', ''abcdefghijklmnopqrstuvwxyz'')';
+as $$select translate(btrim($1, chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32) || chr(133) || chr(160) || chr(5760) || chr(8192) || chr(8193) || chr(8194) || chr(8195) || chr(8196) || chr(8197) || chr(8198) || chr(8199) || chr(8200) || chr(8201) || chr(8202) || chr(8232) || chr(8233) || chr(8239) || chr(8287) || chr(12288)), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')$$;
 
 -- dispatch_sees_project is the last arm of the project rule in every policy that asks it, after
 -- the fast path (dispatch_viewer_open and not dispatch_viewer_private) and the viewer's own list
@@ -223,16 +234,16 @@ as $$
 			select 1 from public.projects seen
 			where (seen.key = any(public.dispatch_viewer_sees())
 					or (public.dispatch_viewer_open() and seen.visibility = 'public'))
-				and (seen.default_repo = $1 or exists (
+				and (seen.default_repo = lower($1) or exists (
 					select 1 from public.issues resolved
-					where resolved.repo = $1 and resolved.project_key = seen.key)))
+					where resolved.repo = lower($1) and resolved.project_key = seen.key)))
 		or (public.dispatch_viewer_open()
-			and not exists (select 1 from public.issues resolved where resolved.repo = $1)
+			and not exists (select 1 from public.issues resolved where resolved.repo = lower($1))
 			and not exists (
 				with recursive chain as (
 					select i.key as start, i.parent_key, i.repo, i.project_key, 0 as depth
 					from public.issues i join public.projects defaulting
-						on defaulting.key = i.project_key and defaulting.default_repo = $1
+						on defaulting.key = i.project_key and defaulting.default_repo = lower($1)
 					union all
 					select c.start, p.parent_key, p.repo, c.project_key, c.depth + 1
 					from chain c join public.issues p on p.key = c.parent_key and p.project_key = c.project_key
@@ -279,7 +290,8 @@ as $$
 $$;
 
 -- dispatch_party_visible is access.PartyClause over the viewer: each session party of a
--- conversation must pass both session rules above.
+-- conversation must pass both session rules above, and a NULL party is one the viewer does not
+-- see, but where an open viewer reads every row (no project is private).
 create function public.dispatch_party_visible(parties text[]) returns boolean
 language sql stable cost 0.0001 security definer set search_path = pg_catalog, public
 as $$
@@ -289,11 +301,12 @@ as $$
 				or (coalesce((viewer.v::jsonb->>'open')::boolean, false) and (not coalesce((viewer.v::jsonb->>'private')::boolean, false) or coalesce(cardinality($1), 0) > 0))
 				or (not coalesce((viewer.v::jsonb->>'open')::boolean, false) and coalesce(cardinality($1), 0) > 0 and not exists (
 					select 1 from unnest($1) party
-					where party not like 'session:%'
+					where party is null or party not like 'session:%'
 					offset 0)))
 			and not exists (
 				select 1 from unnest($1) party
-				where party like 'session:%' and not (public.dispatch_session_visible(substr(party, 9)) and public.dispatch_session_content_visible(substr(party, 9)))
+				where (party is null and not (coalesce((viewer.v::jsonb->>'open')::boolean, false) and not coalesce((viewer.v::jsonb->>'private')::boolean, false)))
+					or (party like 'session:%' and not (public.dispatch_session_visible(substr(party, 9)) and public.dispatch_session_content_visible(substr(party, 9))))
 				offset 0))), false)
 	from (select public.dispatch_viewer() as v) viewer
 $$;
@@ -538,7 +551,7 @@ as $$
 		when exists (select 1 from public.broadcasts stored where stored.id = $1) then /* project access: BroadcastClause */ coalesce(exists (
 				select 1 from public.broadcasts clause_broadcast
 				where clause_broadcast.id = ($1)
-					and (coalesce((viewer.v::jsonb->>'open')::boolean, false) or (clause_broadcast.author->>'kind' = 'user' and clause_broadcast.author->>'id' = viewer.v::jsonb->>'person'))
+					and (coalesce((viewer.v::jsonb->>'open')::boolean, false) or (clause_broadcast.author->>'kind' = 'user' and public.dispatch_canonical_login(clause_broadcast.author->>'id') = viewer.v::jsonb->>'person'))
 					and not exists (
 						select 1 from public.messages clause_broadcast_copy
 						where clause_broadcast_copy.broadcast_id = clause_broadcast.id
@@ -546,7 +559,7 @@ as $$
 						offset 0)
 				offset 0), false)
 		else (coalesce((viewer.v::jsonb->>'open')::boolean, false)
-			or ($2->>'kind' = 'user' and $2->>'id' = viewer.v::jsonb->>'person')) end, false)
+			or ($2->>'kind' = 'user' and public.dispatch_canonical_login($2->>'id') = viewer.v::jsonb->>'person')) end, false)
 	from (select public.dispatch_viewer() as v) viewer
 $$;
 
@@ -612,7 +625,9 @@ as $$
 $$;
 
 -- dispatch_ref_visible is the rule of a reference: both ends, each judged by the rule of the row
--- it names (a kind that holds no project passes an open viewer).
+-- it names, a component by the project its address names and a block of a comment, an ask or a
+-- message by the item that owns it, as dispatch_node_visible and dispatch_embedding_visible judge
+-- them (a kind that holds no project passes an open viewer).
 create function public.dispatch_ref_visible(p_from_kind text, p_from_id text, p_to_kind text, p_to_id text) returns boolean
 language plpgsql stable cost 0.0001 security definer set search_path = pg_catalog, public
 as $$
@@ -640,6 +655,10 @@ begin
 		when 'block' then exists (
 			select 1 from public.document_blocks seen
 			where seen.node_id = p_to_id and public.dispatch_artifact_visible(seen.artifact_id))
+		when 'component' then public.dispatch_sees_project(split_part(p_to_id, '/', 1))
+		when 'comment_block' then public.dispatch_comment_visible(public.dispatch_uuid_of(split_part(split_part(p_to_id, '#', 1), '/', 2)))
+		when 'ask_block' then public.dispatch_ask_visible(public.dispatch_uuid_of(split_part(split_part(p_to_id, '#', 1), '/', 2)))
+		when 'message_block' then public.dispatch_message_id_visible(public.dispatch_uuid_of(split_part(split_part(p_to_id, '#', 1), '/', 2)))
 		else public.dispatch_viewer_open() end;
 	return coalesce(to_ok, false);
 end;

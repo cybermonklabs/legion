@@ -46,6 +46,18 @@ func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (own
 	return ownerOf(issueKey, artifactID), nil
 }
 
+// loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
+// event names, read in the same statement.
+func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+	var issueKey, artifactID, scope *string
+	if err := q.QueryRow(ctx, `
+		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1
+	`, askID).Scan(&issueKey, &artifactID, &scope); err != nil {
+		return owner{}, "", err
+	}
+	return ownerOf(issueKey, artifactID), deref(scope), nil
+}
+
 // askFollowersRead is the body GET /api/v1/asks/{id}/followers answers.
 type askFollowersRead struct {
 	Followers []model.AskFollower `json:"followers"`
@@ -152,17 +164,35 @@ func (s *server) askFollowerActor(
 // through it and answer in their own shape; it writes a refusal itself and answers false. readBack
 // reads, on the write's own transaction and before it commits, what a /api/v2 route answers, so a
 // read that fails rolls the write back (askReadBack); /api/v1's routes read nothing back (nil).
+//
+// A follow is refused, 403 SESSION_OUTSIDE_PROJECT, for a session that does not see the project
+// the ask is of, as the writer reads the ask (askProjectSeenByWriter, refuseSessionsOutsideProject):
+// a follower is sent every answer and reply of the ask (the outbox's addFollowerRoutes), so
+// following is being given the ask's thread. It is judged before the transaction opens, so a
+// refusal writes nothing; an ask the writer does not see answers no project there and is the
+// missing ask the transaction answers. An unfollow takes nothing from a session and is refused
+// nothing for it.
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
+	if follow {
+		project, err := s.askProjectSeenByWriter(r.Context(), askID)
+		if err == nil {
+			err = s.refuseSessionsOutsideProject(r.Context(), []string{sessionID}, project, "follow this ask")
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, err := s.loadAskOwner(r.Context(), tx, askID)
+	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
@@ -202,7 +232,7 @@ func (s *server) writeAskFollower(
 	// The change's node facts wait for the event that records it: the two are one batch, the
 	// facts appended right after the event, under its id (appendCausingEvent).
 	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
-		AskID: askID, SessionID: sessionID, By: actor,
+		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
 	}), held)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

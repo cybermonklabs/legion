@@ -120,6 +120,8 @@ type openAPIEmitter struct {
 	rawFragments map[rawFieldKeyOf]map[string]any
 	// rawFieldsSeen is every rawFieldSchemas row a reflected field matched.
 	rawFieldsSeen map[rawFieldKeyOf]bool
+	// unservedSeen is every unservedFields row a reflected field matched.
+	unservedSeen map[rawFieldKeyOf]bool
 	// requestBodies are the Go types the document reflects as a request body and nowhere else,
 	// whose required set is the fields that tag themselves required rather than the fields Go's
 	// marshaller always writes (openAPIRequestBodyTypes).
@@ -139,6 +141,7 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		schemaOwners:  map[string]reflect.Type{},
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
+		unservedSeen:  map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
 	}
@@ -181,6 +184,12 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 	for key := range rawFieldSchemas {
 		if !v1.rawFieldsSeen[key] && !v2.rawFieldsSeen[key] {
 			failures = append(failures, fmt.Sprintf("rawFieldSchemas names %s, which is no field of "+
+				"any type either document describes: drop the row or name the field it meant", key))
+		}
+	}
+	for key := range unservedFields {
+		if !v1.unservedSeen[key] && !v2.unservedSeen[key] {
+			failures = append(failures, fmt.Sprintf("unservedFields names %s, which is no field of "+
 				"any type either document describes: drop the row or name the field it meant", key))
 		}
 	}
@@ -587,6 +596,14 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if !p.Processed {
 		return nil
 	}
+	// A field no answer carries is no property of the object: the document leaves it out, so no
+	// client is told of a member it will never read (unservedFields).
+	if key, carried := carrierKey(p); carried {
+		if _, unserved := unservedFields[key]; unserved {
+			e.unservedSeen[key] = true
+			return jsonschema.ErrSkipProperty
+		}
+	}
 	if named, key := e.rawFieldKey(p); named {
 		e.rawFieldsSeen[key] = true
 		if p.Field.Type != reflect.TypeOf(json.RawMessage{}) {
@@ -621,6 +638,9 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 		openAPIAllowNullEnum(p.PropertySchema)
+		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
+			p.PropertySchema.RemoveType(jsonschema.Null)
+		}
 		return nil
 	}
 	if p.PropertySchema != nil {
@@ -749,6 +769,20 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 		return
 	}
 	schema.Enum = append(schema.Enum, nil)
+}
+
+// carrierKey is the unservedFields key of one property: the struct that carries it, the one that
+// declares the field or one that embeds it, and the property's json name, so one row leaves out a
+// field and the embedded one it shadows alike; false where the reflector names no such struct.
+func carrierKey(p jsonschema.InterceptPropParams) (rawFieldKeyOf, bool) {
+	if p.ParentSchema == nil || p.ParentSchema.ReflectType == nil {
+		return rawFieldKeyOf{}, false
+	}
+	carrier := openAPIStructOf(p.ParentSchema.ReflectType)
+	if carrier == nil {
+		return rawFieldKeyOf{}, false
+	}
+	return rawFieldKeyOf{Owner: carrier, Field: p.Name}, true
 }
 
 // rawFieldKey answers the rawFieldSchemas key of one property, the rawFieldKeyOf of the struct
@@ -1103,6 +1137,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	// every other state (apiRoute.ApproveStates).
 	if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 		codes = append(codes, apicode.ApproveOnlyToken)
+	}
+	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+		codes = append(codes, apicode.BrowserSignInRequired)
 	}
 	// The limited-token gate answers a results token on every route that does not state
 	// ResultsScope (refuseLimitedToken), which no /api/v2 row does.
@@ -1688,7 +1725,10 @@ type openAPIAnswer struct {
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it.
+// named the richer body alone would refuse every errorBody answered at it. A /api/v2 GET that the
+// conditional-read layer serves (apiRoute.tagsItsAnswers) and whose success is JSON at 200 answers
+// a 304 with no body too, whether the layer tags its answer or its handler sets an ETag of its own
+// (conditional_reads.go).
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int
@@ -1746,6 +1786,11 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		if err := answer(also.Status).hold(schema); err != nil {
 			return nil, err
 		}
+	}
+	if route.tagsItsAnswers() && shape.Status == http.StatusOK &&
+		(shape.Response != nil || slices.Contains(shape.OpaqueContentTypes, "application/json")) {
+		answer(http.StatusNotModified).description = "The answer the caller holds under the ETag it sent in " +
+			"If-None-Match stands: this answer carries that ETag and no body."
 	}
 	// A status that answers a richer refusal answers writeError's plain body as well: the default
 	// answer below covers only the statuses the document does not name, and a route's handler

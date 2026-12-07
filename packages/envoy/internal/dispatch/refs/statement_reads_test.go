@@ -148,6 +148,19 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 }
 
+// planViewer is the viewer a plan test reads under on a request store (storetest.Request), whose
+// statements run as dispatch_app: open, and seeing every project the fixtures of this package
+// write, in a deployment that holds a private project, so every policy tests each row it reads
+// rather than passing all by the open viewer's fast path, and the plan is the one a request of
+// such a deployment gets.
+var planViewer = model.Viewer{Open: true, Sees: []string{"CORE", "OPS", "OUT"}, AnyPrivate: true}
+
+// planContext is a context that carries planViewer, which a request store needs to run any
+// statement (store.ErrNoViewer) and the system store ignores.
+func planContext() context.Context {
+	return store.WithViewer(context.Background(), planViewer)
+}
+
 // setUserTriggers turns every user trigger of each of tables on, or off, in tx, in the order of
 // tables, as loadFixture does around its copies.
 func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
@@ -161,19 +174,6 @@ func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
 			t.Fatalf("turn the triggers of %s %s: %v", table, state, err)
 		}
 	}
-}
-
-// planViewer is the viewer a plan test reads under on a request store (storetest.Request), whose
-// statements run as dispatch_app: open, and seeing every project the fixtures of this package
-// write, in a deployment that holds a private project, so every policy tests each row it reads
-// rather than passing all by the open viewer's fast path, and the plan is the one a request of
-// such a deployment gets.
-var planViewer = model.Viewer{Open: true, Sees: []string{"CORE", "OPS", "OUT"}, AnyPrivate: true}
-
-// planContext is a context that carries planViewer, which a request store needs to run any
-// statement (store.ErrNoViewer) and the system store ignores.
-func planContext() context.Context {
-	return store.WithViewer(context.Background(), planViewer)
 }
 
 // explainAnalyzed is the plan statement ran under, from explain (analyze, format json), in a

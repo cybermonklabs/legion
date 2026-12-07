@@ -31,9 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // allPublicMachineID is the machine id of the Dispatch user of the all-public hub.
@@ -44,11 +44,11 @@ const allPublicMachineID = "example-dispatch"
 // private state durable (mainsDispatchGrant), with no closing or private project: its delivery
 // intakes and the Legion state intake's public durable bind and read as they did, and the private
 // durable's refused take-over is logged once at WARN and tried again a minute later on the intake's
-// clock, while the public durable keeps reading and the intake logs no ERROR (D14); and the start's
+// clock, while the public durable keeps reading and the intake logs no ERROR; and the start's
 // reconcile of the bucket envoy_private_projects, by a client of Dispatch's grant that connects by
 // no nkey seed, which the hub refuses the bucket, with nothing closing, private or limited to
-// write, returns with no error, creates and writes nothing and logs no refusal of its own (D3)
-// (dispatch://INFRA-6179). The rows run in order on one hub, one database and one set of intakes,
+// write, returns with no error, creates and writes nothing and logs no refusal of its own. The
+// rows run in order on one hub, one database and one set of intakes,
 // as one Dispatch process would start on them.
 func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 	hub := startAllPublicHub(t)
@@ -138,7 +138,7 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		if client.ConnectsBySeed() {
 			t.Fatal("the reconcile's client reads as connecting by a seed, want a client that asks the hub for the bucket")
 		}
-		bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return client, nil }, 1, rig.database.Pool)
+		bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return privatebucket.NewClient(client), nil }, 1, rig.database.Pool)
 		logged := len(hub.records(t))
 		if err := access.ReconcilePrivateBucket(t.Context(), bucket); err != nil {
 			t.Fatalf("the start's reconcile with no closing or private project and no limited member = %v, want no error", err)
@@ -258,9 +258,9 @@ func startAllPublicHub(t *testing.T) *allPublicHub {
 
 	rig := &intakeRig{
 		t: t, database: database, publisher: publisher, leases: legionLeases, wake: make(chan struct{}, 1),
-		clock: &intakeClock{done: t.Context().Done()}, logs: logs, logger: logger, connect: connect, run: rigRun,
+		clock: newIntakeClock(), logs: logs, logger: logger, connect: connect, run: rigRun, backs: map[*parkedHandBack]struct{}{},
 	}
-	rig.intake, rig.stop = rig.launch(rig.clock.now)
+	rig.intake, rig.stop = rig.launch(rig.clock)
 	rig.subject = rig.awaitBound(bus.DispatchLegionStateDurable, "")
 	return &allPublicHub{rig: rig, logs: logs, reconcileURL: reconcileURL.String()}
 }

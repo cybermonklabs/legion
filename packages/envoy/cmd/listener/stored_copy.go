@@ -32,14 +32,24 @@ var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on subject, its own topic or that topic's private
 // form (inForm), that returns the stream's acknowledgement: publishOn over the listener's bus
-// client for both routes in the listener (publishOnClient), and a function of the test's own where
-// a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
-type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error)
+// client for the send route (publishOnClient), publishOnTransport over it bound to the transport
+// the publish route decided for that route (publishOnDecided), and a function of the test's own
+// where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
+type storedPublish func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error)
 
-// publishOnClient is the storedPublish of the listener's routes: publishOn over client.
+// publishOnClient is the storedPublish of the send route: publishOn over client.
 func publishOnClient(client *bus.Client) storedPublish {
-	return func(ctx context.Context, subject string, item contracts.Envelope) (bus.StoredAck, error) {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error) {
 		return publishOn(ctx, client, subject, item)
+	}
+}
+
+// publishOnDecided is the storedPublish of the publish route: publishOnTransport over client, on
+// the transport the route judged once for subject (bus.Client.PublishTakesJetStream) and counted
+// the message's recipients by (recipientCounts).
+func publishOnDecided(client *bus.Client, jetStream bool) storedPublish {
+	return func(ctx context.Context, subject string, item contracts.Envelope) (contracts.StoredAck, error) {
+		return publishOnTransport(ctx, client, subject, item, jetStream)
 	}
 }
 
@@ -53,13 +63,22 @@ type storedReader interface {
 // requestSender is who a send or a publish speaks for, which decides how much of a stored copy
 // its answer may carry (answer): the event_id, source and source_session of the envelope the
 // route built from the request, where the request presented a secrets-broker token the session
-// that token proves (brokerCaller), and whether the request names the key-taken answer as one it
-// reads (listenerwire.ReadsKeyTaken).
+// that token proves and the projects and person it lists (brokerCaller), whether the request names
+// the key-taken answer as one it reads (listenerwire.ReadsKeyTaken), and, for a message of a
+// project the view answers closing, private or unknown, that answer (ofProject).
 type requestSender struct {
 	eventID, source, session string
 	proven                   bool
 	tokenSession             string
+	tokenProjects            []string
+	tokenPerson              string
 	readsKeyTaken            bool
+	// private is the view's answer for the project of the request's message where it is not
+	// public, and nil for a message of no project or of a public one. Every copy the stream holds
+	// under the request's message id is a message of that project: a message id names the subject
+	// in that project's form (bus.ForwardMsgID, bus.KeptMsgID, the hand-off's), so no copy of
+	// another form answers it.
+	private *projectAnswer
 }
 
 // senderOf is the sender of r, whose route built item from it.
@@ -67,8 +86,20 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
+		sender.tokenProjects, sender.tokenPerson = caller.Projects, caller.Person
 	}
 	return sender
+}
+
+// ofProject is s as the sender of a message of the project answer is the view's one answer for,
+// the answer the route stores the message in the form of: a closing, private or unknown project's
+// copies are whole only to a token that sees the project, and a public one's, or a message of no
+// project's, to the sender each copy names (mayRead).
+func (s requestSender) ofProject(answer projectAnswer) requestSender {
+	if !answer.public() {
+		s.private = &answer
+	}
+	return s
 }
 
 // readsKeyTaken is whether r names the key-taken answer among those it reads, in any of its
@@ -122,10 +153,18 @@ func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope
 // proved a session with a broker token, that is held's. A copy that names no session has no owner
 // a caller can prove, so it is whole only for its own request: a caller that names no session,
 // with or without a token, may be anyone that names none, the Legion daemon's role messages
-// (no source and no session) and Dispatch's sends among them.
+// (no source and no session) and Dispatch's sends among them. A copy of a closing, private or
+// unknown project (ofProject) is whole, beside its own request, only to a broker token that lists
+// the project and whose person the project's value names (projectAnswer.seenBy), so a caller with
+// no broker token, one on a platform identity token, and a token that does not see the project
+// each get none of its words by naming its source and source_session; no session sees an unknown
+// project.
 func (s requestSender) mayRead(held contracts.Envelope) bool {
 	if held.EventID == s.eventID {
 		return true
+	}
+	if s.private != nil && !s.private.seenBy(s.tokenProjects, s.tokenPerson) {
+		return false
 	}
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
@@ -144,23 +183,24 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 //
 // A publish the stream stored as a new copy leaves *item as it was, and duplicate false. A
 // duplicate verdict names the copy the stream holds under the same message id, at its sequence
-// (bus.StoredAck), and *item becomes the answer of that copy as storedCopy reads it: whole for its
-// own sender, and for anyone else the key-taken answer or the envelope the route built
+// (contracts.StoredAck), and *item becomes the answer of that copy as storedCopy reads it: whole
+// for its own sender (for a copy of a closing, private or unknown project, on a broker token that
+// sees the project), and for anyone else the key-taken answer or the envelope the route built
 // (requestSender.answer). duplicate is whether that copy is another request's, which is when its
 // event_id is not *item's: a caller's repeat under the same idempotency_key built a new envelope,
 // with a new event_id, that no stored message carries. A verdict that answers the bus's own resend
-// after a closed connection (bus.StoredAck.Resent) can name the copy this request's first send
-// stored, which carries its own event_id: that copy is this request's, answered with no duplicate
-// as any new copy is.
+// after a closed connection (contracts.StoredAck.Resent) can name the copy this request's first
+// send stored, which carries its own event_id: that copy is this request's, answered with no
+// duplicate as any new copy is.
 //
 // A copy that cannot be read is an error wrapping errStoredCopyUnread, with *item untouched, and
 // the charge stays marked by the publish's own answer. A copy that cannot be read after the
-// publish was sent again (bus.StoredAck.Resent: the bus's resend, or publishPastInProcess's after
-// an in-process refusal of a send nothing answered) may be the one this request's first send
+// publish was sent again (contracts.StoredAck.Resent: the bus's resend, or publishPastInProcess's
+// after an in-process refusal of a send nothing answered) may be the one this request's first send
 // stored, so that error is bus.ErrUnacknowledged too (mayBeOwnUnread), and its 503 says
 // maybe_stored as every answer that may have stored the message does (mayHaveStored).
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, subject string, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, subject, *item) })
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (contracts.StoredAck, error) { return publish(ctx, subject, *item) })
 	record.charge.published(ack, err)
 	if err != nil || !ack.Duplicate {
 		return false, err
@@ -178,15 +218,15 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 // answerStored makes *item, the envelope a route built for its request, the answer of held, a
 // copy the stream or the role's kept lane holds under the request's message id, as sender may
 // read it (requestSender.answer). The record's line then names that copy's event_id, whatever the
-// answer carries, and, from the envelope built for the request (asked), who asked and with what
-// words. duplicate is whether held is another request's copy, which is when its event_id is not
-// the built envelope's.
+// answer carries, and the requesting envelope's source and source_session. duplicate reports
+// whether the held copy has a different event_id from the requesting envelope.
 func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.Envelope, sender requestSender) (duplicate bool) {
-	asked := *item
-	rec.asked = &asked
+	duplicate = held.EventID != item.EventID
+	rec.source, rec.sourceSession = item.Source, item.SourceSession
 	rec.held = held.EventID
-	*item = sender.answer(held, asked)
-	return held.EventID != asked.EventID
+	rec.item = nil
+	*item = sender.answer(held, *item)
+	return duplicate
 }
 
 // mayBeOwnUnread is a stored copy that could not be read when it may be the request's own: after a

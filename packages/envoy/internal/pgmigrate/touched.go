@@ -54,10 +54,11 @@ var touchedTablePatterns = []struct {
 	// statement holds no ; outside a literal, and readMigration empties every literal.
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)[^;]*?\bon\s+conflict\b[^;]*?\bdo\s+update\b`), updatesRows, false, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, false, nil},
-	// A policy takes ACCESS EXCLUSIVE on the table it is on (create policy <name> on <table>); a
-	// table its expressions read is only read, and the command it is for (for update, for delete)
-	// names no table.
-	{regexp.MustCompile(`(?is)\bcreate\s+policy\s+[\w."]+\s+on\s+([\w."]+)`), 0, false, nil},
+	// A policy statement takes ACCESS EXCLUSIVE on the table the policy is on and writes no row:
+	// create policy <name> on <table>, alter policy <name> on <table> and drop policy [if exists]
+	// <name> on <table>. A table its expressions read is only read, and the command it is for (for
+	// update, for delete) names no table.
+	{regexp.MustCompile(`(?is)\b(?:(?:create|alter)\s+policy|drop\s+policy(?:\s+if\s+exists)?)\s+[\w."]+\s+on\s+([\w."]+)`), 0, false, nil},
 	// alter view takes ACCESS EXCLUSIVE on the view it names (graph_edges' security_invoker),
 	// which holds no row, and alters none of its base tables.
 	{regexp.MustCompile(`(?is)\balter\s+view\s+(?:if\s+exists\s+)?([\w."]+)`), 0, true, nil},
@@ -82,12 +83,13 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above
 // ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
 // trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into,
-// lock table and create policy … on, the table a foreign key references, and the view alter view
-// names. A table a statement only reads (insert … select from, create view … as, a policy's
-// expressions) is left out: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder. It
-// reads the statements the migration runs (readMigration): not its comments, its string literals
-// or the body of a function it defines, and a DO block's body as statements; it lowercases and
-// strips a public. qualifier and quotes. The forms are the ones the repository's migrations use.
+// lock table, and create policy, alter policy and drop policy … on, the table a foreign key
+// references, and the view alter view names. A table a statement only reads (insert … select
+// from, create view … as, a policy's expressions) is left out: its ACCESS SHARE waits only behind
+// an ACCESS EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
+// comments, its string literals or the body of a function it defines, and a DO block's body as
+// statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones the
+// repository's migrations use.
 // What it reads from the text alone is part of the census's reading, CensusTables, which every
 // store's tests hold to what each of its migrations really locks
 // (pgmigratetest.CheckTouchedTablesAgainstLocks), so a migration written in a form this does not

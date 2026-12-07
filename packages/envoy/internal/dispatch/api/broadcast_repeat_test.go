@@ -206,18 +206,16 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 // send does (sendHeldMessageOn). It hands no recipient a second frame: not the one already
 // delivered, and not the one a live sender is delivering right now.
 //
-// The server's lapse of a message's delivery claim is what is left of the run
-// (messageClaimLapse = runLeft), so a claim written at the database's now() is live whenever the
-// repeat reads it, however late in the run that comes, and one written more than that lapse
-// before it has lapsed.
+// The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
+// a claim written at the database's now() is live whenever the repeat reads it, however late in
+// the run that comes, and one written more than that lease before it has lapsed.
 func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.T) {
 	t.Parallel()
 	const body = "Status before the deploy?"
 	requested := []string{"planner", "tester", "reviewer", "archivist"}
 	listener, sends := newBroadcastListener(t, broadcastSessionsJSON(t, requested))
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-	lapse := runLeft(t)
-	served.messageClaimLapse = lapse
+	lapsed, lapse := lapsedStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	ctx := store.WithTransactionTracking(store.WithViewer(context.Background(), personViewer(t, database, "alice")))
@@ -261,7 +259,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		}
 	}
 	// The planner's frame landed before the process stopped.
-	if _, err := direct.deliverMessageResuming(ctx, recipient("planner"), "btw", actor, nil, 1); err != nil {
+	if _, err := direct.deliverMessageWith(ctx, recipient("planner"), "btw", actor, nil, 1, nil); err != nil {
 		t.Fatalf("deliver the one recipient the process reached: %v", err)
 	}
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.

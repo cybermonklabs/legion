@@ -47,17 +47,25 @@ func newFixedNaming(js jetstream.JetStream, pool Pool, spec ConsumerSpec, remade
 
 // open opens row's durable, named by its fixed name, as the fixed names always open it: a read of
 // the consumer (readConsumer), then an update in place of one the stream holds or the create of
-// one it does not (openConsumer), once the cutover marker has been read since the connection's
-// last reconnect (rereadMarker).
-func (f *fixedNaming) open(ctx context.Context, row natsgrant.DaemonConsumer) (jetstream.Consumer, error) {
+// one it does not, just after after where after is not nil and no position is stored
+// (openConsumer), once the cutover marker has been read since the connection's last reconnect
+// (rereadMarker). The floor it returns is the acknowledgement floor of the consumer the read found,
+// before the update, and nil where the stream held none.
+func (f *fixedNaming) open(ctx context.Context, row natsgrant.DaemonConsumer, after *uint64) (jetstream.Consumer, *uint64, error) {
 	if err := f.rereadMarker(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	existing, err := f.readConsumer(ctx, row.Name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return f.openConsumer(ctx, row, existing)
+	var floor *uint64
+	if existing != nil {
+		held := existing.CachedInfo().AckFloor.Stream
+		floor = &held
+	}
+	consumer, err := f.openConsumer(ctx, row, existing, after)
+	return consumer, floor, err
 }
 
 // info is the info of the durable named name, read fresh through a handle of its own: one

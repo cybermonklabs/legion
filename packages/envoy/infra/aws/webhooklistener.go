@@ -38,8 +38,10 @@ type WebhookListenerArgs struct {
 	GitHubWebhookSecretArn pulumi.StringPtrInput `pulumi:"githubWebhookSecretArn,optional"`
 	SlackSigningSecretArn  pulumi.StringPtrInput `pulumi:"slackSigningSecretArn,optional"`
 	ReviewerAppId          *string               `pulumi:"reviewerAppId,optional"` // ENVOY_REVIEWER_APP_ID, with github
-	// ENVOY_VERDICT_APP_ID, with github and never required: the App whose own check suites the
-	// listener leaves out of the CI record.
+	// ENVOY_VERDICT_APP_ID, with github and never required: the verdict App, whose tester and
+	// architect check runs alone the listener records, with no legion-verdict run from any App,
+	// and whose own check suites it leaves out of the CI record. Not given, the listener reads
+	// ReviewerAppId's ENVOY_REVIEWER_APP_ID in its place.
 	VerdictAppId *string `pulumi:"verdictAppId,optional"`
 
 	ClusterArn        pulumi.StringInput   `pulumi:"clusterArn"`

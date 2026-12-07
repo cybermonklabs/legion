@@ -1,13 +1,13 @@
 // Package oauthwire is the wire contract of the broker's OAuth endpoints that the broker and the
 // callers it answers share: the clients they present, the scope a machine login asks for, the
-// ones a read token, a result entry's token, a Legion daemon's token and an approve-only token
-// hold (ScopeApprove), the names the token exchange knows a subject token by, the header of a
-// read trade's holder proof, the fields the broker adds to a token answer, the run a result
-// entry's token carries and the one reading of it every reader holds it to (ParseCIRun), the
-// session prefix a Legion daemon's own entry fixes, and the one grammar of a token's list of
-// projects. It imports nothing of the broker — only the standard library and the project-key
-// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
-// storage.
+// ones a read token, a result entry's token, a Legion daemon's token, an approve-only token and a
+// confirmed box sign-in's token hold (ScopeApprove), the names the token exchange knows a subject
+// token by, the header of a read trade's holder proof, the fields the broker adds to a token
+// answer, the run a result entry's token carries and the one reading of it every reader holds it
+// to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, and the one grammar of a
+// token's list of projects. It imports nothing of the broker — only the standard library and the
+// project-key rule internal/contracts generates — so the agent-secrets helper reads it without the
+// broker's storage.
 package oauthwire
 
 import (
@@ -48,15 +48,16 @@ const (
 	// entry's trade that names no scope holds it beside ProjectScopeNone, as before.
 	ScopeRead = "read"
 	// ScopeApprove is the one OAuth scope of the token the broker mints for a person's approve
-	// grant and spends through its proxy: beside the project scope person it is an approve-only
+	// grant and spends through its proxy. Beside the project scope person it is an approve-only
 	// token, which a resource server that serves one holds to its approve routes and every other
-	// service refuses (ciphertoken). No exchange grants it to a token it hands out.
+	// service refuses (ciphertoken). The exchange grants it beside ScopePerson when the person
+	// confirmed approve for that box sign-in. A read trade does not retain ScopeApprove.
 	ScopeApprove = "approve"
 	// ScopePerson is the OAuth scope a token narrowed to reading holds beside ScopeRead when it
 	// acts for its person: a ProjectScopeReadPerson token that names a person, whose answer's
 	// scope is "read person". A ProjectScopeConsented token holds it, alone or beside ScopeP0,
-	// when its person approved it for that Dispatch sign-in (ConsentableScopes). No other token
-	// holds it.
+	// when its person approved it for that Dispatch sign-in (ConsentableScopes). A confirmed box
+	// sign-in's ordinary exchange holds it beside ScopeApprove. No other token holds it.
 	ScopePerson = "person"
 	// ScopeResults is the one OAuth scope a token minted from a result entry
 	// (BROKER_EXCHANGE_RESULT_WORKFLOWS) holds, beside the project scope ProjectScopeResults: a
@@ -81,11 +82,15 @@ const (
 	// invalid_scope. A resource server that does not read the word accepts the token and ignores it.
 	ScopeLegionStatus = "legion-status"
 	// LegionDaemonSessionPrefix starts the session name a Legion daemon writes its project's
-	// issues under: legion-daemon:<PROJECT>. The broker marks an entry that fixes it for its own
-	// project as a Legion daemon's own (exchange.Claims.LegionStatus), and Dispatch reads it
-	// through ciphertoken.LegionDaemonSessionPrefix: one spelling for both ends of this module.
-	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), another Go module,
-	// writes the name and changes together with this one.
+	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
+	// entry that fixes it for its own project as a Legion daemon's own
+	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
+	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
+	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
+	// for every end of this module. The daemon's DaemonSession
+	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
+	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
@@ -93,6 +98,17 @@ const (
 	// ExtraCredentialExpiresAt is the token answer's field holding that credential's expiry
 	// (RFC 3339).
 	ExtraCredentialExpiresAt = "credential_expires_at"
+	// ExtraApproveRequest carries the state of a box sign-in's approve request. Only the trade
+	// that opens the request receives its code, expiry and verification URI.
+	ExtraApproveRequest = "approve_request"
+	// ApproveRequestPending is a request that awaits the person's decision.
+	ApproveRequestPending = "pending"
+	// ApproveRequestApproved is a request the person confirmed.
+	ApproveRequestApproved = "approved"
+	// ApproveRequestRefused is a request the person denied.
+	ApproveRequestRefused = "refused"
+	// ApproveRequestExpired is a request whose deadline passed without a decision.
+	ApproveRequestExpired = "expired"
 	// ExtraDispatchScopes is the token answer's field holding a Dispatch sign-in's approved
 	// scopes, a JSON array of none or more of ConsentableScopes, on each answer of its device code
 	// grant and its refresh grant. A machine login's answers carry none. The login's session
@@ -143,6 +159,9 @@ const (
 	// the broker refuses any other cut invalid_request, naming this parameter. The token keeps the
 	// cut, and its introspection answer names it (Introspection.AsOf).
 	FormAsOf = "as_of"
+	// FormApprove asks to open an approve request on the first trade of a box sign-in.
+	// "true" is the only accepted value. This is not an OAuth scope parameter.
+	FormApprove = "approve"
 	// HeaderDPoPHolder is the request header of a read trade's second proof: a JWT of the DPoP
 	// shape (typ dpop+jwt, ES256, the P-256 key it is signed with embedded as jwk, htm, htu,
 	// iat and jti, and the server's nonce when it asks for one) over the same request as the
@@ -269,19 +288,13 @@ type AirlockName struct {
 // They are short and fixed so a reader of either reads one word rather than the prose
 // exchange.ProjectScope.String prints for an operator.
 const (
-	// ProjectScopeNamed is a token held to one project, or to none. An operator's entry maps most
-	// of them. An entry that names a person mints a token that acts for that person, and its
-	// Projects holds the entry's one project, or none for an account entry naming none (the shared
-	// public-session account's). An account entry naming no person mints a token that acts as the
-	// account itself, its service, and its Projects holds none. A job entry mints a token that
-	// names the entry's identity as its service and no person, and its Projects holds the entry's
-	// one project, never none. Neither token that names no person holds an OAuth scope. A
-	// restricted member's machine login is the one person's credential that makes one
-	// (exchange.Set.Machine): it acts for that member, and its Projects holds the one project its
-	// trade asked for. It never holds two projects. An entry's token records no Google account and
-	// no creation time, since the operator's configuration, not an account, names its person; a
-	// restricted member's records the account and the creation its trade recorded, as a person
-	// token's does.
+	// ProjectScopeNamed is a token whose project comes from an operator's entry. An entry that
+	// names a person mints a token acting for that person. Projects holds its project, or none
+	// for an account entry naming none. An account entry naming no person mints a token acting
+	// as the account, with no project. A named job token carries the job's service, no person,
+	// and the entry's one project. Neither token that names no person holds an OAuth scope.
+	// A broker from before restricted-member trades used ProjectScopePerson can also report
+	// a restricted member's machine token as named.
 	ProjectScopeNamed = "named"
 	// ProjectScopePerson is a token that acts as its person: its Projects holds the 0 to
 	// MaxProjects projects the trade asked for, each one its person could see at the trade. A
@@ -637,6 +650,15 @@ func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
 
+// TokenNotActiveCode is the code of the 401 a resource server answers a token the broker no
+// longer holds as live with (unknown, revoked or expired): Dispatch's (internal/dispatch/api) and
+// the Envoy listener's (cmd/listener's refuseBrokerToken). The Go token transport drops the token
+// it presented on it and trades again (internal/cipherclient's tokenTransport). Dispatch's code
+// table spells it again (apicode.BrokerTokenNotActive, internal/dispatch/api/apicode), and so do
+// the TypeScript clients (packages/envoy-client/src/dispatch-http.ts, tokenNotLive), so the three
+// spellings change together.
+const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
+
 // MaxProjects is the most projects one token names.
 const MaxProjects = 16
 
@@ -791,9 +813,9 @@ type Introspection struct {
 	// Projects is the token's list of projects: for a ProjectScopeNamed token, the entry's one
 	// project, or none for an account entry that names a person and no project or for one that
 	// names neither a person nor a project (<account>== of BROKER_EXCHANGE_ACCOUNTS), whose token
-	// acts as the account, always one for a job's token, and the one project a restricted
-	// member's machine login asked for; for a ProjectScopePerson token, the 0 to MaxProjects
-	// projects its trade asked for, each one its person could see then, and none for a token that
+	// acts as the account, and always one for a job's token; for a ProjectScopePerson token,
+	// including a restricted member's machine login, the 0 to MaxProjects projects its trade
+	// asked for, each one its person could see then, and none for a token that
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
@@ -806,6 +828,7 @@ type Introspection struct {
 	// daemon's own entry minted it and its trade did not ask for ScopeRead. A
 	// ProjectScopeConsented token holds the ConsentableScopes its person approved, sorted, none or
 	// more. The token the broker mints for a person's approve grant holds ScopeApprove alone.
+	// A confirmed box sign-in's ordinary exchange holds "person approve".
 	// Every other exchanged token holds no scope, and a machine login's own token holds Scope.
 	Scope string `json:"scope,omitempty"`
 	// CI is the run a result entry's token was minted for. It is set exactly beside

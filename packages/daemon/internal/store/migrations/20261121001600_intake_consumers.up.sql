@@ -6,10 +6,10 @@
 -- Each project's daemon has a store of its own in the table, its family daemon/<project>
 -- (consumernames.DaemonFamily), and reads and writes only that family's rows:
 --   - daemon/<project>/<logical> (consumernames.PGKey), one row per logical name,
---     legion-go-<project>-dispatch, -github, -wake, -private-dispatch and -private-wake, never
---     deleted: record is the record github.com/sjawhar/envoy/consumernames keeps for it
---     (consumernames.Record as JSON: the physical name selected, the operation in flight, the saved
---     start, the last ack floor read and the retired names);
+--     legion-go-<project>-dispatch, -project, -github, -wake, -private-dispatch, -private-project
+--     and -private-wake, never deleted: record is the record github.com/sjawhar/envoy/consumernames
+--     keeps for it (consumernames.Record as JSON: the physical name selected, the operation in
+--     flight, the saved start, the last ack floor read and the retired names);
 --   - envoy.sentinel/daemon/<project> (consumernames.PGSentinelKey), the project's sentinel: the
 --     cutover marker and the stream identity the operator's convert writes, which a fresh daemon
 --     reads before it calls the server at all.

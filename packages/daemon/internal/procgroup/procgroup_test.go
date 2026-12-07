@@ -177,7 +177,7 @@ func TestEndedTellsAnExitOfTheCommandsOwnFromASignalsDeath(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		err        error
-		wantStatus int // -2: no *exec.ExitError
+		wantStatus int
 		wantSignal string
 		wantString string
 	}{
@@ -214,7 +214,7 @@ func TestSaidPutsWhatACommandASignalEndedPrintedBeneathTheSignal(t *testing.T) {
 		name   string
 		err    error
 		output string
-		want   string // "" for err unchanged
+		want   string
 	}{
 		{"a signal's death that printed", terminated, "  refused: no server running\n", "signal: terminated\nrefused: no server running"},
 		{"a wrapped signal's death that printed", fmt.Errorf("run widget: %w", terminated), "refused", "run widget: signal: terminated\nrefused"},
