@@ -51,7 +51,7 @@ async function wrapperBeside(
     await standIn(
       dir,
       ['{ variant: "default", filename: "pi_natives.test.node", size: 6 },'],
-      `echo run >>${runs}\nmkdir -p "$HOME/.omp/natives/9.9.9"\nprintf native >"$HOME/.omp/natives/9.9.9/pi_natives.test.node"\n`
+      `echo run >>${shellQuote(runs)}\nmkdir -p "$HOME/.omp/natives/9.9.9"\nprintf native >"$HOME/.omp/natives/9.9.9/pi_natives.test.node"\n`
     ),
     real
   );
@@ -59,7 +59,7 @@ async function wrapperBeside(
   const marker = marked ? "# agent-session omp wrapper: a stand-in for /opt/omp/bin/omp\n" : "";
   await writeFile(
     omp,
-    `#!/bin/sh\n${marker}echo wrapper >>${runs}\nexec "$(dirname -- "$(readlink -f -- "$0")")/omp.real" "$@"\n`
+    `#!/bin/sh\n${marker}echo wrapper >>${shellQuote(runs)}\nexec "$(dirname -- "$(readlink -f -- "$0")")/omp.real" "$@"\n`
   );
   for (const file of [omp, real]) await chmod(file, 0o755);
   return { omp, real };
