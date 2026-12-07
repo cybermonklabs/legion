@@ -120,9 +120,10 @@
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
 # instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd and Dispatch
-# stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and SESSION_DELIVERY_LEGION_BIN, when given,
-# are the caller's builds of the listener and the bridge from <rev>, and the run builds neither;
-# it still reads <rev>'s source for how the listener takes its port and for the bridge's argv.
+# stay this checkout's. SESSION_DELIVERY_LISTENER_BIN and SESSION_DELIVERY_LEGION_BIN are each,
+# when given, the caller's build of the listener or the bridge from <rev>, which the run then does
+# not build; it still reads <rev>'s source for how the listener takes its port and for the
+# bridge's argv.
 # claude-envoy is that tree's `scripts/build.ts --out` build when its build.ts takes `--out`, else
 # (a revision from before pull requests stopped committing dist/) its committed dist/ and legion/.
 # The bridge's argv carries --replay-user-messages only when <rev>'s argv source (claudelaunch.go,
@@ -210,13 +211,14 @@
 #                                 listener tree: the commit --build-from names, else this
 #                                 checkout (packages/envoy, ./cmd/listener)
 #   SESSION_DELIVERY_LEGION_BIN   a prebuilt `legion`, the bridge, which its caller builds from the
-#                                 listener tree (packages/daemon, ./cmd/legion)
+#                                 listener tree: the commit --build-from names, else this
+#                                 checkout (packages/daemon, ./cmd/legion)
 #   SESSION_DELIVERY_WEB_DIST     --serve only: Dispatch's web app already built, which its caller
 #                                 builds from this checkout (`bun run build:web` in
 #                                 packages/dispatch writes packages/dispatch/web/dist)
 #
 # Each prebuilt input is optional. A part an input names is used where it is, never copied, and
-# the run does not build it; a part with no input is built here as it always is, and go is
+# the run does not build it; a part with no input is built here from its tree, and go is
 # required only for such a Go part. A relative path is made absolute against the caller's working
 # directory, so a later cd cannot change what it names. Before anything is built, written or
 # started, the run refuses a program that does not exist (a symlink to a missing path counts as
@@ -364,7 +366,6 @@ prebuilt_input() {
   fi
   printf -v "$1" '%s' "$path"
 }
-prebuilt_natsd='' prebuilt_dispatch='' prebuilt_listener='' prebuilt_legion='' prebuilt_web=''
 prebuilt_input prebuilt_natsd SESSION_DELIVERY_NATSD_BIN program
 prebuilt_input prebuilt_dispatch SESSION_DELIVERY_DISPATCH_BIN program
 prebuilt_input prebuilt_listener SESSION_DELIVERY_LISTENER_BIN program
@@ -675,7 +676,8 @@ fi
 readonly plugins_tree
 note "listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd and Dispatch from this checkout"
 # natsd and Dispatch are this checkout's, the listener and the bridge the listener tree's. Each one
-# no prebuilt input names is built here, with the command and the log it has always had.
+# no prebuilt input names is built here, into $work/bin, its output in build-head.log or
+# build-tree.log.
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_dispatch" ]]; then
   (cd "$repo_root/packages/envoy" &&
     { [[ -n "$prebuilt_natsd" ]] || go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd; } &&
