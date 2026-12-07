@@ -1135,6 +1135,7 @@
   - TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence  # 0.2 s
   - TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck  # 0.2 s
   - TestTheCheckStatesCatchUpResumesPageByPage
+  - TestATestingMoveResumesAnInterruptedStatesRead
   - TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended  # 0.2 s
   - TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController  # 0.6 s
   - TestTheControllerTickComesShortlyAfterTheRuntimeStarts  # 0.1 s
