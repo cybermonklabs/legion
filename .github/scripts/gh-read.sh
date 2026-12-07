@@ -47,7 +47,7 @@
 # AN ANSWER NO RETRY CHANGES (dispatch://INFRA-1545, R1): in the composed form, a 401, a 404, a
 # 410, or a 403 that is no rate limit, by its headers (the two limits below) and by its message,
 # which names no "secondary rate limit" and no "rate limit exceeded", ends the ladder at the
-# attempt that got it, so such a call makes one request and fails naming the status; a rate
+# attempt that got it and fails naming the status. A refusal on page 1 makes one request; a rate
 # limit keeps the wait below, and a 403 whose message names one, a 5xx, a 408, a 429 or a failed
 # connection keeps the ladder, whose last attempt still fails the call. The helper's gh reads the
 # status off its request trace, which no body can write, since gh's own stderr can carry a
@@ -102,16 +102,16 @@
 # retry_fetch is such a function: in the composed form the answer is the one its last attempt got,
 # the attempt whose status retry_fetch returns. gh prints no header of an answer but under
 # GH_DEBUG=api, which logs each request and its answer, body and all, from a `* Request at` line
-# to a `* Request took` line, so the helper's gh runs `gh api` under GH_DEBUG=api, keeps the
-# answer's status and headers, and hands on gh's stderr without the log. Only a `gh api` without
-# --paginate: one request, whose log ends at the last
-# `took` line, which a line of the body cannot move. gh release view, edit and upload send a
-# GraphQL lookup and a REST request together, and a paginated read sends one per page, so a log of
-# theirs holds more than one answer's body (a draft release's name and body, ahead of
-# release-push.sh's leak guard, or a raw page) and no one answer's headers that could be picked out
-# of it; a redirect gh follows puts the next request's log after the redirect's body, likewise.
-# Those, gh's other commands, and a gh api whose log holds no answer (a failed connection, or a
-# stand-in gh that logs nothing) leave an answer unread. When such a command fails with 1, gh's
+# to a `* Request took` line. The helper keeps the answer's status and headers, and hands on
+# gh's stderr without the log. A one-request trace, a paginated call refused on its first page
+# among them, is read directly. A later page is read only after each earlier 2xx body has
+# the SDK's JSON formatter boundary (_gh_read_json_pages). A raw or unrecognized body can
+# forge request markers, so any other multi-request trace stays unread.
+# gh release view, edit and upload send a GraphQL lookup and a REST request
+# together, and remain untraced: no release body may reach the log ahead of the leak guard.
+# A redirect gh follows likewise leaves its answer unread. Those, gh's other commands, and a
+# gh api whose log holds no answer (a failed connection, or a stand-in gh that logs nothing)
+# leave an answer unread. When such a command fails with 1, gh's
 # status for an answer it refuses, the helper asks GET /rate_limit about the budget that command
 # spends: graphql for `gh api graphql`; core for any other `gh api` route, and for `gh run`, `gh
 # workflow` and `gh cache`, which call REST routes alone; and either for gh's other commands (`gh
@@ -335,8 +335,18 @@ _gh_read_run() {
   shift
   : > "$dir/answer"
   if [ -x "$dir/bin/gh" ]; then
+    # A wrapper can die while its helper gh is still handing the trace's own lines to the
+    # caller's stderr. Do not return, read its answer or remove its files before that copy.
+    # Only traced helper gh processes hold this FIFO open; gh itself never inherits the fd.
+    local writers drain
+    mkfifo "$dir/finished" || return 1
+    exec {writers}<>"$dir/finished" {drain}<"$dir/finished"
     GH_READ_GH=$(<"$dir/gh") PATH="$dir/bin:$PATH" CI_RETRY_PERMANENT_ANSWER="$dir/permanent" \
-      "$@" > "$dir/out" 2> "$dir/err" || status=$?
+      "$@" {writers}>&- {drain}<&- > "$dir/out" 2> "$dir/err" || status=$?
+    exec {writers}>&-
+    cat <&"$drain" > /dev/null
+    exec {drain}<&-
+    rm -f "$dir/finished"
   else
     "$@" > "$dir/out" 2> "$dir/err" || status=$?
   fi
@@ -346,10 +356,9 @@ _gh_read_run() {
 # _gh_read_gh <answer file> <gh argument>...: the real gh ($GH_READ_GH) with those arguments, as
 # the gh <dir>/bin/gh runs, with <dir>/bin taken off the front of PATH (the header says why). The
 # answer file gets an answer (_gh_read_answer), or `unread <budget>...`, the budgets the command
-# can spend (_gh_read_budgets), where no answer can be read. `gh api` without --paginate, one
-# request, runs under GH_DEBUG=api, its stderr in a file of the helper's; every other gh command,
-# a paginated `gh api` among them (several requests, each page's body inside the log), is unread
-# and runs as it is. Then it leaves its word for the ladder (_gh_read_permanent), which for an
+# can spend (_gh_read_budgets), where no answer can be read. `gh api`, paginated or not,
+# runs under GH_DEBUG=api, its stderr in a file of the helper's; every other gh command is
+# unread and runs as it is. Then it leaves its word for the ladder (_gh_read_permanent), which for an
 # unread command reads the first line gh wrote.
 # An unread command where CI_RETRY_PERMANENT_ANSWER is unset or empty, so that nothing reads a
 # word of its (_gh_read_run names that file for every command it runs), or one for which no file
@@ -363,16 +372,16 @@ _gh_read_run() {
 # cannot be read back, and in a file stdout shares the first line after that size can be a line
 # of stdout.
 #
-# gh runs as a child here, so a TERM, INT or HUP sent to this process alone (`timeout
-# --foreground`) is passed on to it, and the helper's file, in its work directory, is removed once
-# gh ends. The traps are set before gh starts, and a signal that comes before its pid is known is
+# gh, or its inherited attempt deadline, runs as a child here, so a TERM, INT or HUP sent to
+# this process alone (`timeout --foreground`) is passed on, and the helper's file is removed once
+# that child ends. The traps are set before it starts, and a signal before its pid is known is
 # passed on once it is. gh starts from a subshell in the background: a background simple command
 # would start with INT and QUIT ignored and stdin at /dev/null, and gh keeps an ignored INT until
 # it sets a handler, while a subshell's exec starts it with the signals this process started with
 # (measured with bash 5.2.21; gh-read.test.sh holds it). The subshell hands gh this process's
 # stdin (`gh api --input -` reads it), or none where the caller closed it.
 _gh_read_gh() {
-  local answer=$1 status=0 arg traced='' trace pid='' pending='' stdin='' budgets size=''
+  local answer=$1 status=0 traced='' trace pid='' pending='' stdin='' budgets size='' finished=''
   shift
   PATH=${PATH#"${answer%/answer}/bin:"}
   # gh by name, bound to the real gh's file: check-download-retry.sh refuses a run whose command
@@ -382,14 +391,14 @@ _gh_read_gh() {
   budgets=$(_gh_read_budgets "$@")
   if [ "${1:-}" = api ]; then
     traced=yes
-    for arg in "$@"; do
-      [ "$arg" != --paginate ] || traced=''
-    done
   fi
   if { [ -z "$traced" ] && [ -z "${CI_RETRY_PERMANENT_ANSWER:-}" ]; } ||
     ! trace=$(mktemp "$answer.trace.XXXXXX"); then
     echo "unread $budgets" > "$answer"
     exec gh "$@"
+  fi
+  if [ -n "$traced" ] && [ -p "${answer%/answer}/finished" ]; then
+    exec {finished}<>"${answer%/answer}/finished"
   fi
   # Where an unread gh writes its stderr straight to the caller's (above), the size that file has
   # before gh starts. stat's own stderr is not redirected, since /dev/fd/2 in stat names it; a stat
@@ -403,7 +412,18 @@ _gh_read_gh() {
   trap 'if [ -n "$pid" ]; then kill -s HUP "$pid" 2> /dev/null; else pending=HUP; fi' HUP
   (
     [ -z "$traced" ] || export GH_DEBUG=api
+    [ -z "$finished" ] || exec {finished}>&-
     [ -n "$size" ] || exec 2> "$trace" || exit 1
+    if [ -n "$traced" ] && [ -n "${CI_RETRY_ATTEMPT_BOUND:-}" ]; then
+      # retry_fetch's same validated bound, not another retry or a longer budget. GNU
+      # timeout can otherwise lose its alarm when a wrapper dies before its gh child.
+      if [ -n "$stdin" ]; then
+        exec timeout "$CI_RETRY_ATTEMPT_BOUND" bash -c \
+          'hash -p "$GH_READ_GH" gh; exec gh "$@"' owned-gh "$@" <&"$stdin" {stdin}<&-
+      fi
+      exec timeout "$CI_RETRY_ATTEMPT_BOUND" bash -c \
+        'hash -p "$GH_READ_GH" gh; exec gh "$@"' owned-gh "$@" <&-
+    fi
     if [ -n "$stdin" ]; then
       exec gh "$@" <&"$stdin" {stdin}<&-
     fi
@@ -422,7 +442,13 @@ _gh_read_gh() {
   done
   trap - TERM INT HUP
   if [ -n "$traced" ]; then
-    _gh_read_answer "$trace" "$answer" "$budgets" >&2
+    (
+      # Only the waiting shim holds the writer, never gh or the trace-reading children.
+      [ -z "$finished" ] || exec {finished}>&-
+      _gh_read_answer "$trace" "$answer" "$budgets" >&2
+      _gh_read_permanent "$answer" "$trace"
+      rm -f "$trace"
+    )
   else
     if [ -n "$size" ]; then
       # The first line gh wrote, for _gh_read_permanent, read from the size the file had before gh
@@ -432,9 +458,10 @@ _gh_read_gh() {
       cat "$trace" >&2
     fi
     echo "unread $budgets" > "$answer"
+    _gh_read_permanent "$answer" "$trace"
+    rm -f "$trace"
   fi
-  _gh_read_permanent "$answer" "$trace"
-  rm -f "$trace"
+  [ -z "$finished" ] || exec {finished}>&-
   return "$status"
 }
 
@@ -469,9 +496,7 @@ _gh_read_permanent() {
       printf 'GitHub answered HTTP %s to %s\n' "$code" "$url" > "$into"
       ;;
     403)
-      if [[ $(_gh_read_header retry-after "$1") =~ ^[0-9]+$ ]] ||
-        [ "$(_gh_read_header x-ratelimit-remaining "$1")" = 0 ] ||
-        grep -qiE 'secondary rate limit|rate limit exceeded' "$2" 2> /dev/null; then
+      if _gh_read_rate_limit "$1" "$2"; then
         : > "$into"
       else
         printf 'GitHub answered HTTP 403 to %s, and neither its headers nor its message name a rate limit\n' "$url" > "$into"
@@ -479,14 +504,35 @@ _gh_read_permanent() {
       ;;
     unread\ *)
       first=$(head -n 1 "$2" 2> /dev/null) || first=''
-      if [[ $first =~ ^HTTP\ (401|404|410):\  ]]; then
-        printf 'GitHub answered HTTP %s, as the first line gh wrote says\n' "${BASH_REMATCH[1]}" > "$into"
+      if [[ $first =~ ^(failed\ to\ get\ runs:\ |X\ Failed\ to\ get\ caches:\ |could\ not\ create\ workflow\ dispatch\ event:\ )?HTTP\ (401|404|410):\  ]]; then
+        printf 'GitHub answered HTTP %s, as the first line gh wrote says\n' "${BASH_REMATCH[2]}" > "$into"
+      elif [[ $first =~ ^X\ Could\ not\ find\ a\ cache\ matching\ [^\ ]+\ in\ [^\ ]+$ ]]; then
+        printf 'GitHub answered HTTP 404, as the first line gh wrote says\n' > "$into"
+      else
+        : > "$into"
+      fi
+      ;;
+    200)
+      # Only GraphQL's own 200, never a gateway's 5xx, can give a NOT_FOUND answer.
+      if [[ $url =~ ^https?://[^/]+(/api)?/graphql$ ]] &&
+        jq -e '.errors | type == "array" and length > 0 and all(.[]; .type == "NOT_FOUND")' "$1.body" > /dev/null 2>&1; then
+        printf 'GitHub GraphQL API answered 200 with every error NOT_FOUND to %s\n' "$url" > "$into"
       else
         : > "$into"
       fi
       ;;
     *) : > "$into" ;;
   esac
+}
+
+# Whether an answer's headers or message name one of GitHub's rate limits. The answer file
+# has status and URL on its first two lines, then headers (_gh_read_answer's format).
+# The artifact zip read builds the same format from curl's final response and keeps its
+# error body separate from the archive; both readers use these words, not two definitions.
+_gh_read_rate_limit() {
+  [[ $(_gh_read_header retry-after "$1") =~ ^[0-9]+$ ]] ||
+    [ "$(_gh_read_header x-ratelimit-remaining "$1")" = 0 ] ||
+    grep -qiE 'secondary rate limit|rate limit exceeded' "$2" 2> /dev/null
 }
 
 # _gh_read_budgets <gh argument>...: the budgets a gh command can spend, as GET /rate_limit names
@@ -556,9 +602,11 @@ _gh_read_budgets() {
 # failed connection too, then prints its error), and a request gh never closed (gh killed
 # mid-request) ends the log with nothing of gh's own after it.
 _gh_read_answer() {
+  local status=0
   awk -v answer="$2" -v budgets="$3" '
+    BEGIN { if (budgets == "graphql") printf "" > (answer ".body") }
     NR == FNR {
-      if (!first && /^\* Request at /) first = FNR
+      if (/^\* Request at /) { if (!first) first = FNR; requests++ }
       if (/^\* Request took /) last = FNR
       next
     }
@@ -567,11 +615,113 @@ _gh_read_answer() {
     !code && /^< HTTP\// { code = $3; next }
     code && !body && /^< / { headers = headers substr($0, 3) "\n"; next }
     code { body = 1 }
+    code == "200" && budgets == "graphql" && body && FNR < last { print > (answer ".body") }
     END {
-      if (code == "" || code ~ /^3/) print "unread " budgets > answer
+      if (code == "" || code ~ /^3/ || requests > 1) print "unread " budgets > answer
       else printf "%s\n%s\n%s", code, url, headers > answer
+      if (requests > 1 && code == "200") exit 3
     }
-  ' "$1" "$1"
+  ' "$1" "$1" || status=$?
+  if [ "$status" -eq 3 ]; then
+    _gh_read_json_pages "$1" "$2" "$3"
+  else
+    return "$status"
+  fi
+}
+
+# The SDK formats exactly this JSON Content-Type, escaping strings and indenting inner lines.
+# Other types (even `text/plain; x=a/json`) can be raw, and a formatting failure is prefixed by
+# an SDK note. Accept only its known pretty-JSON/omitted-body shapes before a request trailer.
+# Stop at the first non-2xx status: none of that body's bytes can become request metadata.
+_gh_read_json_pages() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+trace, answer, budgets = sys.argv[1:]
+status_line = re.compile(r"< HTTP/\S+ ([0-9]{3})(?: |$)")
+trailer = re.compile(r"\* Request took [^\r\n]+")
+too_long = re.compile(
+    r"\* body is too long, skipping \(contains more than [0-9]+ bytes\)"
+    r"|\* body is too long \([0-9]+ bytes\) to print, skipping \(longer than [0-9]+ bytes\)"
+)
+body = None
+
+try:
+    with open(trace, encoding="utf-8") as stream:
+        def take():
+            line = stream.readline()
+            if not line:
+                raise ValueError("truncated SDK request")
+            return line.rstrip("\r\n")
+
+        line = take()
+        while not line.startswith("* Request at "):
+            line = take()
+        while True:
+            url = ""
+            while True:
+                line = take()
+                if line.startswith("* Request to "):
+                    url = line.removeprefix("* Request to ")
+                status = status_line.match(line)
+                if status:
+                    code = status[1]
+                    break
+                if trailer.fullmatch(line):
+                    raise ValueError("request got no answer")
+            if not url or code.startswith("3"):
+                raise ValueError("no URL, or a redirect")
+            headers = []
+            line = take()
+            while line.startswith("< "):
+                headers.append(line[2:])
+                line = take()
+            if line:
+                raise ValueError("no header/body separator")
+            if not code.startswith("2"):
+                break
+            content_types = [header.split(":", 1)[1].removeprefix(" ")
+                             for header in headers
+                             if header.split(":", 1)[0].lower() == "content-type"]
+            if content_types != ["application/json; charset=utf-8"]:
+                raise ValueError("not the SDK JSON formatter")
+            line = take()
+            body = [] if budgets == "graphql" else None
+            if line in ("{}", "[]", "{", "["):
+                opening = line
+                if body is not None:
+                    body.append(line)
+                line = take()
+                if opening in ("{", "["):
+                    while line.startswith(" "):
+                        if body is not None:
+                            body.append(line)
+                        line = take()
+                    if line != ("}" if opening == "{" else "]"):
+                        raise ValueError("not SDK pretty-printed JSON")
+                    if body is not None:
+                        body.append(line)
+                    line = take()
+            elif too_long.fullmatch(line) or line == "* body contains binary data":
+                body = None
+                line = take()
+            if line == "":
+                line = take()
+            if not trailer.fullmatch(line):
+                raise ValueError("no SDK trailer after a formatted body")
+            line = stream.readline().rstrip("\r\n")
+            if not line.startswith("* Request at "):
+                break
+except (ValueError, UnicodeError):
+    # The awk reader already left `unread <budgets>` in the answer file.
+    sys.exit(0)
+
+Path(answer).write_text(f"{code}\n{url}\n" + "".join(header + "\n" for header in headers))
+if budgets == "graphql" and code == "200":
+    Path(answer + ".body").write_text("\n".join(body or []))
+PY
 }
 
 # _gh_read_refusal <status> <dir>: what a failed run's answer (<dir>/answer) says, by its status

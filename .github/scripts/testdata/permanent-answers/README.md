@@ -181,3 +181,48 @@ git 2.47.3 ran on its own, not as Go's subprocess, through the pod's own git wra
 | File | Tool | Command, capture time and exit |
 | --- | --- | --- |
 | `git-fetch-not-our-ref.permanent.stderr` | git 2.47.3 | `git -C <scratch-repo.git> fetch --quiet --no-tags --filter=blob:none origin 1111111111111111111111111111111111111111`, captured 2026-12-07T01:42:58Z; exit 128 |
+
+## GitHub, artifact and crane captures on 2026-12-07
+
+`gh-read.test.sh` reads the files under `gh/`, and the `.stdout` bodies of its GraphQL cases.
+`check-ci-images.test.sh` reads the top-level `crane-config-*` files through a stand-in crane, behind its miniature repository and TLS proxy.
+The files under `fetch-artifact/` are what `dispatch-browser-fetch-artifact.sh` printed when the zip read got a 403 that names no rate limit.
+They were captured at commit `f1622529cb13b7f72ff188ba0ad9a842180c7c61`, whose script made five attempts for each.
+`dispatch-browser-fetch-binaries.test.sh` makes its stand-in GitHub give the same two answers.
+`gh/` and `fetch-artifact/` are subdirectories because `ci-retry.test.sh` drives each top-level `*.stderr` file through `retry_fetch`'s default pattern.
+gh's own stderr does not show which status gh got, and the artifact read gives its own pattern, so those files are not for the default pattern.
+
+The pod's gh was 2.98.0, and the runner image `20261129.29.1` has gh 2.106.0.
+The two gave the same first line, attempts and requests in each stand-in case.
+The artifact captures used curl 8.5.0 (`8.5.0-2ubuntu10.16`), CI's version.
+The pod's curl 8.14.1 gave the same 403 line and counts.
+crane 0.22.1 is CI's release. These captures used its x86_64 build, and the ci-images job installs the arm64 build.
+
+In the commands, `<zero>` is `sha256:` and 64 zeros, and `<built>` is `sha256:0589687bf99e9db46c22f76eddfc090d41be20497a878f19ab07482ff97ed3f5`.
+`<empty-config>` is an empty Docker configuration directory.
+`<bad-login>` is a configuration that `printf %s wrong-password | crane auth login ghcr.io -u x --password-stdin` wrote.
+`<invalid-token>` holds `{"auths":{"ghcr.io":{"registrytoken":"bogus-registry-token"}}}`, a credential that is not valid.
+Real ghcr.io answered each bad credential with DENIED.
+So the two UNAUTHORIZED files are crane's output against a stand-in registry, through `HTTPS_PROXY=http://127.0.0.1:<port>` with `SSL_CERT_FILE=<stand-in-ca>`.
+The stand-in answered ghcr.io's anonymous Bearer challenge, then refused the token request or the manifest request.
+A capture against real GitHub or ghcr.io counts no HTTP requests, because those requests are encrypted.
+
+| File | Tool | Command, answer, requests, exit and capture time (UTC) |
+| --- | --- | --- |
+| `gh/gh-api-paginate-404.permanent.stderr` | gh 2.98.0 | `gh api --paginate 'repos/cybermonklabs/no-such-repository-acme/commits/0000000000000000000000000000000000000000/check-runs?check_name=ci-ok&filter=all&per_page=100' --jq '.check_runs[] \| "\(.id) \(.status)"'`; real GitHub 404; requests not counted; exit 1; 2026-12-07T03:21:11Z. `--paginate --slurp` wrote the same stderr. |
+| `gh/gh-run-list-404.permanent.stderr` | gh 2.98.0 | `gh run list --repo cybermonklabs/no-such-repository-acme --limit 1 --json databaseId`; real GitHub 404, with the prefix `failed to get runs:`; requests not counted; exit 1; 2026-12-07T03:21:12Z. With `--workflow ci.yaml`, gh prints this prefix only when the workflow lookup succeeds and the run list answers 404. |
+| `gh/gh-cache-list-404.permanent.stderr` | gh 2.98.0 | `gh cache list --repo cybermonklabs/no-such-repository-acme --key x --json id,key,ref`; real GitHub 404, with the prefix `X Failed to get caches:`; requests not counted; exit 1; 2026-12-07T03:21:12Z. |
+| `gh/gh-cache-delete-404.permanent.stderr` | gh 2.98.0 | `gh cache delete 123`, with `GH_REPO=o/r` and `GH_HOST=github.localhost`, against the stand-in GitHub; the DELETE answers 404, and gh prints `X Could not find a cache matching 123 in o/r`; exit 1; 2026-12-07T01:41:15Z. No write reached real GitHub. |
+| `gh/gh-workflow-dispatch-404.permanent.stderr` | gh 2.98.0 | `gh workflow run ci.yaml --repo o/r --ref main -f migration-base=0000000000000000000000000000000000000001`, against the same stand-in; the workflow lookup succeeds and the dispatch answers 404, with the prefix `could not create workflow dispatch event:`; exit 1; 2026-12-07T01:41:15Z. No write reached real GitHub. |
+| `gh/gh-api-graphql-pull-not-found.permanent.stderr` | gh 2.98.0 | `gh api graphql -f 'query=query{repository(owner:"cybermonklabs",name:"legion"){pullRequest(number:999999999){number baseRefOid headRefOid}}}'`; real GraphQL 200 with a NOT_FOUND error for the pull request; requests not counted; exit 1; 2026-12-07T01:38:53Z. |
+| `gh/gh-api-graphql-pull-not-found.permanent.stderr.stdout` | gh 2.98.0 | The standard output of the command above, with `errors[].type == "NOT_FOUND"`. |
+| `gh/gh-api-graphql-repository-not-found.permanent.stderr` | gh 2.98.0 | `gh api graphql -f 'query=query{repository(owner:"cybermonklabs",name:"no-such-repository-acme"){pullRequests(states:OPEN,labels:["priority"],first:100){nodes{number}}}}'`; real GraphQL 200 with a NOT_FOUND error for the repository; requests not counted; exit 1; 2026-12-07T03:21:13Z. |
+| `gh/gh-api-graphql-repository-not-found.permanent.stderr.stdout` | gh 2.98.0 | The standard output of the command above, with `errors[].type == "NOT_FOUND"`. |
+| `fetch-artifact/fetch-artifact-zip-403.permanent.stderr` | dispatch-browser-fetch-artifact.sh, curl 8.5.0 | `GITHUB_API_URL=http://127.0.0.1:<port> GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 .github/scripts/dispatch-browser-fetch-artifact.sh <out> dispatch-browser-pr-binaries`; stand-in mode `forbidden`: the API redirects, and the blob answers 403; one list read, five API zip requests and five blob requests; script exit 1, curl exit 22 on each attempt; 2026-12-07T01:45:10Z to 01:45:26Z. |
+| `fetch-artifact/fetch-artifact-api-403.permanent.stderr` | dispatch-browser-fetch-artifact.sh, curl 8.5.0 | The same command, stand-in mode `apiforbidden`: the API answers 403 `Resource not accessible by integration`, with no rate limit; one list read, five API zip requests and no blob request; script exit 1, curl exit 22 on each attempt; 2026-12-07T01:45:10Z to 01:45:26Z. |
+| `crane-config-denied.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<empty-config> crane config --platform linux/amd64 ghcr.io/cybermonklabs/no-such-package-acme@<zero>`; real ghcr.io answers the token read DENIED; requests not counted; exit 1; 2026-12-07T03:21:14Z. |
+| `crane-config-badlogin.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<bad-login> crane config --platform linux/amd64 ghcr.io/cybermonklabs/legion/ci@<zero>`; real ghcr.io answers the token read DENIED; requests not counted; exit 1; 2026-12-07T01:39:38Z. |
+| `crane-config-invalid-token.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<invalid-token> crane config --platform linux/amd64 ghcr.io/cybermonklabs/legion/ci@<zero>`; real ghcr.io answers the manifest read DENIED; requests not counted; exit 1; 2026-12-07T01:39:44Z. |
+| `crane-config-unauthorized.permanent.stderr` | crane 0.22.1 | `DOCKER_CONFIG=<empty-config> crane config --platform linux/amd64 ghcr.io/cybermonklabs/legion/ci@<built>`, through the stand-in; the token request answers UNAUTHORIZED; two GET requests (`/v2/`, then `/token`); exit 1; 2026-12-07T01:42:57Z. |
+| `crane-config-unauthorized-manifest.permanent.stderr` | crane 0.22.1 | The same command, through the stand-in; the token request succeeds, and the manifest request answers UNAUTHORIZED; three GET requests (`/v2/`, `/token`, then the manifest); exit 1; 2026-12-07T01:42:57Z. |
+| `crane-config-refused.transient.stderr` | crane 0.22.1 | `HTTPS_PROXY=http://127.0.0.1:1 DOCKER_CONFIG=<empty-config> crane config --platform linux/amd64 ghcr.io/cybermonklabs/legion/ci@<built>`; no listener on the proxy port, so no request reaches a server; exit 1; 2026-12-07T01:43:14Z. |

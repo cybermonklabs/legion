@@ -196,9 +196,10 @@
 # holds. Any other answer, a 404 among them, and a failure that is no transport error are taken
 # at the try that got them: a 404 says the package does not hold that digest, which is rule 9's
 # whole question, and retrying it would add 150 s for every row the package lacks. The label read
-# runs for a digest the HEAD above just found, so every non-zero exit of that crane, and a
-# `crane config` its own 120-second timeout ended, is a registry that would not answer, and is
-# made again. A row whose every try ended that way is refused as a row this mode could not read,
+# also takes crane's registry answers no retry changes at their first try: MANIFEST_UNKNOWN,
+# NAME_UNKNOWN, BLOB_UNKNOWN, DENIED and UNAUTHORIZED, read from ci-retry.sh's one definition.
+# Other non-zero exits, and a `crane config` its own 120-second timeout ended, are tried again.
+# A row whose every try ended that way is refused as a row this mode could not read,
 # naming the errors and the tries, never as a row the package lacks. A urllib try is bounded at
 # 30 seconds (urlopen's timeout, which bounds each socket operation rather than a whole try, and
 # a name lookup has none), so one read's ladder is 5 x 30 + 150 = 300 s, and the label read's
@@ -258,7 +259,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -761,11 +762,20 @@ def seam_once(command: str, digest: str) -> Reply:
     return Reply("", "", one_line(done.stdout.strip().splitlines()[0]))
 
 
+@cache
+def crane_permanent() -> re.Pattern[str]:
+    """The crane registry-code alternative of retry_fetch's default pattern, not a copy of it."""
+    text = Path(".github/scripts/ci-retry.sh").read_text()
+    piece = re.search(r"\|\^Error: \.\*: \([^)]*\): ", text)
+    if piece is None:
+        raise ValueError("ci-retry.sh carries no crane registry-code pattern")
+    return re.compile(piece[0][1:], re.IGNORECASE | re.MULTILINE)
+
+
 def crane_once(command: list[str]) -> Reply:
-    """One try of rule 10's label read. It runs for a digest the manifest HEAD just found, so a
-    crane that exits non-zero, or that its CRANE_TIMEOUT ends, is a registry that would not
-    answer, a transport error read_ghcr makes again; a crane that will not start at all raises,
-    which read_ghcr takes at that try. `value` is the image config crane printed."""
+    """One try of rule 10's label read. A registry code retry_fetch calls permanent is no
+    transport error; other non-zero exits and timeouts are tried again by read_ghcr.
+    `value` is the image config crane printed."""
     try:
         done = subprocess.run(
             command, capture_output=True, text=True, check=False, timeout=CRANE_TIMEOUT
@@ -774,6 +784,8 @@ def crane_once(command: list[str]) -> Reply:
         return Reply("", "", f"TimeoutExpired: {one_line(error)}")
     if done.returncode != 0:
         stderr = one_line(done.stderr) or "saying nothing on stderr"
+        if crane_permanent().search(done.stderr):
+            raise ValueError(f"exit {done.returncode} ({stderr})")
         return Reply("", "", f"exit {done.returncode} ({stderr})")
     return Reply("0", done.stdout, "")
 

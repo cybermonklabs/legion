@@ -3364,7 +3364,8 @@ def browser_gate(filter, job):
         (f"{SCRIPTS}/gh-read.sh",
          "`.github/scripts/dispatch-browser-run-reads.sh#$script_dir/gh-read.sh` sources it from its own directory and "
          "runs the merge job's read of its own attempt's jobs through its gh_wait_reset, and "
-         f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} prices its margin for that read"),
+         f"{at_browser(BROWSER_READ_ONE_STEP, BROWSER_MERGE)} prices its margin for that read; and "
+         "dispatch-browser-fetch-artifact.sh runs its rate-limit test on a 403 the zip read gets"),
         (f"{ENVOY}/internal/tests3/one-collection.sh",
          f"`.github/scripts/dispatch-browser-wait-for-store.sh#packages/envoy/internal/tests3/one-collection.sh`, which {at_browser(BROWSER_WAIT_STORE_STEP)} runs, "
          f"and {at_browser(BROWSER_STORE_CHECK_STEP)} run it on the file store the shard job starts"),

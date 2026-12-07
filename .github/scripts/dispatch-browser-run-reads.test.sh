@@ -75,19 +75,15 @@ cat > "$work/bin/gh" <<GH
 #
 # A case that writes \`kill-wrapper.<n>\` stages, for that call, a wrapper killed during the
 # attempt: the stand-in kills the script's \`bash -c\` wrapper, so that attempt's redirection
-# has made \`stderr.<n>\` and nothing writes \`status.<n>\`. The wrapper is the parent of the
-# nearest \`timeout\` above this stand-in: the stand-in walks up from its own parent through
-# field 4 of \`/proc/<pid>/stat\`, the parent pid, to the first process whose comm, field 2, is
-# \`(timeout)\`, five generations at most, so the kill reaches the wrapper whatever number of
-# gh-read.sh's processes stand between gh and \`timeout\` (its gh runs this stand-in as a child
-# where a ladder reads its word, and by exec where none does). Two things are what let that
-# walk find the wrapper. It reads \`/proc\`, so a host without \`/proc\` cannot stage the case
-# at all and is refused by name below; and the stand-in \`timeout\` runs the real one with
-# \`exec\`, so the \`timeout\` the walk finds is the real one and its parent the wrapper, where a
-# stand-in that ran it as a child would stand between the two. A walk that finds no
-# \`timeout\`, or a kill that fails, is this harness failing to stage the case and not the
-# script misbehaving, so it says that in its own words and exits 70, a status nothing else in
-# this file answers with. Those words reach the drive's output - the script's wrapper
+# has made \`stderr.<n>\` and nothing writes \`status.<n>\`. The stand-in walks its ancestors'
+# argument lists to the \`bash -c\` wrapper that writes \`\$1/attempts\`, rather than assuming
+# the nearest timer is that wrapper's timer: gh-read.sh can also own a timeout around gh.
+# The \`printf\` in that script and its \`bash\` argv[0] identify the wrapper whose status file
+# must stay unwritten. A host without \`/proc\` cannot stage this case and is refused below.
+# A walk that finds no matching wrapper, or a kill that fails, is this harness failing to
+# stage the case and not the script misbehaving, so it says so and exits 70, a status nothing
+# else in this file answers with.
+# Those words reach the drive's output - the script's wrapper
 # redirects this stand-in's stderr to a file of its own and puts that file back on stderr
 # afterwards - and both cases that stage a kill check that they are not in it, so a kill that
 # failed is red under a name that says this harness could not stage the case.
@@ -125,18 +121,21 @@ printf '%s\n' "\$*" > "$work/calls/call.\$calls"
 if [ -f "$work/kill-wrapper.\$calls" ]; then
   [ ! -f "$work/stderr.\$calls" ] || cat "$work/stderr.\$calls" >&2
   pid=\$PPID wrapper=''
-  for _ in 1 2 3 4 5; do
-    read -r _ comm _ parent _ 2> /dev/null < "/proc/\$pid/stat" || break
-    if [ "\$comm" = '(timeout)' ]; then
-      wrapper=\$parent
+  while [ "\$pid" -gt 1 ]; do
+    read -r _ _ _ parent _ 2> /dev/null < "/proc/\$pid/stat" || break
+    argv=()
+    mapfile -d '' -t argv 2> /dev/null < "/proc/\$pid/cmdline" || break
+    if [ "\${argv[1]:-}" = -c ] && [ "\${argv[3]:-}" = bash ] &&
+      [[ \${argv[2]:-} == *'printf "%s" "\$attempt" > "\$1/attempts"'* ]]; then
+      wrapper=\$pid
       break
     fi
     pid=\$parent
   done
   if [ -z "\$wrapper" ] || ! kill -9 "\$wrapper"; then
-    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: no timeout" \
-      "was found among the processes this stand-in was run by, or the kill of the wrapper" \
-      "above it failed, so what follows is this harness failing and not the script" >&2
+    echo "dispatch-browser-run-reads.test.sh could not stage a killed wrapper: the expected" \
+      "bash -c script was not found among this stand-in's ancestors, or its kill failed;" \
+      "what follows is this harness failing and not the script" >&2
     exit 70
   fi
   exit 1
@@ -313,12 +312,13 @@ timed_waits() {
 }
 
 # The stand-in `timeout`, beside the stand-in `gh` and opted into per call. Each attempt of the
-# ladder calls `timeout` twice, because the attempt carries two bounds: the ladder's own 40 s
-# around the wrapper, and the wrapper's `timeout 30` around gh. This stand-in records the whole
+# ladder carries two wrapper bounds: the ladder's own 40 s around the wrapper, and the
+# wrapper's `timeout 30` around gh. This stand-in records the whole
 # argument list of both, one file per call, whether or not it stands in for that call, so
 # `timeout_calls` and `ladder_args` read the ladder's bound and `gh_bounds` and `gh_bound_args`
-# read the wrapper's, in every drive in this file. gh-read.sh's own rate_limit read is the one
-# call it does not record (the last paragraph here).
+# read the wrapper's, in every drive in this file. The owned-gh invocation inside gh-read.sh
+# and the helper's rate_limit read go straight to the real timeout unrecorded: neither is one
+# of the two wrapper bounds these cases model.
 #
 # Standing in is what is opt-in, and the reason is not the recording: a stand-in every case
 # used would still catch a dropped bound through `timeout_calls`. It is that a call it stands
@@ -351,6 +351,9 @@ timed_waits() {
 cat > "$work/bin/timeout" <<TIMEOUT
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "\${2:-} \${3:-} \${5:-}" = "bash -c owned-gh" ]; then
+  exec $real_timeout "\$@"
+fi
 if [ "\${2:-} \${3:-} \${4:-}" = "gh api rate_limit" ]; then
   exec $real_timeout "\$@"
 fi
@@ -722,11 +725,8 @@ check "the later attempts' too" \
 
 echo "case: an attempt the 30 s bound ended is reported as a timeout and not as a bare refusal"
 # The first of the three cases that read the script's own `timeout 30` as the bound firing,
-# through the stand-in timeout they opt into per call. The two cases that stage a killed wrapper
-# fail without that `timeout 30` as well, the kill they stage reaching the wrapper only through
-# the `timeout` process between gh and the wrapper (without it the nearest `timeout` above gh is
-# the ladder's, whose parent is no wrapper). The
-# stand-in answers 124 at once, so this case costs none of the 150 s a hanging gh under the
+# through the stand-in timeout they opt into per call. The stand-in answers 124 at once,
+# so this case costs none of the 150 s a hanging gh under the
 # real bound would, and it bites either way the bound could go - dropped, and the stand-in is
 # never called at all; changed, and the 30 it recorded is not a 30. The gh here would answer,
 # so the bound is the only thing that can fail this drive.

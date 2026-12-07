@@ -28,5 +28,6 @@ GATE = gate("ci_images", "ci-images", reads=reads(
                                     "helper does, and the copy it fills is what the "
                                     "helper then reads"),
     (".github/actions/install-crane/**", at("ci-images", "./.github/actions/install-crane")),
-    *ci_retry(f"{IMAGE_COPIES}: mirror-ci-images.sh sources it for every registry read that has to succeed"),
+    *ci_retry(f"{IMAGE_COPIES}: mirror-ci-images.sh sources it for every registry read that has to succeed, "
+              f"and {at('ci-images', PACKAGE_STEP)}'s check-ci-images.sh reads crane's permanent registry codes from it"),
 ))

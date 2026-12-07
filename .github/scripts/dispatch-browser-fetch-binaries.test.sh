@@ -82,6 +82,7 @@ old_digest = "sha256:" + hashlib.sha256(old).hexdigest()
 served = blob if mode != "corrupt" else blob[:100] + bytes([blob[100] ^ 0xFF]) + blob[101:]
 STALL_AT = 65_536
 blob_reads = 0
+zip_reads = 0
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -97,7 +98,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.write_log(f"{what} auth={auth} range={self.headers.get('Range', 'none')}")
 
     def do_GET(self):
-        global blob_reads
+        global blob_reads, zip_reads
         port = self.server.server_address[1]
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/repos/o/r/actions/runs/7/artifacts":
@@ -146,8 +147,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(404)
         if self.path in ("/zip", "/old-zip"):
             self.note(self.path[1:])
+            zip_reads += 1
             if self.headers.get("Authorization") != "Bearer test-token":
                 return self.send_error(401)
+            api_mode = mode
+            if mode in ("resumesecondary", "resumebusy", "resumeplain403"):
+                api_mode = {"resumesecondary": "secondarybare", "resumebusy": "apibusy",
+                            "resumeplain403": "apiforbidden"}[mode] if zip_reads == 2 else ""
+            if api_mode in ("apiforbidden", "ratelimited", "secondary", "secondarybare", "apithrottled", "apibusy"):
+                messages = {
+                    "apiforbidden": "Resource not accessible by integration",
+                    "ratelimited": "API rate limit exceeded for installation ID 1.",
+                    "secondary": "You have exceeded a secondary rate limit.",
+                    "secondarybare": "You have exceeded a secondary rate limit.",
+                    "apithrottled": "Too Many Requests",
+                    "apibusy": "Service Unavailable",
+                }
+                body = json.dumps({"message": messages[api_mode]}).encode()
+                self.send_response({"apithrottled": 429, "apibusy": 503}.get(api_mode, 403))
+                if api_mode == "ratelimited":
+                    self.send_header("x-ratelimit-remaining", "0")
+                if api_mode == "secondary":
+                    self.send_header("retry-after", "60")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return self.wfile.write(body)
             self.send_response(302)
             self.send_header("Location", f"http://localhost:{port}/{'blob' if self.path == '/zip' else 'old-blob'}")
             self.send_header("Content-Length", "0")
@@ -162,11 +186,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/blob":
             self.note("blob")
             blob_reads += 1
+            if mode == "range416" and blob_reads == 2:
+                return self.send_error(416)
             # gone: the blob answers 404, an answer no retry changes; busy: 503 every time.
             if mode == "gone":
                 return self.send_error(404)
             if mode == "busy":
                 return self.send_error(503)
+            if mode == "forbidden":
+                return self.send_error(403, "Signature did not match.")
+            if mode == "gateway":
+                return self.send_error(504)
+            if mode == "throttled":
+                return self.send_error(429)
+            if mode == "reset":
+                self.close_connection = True
+                return
             start = 0
             ranged = self.headers.get("Range", "")
             # norange: a host that ignores a range and answers with the whole object.
@@ -181,10 +216,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(206 if start else 200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Length", str(len(body)))
-            if start:
-                self.send_header("Content-Range", f"bytes {start}-{len(served) - 1}/{len(served)}")
+            if start and not (mode == "missingrange" and blob_reads == 2):
+                reported_start = 0 if mode == "wrongrange" and blob_reads == 2 else start
+                self.send_header("Content-Range", f"bytes {reported_start}-{len(served) - 1}/{len(served)}")
             self.end_headers()
-            if mode in ("stall", "short", "norange", "resumecorrupt") and blob_reads == 1:
+            if mode in ("stall", "short", "norange", "resumecorrupt", "resumesecondary", "resumebusy", "resumeplain403", "range416", "wrongrange", "missingrange") and blob_reads == 1:
                 self.wfile.write(body[:STALL_AT])
                 self.wfile.flush()
                 if mode in ("stall", "norange", "resumecorrupt"):
@@ -325,8 +361,8 @@ cases() {
   check "exits 0 ($status)" "$(is "$status" 0)"
   check "unzips the artifact, byte for byte, and nothing beside it" "$(same_tree)"
   check "reads in three attempts" "$(is "$(attempts)" 3)"
-  check "the second attempt is curl's exit 33, with the first attempt's 65536 bytes on disk" \
-    "$(contains "$output" '^attempt 2: curl exit 33, .* 65536 of [0-9]* bytes on disk')"
+  check "the second answer is the whole object, and none was appended to the 65536-byte prefix" \
+    "$(contains "$output" '^attempt 2: curl exit [0-9]*, HTTP 200, .* 65536 of [0-9]* bytes on disk')"
   check "and says the next attempt starts again from byte 0" \
     "$(contains "$output" \
       '^attempt 2 cannot be continued from byte 65536; the next attempt starts again from byte 0$')"
@@ -336,6 +372,21 @@ cases() {
   check "retry_fetch waits 10 s before the second attempt and 20 s before the third" \
     "$(is "$(sleeps)" '10 20')"
   stop
+
+  for mode in range416 wrongrange missingrange; do
+    echo "The $kind: $mode resets a refused or invalid resumed range"
+    start "$kind" "$mode"
+    fetch_as_step 30
+    check "$mode: recovers in three attempts with the first two waits" \
+      "$(is "$status|$(attempts)|$(sleeps)" '0|3|10 20')"
+    check "$mode: recovers the exact artifact and no error-body bytes" "$(same_tree)"
+    check "$mode: requests byte 0, then the partial offset, then byte 0" \
+      "$(is "$(grep '^blob' "$log" | paste -sd ' ')" \
+        'blob auth=no range=none blob auth=no range=bytes=65536- blob auth=no range=none')"
+    check "$mode: explicitly reports resetting the refused range to byte 0" \
+      "$(contains "$output" '^attempt 2 cannot be continued from byte 65536; the next attempt starts again from byte 0$')"
+    stop
+  done
 
   echo "The $kind: a blob whose bytes, read whole from byte 0, are not the artifact's digest: refused after one download"
   start "$kind" corrupt
@@ -373,6 +424,54 @@ cases() {
   check "says retry_fetch's ladder ended at an answer no retry changes" \
     "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 22): attempt 1: curl exit 22, HTTP 404, ")"
   check "waits for nothing" "$(is "$(sleeps)" '')"
+  check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+  stop
+
+  for mode in forbidden apiforbidden; do
+    echo "The $kind: $mode answers 403 with no rate limit: one request"
+    start "$kind" "$mode"
+    fetch_as_step 30
+    check "$mode: exits 1, reads the zip once and waits for nothing" \
+      "$(is "$status|$(grep -c '^zip' "$log")|$(attempts)|$(sleeps)" '1|1|1|')"
+    check "$mode: names the permanent answer using the shared rate-limit test" \
+      "$(contains "$output" "^::error::the $artifact artifact failed on attempt 1 of 5 with an answer no retry changes (exit 22): attempt 1: HTTP 403, and neither its headers nor its message name a rate limit$")"
+    check "logs no error body" "$(is "$(contains "$output" 'Signature did not match\\|Resource not accessible')" false)"
+    check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+    stop
+  done
+
+  for mode in ratelimited secondary secondarybare apithrottled gateway throttled reset; do
+    echo "The $kind: $mode keeps all five zip attempts"
+    start "$kind" "$mode"
+    fetch_as_step 30
+    check "$mode: fails after five zip requests and four waits" \
+      "$(is "$status|$(grep -c '^zip' "$log")|$(attempts)|$(sleeps)" '1|5|5|10 20 40 80')"
+    check "$mode: no permanent 403 answer" \
+      "$(is "$(contains "$output" 'neither its headers nor its message name a rate limit')" false)"
+    check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
+    stop
+  done
+
+  for mode in resumesecondary resumebusy; do
+    echo "The $kind: $mode keeps the partial archive, not the error body"
+    start "$kind" "$mode"
+    fetch_as_step 30
+    check "$mode: passes after the short read, error answer and resumed read" \
+      "$(is "$status|$(attempts)|$(sleeps)" '0|3|10 20')"
+    check "the resumed archive is byte for byte the artifact" "$(same_tree)"
+    check "the error body did not move the resume offset" \
+      "$(is "$(grep '^blob' "$log" | sed -n 2p)" 'blob auth=no range=bytes=65536-')"
+    check "logs no error body" "$(is "$(contains "$output" 'You have exceeded\\|Service Unavailable')" false)"
+    stop
+  done
+
+  echo "The $kind: an API 403 after a short read is permanent and keeps the partial bytes"
+  start "$kind" resumeplain403
+  fetch_as_step 30
+  check "a resumed plain 403 stops on its first answer" \
+    "$(is "$status|$(attempts)|$(sleeps)" '1|2|10')"
+  check "the partial archive is still 65536 bytes, with no error body appended" \
+    "$(contains "$output" '^attempt 2: curl exit 22, HTTP 403, .* 65536 of [0-9]* bytes on disk')"
   check "unzips nothing" "$(is "$(find "$out" -type f | wc -l)" 0)"
   stop
 

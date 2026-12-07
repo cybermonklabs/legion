@@ -442,13 +442,16 @@ retry_fetch() {
     # `|| status=$?` rather than `if ! timeout ...`: under a caller's errexit a bare failing
     # command would end the step here, before this function could retry anything or close the
     # block.
+    # The validated bound belongs to this invocation alone. A traced gh applies the same
+    # bound to its owned child, so a wrapper killed before timeout's alarm cannot orphan
+    # that child and leave gh_wait_reset waiting for its completion.
     status=0
     if [ -n "$errors" ]; then
       # Copied out inside the block, as the command's own standard error would have reached it.
-      timeout "$bound" "$@" > "$buffer" 2> "$errors" || status=$?
+      CI_RETRY_ATTEMPT_BOUND=$bound timeout "$bound" "$@" > "$buffer" 2> "$errors" || status=$?
       cat "$errors" >&2 || true
     else
-      timeout "$bound" "$@" > "$buffer" || status=$?
+      CI_RETRY_ATTEMPT_BOUND=$bound timeout "$bound" "$@" > "$buffer" || status=$?
     fi
     if [ -n "${CI_RETRY_ATTEMPT_LOG:-}" ]; then
       printf 'attempt %s exit %s\n' "$attempt" "$status" >> "$CI_RETRY_ATTEMPT_LOG" || true

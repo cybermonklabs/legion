@@ -143,6 +143,7 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci-retry.sh" "$root/.github/scripts/ci-retry.sh"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
@@ -1066,6 +1067,58 @@ check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
 check "no plain HEAD or GET reached the proxy" \
   "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
 check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
+
+echo "case: rule 10 — crane's captured DENIED and UNAUTHORIZED answers stop at one try"
+# Reuse the package proxy above for the real token and HEAD reads, and stand in for crane
+# alone. It prints the drive's captured stderr, so the check reads the same line CI gets.
+root=$(fixture crane-answers)
+browser_row "$root"
+cat > "$work/bin/crane" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CRANE_LOG:?}"
+cat "${CRANE_SAMPLE:?}" >&2
+exit 1
+SH
+chmod +x "$work/bin/crane"
+answers="$script_dir/testdata/permanent-answers"
+# run_crane <root> <stderr sample>: the real package read, with only crane's reply replaced.
+run_crane() {
+  : > "$work/crane.log"
+  : > "$work/sleeps.log"
+  status=0
+  out=$(PATH="$work/bin:$PATH" CRANE_LOG="$work/crane.log" CRANE_SAMPLE="$2" \
+    python3 "$work/proxy.py" "$1/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
+    "$tls/ghcr.pem" "$tls/ghcr.key" "$work/crane-proxy.log" never-dropped 2>&1) || status=$?
+}
+for name in crane-config-denied crane-config-badlogin crane-config-invalid-token \
+  crane-config-unauthorized crane-config-unauthorized-manifest; do
+  echo "case: rule 10 — $name is one crane attempt"
+  run_crane "$root" "$answers/$name.permanent.stderr"
+  check "$name: fails after one crane run and no waits" \
+    "$(is "$status|$(wc -l < "$work/crane.log")|$(sleeps)" '1|1|')"
+  check "$name: is refused as an answer, not five transport errors" \
+    "$(contains "$out" 'which is not a transport error, so it was not tried again')"
+  check "crane gets the package digest and CI's platform" \
+    "$(is "$(sort -u "$work/crane.log")" "config --platform linux/amd64 $REGISTRY@$BROWSER")"
+done
+
+echo "case: rule 10 — crane's 502 and network failures still make five tries"
+for name in crane-manifest-502 crane-config-refused; do
+  run_crane "$root" "$answers/$name.transient.stderr"
+  check "$name: fails after five crane runs and the four waits" \
+    "$(is "$status|$(wc -l < "$work/crane.log")|$(sleeps)" '1|5|10 20 40 80')"
+  check "$name: reports five transport errors" \
+    "$(contains "$out" 'ended in a transport error at each of its 5 tries')"
+done
+for answer in '429 Too Many Requests' '403 API rate limit exceeded'; do
+  echo "case: rule 10 — crane's HTTP $answer keeps five tries"
+  printf 'Error: fetching config: GET https://ghcr.io/v2/: unexpected status code %s\n' "$answer" \
+    > "$work/crane-http.stderr"
+  run_crane "$root" "$work/crane-http.stderr"
+  check "crane HTTP $answer: five tries and four waits" \
+    "$(is "$status|$(wc -l < "$work/crane.log")|$(sleeps)" '1|5|10 20 40 80')"
+done
+rm "$work/bin/crane"
 
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)

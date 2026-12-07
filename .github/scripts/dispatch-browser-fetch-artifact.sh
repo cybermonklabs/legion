@@ -31,7 +31,7 @@
 # that changes either. This script reads the same artifact by its REST address, ends an attempt
 # whose connection stays below DISPATCH_BROWSER_FETCH_SPEED_LIMIT bytes a second for
 # DISPATCH_BROWSER_FETCH_SPEED_TIME seconds (curl's --speed-limit and --speed-time), and resumes
-# the next attempt at the byte the last one reached (curl's --continue-at), on a new connection.
+# the next attempt at the byte the last one reached (curl's --range), on a new connection.
 #
 # Both of its reads go through retry_fetch, .github/scripts/ci-retry.sh, the one retry every
 # download of this repository's CI goes through (dispatch://INFRA-1545, R2): the read of the
@@ -48,8 +48,8 @@
 # before it is unzipped. An artifact whose record carries no sha256 digest is refused before any
 # byte of it is read, since nothing could then show that the bytes read are the bytes uploaded;
 # each of the 56 artifacts of run 46566060205, its binaries and its dashboard among them, carries
-# one. An attempt that cannot be continued (curl's exit 33, or more bytes on disk than the
-# artifact's size) and an attempt whose zip, resumed from an earlier attempt's bytes, fails the
+# one. An attempt that cannot be continued (a range answered with the whole object, curl's exit
+# 33, or more bytes on disk than the artifact's size) and an attempt whose resumed zip fails the
 # digest delete the zip, so the next attempt starts again from byte 0.
 #
 # AN ANSWER NO RETRY CHANGES ends a read at the attempt that got it (dispatch://INFRA-1545, R1):
@@ -57,8 +57,10 @@
 # is curl -f's 401, 404 or 410 and not its 403, which GitHub's REST API answers a rate limit with.
 # The zip's reads this script's own attempt line, whose HTTP status is curl's `-w` and no
 # server's text: a 401, 404 or 410 of the artifact's address, and an attempt that read the whole
-# zip from byte 0 and found it of another sha256, which is one download. A 403 there, a 5xx, a
-# stall and a resumed zip that fails the digest are retried.
+# zip from byte 0 and found it of another sha256, which is one download. A 403 is permanent
+# unless gh-read.sh's shared header/message test names a rate limit. curl keeps the final
+# headers and error body for that test; no error body reaches the log or stays in the zip.
+# A rate-limit 403, a 5xx, a stall and a resumed zip that fails the digest are retried.
 #
 # Each step's `timeout-minutes` holds the ladders of both reads, and the step's own comment
 # derives it. DISPATCH_BROWSER_FETCH_SPEED_LIMIT (1048576) and DISPATCH_BROWSER_FETCH_SPEED_TIME
@@ -159,13 +161,16 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # The attempts at the zip. retry_fetch runs the `bash -c` text below as its program, so the
 # attempts are the helper's five and no more. The text gets the work directory, the zip's path,
 # the artifact's address, size and digest, the two low-speed settings and the awk program above
-# as $1 to $8. It counts its own attempt in $work/attempts, because retry_fetch tells its command
-# nothing of which attempt it is. --location follows the API's redirect to the blob's signed
-# address; curl sends a header given with -H to the host it was given for and to no other, so the
-# token stays with the API. --continue-at - starts where the file on disk ends, which is byte 0
-# on the first attempt and after an attempt that deleted the zip. The text writes nothing on
-# standard output: its line goes to standard error, and curl's answer to the zip and to files of
-# the work directory.
+# as $1 to $8, and gh-read.sh as $9. It counts its own attempt in $work/attempts, because
+# retry_fetch tells its command nothing of which attempt it is. --location follows the API's
+# redirect to the blob's signed address; curl sends a header given with -H to the host it was
+# given for and to no other, so the token stays with the API.
+# Each answer goes to a part file: --range asks for the bytes after the archive on disk, but,
+# unlike --continue-at, does not replace a resumed HTTP error with curl's range-refusal 33
+# before its body can be read. Only archive bytes (a 200 from byte 0 or a 206) join the zip;
+# --fail-with-body keeps an error body separate for the 403 test, never in the log or archive.
+# A resumed request answered 200 cannot be continued and the next attempt starts from byte 0.
+# The text writes nothing on standard output: its line goes to standard error.
 #
 # THE BOUND, 150 s AN ATTEMPT, IS READ OFF THE BINARIES' SIZE. Their zip is about 107 MB. A read
 # held just above the speed limit of 1 MiB a second, which the low-speed bound never ends, takes
@@ -179,29 +184,61 @@ echo "artifact $name, id $id, the highest of the $held the run holds under that 
 # dashboard's zip is read with the same bound, which holds any zip up to the binaries' size.
 printf '0' > "$work/attempts"
 zip="$work/$name.zip"
-zip_permanent='^attempt [0-9]+: curl exit 22, HTTP (401|404|410), |^attempt [0-9]+ read all [0-9]+ bytes from byte 0, and their sha256 is not the one the artifact names'
-# shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $8 and its own variables
+zip_permanent='^attempt [0-9]+: curl exit 22, HTTP (401|404|410), |^attempt [0-9]+ read all [0-9]+ bytes from byte 0, and their sha256 is not the one the artifact names|^attempt [0-9]+: HTTP 403, and neither its headers nor its message name a rate limit$'
+# shellcheck disable=SC2016 # the shell retry_fetch runs expands $1 to $9 and its own variables
 if ! CI_RETRY_PERMANENT_ERROR=$zip_permanent retry_fetch "the $name artifact" 150 -- bash -c '
   attempt=$(( $(cat "$1/attempts") + 1 ))
   printf "%s" "$attempt" > "$1/attempts"
   before=$(awk "$8" /proc/net/snmp 2> /dev/null) || before=unknown
   from=$(stat -c %s "$2" 2> /dev/null || echo 0)
+  range=()
+  [ "$from" -eq 0 ] || range=(--range "$from-")
+  : > "$1/part"
   status=0
-  curl -sS --fail --location --connect-timeout 10 --max-time 140 \
-    --speed-limit "$6" --speed-time "$7" --continue-at - -H @"$1/auth" \
+  curl -sS --fail-with-body --location --connect-timeout 10 --max-time 140 \
+    --speed-limit "$6" --speed-time "$7" "${range[@]}" -H @"$1/auth" \
     -w "%{http_code} %{size_download} %{speed_download} %{time_total}\n" \
-    -o "$2" "$3" > "$1/written" 2> "$1/error" || status=$?
+    --dump-header "$1/headers" -o "$1/part" "$3" > "$1/written" 2> "$1/error" || status=$?
   after=$(awk "$8" /proc/net/snmp 2> /dev/null) || after=unknown
   read -r code got speed took < "$1/written"
+  {
+    printf "%s\n%s\n" "${code:-none}" "$3"
+    awk "/^HTTP\\// { headers = \"\"; next }
+      { sub(/\r$/, \"\"); headers = headers \$0 \"\\n\" }
+      END { printf \"%s\", headers }" "$1/headers"
+  } > "$1/answer"
+  source "$9" || exit "$?"
+  continued=yes
+  if [ "${code:-}" = 206 ]; then
+    content_range=$(_gh_read_header content-range "$1/answer")
+    if ! [[ $content_range =~ ^[Bb][Yy][Tt][Ee][Ss]\ ([0-9]+)-[0-9]+/([0-9]+|\*)$ ]] ||
+      ! [ "${BASH_REMATCH[1]}" -eq "$from" ]; then
+      continued=
+      echo "attempt $attempt: HTTP 206 has no Content-Range starting at byte $from" >&2
+    fi
+  fi
+  if [ -n "$continued" ] && { { [ "${code:-}" = 200 ] && [ "$from" -eq 0 ]; } || [ "${code:-}" = 206 ]; }; then
+    if [ "$from" -eq 0 ]; then
+      mv "$1/part" "$2" || exit "$?"
+    else
+      cat "$1/part" >> "$2" || exit "$?"
+    fi
+  fi
   have=$(stat -c %s "$2" 2> /dev/null || echo 0)
   lost=unknown
   [ "$before" = unknown ] || [ "$after" = unknown ] || lost=$((after - before))
   echo "attempt $attempt: curl exit $status, HTTP ${code:-none}, ${got:-0} bytes in ${took:-0} s" \
     "(${speed:-0} bytes/s), $have of $4 bytes on disk, $lost TCP segments retransmitted" \
     "$(head -c 300 "$1/error" | tr "\n" " ")" >&2
+  if [ "${code:-}" = 403 ] && [ "$status" -eq 22 ]; then
+    if ! _gh_read_rate_limit "$1/answer" "$1/part"; then
+      echo "attempt $attempt: HTTP 403, and neither its headers nor its message name a rate limit" >&2
+    fi
+  fi
   failed=$status
   [ "$failed" -ne 0 ] || failed=1
-  if [ "$have" -gt "$4" ] || [ "$status" -eq 33 ]; then
+  if [ "$have" -gt "$4" ] || [ "$status" -eq 33 ] || [ "${code:-}" = 416 ] ||
+    [ -z "$continued" ] || { [ "$from" -gt 0 ] && [ "${code:-}" = 200 ]; }; then
     echo "attempt $attempt cannot be continued from byte $have;" \
       "the next attempt starts again from byte 0" >&2
     rm -f "$2"
@@ -220,7 +257,7 @@ if ! CI_RETRY_PERMANENT_ERROR=$zip_permanent retry_fetch "the $name artifact" 15
     exit 1
   fi
 ' fetch-attempt "$work" "$zip" "$url" "$size" "$digest" "$speed_limit" "$speed_time" \
-  "$retransmitted"; then
+  "$retransmitted" "$script_dir/gh-read.sh"; then
   echo "::error::the $name artifact was not read whole in $(cat "$work/attempts") attempts" \
     "($(stat -c %s "$zip" 2> /dev/null || echo 0) of $size bytes on disk, each attempt's line" \
     "above says how it ended): a failed read of the run's artifact, not a failed browser row" >&2
