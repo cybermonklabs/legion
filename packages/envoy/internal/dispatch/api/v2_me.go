@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -247,7 +248,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[myAnswersV2Query](r).pageQuery
 	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset)
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first model.MyAnswersResponse
+		var first displaymodel.MyAnswersResponse
 		first, err = s.readMyAnswers(r, caller, 1, 0)
 		answers.Total = first.Total
 	}

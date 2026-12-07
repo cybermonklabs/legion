@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -450,7 +451,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	response := serveSearch(handler, searchAs("/api/v1/search?q=marrowquill", "alice", client))
 	search := searchIDOf(t, "alice's search for marrowquill", response)
 	rank := map[string]int{}
-	for index, hit := range decodeBody[model.SearchResponse](t, response).Results {
+	for index, hit := range decodeBody[displaymodel.SearchResponse](t, response).Results {
 		rank[hit.Kind+" "+hit.ID] = index + 1
 	}
 	seenHit, hiddenHit := "issue "+seen.Key, "issue "+hidden.Key

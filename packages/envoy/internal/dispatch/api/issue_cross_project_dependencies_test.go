@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -925,7 +926,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 		}
 		return count
 	}
-	record := func(what, issue string) model.CheckResult {
+	record := func(what, issue string) displaymodel.CheckResult {
 		t.Helper()
 		before := resultsOn(approved)
 		recorded := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token,

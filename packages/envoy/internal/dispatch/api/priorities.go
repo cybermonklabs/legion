@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -99,12 +100,12 @@ func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) b
 // read off the row's own JSON (prioritystore.Node.Attribute) rather than walked out of the
 // tuple log, which answers the same value at the cost of a read per attribute, and an attribute
 // never written reads as the empty string.
-func priorityFrom(node prioritystore.Node) model.Priority {
+func priorityFrom(node prioritystore.Node) displaymodel.Priority {
 	title, _ := node.Attribute(prioritystore.AttributeTitle)
 	description, _ := node.Attribute(prioritystore.AttributeDescription)
 	owner, _ := node.Attribute(prioritystore.AttributeOwner)
 	order, _ := node.Attribute(prioritystore.AttributeRank)
-	return model.Priority{
+	return displaymodel.Priority{
 		ID:          node.ID,
 		Title:       title,
 		Description: description,
@@ -121,7 +122,7 @@ func priorityFrom(node prioritystore.Node) model.Priority {
 // where it stands (shapeBuilt) as a comment's write answers the tree of its body. The handler
 // builds it before it stores the description's tree, so the store finds that reading in the
 // process's cache rather than reading the description again.
-func priorityAnswer(priority model.Priority, trees bool) model.Priority {
+func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
@@ -129,11 +130,11 @@ func priorityAnswer(priority model.Priority, trees bool) model.Priority {
 }
 
 // readPriorityTrees gives each listed row the tree of its description, and whether Parse takes
-// that description whole (model.Priority.DescriptionTreeExact), for a caller that sent
+// that description whole (displaymodel.Priority.DescriptionTreeExact), for a caller that sent
 // `Dispatch-Trees: 1`, read as a comment list reads its bodies' (displayTreeReader), so the page
 // parses no description: the listing of either version calls it on the rows it answers. The rows
 // must be final, since resolve fills each field registered where it stands.
-func (s *server) readPriorityTrees(r *http.Request, rows []model.PriorityRow) {
+func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range rows {
 		row := &rows[index]
@@ -192,7 +193,7 @@ type createPriorityInput struct {
 	Title string `json:"title" required:"true"`
 	// Description is markdown of any length: nothing bounds it, as nothing bounds the text of
 	// any other node, and a reader who wants a sentence reads its first line. A reader is shown
-	// the tree the server reads it into (model.Priority.DescriptionTree), which holds marks
+	// the tree the server reads it into (displaymodel.Priority.DescriptionTree), which holds marks
 	// nested past pmdoc's bound as text, so no reader's browser parses the markdown itself.
 	Description string `json:"description"`
 	// Owner is who holds the priority, written as the person who wrote it wrote it.
@@ -275,7 +276,7 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	// The row the create wrote, built from what it wrote rather than read back: Create writes
 	// the state live, the time and the writer this handler handed it, and nothing else touches
 	// the row inside that transaction.
-	answer := priorityAnswer(model.Priority{
+	answer := priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
 		Description: input.Description,

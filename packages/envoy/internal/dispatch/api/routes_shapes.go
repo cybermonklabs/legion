@@ -49,8 +49,8 @@ type routeAnswer struct {
 // model.ArtifactReview while the GET beside them names []artifactReviewRead - the handlers write
 // what docs.QueueReview returned, and the dashboard draws the read rather than the write's answer
 // (ApprovalChip.tsx invalidates and refetches); and a model that carries its own tree field needs
-// no shaped read at all, which is why model.MyAnswersResponse, model.MyRepliesResponse and
-// model.SearchResponse stand as they are.
+// no shaped read at all, which is why displaymodel.MyAnswersResponse, displaymodel.MyRepliesResponse and
+// displaymodel.SearchResponse stand as they are.
 type routeShape struct {
 	// Status is the status the route answers when it succeeds.
 	Status int
