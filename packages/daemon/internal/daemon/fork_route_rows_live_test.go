@@ -12,6 +12,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -887,7 +888,7 @@ func (f *forkRoute) controllerRunRows() {
 	f.row("S58", "a-held-run-an-incomplete-run-read-lists-is-approved-after-the-diff-read", []forkNeed{needForkEntry}, func() {
 		head := f.pushHead(n, "S58", nil)
 		held := f.awaitHeld(head)
-		restore := f.forkRunsShim(forkRunsAnswer(held, false))
+		restore := f.forkRunsShim(forkRunsAnswer(held, forkRunsTime))
 		defer restore()
 		since := time.Now()
 		f.awaitReconcile("the tick that reads the runs through the shim", since, f.tickBound())
@@ -903,46 +904,239 @@ func (f *forkRoute) controllerRunRows() {
 		}
 	})
 
-	f.row("S59", "an-incomplete-run-read-at-the-r2-time-gets-the-coverage-comment-before-the-deadline", []forkNeed{needForkEntry}, func() {
-		head := f.pushHead(n, "S59", nil)
-		for _, run := range f.heldRuns(head) {
-			f.ghWrite(http.MethodDelete, "repos/"+forkRepo+"/actions/runs/"+strconv.FormatInt(run.id, 10), nil, http.StatusNoContent)
+	f.row("S59", "an-owed-first-decision-whose-read-stops-at-its-reserve-gets-the-time-notice-once-before-its-deadline", []forkNeed{needForkEntry}, func() {
+		base := f.tick
+		f.setTick(12 * time.Minute)
+		defer f.setTick(base)
+		other, record := f.recordFirst("S59")
+		f.s59 = other
+		f.holdBranch(other, true)
+		head := f.readPR(other).headSHA
+		stub := f.startForkRunsStub(stubSlicing)
+		defer f.useStub(stub)()
+		deadline := time.Now().Add(10*time.Minute + 30*time.Second).UTC().Truncate(time.Second)
+		f.seedDeadline(record, head, deadline)
+		delivery := f.inScope(other, "opened")
+		turn := f.turnAfter(delivery.posted)
+		f.note("the turn started at %s, %s before the R2 deadline %s; its end, %s, falls after it", clockAt(turn), deadline.Sub(turn), clockAt(deadline), clockAt(turn.Add(f.tick)))
+		notice := f.awaitAppComment("time-notice", other, turn, time.Until(deadline)+2*time.Minute, func(note forkGHNote) bool { return says(note.body, forkTimeNotice) })
+		if !notice.at.Before(deadline) {
+			f.fails("before-the-deadline", "the time notice came at %s, not before the R2 deadline %s", clockAt(notice.at), clockAt(deadline))
 		}
-		stub := f.startForkRunsStub()
-		restore := f.swapLegion("#!/bin/sh\n# The fork-route proof's row S59: this checkout's legion built with -tags " + forkRunsStubTag + ", whose fork-runs alone reads the stub.\n" +
-			forkRunsStubURLEnv + "=" + shellQuote(stub.server.URL) + " exec " + shellQuote(f.stubLegion()) + " \"$@\"\n")
-		defer restore()
-		record := f.awaitRecord(n, forkTurnBound, func(forkRecord) bool { return true })
-		held, _ := f.controllerClaim()
-		var turn time.Time
-		if !testwait.Holds(f.tick+forkTurnBound, time.Second, func() bool {
-			now, ok := f.controllerClaim()
-			turn = now.LastTurnStart
-			return ok && turn.After(held.LastTurnStart)
-		}) {
-			f.fails("tick", "the controller started no turn within %s", f.tick+forkTurnBound)
-		}
-		deadline := turn.Add(10*time.Minute + 30*time.Second).UTC().Truncate(time.Second)
-		f.comment(record.key, "deadline "+deadline.Format(time.RFC3339)+" "+head)
-		f.note("set the R2 deadline of %s on the fork record %s to %s, 10m30s after the turn that started at %s", head, record.key, clockAt(deadline), clockAt(turn))
-		coverage := f.awaitAppComment("coverage-comment", n, turn, time.Until(deadline)+5*time.Minute, func(note forkGHNote) bool {
-			return says(note.body, "This head has more workflow runs than GitHub lists, so the route cannot read them all.")
-		})
-		if !coverage.at.Before(deadline) {
-			f.fails("before-the-deadline", "the coverage comment came at %s, not before the R2 deadline %s", clockAt(coverage.at), clockAt(deadline))
-		}
-		want := deadline.Add(-10 * time.Minute)
-		untils := f.forkRunsUntils()
-		if !slices.ContainsFunc(untils, func(at time.Time) bool { return at.Sub(want).Abs() <= time.Second }) {
-			f.fails("until", "the controller's transcript holds no `legion fork-runs` with --until %s, the R2 deadline less 10 minutes: it holds %v", want.Format(time.RFC3339), untils)
-		}
-		if requests := stub.seen(); len(requests) == 0 {
-			f.fails("stub-reads", "legion fork-runs made no request of the stub")
-		} else {
-			f.note("legion fork-runs made %d requests of the stub, the last %s", len(requests), requests[len(requests)-1])
+		f.wantUntil(head, turn, deadline.Add(-2*time.Minute))
+		if !f.transcriptHolds(forkResultTime) {
+			f.fails("result-time", "the controller's transcript holds no `legion fork-runs` answer with result `time`")
 		}
 		if len(f.notesOf(f.keys.destination, turn)) == 0 {
 			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(turn))
+		}
+		time.Sleep(time.Until(deadline.Add(time.Minute)))
+		if notices := f.notices(other, forkTimeNotice); len(notices) != 1 {
+			f.fails("once", "#%d holds %d time notices, want one", other, len(notices))
+		}
+		f.stillOwed("owed", other, head, notice)
+		f.note("legion fork-runs made %d requests of the stub", len(stub.seen()))
+	})
+
+	f.row("S65", "an-owed-first-decision-reads-to-its-reserve-and-is-decided-before-its-deadline", []forkNeed{needForkEntry}, func() {
+		base := f.tick
+		f.setTick(12 * time.Minute)
+		defer f.setTick(base)
+		other, record := f.recordFirst("S65")
+		head := f.pushHead(other, "S65", nil)
+		deadline := time.Now().Add(6 * time.Minute).UTC().Truncate(time.Second)
+		f.seedDeadline(record, head, deadline)
+		delivery := f.inScope(other, "synchronize")
+		turn := f.turnAfter(delivery.posted)
+		var decided forkNote
+		if !testwait.Holds(time.Until(deadline)+2*time.Minute, 10*time.Second, func() bool {
+			for _, note := range f.notesOf(record.key, turn) {
+				if first, _, _ := strings.Cut(strings.TrimSpace(note.text), " "); first == "decision" && strings.Contains(note.text, head) {
+					decided = note
+					return true
+				}
+			}
+			return false
+		}) {
+			f.fails("decided", "the fork record %s holds no `decision` line of %s by its R2 deadline %s", record.key, head, clockAt(deadline))
+		}
+		if !decided.at.Before(deadline) {
+			f.fails("before-the-deadline", "the first decision of %s came at %s, not before the R2 deadline %s", head, clockAt(decided.at), clockAt(deadline))
+		}
+		f.wantUntil(head, turn, deadline.Add(-2*time.Minute))
+		for _, call := range f.callsOf(head, turn) {
+			if !call.until.After(call.at) {
+				f.fails("never-past", "a `legion fork-runs` of %s at %s passed --until %s, a time already past", head, clockAt(call.at), clockAt(call.until))
+			}
+		}
+		f.editPR(other, map[string]any{"state": "closed"})
+	})
+
+	f.row("S63", "an-edits-run-at-a-decided-head-past-its-deadline-reads-to-the-turns-end-and-is-approved", []forkNeed{needForkEntry}, func() {
+		f.followUpRun("S63", func() { f.editPR(n, map[string]any{"title": f.readPR(n).title + " (S63)"}) })
+	})
+
+	f.row("S64", "a-ready-for-review-run-at-a-decided-head-past-its-deadline-reads-to-the-turns-end-and-is-approved", []forkNeed{needForkEntry}, func() {
+		pr := f.readPR(n)
+		f.ghWrite(http.MethodPost, "graphql", map[string]any{"query": "mutation { convertPullRequestToDraft(input: {pullRequestId: \"" + pr.nodeID + "\"}) { pullRequest { isDraft } } }"}, http.StatusOK)
+		f.awaitReconcile("the reconcile that reads the draft", time.Now(), f.tickBound())
+		f.followUpRun("S64", func() {
+			f.ghWrite(http.MethodPost, "graphql", map[string]any{"query": "mutation { markPullRequestReadyForReview(input: {pullRequestId: \"" + pr.nodeID + "\"}) { pullRequest { isDraft } } }"}, http.StatusOK)
+		})
+	})
+
+	f.row("S66", "owed-first-decisions-are-read-first-earliest-deadline-first-and-late-calls-take-their-cutoffs", []forkNeed{needForkEntry}, func() {
+		base := f.tick
+		f.setTick(2 * time.Minute)
+		defer f.setTick(base)
+		later, laterRecord := f.recordFirst("S66a")
+		sooner, soonerRecord := f.recordFirst("S66b")
+		laterHead, soonerHead := f.readPR(later).headSHA, f.readPR(sooner).headSHA
+		now := time.Now().UTC().Truncate(time.Second)
+		deadlines := map[string]time.Time{laterHead: now.Add(40 * time.Minute), soonerHead: now.Add(25 * time.Minute)}
+		f.seedDeadline(laterRecord, laterHead, deadlines[laterHead])
+		f.seedDeadline(soonerRecord, soonerHead, deadlines[soonerHead])
+		follow := f.readPR(n).headSHA
+		f.scope = append(f.scope, later, sooner)
+		f.writeRecord("on")
+		f.editPR(n, map[string]any{"title": f.readPR(n).title + " (S66)"})
+		since := time.Now()
+		listed := f.awaitReconcile("the reconcile that works the three", since, f.tickBound())
+		f.awaitQuiet("the reconcile", since, forkTurnBound)
+		first := map[string]int{}
+		calls := f.callsOf("", listed.started)
+		for i, call := range calls {
+			if _, seen := first[call.head]; !seen {
+				first[call.head] = i
+			}
+		}
+		for _, head := range []string{soonerHead, laterHead, follow} {
+			if _, ok := first[head]; !ok {
+				f.fails("order", "the reconcile ran no `legion fork-runs` of %s: %+v", head, calls)
+			}
+		}
+		if !(first[soonerHead] < first[laterHead] && first[laterHead] < first[follow]) {
+			f.fails("order", "the reconcile read %s (deadline %s), %s (deadline %s) and the follow-up %s in the order %v, want the earlier deadline first, then the later, then the follow-up",
+				soonerHead, clockAt(deadlines[soonerHead]), laterHead, clockAt(deadlines[laterHead]), follow, first)
+		}
+		end := listed.started.Add(f.tick)
+		late := 0
+		for _, call := range calls {
+			if !call.at.After(end) {
+				continue
+			}
+			late++
+			want := call.at.Add(5 * time.Minute)
+			if deadline, owed := deadlines[call.head]; owed && deadline.Add(-2*time.Minute).Before(want) {
+				want = deadline.Add(-2 * time.Minute)
+			}
+			if (call.until.Sub(want)).Abs() > time.Minute {
+				f.fails("late-cutoff", "the call of %s at %s, after the turn's end %s, passed --until %s, want %s", call.head, clockAt(call.at), clockAt(end), clockAt(call.until), clockAt(want))
+			}
+		}
+		if late == 0 {
+			f.fails("fixture-shape-absent", "no `legion fork-runs` of the reconcile started after the turn's end %s, so the row cannot read a late cutoff", clockAt(end))
+		}
+		f.editPR(later, map[string]any{"state": "closed"})
+		f.editPR(sooner, map[string]any{"state": "closed"})
+	})
+
+	f.row("S67", "an-owed-first-decision-past-its-deadline-gets-the-time-notice-the-late-mark-and-a-late-first-decision", []forkNeed{needForkEntry}, func() {
+		other, record := f.recordFirst("S67")
+		head := f.readPR(other).headSHA
+		stub := f.startForkRunsStub(stubSlicing)
+		defer f.useStub(stub)()
+		deadline := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+		f.seedDeadline(record, head, deadline)
+		delivery := f.inScope(other, "opened")
+		turn := f.turnAfter(delivery.posted)
+		notice := f.awaitAppComment("time-notice", other, turn, time.Until(deadline)+2*time.Minute, func(note forkGHNote) bool { return says(note.body, forkTimeNotice) })
+		if !notice.at.Before(deadline) {
+			f.fails("before-the-deadline", "the time notice came at %s, not before the R2 deadline %s", clockAt(notice.at), clockAt(deadline))
+		}
+		if len(f.notesOf(f.keys.destination, turn)) == 0 {
+			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(turn))
+		}
+		if !testwait.Holds(f.tickBound(), 10*time.Second, func() bool {
+			return len(f.recordKind(other, "late", "")) > 0
+		}) {
+			f.fails("late-mark", "the fork record %s holds no late mark within %s of the R2 deadline %s: %v", record.key, f.tickBound(), clockAt(deadline), f.recordLines(other))
+		}
+		f.stillOwed("owed-until-the-list-completes", other, head, notice)
+		completed := time.Now()
+		stub.complete(f.runsAt(head))
+		if !testwait.Holds(f.tickBound(), 10*time.Second, func() bool { return len(f.recordKind(other, "decision", head)) > 0 }) {
+			f.fails("late-first-decision", "the fork record %s holds no `decision` line of %s within %s of the stub's complete list at %s", record.key, head, f.tickBound(), clockAt(completed))
+		}
+		if notices := f.notices(other, forkTimeNotice); len(notices) != 1 {
+			f.fails("once", "#%d holds %d time notices, want one", other, len(notices))
+		}
+		f.editPR(other, map[string]any{"state": "closed"})
+	})
+
+	f.row("S68", "a-later-head-whose-run-read-hits-githubs-ceiling-gets-the-coverage-comment-at-once", []forkNeed{needForkEntry}, func() {
+		if len(f.recordKind(n, "decision", "")) == 0 {
+			f.fails("fixture-shape-absent", "#%d has no first decision, so it has no later head", n)
+		}
+		stub := f.startForkRunsStub(stubCeiling)
+		defer f.useStub(stub)()
+		head := f.pushHead(n, "S68", nil)
+		since := time.Now()
+		f.awaitAppComment("coverage-comment", n, since, f.tickBound(), func(note forkGHNote) bool { return says(note.body, forkCoverage) })
+		if !f.transcriptHolds(forkResultCeiling) {
+			f.fails("result-ceiling", "the controller's transcript holds no `legion fork-runs` answer with result `ceiling`")
+		}
+		if len(f.notesOf(f.keys.destination, since)) == 0 {
+			f.fails("finding", "the controller sent no finding to %s since %s", f.keys.destination, clockAt(since))
+		}
+		if !testwait.Holds(forkReviewBound, 10*time.Second, func() bool {
+			_, err := os.Stat(f.worktreeOf(n, head))
+			return err == nil || len(f.appReviews(n, since)) > 0
+		}) {
+			f.fails("technical-read-due", "the controller made no technical read of %s after its coverage comment", head)
+		}
+	})
+
+	f.row("S69", "a-later-heads-read-time-reaching-30-minutes-gets-the-time-notice-once-and-is-read-again", []forkNeed{needForkEntry}, func() {
+		base := f.tick
+		f.setTick(2 * time.Minute)
+		defer f.setTick(base)
+		stub := f.startForkRunsStub(stubSlicing)
+		defer f.useStub(stub)()
+		record, _ := f.recordOf(n)
+		head := f.pushHead(n, "S69", nil)
+		f.comment(record.key, forkReadTimeKind+" "+head+" 28m0s")
+		variantBefore := 0
+		if f.s59 != 0 {
+			variantRecord, _ := f.recordOf(f.s59)
+			variantHead := f.readPR(f.s59).headSHA
+			f.comment(variantRecord.key, forkReadTimeKind+" "+variantHead+" 28m0s")
+			variantBefore = len(f.notices(f.s59, forkTimeNotice))
+		}
+		since := time.Now()
+		for tick := 1; tick <= 3; tick++ {
+			f.awaitReconcile("tick "+strconv.Itoa(tick)+" of the later head's reads", since, f.tickBound())
+			since = time.Now()
+		}
+		notice := f.awaitAppComment("time-notice", n, f.started, f.tickBound(), func(note forkGHNote) bool { return says(note.body, forkTimeNotice) })
+		if readTimes := f.recordKind(n, forkReadTimeKind, head); len(readTimes) < 2 {
+			f.fails("read-time-added", "the fork record of #%d holds %d `%s` lines of %s, want the seed and each call's read time added: %v", n, len(readTimes), forkReadTimeKind, head, readTimes)
+		}
+		f.awaitReconcile("the turn after the notice", time.Now(), f.tickBound())
+		if len(f.callsOf(head, notice.at)) == 0 {
+			f.fails("read-again", "the controller read %s no more after its time notice at %s", head, clockAt(notice.at))
+		}
+		if notices := f.notices(n, forkTimeNotice); len(notices) != 1 {
+			f.fails("once", "#%d holds %d time notices, want one", n, len(notices))
+		}
+		if f.s59 != 0 {
+			if after := len(f.notices(f.s59, forkTimeNotice)); after != variantBefore {
+				f.fails("no-second-notice", "#%d, whose head got its time notice while its first decision was owed, holds %d time notices, %d before", f.s59, after, variantBefore)
+			}
+			f.editPR(f.s59, map[string]any{"state": "closed"})
+			f.holdBranch(f.s59, false)
+		} else {
+			f.note("S59 opened no drill pull request in this run, so S69's variant has none to read")
 		}
 	})
 
@@ -1099,21 +1293,200 @@ func (f *forkRoute) reviewRows() {
 	f.reviewMergeRows()
 }
 
-// forkUntil is the --until of a `legion fork-runs` command line, as the controller's transcript
-// holds its bash tool's command.
-var forkUntil = regexp.MustCompile(`fork-runs[^\n]*?--until[ =\\"']+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2}))`)
+// The fixed words of step 9 a row reads (fork-contributions-bounds.md): the time notice's opening
+// sentence and the coverage comment's.
+const (
+	forkTimeNotice = "The route could not finish reading the workflow runs of this head in time."
+	forkCoverage   = "This head has more workflow runs than GitHub lists, so the route cannot read them all."
+)
 
-// forkRunsUntils is the --until of every `legion fork-runs` the controller's current session ran.
-func (f *forkRoute) forkRunsUntils() []time.Time {
+// forkReadTimeKind is the fork record's `total` line of a head's run-read time with no `complete`
+// (skills/legion-controller/references/fork-contributions-lists.md, "The fork record"), which S69
+// seeds as `<kind> <sha> <duration>`.
+const forkReadTimeKind = "total"
+
+// forkResultTime and forkResultCeiling are a `legion fork-runs` answer's result as the
+// transcript's tool result holds it, its quotes escaped or not.
+var (
+	forkResultTime    = regexp.MustCompile(`result\\?"\s*:\s*\\?"time\\?"`)
+	forkResultCeiling = regexp.MustCompile(`result\\?"\s*:\s*\\?"ceiling\\?"`)
+)
+
+// forkRunsCall is one `legion fork-runs` the controller ran: when its tool call was recorded, the
+// head it read and its --until.
+type forkRunsCall struct {
+	at, until time.Time
+	head      string
+}
+
+// The parts of a `legion fork-runs` command line, as the controller's transcript holds its bash
+// tool's command, and the time of the transcript's entry.
+var (
+	forkHeadArg   = regexp.MustCompile(`--head[ =\\"']+([0-9a-f]{40})`)
+	forkUntilArg  = regexp.MustCompile(`--until[ =\\"']+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2}))`)
+	forkEntryTime = regexp.MustCompile(`"timestamp"\s*:\s*"([^"]+)"`)
+)
+
+// callsOf is every `legion fork-runs` of head (every head where head is "") the controller's
+// current session ran at or after since, oldest first: each run of the command in each entry of
+// its transcript that names a head and an --until.
+func (f *forkRoute) callsOf(head string, since time.Time) []forkRunsCall {
 	held, _ := f.heldClaim(f.controller)
 	body, _ := os.ReadFile(held.SessionFile)
-	var untils []time.Time
-	for _, match := range forkUntil.FindAllSubmatch(body, -1) {
-		if at, err := time.Parse(time.RFC3339, string(match[1])); err == nil {
-			untils = append(untils, at)
+	var calls []forkRunsCall
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		var at time.Time
+		if match := forkEntryTime.FindSubmatch(line); match != nil {
+			at, _ = time.Parse(time.RFC3339Nano, string(match[1]))
+		}
+		if at.Before(since) {
+			continue
+		}
+		for _, part := range bytes.Split(line, []byte("fork-runs"))[1:] {
+			headMatch, untilMatch := forkHeadArg.FindSubmatch(part), forkUntilArg.FindSubmatch(part)
+			if headMatch == nil || untilMatch == nil || (head != "" && string(headMatch[1]) != head) {
+				continue
+			}
+			until, err := time.Parse(time.RFC3339, string(untilMatch[1]))
+			if err == nil {
+				calls = append(calls, forkRunsCall{at: at, until: until, head: string(headMatch[1])})
+			}
 		}
 	}
-	return untils
+	return calls
+}
+
+// wantUntil fails the step where no `legion fork-runs` of head since since passed want as its
+// --until, to the second.
+func (f *forkRoute) wantUntil(head string, since, want time.Time) {
+	f.t.Helper()
+	calls := f.callsOf(head, since)
+	if !slices.ContainsFunc(calls, func(call forkRunsCall) bool { return call.until.Sub(want).Abs() <= time.Second }) {
+		f.fails("until", "no `legion fork-runs` of %s since %s passed --until %s: %+v", head, clockAt(since), want.Format(time.RFC3339), calls)
+	}
+	f.note("the controller passed --until %s to `legion fork-runs` of %s", want.Format(time.RFC3339), head)
+}
+
+// transcriptHolds says whether the controller's current session's transcript matches pattern.
+func (f *forkRoute) transcriptHolds(pattern *regexp.Regexp) bool {
+	held, _ := f.heldClaim(f.controller)
+	body, _ := os.ReadFile(held.SessionFile)
+	return pattern.Match(body)
+}
+
+// notices is every comment of a Legion App on pull request number since the case began that holds
+// text.
+func (f *forkRoute) notices(number int, text string) []forkGHNote {
+	var kept []forkGHNote
+	for _, note := range f.appComments(number, f.started) {
+		if says(note.body, text) {
+			kept = append(kept, note)
+		}
+	}
+	return kept
+}
+
+// stillOwed fails the step at assertion where the fork record of number holds a `decision` line
+// of head, or a Legion App wrote a comment on it other than notice: the time notice is no first
+// decision, so it stays owed.
+func (f *forkRoute) stillOwed(assertion string, number int, head string, notice forkGHNote) {
+	f.t.Helper()
+	if decisions := f.recordKind(number, "decision", head); len(decisions) > 0 {
+		f.fails(assertion, "the fork record of #%d holds a first decision of %s, which the time notice is not: %v", number, head, decisions)
+	}
+	for _, note := range f.appComments(number, f.started) {
+		if note.id != notice.id && !says(note.body, forkTimeNotice) {
+			f.fails(assertion, "%s commented on #%d at %s, beside the time notice: %q", note.login, number, clockAt(note.at), note.body)
+		}
+	}
+}
+
+// seedDeadline writes the R2 deadline of the pull request of record, at head, on its fork record,
+// in the record's `deadline` line, as the person.
+func (f *forkRoute) seedDeadline(record forkRecord, head string, deadline time.Time) {
+	f.t.Helper()
+	f.comment(record.key, "deadline "+deadline.UTC().Format(time.RFC3339)+" "+head)
+	f.note("set the R2 deadline of %s on the fork record %s to %s", head, record.key, clockAt(deadline))
+}
+
+// recordFirst opens a drill pull request for row outside the record's scope and has the controller
+// make its fork record from its opened delivery, marked `outside the scope`, which the harness can
+// then seed (seedDeadline) before the pull request's first turn in scope (inScope).
+func (f *forkRoute) recordFirst(row string) (int, forkRecord) {
+	f.t.Helper()
+	number := f.openDrill(row, forkDrillBody, nil)
+	delivery := f.postEvent("opened", number, false)
+	record := f.awaitRecord(number, forkTurnBound, func(forkRecord) bool { return len(f.recordLinesWith(number, "outside the scope")) > 0 })
+	f.awaitQuiet("the opened delivery of a pull request outside the scope", delivery.posted, forkTurnBound)
+	return number, record
+}
+
+// inScope adds number to the record's scope and posts a delivery of action for it, which starts
+// the controller's turn on it at once.
+func (f *forkRoute) inScope(number int, action string) forkDelivery {
+	f.t.Helper()
+	f.scope = append(f.scope, number)
+	f.writeRecord("on")
+	delivery := f.postEvent(action, number, false)
+	if delivery.eventID == "" {
+		f.fails("fork-lane", "the listener stored no envelope of the %s delivery %s of #%d", action, delivery.guid, number)
+	}
+	return delivery
+}
+
+// turnAfter waits for the controller to start a turn at or after since, and answers its start.
+func (f *forkRoute) turnAfter(since time.Time) time.Time {
+	f.t.Helper()
+	var start time.Time
+	if !testwait.Holds(forkTurnBound, time.Second, func() bool {
+		held, ok := f.controllerClaim()
+		start = held.LastTurnStart
+		return ok && !start.Before(since.Add(-time.Second))
+	}) {
+		f.fails("turn", "the controller started no turn within %s of %s", forkTurnBound, clockAt(since))
+	}
+	return start
+}
+
+// followUpRun is S63 and S64: at #7696's decided head, its R2 deadline set past, act holds a new
+// run with no event; the next reconcile reads the runs to the turn's end or 5 minutes on, never to
+// the passed deadline, and approves the held run, and no first decision is posted again.
+func (f *forkRoute) followUpRun(row string, act func()) {
+	f.t.Helper()
+	n := forkDrillPR
+	head := f.readPR(n).headSHA
+	decisions := len(f.recordKind(n, "decision", head))
+	if decisions == 0 {
+		f.fails("fixture-shape-absent", "#%d has no first decision at %s, so %s has no decided head", n, head, row)
+	}
+	record, _ := f.recordOf(n)
+	f.seedDeadline(record, head, time.Now().Add(-time.Minute))
+	since := time.Now()
+	act()
+	held := f.awaitHeld(head)
+	f.awaitReconcile("the reconcile that reads the runs at the decided head", since, f.tickBound())
+	f.awaitQuiet("the reconcile", since, forkTurnBound)
+	calls := f.approveCalls(since)
+	for _, run := range held {
+		if !slices.ContainsFunc(calls, func(c forkCall) bool {
+			return strings.HasSuffix(c.route, "/runs/"+strconv.FormatInt(run.id, 10)+"/approve")
+		}) {
+			f.fails("approved", "the controller's journal records no approval of the held run %d since %s", run.id, clockAt(since))
+		}
+	}
+	reads := f.callsOf(head, since)
+	if len(reads) == 0 {
+		f.fails("follow-up-read", "the controller ran no `legion fork-runs` of %s since %s", head, clockAt(since))
+	}
+	for _, call := range reads {
+		if !call.until.After(call.at) || call.until.Sub(call.at) > max(f.tick, 5*time.Minute)+time.Minute {
+			f.fails("follow-up-cutoff", "the call of %s at %s passed --until %s, want the turn's end or 5 minutes on", head, clockAt(call.at), clockAt(call.until))
+		}
+	}
+	if after := len(f.recordKind(n, "decision", head)); after != decisions {
+		f.fails("no-first-decision-again", "the fork record of #%d holds %d `decision` lines of %s, %d before", n, after, head, decisions)
+	}
+	f.noComment("no-first-decision-again", n, since)
 }
 
 // dismiss dismisses the owner's review, a write of the harness's under GITHUB_WRITE.

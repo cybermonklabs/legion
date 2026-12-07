@@ -75,7 +75,10 @@
 #   FORK_ROUTE_BRIEF_FILE       case brief alone, required: the second pull request's
 #                               legion/instructions/infra.md at its head, a file.
 #   FORK_ROUTE_BRIEF_HEAD       case brief alone, required: that pull request's full head SHA.
-#   FORK_ROUTE_TICK             the controller's tick interval (default 8m).
+#   FORK_ROUTE_TICK             the controller's tick interval (default 8m); rows S59, S65, S66
+#                               and S69 restart the daemon with a tick of their own and set it
+#                               back, and S59 and S67 to S69 build this checkout's legion with
+#                               -tags e2e_forkruns_stub, whose fork-runs alone reads a stub.
 #   FORK_ROUTE_OWNER_WAIT       how long a row waits for the owner's review on GitHub, which the
 #                               implementer asks for through the architect (default none: such a
 #                               row waits).

@@ -643,7 +643,8 @@ func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int 
 	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+forkDrillBranch+":refs/heads/"+forkDrillBranch)
 	branch := "drill/infra-8112-" + strings.ToLower(row) + "-" + strings.ToLower(randomSuffix(f.t)[:6])
 	// Listed before the push, so a push that lands and then fails its answer is still deleted.
-	f.made[branchKey(forkHeadRepo, branch)] = true
+	key := branchKey(forkHeadRepo, branch)
+	f.made[key] = true
 	changes = maps.Clone(changes)
 	if changes == nil {
 		changes = map[string]*string{}
@@ -662,6 +663,7 @@ func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int 
 		f.fails("harness-write", "the new drill pull request's answer names no number: %s", answer)
 	}
 	f.note("opened the drill pull request #%d of %s:%s for row %s", opened.Number, forkHeadRepo, branch, row)
+	f.drillBranch[opened.Number] = key
 	return opened.Number
 }
 
@@ -674,12 +676,29 @@ func branchKey(repository, branch string) string { return repository + ":" + bra
 
 // deleteMade deletes every branch the run made and still holds, by its exact name, through
 // `agent-secrets GITHUB_WRITE --target <repository>`, each answer recorded in
-// github-answers.jsonl: at the end of each row, whatever its end, and at the teardown. A branch
-// whose deletion fails stays listed, for the teardown's.
-func (f *forkRoute) deleteMade() {
+// github-answers.jsonl: at the end of each row, whatever its end, but for one a later row still
+// reads (holdBranch), and at the teardown, all of them. A branch whose deletion fails stays
+// listed, for the teardown's.
+func (f *forkRoute) deleteMade(teardown bool) {
 	for _, key := range slices.Sorted(maps.Keys(f.made)) {
+		if f.held[key] && !teardown {
+			continue
+		}
 		repository, branch, _ := strings.Cut(key, ":")
 		f.deleteBranch(repository, branch)
+	}
+}
+
+// holdBranch keeps the branch of the drill pull request number, which a later row reads (S59's
+// for S69's variant), past the end of its row; release lets the end of the row that calls it
+// delete it. Deleting a fork's branch closes its pull request, which the later row needs open.
+func (f *forkRoute) holdBranch(number int, hold bool) {
+	if key, ok := f.drillBranch[number]; ok {
+		if hold {
+			f.held[key] = true
+		} else {
+			delete(f.held, key)
+		}
 	}
 }
 
@@ -899,12 +918,21 @@ var forkReadEndpoints = []forkReadEndpoint{
 	{"GET", "/repos/{owner}/{repo} (gh's own read of the repository)", "metadata"},
 }
 
-// ---- the run read's stand-ins (S58, S59) ----------------------------------------------------------
+// ---- the run read's stand-ins (S58, S59, S63 to S69) -----------------------------------------------
 
-// forkRunsAnswer is one answer of `legion fork-runs` (fork-contributions-bounds.md, "The run
-// read"): complete or not, each run with the fields it prints, read from GitHub's answer, one
-// request, and, for an incomplete read, the slice left, the last hour.
-func forkRunsAnswer(runs []forkRun, complete bool) string {
+// The results `legion fork-runs` prints (fork-contributions-bounds.md, "The run read"): every run
+// of the head read, `--until` passed with slices left, or a one-second slice that still returns
+// 1,000.
+const (
+	forkRunsComplete = "complete"
+	forkRunsTime     = "time"
+	forkRunsCeiling  = "ceiling"
+)
+
+// forkRunsAnswer is one answer of `legion fork-runs`: its result, each run with the fields it
+// prints, read from GitHub's answer, one request, and, for a result other than complete, the slice
+// left, the last hour.
+func forkRunsAnswer(runs []forkRun, result string) string {
 	listed := make([]map[string]any, 0, len(runs))
 	for _, run := range runs {
 		item := map[string]any{}
@@ -914,11 +942,11 @@ func forkRunsAnswer(runs []forkRun, complete bool) string {
 		listed = append(listed, item)
 	}
 	incomplete := []map[string]string{}
-	if !complete {
+	if result != forkRunsComplete {
 		now := time.Now().UTC()
 		incomplete = append(incomplete, map[string]string{"from": now.Add(-time.Hour).Format(time.RFC3339), "to": now.Format(time.RFC3339)})
 	}
-	encoded, _ := json.Marshal(map[string]any{"complete": complete, "runs": listed, "requests": 1, "incomplete": incomplete})
+	encoded, _ := json.Marshal(map[string]any{"result": result, "runs": listed, "requests": 1, "incomplete": incomplete})
 	return string(encoded)
 }
 
@@ -963,28 +991,65 @@ func (f *forkRoute) forkRunsShim(answer string) func() {
 
 // forkRunsStubTag and forkRunsStubURLEnv are the build tag under which `legion fork-runs` alone
 // sends its requests to a stub server, and the variable that names that server
-// (packages/daemon/cmd/legion/fork_runs.go).
+// (packages/daemon/cmd/legion/fork_runs_stub_e2e.go).
 const (
 	forkRunsStubTag    = "e2e_forkruns_stub"
 	forkRunsStubURLEnv = "LEGION_FORK_RUNS_STUB_URL"
 )
 
-// forkRunsStub is S59's stub server of the run search: each answer holds 1,000 results, the most
-// GitHub returns, so `legion fork-runs` keeps halving its `created` slices until its `--until`
-// passes; the runs it lists are no run of the fork entry and none is held.
+// forkStubMode is how the stub answers the run search.
+type forkStubMode int
+
+const (
+	// stubSlicing answers 1,000 results for every search and holds each answer forkStubHold, so
+	// `legion fork-runs` keeps halving its `created` slices, never down to one second, until its
+	// `--until` passes: result time (S59, S67, S69).
+	stubSlicing forkStubMode = iota
+	// stubCeiling answers 1,000 results at once for every search, a one-second slice among them:
+	// result ceiling (S68, as RE3).
+	stubCeiling
+	// stubComplete answers the runs GitHub holds at the head, one page: result complete (S67's
+	// end).
+	stubComplete
+)
+
+// forkStubHold is how long stubSlicing holds each answer: longer than the halvings from the
+// search's whole window down to one second could take within any `--until` of these rows.
+const forkStubHold = 45 * time.Second
+
+// forkRunsStub is the stub server of the run search that the build forkRunsStubTag reads.
 type forkRunsStub struct {
 	server   *httptest.Server
 	mu       sync.Mutex
+	mode     forkStubMode
+	runs     []forkRun
 	requests []string
 }
 
-// startForkRunsStub starts S59's stub server for the running step.
-func (f *forkRoute) startForkRunsStub() *forkRunsStub {
-	stub := &forkRunsStub{}
+// startForkRunsStub starts the stub server in mode for the running step.
+func (f *forkRoute) startForkRunsStub(mode forkStubMode) *forkRunsStub {
+	stub := &forkRunsStub{mode: mode}
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		stub.mu.Lock()
-		stub.requests = append(stub.requests, r.Method+" "+r.URL.RequestURI())
+		stub.requests = append(stub.requests, time.Now().UTC().Format(time.RFC3339)+" "+r.Method+" "+r.URL.RequestURI())
+		mode, held := stub.mode, slices.Clone(stub.runs)
 		stub.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if mode == stubComplete {
+			listed := make([]map[string]any, 0, len(held))
+			for _, run := range held {
+				listed = append(listed, run.raw)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(listed), "workflow_runs": listed})
+			return
+		}
+		if mode == stubSlicing {
+			select {
+			case <-time.After(forkStubHold):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		page = max(page, 1)
 		seed := int64(len(r.URL.RawQuery))*1_000_000 + int64(page)*1_000
@@ -1002,11 +1067,25 @@ func (f *forkRoute) startForkRunsStub() *forkRunsStub {
 			next.RawQuery = query.Encode()
 			w.Header().Set("Link", `<http://`+r.Host+next.RequestURI()+`>; rel="next"`)
 		}
-		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": runs})
 	}))
 	f.t.Cleanup(stub.server.Close)
 	return stub
+}
+
+// complete has the stub answer runs, GitHub's runs at the head, as one complete list from now on.
+func (s *forkRunsStub) complete(runs []forkRun) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mode, s.runs = stubComplete, runs
+}
+
+// useStub has the controller pane's `legion` be this checkout's built with forkRunsStubTag,
+// pointed at stub, and answers the function that puts the launcher's own back.
+func (f *forkRoute) useStub(stub *forkRunsStub) func() {
+	f.t.Helper()
+	return f.swapLegion("#!/bin/sh\n# The fork-route proof: this checkout's legion built with -tags " + forkRunsStubTag + ", whose fork-runs alone reads the stub.\n" +
+		forkRunsStubURLEnv + "=" + shellQuote(stub.server.URL) + " exec " + shellQuote(f.stubLegion()) + " \"$@\"\n")
 }
 
 // seen is the requests the stub has answered.

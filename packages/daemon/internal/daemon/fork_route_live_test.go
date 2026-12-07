@@ -200,6 +200,13 @@ type forkRoute struct {
 	// made is every branch this run pushed that did not exist before it (branchKey), which the
 	// harness deletes at the end of its row and at the teardown; it deletes no other branch.
 	made map[string]bool
+	// drillBranch is each drill pull request the run opened by its number, its branch's key in
+	// made, and held the branches a later row still reads, which the end of their own row keeps.
+	drillBranch map[int]string
+	held        map[string]bool
+	// s59 is S59's drill pull request, whose head got the time notice while its first decision
+	// was owed, which S69's variant reads again.
+	s59 int
 
 	// codeownersPath and codeownersTeam are the drill base's CODEOWNERS rule that names a team for
 	// one path, which S61's drill pull request alone changes ("" where the base carries none).
@@ -267,7 +274,8 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	t.Helper()
 	r := startRig(t, rigOptions{script: forkRouteScript, model: rigModelGateway, dispatch: true, candidate: true, verdictAppID: forkVerdictAppID})
 	f := &forkRoute{rig: r, c: c, work: t.TempDir(), stepName: "setup", started: time.Now(),
-		harnessComments: map[string]bool{}, harnessGitHub: map[int64]bool{}, made: map[string]bool{}}
+		harnessComments: map[string]bool{}, harnessGitHub: map[int64]bool{}, made: map[string]bool{},
+		drillBranch: map[int]string{}, held: map[string]bool{}}
 	for name, into := range map[string]*string{forkReadEnv: &f.read, forkReadForkEnv: &f.readFork, forkProxyEnv: &f.proxy, forkCAEnv: &f.ca} {
 		if *into = os.Getenv(name); *into == "" {
 			t.Fatalf("%s is unset: %s, started inside the two GITHUB_READ runs its header names, sets it", name, forkRouteScript)
@@ -285,7 +293,7 @@ func startForkRoute(t *testing.T, c string) *forkRoute {
 	}
 	t.Cleanup(func() {
 		f.stepName = "teardown"
-		f.deleteMade()
+		f.deleteMade(true)
 		f.keepJournal()
 		_ = f.answers.Close()
 	})
@@ -466,6 +474,20 @@ func forkRecordText(state string, activated time.Time, scope, frozen, openAt []i
 		"## Pull requests open at activation\n\n" + numbers(openAt) + ".\n"
 }
 
+// setTick restarts the daemon on its own port with the controller woken every d, which a row whose
+// turn's end must fall after a deadline (S59, S65) or before its work ends (S66, S69) sets, and
+// sets back when it ends. The panes and the controller's session stay, as a daemon restart leaves
+// them (restartDaemon), and the controller reads the new interval from `read_state`.
+func (f *forkRoute) setTick(d time.Duration) {
+	f.t.Helper()
+	if f.tick == d {
+		return
+	}
+	f.tick, f.cfg.ControllerWakeInterval = d, d
+	stopped, serving := f.restartDaemon()
+	f.note("the daemon stopped at %s and serves again at %s, waking the controller every %s", clockAt(stopped), clockAt(serving), d)
+}
+
 // bootController boots the daemon with the controller it launches itself (`controller: daemon`),
 // waking it every tick, with the brief as its deployment instructions, and waits for its first
 // start to end.
@@ -502,7 +524,7 @@ func (f *forkRoute) row(id, name string, needs []forkNeed, body func()) {
 	f.step(full, func() {
 		f.stepName = full
 		defer func() {
-			f.deleteMade()
+			f.deleteMade(false)
 			f.stepName = "between steps"
 			f.keepJournal()
 		}()
