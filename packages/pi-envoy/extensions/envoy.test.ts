@@ -30,6 +30,7 @@ import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_TTL_MS,
@@ -106,6 +107,7 @@ import type {
   ContextUsage,
   HostSlashCommand,
   MessageRendererTheme,
+  SessionReducer,
   UserInputResult,
 } from "@legion/pi-shared/pi-types";
 import {
@@ -115,7 +117,11 @@ import {
   subscribeLegionNotice,
 } from "@legion/pi-shared/role-claim-bridge";
 import { takeTaskSignals } from "@legion/pi-shared/task-values";
-import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  TestSessionHistoryNotLoadedError,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
+import { fullAnswer } from "@legion/pi-shared/test/session-reducers";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -130,9 +136,11 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
   type: "json",
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
+import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
+import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -173,7 +181,13 @@ import {
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
 import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
-import type { BranchEntry, CommandContext, SessionContext, TestPi } from "../test/stand-in-host";
+import {
+  type BranchEntry,
+  type CommandContext,
+  createQueuedInputHost,
+  type SessionContext,
+  type TestPi,
+} from "../test/stand-in-host";
 
 // The NATS stand-in, the host mocks and the reset every row starts and ends with, which
 // `consumer-delivery.test.ts` shares.
@@ -324,6 +338,7 @@ function directDispatchEnvelope(
     readonly bodyTruncated?: boolean;
     readonly broadcastID?: string;
     readonly messageID?: string;
+    readonly sessionID?: string;
     readonly topic?: string;
   } = {}
 ): string {
@@ -347,7 +362,7 @@ function directDispatchEnvelope(
           id: frame.messageID ?? DIRECT_MESSAGE_ID,
           in_reply_to: null,
           issue_key: null,
-          target: "session:ses_delivery",
+          target: `session:${frame.sessionID ?? "ses_delivery"}`,
         },
         type: "message.created",
       },
@@ -356,7 +371,7 @@ function directDispatchEnvelope(
     payload_summary: body,
     source: "dispatch",
     source_event_id: "1",
-    topic: frame.topic ?? "notifications.agent.ses_delivery",
+    topic: frame.topic ?? `notifications.agent.${frame.sessionID ?? "ses_delivery"}`,
     trace_id: dedupeKey,
   });
 }
@@ -411,7 +426,8 @@ const acceptOnce =
 function acceptResponse(
   attempt: number,
   answer: AcceptAnswer,
-  messageID = DIRECT_MESSAGE_ID
+  messageID = DIRECT_MESSAGE_ID,
+  sessionID = "ses_delivery"
 ): Response {
   if ("reject" in answer) throw new TypeError(answer.reject);
   const headers: Record<string, string> = { "content-type": "application/json" };
@@ -424,6 +440,7 @@ function acceptResponse(
   const accepted = {
     ...storedAttempt(attempt, answer.delivery ?? "steer", messageID),
     accepted_as: "user_turn",
+    session_id: sessionID,
   };
   const body = answer.body === undefined ? DIRECT_MESSAGE_BODY : answer.body;
   return new Response(JSON.stringify(body === null ? accepted : { ...accepted, body }), {
@@ -469,6 +486,8 @@ async function bootDirectSession(
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
     readonly abort?: SessionContext["abort"];
+    readonly withdrawQueued?: SessionContext["withdrawQueued"];
+    readonly sessionID?: string;
     /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
     readonly contextUsage?: () => ContextUsage | undefined;
     /** The host's own session id, read live: the fixture's fixed `ses_delivery` by default, and
@@ -522,7 +541,8 @@ async function bootDirectSession(
             acceptResponse(
               Number(url.pathname.split("/").at(-2)),
               answer,
-              url.pathname.split("/").at(-4)
+              url.pathname.split("/").at(-4),
+              options.sessionID
             ),
           { judged: () => true }
         )(input, init);
@@ -608,11 +628,12 @@ async function bootDirectSession(
     getCommands: options.getCommands ?? (() => []),
   });
   const prior = options.entries ?? [];
-  const base = sessionContext("ses_delivery");
+  const base = sessionContext(options.sessionID ?? "ses_delivery");
   const context = withSessionAbort(
     {
       ...base,
       ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
       ...(options.sideTurn !== undefined && {
@@ -634,7 +655,9 @@ async function bootDirectSession(
   await rowScope.run(currentRow, async () => {
     await fixture.handlers.get("session_start")?.({}, context);
   });
-  const agent = natsState.controls.get("notifications.agent.ses_delivery");
+  const agent = natsState.controls.get(
+    `notifications.agent.${options.sessionID ?? "ses_delivery"}`
+  );
   if (agent === undefined) throw new Error("agent subject was not subscribed");
   const delivered = (count: number): Promise<void> => {
     const waiter = Promise.withResolvers<void>();
@@ -718,14 +741,1152 @@ describe("the live view's stop", () => {
   }
 
   async function bootStop(name: string, options?: Parameters<typeof bootDirectSession>[1]) {
-    const { fixture, context } = await bootDirectSession(`stop-${name}`, options);
+    const fixtureResult = await bootDirectSession(`stop-${name}`, options);
+    const { fixture, context } = fixtureResult;
     const emit = (name: string, event: unknown = {}, at = context) => {
       const handler = fixture.handlers.get(name);
       if (handler === undefined) throw new Error(`No host handler for ${name}`);
       return handler(event, at);
     };
-    return { context, emit };
+    return { ...fixtureResult, emit };
   }
+
+  const stopEntries = (fixture: PiFixture) =>
+    fixture.entries.filter((entry) => entry.customType === STOP_WITHDRAWN_ENTRY);
+
+  const relayAnswers = (subject: string): string[] =>
+    natsState.published
+      .filter((packet) => packet.subject === subject)
+      .map((packet) => new TextDecoder().decode(packet.data));
+
+  const queuedMessageID = (n: number) => `77777777-7777-4777-8777-${String(n).padStart(12, "0")}`;
+
+  function holdDispatchPicture(slug: string) {
+    const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+    const picture = Promise.withResolvers<Response>();
+    const reading = Promise.withResolvers<void>();
+    return {
+      address,
+      body: `Look:\n\n![shot.png](${address})`,
+      reading: reading.promise,
+      release: () =>
+        picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } })),
+      dispatch: (url: URL) => {
+        if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
+          return Response.json({
+            id: `${slug}-id`,
+            kind: "image",
+            name: "shot.png",
+            versions: [{ mime: "image/png", number: 1, size: png.length }],
+          });
+        }
+        if (url.pathname === `/api/v1/artifacts/${slug}-id/versions/1`) {
+          reading.resolve();
+          return picture.promise;
+        }
+        return undefined;
+      },
+    };
+  }
+
+  test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records one private entry; a card stays", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop("withdraw", {
+      ...host,
+      accept: (count) => ({ accepted: true, delivery: count === 2 ? "aside" : "steer" }),
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const steer = directDispatchEnvelope("steer", "stop-steer", { messageID: NEXT_MESSAGE_ID });
+    const aside = directDispatchEnvelope("aside", "stop-aside", {
+      actor: { id: "bob", kind: "user" },
+    });
+    agent.push(steer, "stop-steer-claim");
+    agent.push(aside, "stop-aside-claim");
+    agent.push(targetedCommentEnvelope("aside", "stop-card"), "stop-card-claim");
+    await settled("the steer, aside and card to reach the host", delivered(3));
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["received"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["received"]);
+    expect(fixture.deliveries).toHaveLength(1);
+
+    await interrupt(turnId, "withdraw-stop");
+    await interrupt(turnId, "joined-withdraw-stop");
+    expect(host.calls).toEqual([
+      {
+        kind: "withdraw",
+        tags: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID],
+        options: { forInterrupt: true },
+        sessionID: session,
+      },
+      { kind: "abort" },
+      { kind: "after-withdraw" },
+    ]);
+    expect(host.queued).toEqual([]);
+    expect(answers("withdraw-stop")).toEqual([]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    const answer = { ...stopped, withdrawn: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID] };
+    expect(answers("withdraw-stop")).toEqual([answer]);
+    expect(answers("joined-withdraw-stop")).toEqual([answer]);
+    expect(stopEntries(fixture)).toEqual([
+      {
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId, messageIds: [NEXT_MESSAGE_ID, DIRECT_MESSAGE_ID], at: expect.any(Number) },
+      },
+    ]);
+    expect(relayAnswers("stop-steer-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-aside-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-card-claim")).toEqual(["received"]);
+    for (const key of ["stop-steer", "stop-aside"]) {
+      expect(fixture.entries).toContainEqual({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: expect.objectContaining({ event_id: `dispatch-${key}` }),
+      });
+    }
+    // A repeated relay frame is done, never released for redelivery as a card or run again.
+    agent.push(steer, "stop-steer-repeat");
+    agent.push(aside, "stop-aside-repeat");
+    await settle();
+    expect(inputs).toHaveLength(2);
+    expect(fixture.deliveries).toHaveLength(1);
+    expect(fixture.deliveries[0]?.customType).toBe("envoy-message");
+    expect(relayAnswers("stop-steer-repeat")).toEqual(["received", "done"]);
+    expect(relayAnswers("stop-aside-repeat")).toEqual(["received", "done"]);
+    expect(replies).toEqual([]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+  });
+
+  test("a real Stop's private record excludes the queued Send from fresh and cached automatic reference context", async () => {
+    const body = "Withdraw this queued reference-only input.";
+    const keep: SessionAnswer = {
+      kind: "message",
+      relation: "sent_you_a_message",
+      id: "unrelated-reference",
+      at: new Date().toISOString(),
+      author: { kind: "user", id: "bob" },
+      text: "Keep this unrelated person's message.",
+      owner: null,
+      ref: null,
+      href: "/agents/ses_delivery/live",
+    };
+    const queued = { ...keep, id: NEXT_MESSAGE_ID, text: body };
+    let failing = false;
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-reference-context", {
+      ...host,
+      idle: () => false,
+      accept: () => ({ accepted: true, body }),
+      dispatch: (url) =>
+        url.pathname === "/api/v1/agents/ses_delivery/answers"
+          ? Response.json(failing ? {} : { session_id: session, total: 2, items: [queued, keep] })
+          : undefined,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(
+      directDispatchEnvelope("steer", "stop-reference-send", {
+        body,
+        messageID: NEXT_MESSAGE_ID,
+      }),
+      "stop-reference-claim"
+    );
+    await settled("the queued reference Send", delivered(1));
+    await interrupt(running(), "stop-reference");
+    await emit("agent_end");
+    expect(stopEntries(fixture)).toHaveLength(1);
+    const prompt = {
+      role: "user",
+      content: [{ type: "text", text: "Answer an unrelated question." }],
+      timestamp: Date.now(),
+    };
+    for (const cached of [false, true]) {
+      failing = cached;
+      const result = await emit("context", { messages: [prompt] });
+      expect(JSON.stringify(result)).not.toContain(body);
+      expect(JSON.stringify(result)).not.toContain(STOP_WITHDRAWN_ENTRY);
+      expect(JSON.stringify(result)).toContain(keep.text);
+    }
+  });
+
+  test("withdrawn inputs remain reportable after the initial Stop deadline through the late-answer window", async () => {
+    const host = createQueuedInputHost();
+    const abortPending = Promise.withResolvers<void>();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-stop-answer", {
+      ...host,
+      abort: () => {
+        expect(relayAnswers("late-stop-answer-claim")).toEqual(["received"]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+        host.abort();
+        return abortPending.promise;
+      },
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "late-stop-answer"), "late-stop-answer-claim");
+    await delivered(1);
+    jest.useFakeTimers();
+    try {
+      await interrupt(turnId, "late-stop-answer");
+      expect(relayAnswers("late-stop-answer-claim")).toEqual(["received", "done"]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+      expect(answers("late-stop-answer")).toEqual([]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
+      await emit("agent_end");
+      expect(answers("late-stop-answer")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
+        },
+      ]);
+      expect(fixture.entries).toContainEqual({
+        type: "custom",
+        customType: REPLAY_DELIVERED_ENTRY,
+        data: expect.objectContaining({ event_id: "dispatch-late-stop-answer" }),
+      });
+      expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    } finally {
+      abortPending.resolve();
+      jest.useRealTimers();
+    }
+  });
+
+  test("a Stop reply carrying withdrawals expires exactly at the shared late-answer cutoff", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-late-cutoff", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "late-cutoff"), "late-cutoff-claim");
+    await delivered(1);
+    jest.useFakeTimers();
+    const warn = spyOn(logger, "warn");
+    try {
+      await interrupt(running(), "late-cutoff");
+      jest.advanceTimersByTime(
+        AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        "envoy: an agent stream stop reply expired",
+        expect.anything()
+      );
+      jest.advanceTimersByTime(1);
+      expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
+        sessionID: session,
+        withdrawn: [DIRECT_MESSAGE_ID],
+      });
+      await emit("agent_end");
+      expect(answers("late-cutoff")).toEqual([]);
+      expect(relayAnswers("late-cutoff-claim")).toEqual(["received", "done"]);
+      expect(stopEntries(fixture)).toHaveLength(1);
+      expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  test.each([false, true])(
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
+    async (synchronousEnd) => {
+      const hostAnswer = Promise.withResolvers<UserInputResult>();
+      const host = createQueuedInputHost(() => hostAnswer.promise);
+      let end: (() => void) | undefined;
+      const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+        `withdraw-abort-throws-${synchronousEnd}`,
+        {
+          ...host,
+          abort: () => {
+            host.abort();
+            end?.();
+            expect(answers("withdraw-abort-throws")).toEqual([]);
+            expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received"]);
+            throw new Error("abort failed after host withdrawal");
+          },
+          idle: () => false,
+        }
+      );
+      if (synchronousEnd) end = () => void emit("agent_end");
+      const message = directDispatchEnvelope("steer", "withdraw-abort-throws");
+      await watch();
+      await emit("agent_start");
+      agent.push(message, "withdraw-abort-throws-claim");
+      await delivered(1);
+      try {
+        await interrupt(running(), "withdraw-abort-throws");
+        const failure = {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed after host withdrawal",
+          v: protocol,
+        };
+        expect(answers("withdraw-abort-throws")).toEqual([failure]);
+        expect(host.queued).toEqual([]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+        hostAnswer.resolve({ handled: "prompt" });
+        await settle();
+        expect(replies).toEqual([]);
+        expect(relayAnswers("withdraw-abort-throws-claim")).toEqual(["received", "nak"]);
+        agent.push(message, "withdraw-abort-throws-redelivered");
+        await settled("the released frame to return as a card", delivered(2));
+        expect(accepts).toHaveLength(1);
+        expect(inputs).toHaveLength(1);
+        expect(fixture.deliveries).toHaveLength(1);
+        expect(stopEntries(fixture)).toEqual([]);
+        await emit("agent_end");
+        expect(answers("withdraw-abort-throws")).toEqual([failure]);
+        expect(host.calls.filter((call) => call.kind === "abort")).toHaveLength(1);
+      } finally {
+        hostAnswer.resolve({ handled: "withdrawn" });
+        await settle();
+      }
+    }
+  );
+
+  test("a withdrawal is included when abort emits agent_end synchronously", async () => {
+    const host = createQueuedInputHost();
+    let end: (() => void) | undefined;
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-sync-end", {
+      ...host,
+      abort: () => {
+        host.abort();
+        end?.();
+        expect(answers("withdraw-sync-end")).toEqual([]);
+        expect(stopEntries(fixture)).toEqual([]);
+        expect(
+          fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        ).toEqual([]);
+      },
+      idle: () => false,
+    });
+    end = () => {
+      void emit("agent_end");
+    };
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "stop-sync-queued"));
+    await delivered(1);
+    await interrupt(running(), "withdraw-sync-end");
+    expect(answers("withdraw-sync-end")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+  });
+
+  test("on a host without withdrawQueued a stop only aborts and names no message", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, replies } = await bootStop("old-host-queue", {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "old-host-queued"));
+    await delivered(1);
+    const warn = spyOn(logger, "warn");
+    try {
+      await interrupt(running(), "old-host-stop");
+      await emit("agent_end");
+      expect(answers("old-host-stop")).toEqual([stopped]);
+      expect(host.calls).toEqual([{ kind: "abort" }]);
+      expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(replies).toEqual([]);
+      expect(warn).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ error: expect.any(String), sessionID: session })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a host whose withdrawQueued throws still has its turn stopped, names no message and records no entry", async () => {
+    const host = createQueuedInputHost();
+    const withdrawQueued = mock(() => {
+      throw new Error("withdrawal failed inside the host");
+    });
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-throws", {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      withdrawQueued,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "withdraw-throws-queued"));
+    await delivered(1);
+    await interrupt(running(), "withdraw-throws-stop");
+    // The withdrawal is added to the stop; its failure must not keep the turn running.
+    expect(withdrawQueued).toHaveBeenCalledTimes(1);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    await emit("agent_end");
+    expect(answers("withdraw-throws-stop")).toEqual([stopped]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("an appendEntry failure after withdrawal still aborts and answers stopped with the withdrawn id", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("withdraw-entry-throws", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "withdraw-entry-throws-queued"));
+    await delivered(1);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+
+    // appendEntry writes through this fixture's entries array.
+    const push = fixture.entries.push;
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (entries.some((entry) => entry.customType === STOP_WITHDRAWN_ENTRY))
+        throw new Error("private withdrawal entry could not be written");
+      return push.apply(fixture.entries, entries);
+    });
+    try {
+      await interrupt(turnId, "withdraw-entry-throws-stop");
+      expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+      expect(host.queued).toEqual([]);
+      expect(answers("withdraw-entry-throws-stop")).toEqual([]);
+      await emit("agent_end");
+      expect(answers("withdraw-entry-throws-stop")).toEqual([
+        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
+      ]);
+      expect(stopEntries(fixture)).toEqual([]);
+    } finally {
+      append.mockRestore();
+    }
+  });
+
+  test("a throwing abort releases accepted picture and ordered-handoff inputs without recording or handing them", async () => {
+    const host = createQueuedInputHost();
+    const picture = holdDispatchPicture("abort-throws-before-handoff");
+    const { agent, emit, fixture, inputs, delivered, replies } = await bootStop(
+      "abort-throws-before-handoff",
+      {
+        ...host,
+        abort: () => {
+          host.abort();
+          expect(inputs).toEqual([]);
+          expect(stopEntries(fixture)).toEqual([]);
+          throw new Error("abort failed before handoff");
+        },
+        accept: (count) => ({
+          accepted: true,
+          body: count === 1 ? picture.body : `Waiting input ${count}`,
+        }),
+        dispatch: picture.dispatch,
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      agent.push(
+        directDispatchEnvelope("steer", "abort-throws-picture", { body: picture.body }),
+        "abort-throws-picture-claim"
+      );
+      await settled("the picture read before the throwing abort", picture.reading);
+      agent.push(
+        directDispatchEnvelope("steer", "abort-throws-ordered", { messageID: NEXT_MESSAGE_ID }),
+        "abort-throws-ordered-claim"
+      );
+      await until(
+        "both inputs to be accepted before the throwing abort",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      await interrupt(turnId, "abort-throws-before-handoff");
+      expect(answers("abort-throws-before-handoff")).toEqual([
+        {
+          outcome: "cannot_stop",
+          reason: "Oh My Pi's abort failed: abort failed before handoff",
+          v: protocol,
+        },
+      ]);
+      await until(
+        "both canceled inputs to release their frames",
+        () =>
+          relayAnswers("abort-throws-picture-claim").includes("nak") &&
+          relayAnswers("abort-throws-ordered-claim").includes("nak")
+      );
+      expect(relayAnswers("abort-throws-picture-claim")).toEqual(["received", "nak"]);
+      expect(relayAnswers("abort-throws-ordered-claim")).toEqual(["received", "nak"]);
+      expect(inputs).toEqual([]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual([]);
+      const messageID = queuedMessageID(3);
+      agent.push(directDispatchEnvelope("steer", "after-abort-throws", { messageID }));
+      await settled("a new input to pass the canceled picture and ordered handoffs", delivered(1));
+      expect(inputs.map((input) => input.options)).toEqual([{ tag: messageID }]);
+      expect(replies).toEqual([]);
+    } finally {
+      picture.release();
+      await settle();
+    }
+    expect(inputs).toHaveLength(1);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("Sends accepted while pictures load or ordered handoff waits are withdrawn before they reach the host, in acceptance order", async () => {
+    const host = createQueuedInputHost();
+    const slug = "stop-before-picture-handoff";
+    const picture = holdDispatchPicture(slug);
+    const { address, body } = picture;
+    const { accepts, agent, context, emit, fixture, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: (count) => ({ accepted: true, body: count === 1 ? body : "Waiting behind pictures" }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const first = directDispatchEnvelope("steer", slug, { body });
+    const second = directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID });
+    try {
+      agent.push(first, "picture-stop-claim");
+      await settled("the accepted Send's picture load", picture.reading);
+      agent.push(second, "ordered-stop-claim");
+      await until(
+        "both Sends to be accepted before ordered handoff",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      expect(accepts).toHaveLength(2);
+      expect(inputs).toEqual([]);
+      await interrupt(turnId, "before-handoff-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers("before-handoff-stop")).toEqual([
+        { ...stopped, withdrawn: [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID] },
+      ]);
+    } finally {
+      picture.release();
+    }
+    await until(
+      "both withdrawn pre-handoff claims to settle",
+      () =>
+        relayAnswers("picture-stop-claim").includes("done") &&
+        relayAnswers("ordered-stop-claim").includes("done")
+    );
+    agent.push(first, "picture-stop-repeat");
+    agent.push(second, "ordered-stop-repeat");
+    await settle();
+    expect(inputs).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+    expect(replies).toEqual([]);
+    expect(stopEntries(fixture)).toHaveLength(1);
+    expect(shownPictures(session).has(address)).toBe(false);
+    expect(
+      matchInjectedUserTurn(session, {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        timestamp: 10,
+      })
+    ).toBeUndefined();
+    expect(
+      await fixture.handlers.get("input")?.({ source: "extension", text: body }, context)
+    ).toBeUndefined();
+    expect(relayAnswers("picture-stop-claim")).toEqual(["received", "done"]);
+    expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
+  });
+
+  test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
+    const host = createQueuedInputHost();
+    const slug = "old-host-stop-before-handoff";
+    const picture = holdDispatchPicture(slug);
+    const { agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+      abort: host.abort,
+      sendUserInput: host.sendUserInput,
+      accept: (count) => ({
+        accepted: true,
+        body: count === 1 ? picture.body : "Old host ordered handoff",
+      }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    try {
+      agent.push(directDispatchEnvelope("steer", slug, { body: picture.body }));
+      await settled("the old host's accepted picture Send", picture.reading);
+      agent.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
+      await until(
+        "both old-host Sends to be accepted",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length === 2
+      );
+      await interrupt(running(), "old-host-before-handoff");
+      await emit("agent_end");
+      expect(answers("old-host-before-handoff")).toEqual([stopped]);
+      expect(stopEntries(fixture)).toEqual([]);
+      expect(inputs).toEqual([]);
+    } finally {
+      picture.release();
+    }
+    await settled("both accepted Sends to reach the old host after Stop", delivered(2));
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID]);
+    expect(host.calls).toEqual([{ kind: "abort" }]);
+    expect(replies).toEqual([]);
+  });
+
+  test.each(["withdrawn", "prompt"] as const)(
+    "a sendUserInput answer of %s after withdrawal posts no reply and changes no disposition",
+    async (handled) => {
+      const answer = Promise.withResolvers<UserInputResult>();
+      const host = createQueuedInputHost(() => answer.promise);
+      const picture = holdDispatchPicture(`late-answer-${handled}`);
+      picture.release();
+      const { agent, context, delivered, emit, fixture, inputs, replies } = await bootStop(
+        `late-answer-${handled}`,
+        {
+          ...host,
+          accept: () => ({ accepted: true, body: picture.body }),
+          dispatch: picture.dispatch,
+          idle: () => false,
+        }
+      );
+      await watch();
+      await emit("agent_start");
+      const envelope = directDispatchEnvelope("steer", `late-answer-${handled}`, {
+        body: picture.body,
+      });
+      try {
+        agent.push(envelope, "late-answer-claim");
+        await delivered(1);
+        await interrupt(running(), "late-answer-stop");
+        await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+        expect(answers("late-answer-stop")).toEqual([
+          { ...stopped, withdrawn: [DIRECT_MESSAGE_ID] },
+        ]);
+        expect(relayAnswers("late-answer-claim")).toEqual(["received", "done"]);
+        expect(
+          await fixture.handlers.get("input")?.(
+            { source: "extension", text: picture.body },
+            context
+          )
+        ).toBeUndefined();
+        expect(shownPictures(session).has(picture.address)).toBe(false);
+      } finally {
+        answer.resolve({ handled, output: "Output prepared before Stop." });
+      }
+      const recorded = fixture.entries.filter(
+        (entry) => entry.customType === REPLAY_DELIVERED_ENTRY
+      );
+      await settle();
+      await emit("message_end", {
+        message: { role: "user", tag: DIRECT_MESSAGE_ID, content: picture.body, timestamp: 10 },
+      });
+      agent.push(envelope, "late-answer-repeat");
+      await settle();
+      expect(replies).toEqual([]);
+      expect(inputs).toHaveLength(1);
+      expect(fixture.deliveries).toEqual([]);
+      expect(host.queued).toEqual([]);
+      expect(stopEntries(fixture)).toHaveLength(1);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+      ).toEqual(recorded);
+      expect(
+        matchInjectedUserTurn(session, {
+          role: "user",
+          tag: DIRECT_MESSAGE_ID,
+          timestamp: 11,
+        })
+      ).toBeUndefined();
+      expect(relayAnswers("late-answer-repeat")).toEqual(["received", "done"]);
+      expect(
+        await fixture.handlers.get("input")?.({ source: "extension", text: picture.body }, context)
+      ).toBeUndefined();
+      expect(shownPictures(session).has(picture.address)).toBe(false);
+    }
+  );
+
+  test("a written Send is not offered for withdrawal, and taken input is not named in the answer", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("written-and-taken", {
+      ...host,
+      accept: () => ({ accepted: true }),
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const ids = [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID, queuedMessageID(3)];
+    for (const [index, messageID] of ids.entries()) {
+      agent.push(directDispatchEnvelope("steer", `written-and-taken-${index}`, { messageID }));
+    }
+    await delivered(3);
+    await emit("message_end", {
+      message: {
+        role: "user",
+        tag: DIRECT_MESSAGE_ID,
+        content: DIRECT_MESSAGE_BODY,
+        timestamp: 10,
+      },
+    });
+    host.write(DIRECT_MESSAGE_ID);
+    host.take(NEXT_MESSAGE_ID);
+    await interrupt(running(), "written-and-taken-stop");
+    await emit("agent_end");
+    expect(host.calls[0]).toEqual({
+      kind: "withdraw",
+      tags: [NEXT_MESSAGE_ID, ids[2]],
+      options: { forInterrupt: true },
+      sessionID: session,
+    });
+    expect(answers("written-and-taken-stop")).toEqual([{ ...stopped, withdrawn: [ids[2]] }]);
+    expect(stopEntries(fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId: expect.any(String), messageIds: [ids[2]], at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  test("a stop naming an ended turn withdraws nothing from the current turn", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("stale-with-queue", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const old = running();
+    await emit("agent_end");
+    await emit("agent_start");
+    const live = running();
+    agent.push(directDispatchEnvelope("steer", "stale-stop-queued"));
+    await delivered(1);
+    await interrupt(old, "stale-with-queue");
+    expect(answers("stale-with-queue")).toEqual([nothingToStop]);
+    expect(running()).toBe(live);
+    expect(host.calls).toEqual([]);
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+  });
+
+  test("a Stop withdraws no Send from another session", async () => {
+    const host = createQueuedInputHost();
+    const first = await bootStop("first-session-queue", { ...host, idle: () => false });
+    await watch();
+    await first.emit("agent_start");
+    const turnId = running();
+    first.agent.push(directDispatchEnvelope("steer", "first-session-queued"));
+    await first.delivered(1);
+
+    const otherID = "ses_other_stop_queue";
+    const otherHost = createQueuedInputHost();
+    const other = await bootStop("other-session-queue", {
+      ...otherHost,
+      sessionID: otherID,
+      idle: () => false,
+    });
+    other.agent.push(
+      directDispatchEnvelope("steer", "other-session-queued", {
+        messageID: NEXT_MESSAGE_ID,
+        sessionID: otherID,
+      })
+    );
+    await other.delivered(1);
+    await interrupt(turnId, "first-session-stop");
+    await first.emit("agent_end");
+    expect(answers("first-session-stop")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+    expect(host.queued).toEqual([]);
+    expect(otherHost.calls).toEqual([]);
+    expect(otherHost.queued.map((input) => input.tag)).toEqual([NEXT_MESSAGE_ID]);
+    expect(stopEntries(other.fixture)).toEqual([]);
+    expect(
+      matchInjectedUserTurn(otherID, {
+        role: "user",
+        tag: NEXT_MESSAGE_ID,
+        timestamp: 10,
+      })
+    ).toBe(NEXT_MESSAGE_ID);
+  });
+
+  test("the 101st eligible Send is refused before accept while 100 slots include host promises, pictures and ordered handoffs; Stop frees them all", async () => {
+    const hostAnswer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => hostAnswer.promise);
+    const slug = "stop-queue-bound";
+    const picture = holdDispatchPicture(slug);
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(100 - index));
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: (count) => ({
+        accepted: true,
+        body: count === 51 ? picture.body : `Queued Send ${count}`,
+      }),
+      dispatch: picture.dispatch,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    try {
+      for (const [index, messageID] of ids.slice(0, 50).entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }));
+      }
+      await settled("50 host calls whose answers are still pending", delivered(50));
+      agent.push(directDispatchEnvelope("steer", `${slug}-50`, { messageID: ids[50] }));
+      await settled("the 51st accepted Send's picture load", picture.reading);
+      for (const [index, messageID] of ids.slice(51).entries()) {
+        agent.push(directDispatchEnvelope("steer", `${slug}-${index + 51}`, { messageID }));
+      }
+      await until(
+        "all 100 accepted Sends, including ordered handoffs",
+        () =>
+          fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY).length ===
+          100
+      );
+      expect(inputs).toHaveLength(50);
+      const refused = queuedMessageID(101);
+      agent.push(directDispatchEnvelope("steer", `${slug}-refused`, { messageID: refused }));
+      // An erroneous accept is a completed disposition too: fail here, not on a missing reply.
+      await until(
+        "the 101st Send to be refused or incorrectly accepted",
+        () => replies.length !== 0 || accepts.length > 100
+      );
+      expect(accepts).toHaveLength(100);
+      const { error } = z.object({ error: z.string() }).parse(replies[0]?.body);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${refused}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error,
+          },
+        },
+      ]);
+      expect(error).toMatch(/100/);
+      expect(error).toMatch(/(?:resend|send\b.*\bagain)/i);
+      expect(error).toMatch(/later|after|once/i);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
+      ).toHaveLength(100);
+      expect(inputs).toHaveLength(50);
+
+      await interrupt(turnId, "bound-stop");
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers("bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      const withdrawn = answers("bound-stop").flatMap((answer) =>
+        answer.outcome === "stopped" ? answer.withdrawn : []
+      );
+      expect(new Set(withdrawn).size).toBe(100);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: ids, at: expect.any(Number) },
+        },
+      ]);
+      expect(host.queued).toEqual([]);
+      const resend = queuedMessageID(102);
+      agent.push(directDispatchEnvelope("steer", `${slug}-resend`, { messageID: resend }));
+      await until(
+        "a new Send to be accepted after Stop frees the slots",
+        () => accepts.length === 101
+      );
+      picture.release();
+      await settled("only the new Send to pass the withdrawn ordered handoffs", delivered(51));
+      expect(inputs.map((input) => input.options)).toEqual([
+        ...ids.slice(0, 50).map((tag) => ({ tag })),
+        { tag: resend },
+      ]);
+      expect(replies).toHaveLength(1);
+      expect(shownPictures(session).has(picture.address)).toBe(false);
+    } finally {
+      picture.release();
+      hostAnswer.resolve({ handled: "withdrawn" });
+      await settle();
+    }
+  });
+
+  test("a host without withdrawQueued accepts 101 Sends with unanswered host calls and reserves no Stop slots", async () => {
+    const answer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => answer.promise);
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "old-host-no-queue-bound",
+      {
+        abort: host.abort,
+        sendUserInput: host.sendUserInput,
+        accept: () => ({ accepted: true }),
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const ids = Array.from({ length: 101 }, (_, index) => queuedMessageID(index + 1));
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `old-host-no-bound-${index}`, { messageID }));
+      }
+      await settled("all 101 Sends to reach the old host", delivered(101));
+      expect(accepts).toHaveLength(101);
+      expect(inputs).toHaveLength(101);
+      expect(replies).toEqual([]);
+      await interrupt(running(), "old-host-no-bound-stop");
+      await emit("agent_end");
+      expect(answers("old-host-no-bound-stop")).toEqual([stopped]);
+      expect(host.queued.map((input) => input.tag)).toEqual(ids);
+      expect(host.calls).toEqual([{ kind: "abort" }]);
+      expect(stopEntries(fixture)).toEqual([]);
+    } finally {
+      answer.resolve({ handled: "prompt" });
+      await settle();
+    }
+  });
+
+  const makeStopCommandDirectory = temporaryDirectories("envoy-stop-command-");
+
+  test("shell commands and cards use no withdrawal reservation when 100 model inputs are queued", async () => {
+    const answer = Promise.withResolvers<UserInputResult>();
+    const host = createQueuedInputHost(() => answer.promise);
+    const cwd = makeStopCommandDirectory();
+    const shell = "!printf 'The shell ran outside the model queue.'";
+    const shellID = queuedMessageID(101);
+    const { accepts, agent, delivered, emit, fixture, inputs, replied, replies } = await bootStop(
+      "non-model-input-at-bound",
+      {
+        ...host,
+        cwd,
+        accept: (count) => ({ accepted: true, ...(count === 101 && { body: shell }) }),
+        dispatch: (url) =>
+          url.pathname === `/api/v1/messages/${shellID}`
+            ? Response.json({ message: { id: shellID, body: shell }, replies: [] })
+            : undefined,
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    try {
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `non-model-bound-${index}`, { messageID }));
+      }
+      await settled("100 queued model inputs", delivered(100));
+      agent.push(targetedCommentEnvelope("aside", "card-at-withdrawal-bound"));
+      await settled("a card that uses no withdrawal slot", delivered(101));
+      expect(fixture.deliveries).toHaveLength(1);
+      const card = structuredClone(fixture.deliveries[0]);
+      agent.push(
+        directDispatchEnvelope("steer", "shell-at-withdrawal-bound", {
+          body: shell,
+          messageID: shellID,
+        })
+      );
+      await settled("the shell command's reply at the model-input bound", replied(1));
+      expect(accepts).toHaveLength(101);
+      expect(inputs).toHaveLength(100);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${shellID}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            body: expect.stringContaining("The shell ran outside the model queue."),
+          },
+        },
+      ]);
+      const beforeStop = structuredClone(fixture.deliveries);
+      expect(beforeStop).toHaveLength(2);
+      expect(beforeStop[0]).toEqual(card);
+      expect(beforeStop[1]?.content).toContain("The shell ran outside the model queue.");
+      expect(beforeStop[1]?.details).toEqual({
+        ...LOCAL_ENVOY_NOTICE,
+        dispatchMessageId: shellID,
+      });
+      expect(beforeStop[1]?.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+      await interrupt(turnId, "non-model-bound-stop");
+      await emit("agent_end");
+      expect(answers("non-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+      expect(fixture.deliveries).toEqual(beforeStop);
+      expect(stopEntries(fixture)).toEqual([
+        {
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId, messageIds: ids, at: expect.any(Number) },
+        },
+      ]);
+    } finally {
+      answer.resolve({ handled: "withdrawn" });
+      await settle();
+    }
+  });
+
+  test.each(["steer", "aside"] as const)(
+    "a shell-looking %s whose stored body is model input is refused before acceptance at the 100-input bound",
+    async (mode) => {
+      const host = createQueuedInputHost();
+      const refused = queuedMessageID(101);
+      const storedBody = "This stored message is model input, not a shell command.";
+      const { accepts, agent, delivered, emit, fixture, inputs, posts, replied, replies } =
+        await bootStop(`false-shell-at-bound-${mode}`, {
+          ...host,
+          accept: () => ({ accepted: true, body: storedBody }),
+          dispatch: (url) =>
+            url.pathname === `/api/v1/messages/${refused}`
+              ? Response.json({ message: { id: refused, body: storedBody }, replies: [] })
+              : undefined,
+          idle: () => false,
+        });
+      await watch();
+      await emit("agent_start");
+      const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+      for (const [index, messageID] of ids.entries()) {
+        agent.push(directDispatchEnvelope("steer", `false-shell-bound-${index}`, { messageID }));
+      }
+      await settled("100 model inputs before the shell-looking frame", delivered(100));
+      agent.push(
+        directDispatchEnvelope(mode, `false-shell-at-bound-${mode}`, {
+          body: "!printf 'Only the untrusted frame looks like a shell.'",
+          messageID: refused,
+        })
+      );
+      await until(
+        "the shell-looking model input to be refused or incorrectly accepted",
+        () => replies.length !== 0 || accepts.length > 100
+      );
+      expect(accepts).toHaveLength(100);
+      expect(inputs).toHaveLength(100);
+      expect(fixture.deliveries).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => entry.customType === HANDLED_ATTEMPT_ENTRY)
+      ).toHaveLength(100);
+      await settled("the pre-accept refusal of the shell-looking model input", replied(1));
+      expect(posts).toEqual([
+        `GET /api/v1/messages/${refused}`,
+        `POST /api/v1/messages/${refused}/reply`,
+      ]);
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${refused}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error: expect.stringMatching(/100.*resend later/i),
+          },
+        },
+      ]);
+      expect(host.queued.map((input) => input.tag)).toEqual(ids);
+      await interrupt(running(), `false-shell-bound-stop-${mode}`);
+      await emit("agent_end");
+      expect(answers(`false-shell-bound-stop-${mode}`)).toEqual([{ ...stopped, withdrawn: ids }]);
+    }
+  );
+
+  test("skills and prompt-producing slash inputs consume withdrawal slots and are named by Stop", async () => {
+    const body = (index: number) =>
+      index % 2 === 0 ? "/skill:review inspect this input" : "/review-template inspect this input";
+    const host = createQueuedInputHost(async (text) => ({
+      handled: text.startsWith("/skill:") ? "skill" : "prompt",
+    }));
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "slash-model-input-bound",
+      {
+        ...host,
+        accept: (count) => ({ accepted: true, body: body(count - 1) }),
+        idle: () => false,
+      }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    const ids = Array.from({ length: 100 }, (_, index) => queuedMessageID(index + 1));
+    for (const [index, messageID] of ids.entries()) {
+      agent.push(
+        directDispatchEnvelope("steer", `slash-model-bound-${index}`, {
+          body: body(index),
+          messageID,
+        })
+      );
+    }
+    await settled("100 queued skill or prompt-producing slash inputs", delivered(100));
+    await settle();
+    expect(inputs.map((input) => input.text)).toEqual(ids.map((_, index) => body(index)));
+
+    const refused = [queuedMessageID(101), queuedMessageID(102)];
+    for (const [index, messageID] of refused.entries()) {
+      agent.push(
+        directDispatchEnvelope("steer", `slash-model-bound-refused-${index}`, {
+          body: body(index),
+          messageID,
+        })
+      );
+    }
+    await until(
+      "both slash inputs at the bound to be refused or incorrectly accepted",
+      () => replies.length === 2 || accepts.length > 100
+    );
+    expect(accepts).toHaveLength(100);
+    expect(inputs).toHaveLength(100);
+    expect(replies).toHaveLength(refused.length);
+    for (const messageID of refused) {
+      const path = `/api/v1/messages/${messageID}/reply`;
+      expect(replies.filter((reply) => reply.path === path)).toEqual([
+        {
+          path,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error: expect.stringMatching(/100.*resend later/i),
+          },
+        },
+      ]);
+    }
+
+    await interrupt(turnId, "slash-model-bound-stop");
+    await emit("agent_end");
+    expect(answers("slash-model-bound-stop")).toEqual([{ ...stopped, withdrawn: ids }]);
+    expect(host.queued).toEqual([]);
+    expect(stopEntries(fixture)).toEqual([
+      expect.objectContaining({
+        data: { turnId, messageIds: ids, at: expect.any(Number) },
+      }),
+    ]);
+  });
+
+  test("a supported Stop with only taken input names no withdrawal and appends no private entry", async () => {
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("nothing-withdrawable", {
+      ...host,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    agent.push(directDispatchEnvelope("steer", "already-taken-at-stop"), "taken-stop-claim");
+    await delivered(1);
+    host.take(DIRECT_MESSAGE_ID);
+    await interrupt(running(), "taken-stop");
+    await emit("agent_end");
+    expect(answers("taken-stop")).toEqual([stopped]);
+    expect(stopEntries(fixture)).toEqual([]);
+    expect(relayAnswers("taken-stop-claim")).toEqual(["received"]);
+    expect(host.calls.map((call) => call.kind)).toEqual(["withdraw", "abort", "after-withdraw"]);
+  });
 
   test("session start reports idle, and agent_start creates one id for the run and its continuation", async () => {
     const { emit } = await bootStop("start", { abort: () => undefined });
@@ -870,15 +2031,26 @@ describe("the live view's stop", () => {
   test("a control queued for the old session cannot abort during a session switch", async () => {
     let host = session;
     const abort = mock(() => undefined);
-    const { emit } = await bootStop("stale-subject", { abort, hostSessionID: () => host });
+    const queue = createQueuedInputHost();
+    const { agent, delivered, emit, fixture } = await bootStop("stale-subject", {
+      abort,
+      sendUserInput: queue.sendUserInput,
+      withdrawQueued: queue.withdrawQueued,
+      hostSessionID: () => host,
+    });
     await watch();
     await emit("agent_start");
     const old = running();
+    agent.push(directDispatchEnvelope("steer", "old-session-stop-queued"));
+    await delivered(1);
     control().push(JSON.stringify({ type: "interrupt", turnId: old, v: protocol }), "old-subject");
     host = "ses_other";
     await settle();
     expect(answers("old-subject")).toEqual([]);
     expect(abort).not.toHaveBeenCalled();
+    expect(queue.calls).toEqual([]);
+    expect(queue.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
     await emit("session_switch", { reason: "resume" });
     await watch(host);
     await emit("agent_start");
@@ -22217,7 +23389,7 @@ console.log(JSON.stringify(args));
   }
 
   /** The answers messages the extension recorded in the session (`ANSWERS_SENT`), in the order it
-   *  wrote them. */
+   *  wrote them. These are live fixture entries. Clone them before applying asymmetric matchers. */
   const answersSent = (entries: readonly BranchEntry[]) =>
     entries.filter((entry) => entry.customType === ANSWERS_SENT);
 
@@ -22271,7 +23443,7 @@ console.log(JSON.stringify(args));
     // message, with the sentence saying it replaces every earlier one as its second block.
     expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
     expect(messages.slice(1, -1)).toEqual(conversation);
-    const list = renderSessionAnswers([item], { now: Date.now() });
+    const list = renderSessionAnswers([item], { now: Date.now() }).text;
     expect(messages.at(-1)).toEqual({
       role: "user",
       content: [
@@ -22282,7 +23454,7 @@ console.log(JSON.stringify(args));
     });
     // The session records the message as it was sent, after the message it followed, so every
     // later request rebuilds it there with these bytes.
-    expect(answersSent(fixture.entries)).toEqual([
+    expect(structuredClone(answersSent(fixture.entries))).toEqual([
       {
         type: "custom",
         customType: ANSWERS_SENT,
@@ -22290,6 +23462,11 @@ console.log(JSON.stringify(args));
           after: "toolResult@3#call-1",
           blocks: [list, REPLACES],
           words: [expect.any(String)],
+          snapshot: {
+            items: [item],
+            options: { now: expect.any(Number), total: 1, asOf: undefined },
+            shown: [{ kind: "answer", id: "ask_1" }],
+          },
         },
       },
     ]);
@@ -22611,7 +23788,7 @@ console.log(JSON.stringify(args));
     try {
       const first = await request([prompt]);
       const [skill] = first;
-      const blocks = [renderSessionAnswers([item], { now: Date.now() }), REPLACES];
+      const blocks = [renderSessionAnswers([item], { now: Date.now() }).text, REPLACES];
       const placed = {
         role: "user",
         content: blocks.map((block) => ({ type: "text", text: block })),
@@ -22619,11 +23796,20 @@ console.log(JSON.stringify(args));
       };
       expect(first).toEqual([skill, prompt, placed]);
       const recorded = answersSent(fixture.entries);
-      expect(recorded).toEqual([
+      expect(structuredClone(recorded)).toEqual([
         {
           type: "custom",
           customType: ANSWERS_SENT,
-          data: { after: "user@1", blocks, words: [expect.any(String)] },
+          data: {
+            after: "user@1",
+            blocks,
+            words: [expect.any(String)],
+            snapshot: {
+              items: [item],
+              options: { now: expect.any(Number), total: 1, asOf: undefined },
+              shown: [{ kind: "answer", id: "ask_1" }],
+            },
+          },
         },
       ]);
 
@@ -22636,7 +23822,7 @@ console.log(JSON.stringify(args));
       // the request carries the new list after its last message, and the session gains no record.
       text = "Go the third way.";
       moveTo = "ses_answers_moved";
-      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() });
+      const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
       expect(await request([prompt, ...round1, ...round2])).toEqual([
         skill,
         prompt,
@@ -22688,6 +23874,414 @@ console.log(JSON.stringify(args));
       fixture.remove();
     }
   });
+
+  test("a parent switching during a newly resolved inherited read keeps its captured Stop state", async () => {
+    const fixture = transcriptFixture();
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const warnings: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn" && entry.message.includes("people's answers")) {
+        warnings.push(entry.message);
+      }
+    });
+    try {
+      const { item } = answeringDispatch("Keep the parent's answer after its session switches.");
+      const queued: SessionAnswer = {
+        ...item,
+        kind: "message",
+        relation: "sent_you_a_message",
+        id: "parent-switched-withdrawal",
+        text: "Do not restore this parent's stopped Send.",
+        ask: undefined,
+      };
+      const parentID = "ses_answers_parent_switch";
+      const answering = rowFetch();
+      let networkReads = 0;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (new URL(input.toString()).pathname !== `/api/v1/agents/${parentID}/answers`) {
+          return answering(input, init);
+        }
+        networkReads++;
+        reading.resolve();
+        await release.promise;
+        return Response.json({ session_id: parentID, total: 2, items: [queued, item] });
+      });
+      const host = await subagentProcess(
+        "session-answers-parent-switch",
+        parentID,
+        fixture.transcript
+      );
+      host.parent.pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
+        turnId: "before-parent-switch",
+        messageIds: [queued.id],
+        at: Date.now(),
+      });
+      let live = parentID;
+      let parentReads = 0;
+      const manager = {
+        getSessionId: () => live,
+        getBranch: () => {
+          parentReads++;
+          if (live !== parentID) throw new Error("The switched manager holds another branch");
+          return host.parent.entries;
+        },
+      };
+      testAgentRoster().push({
+        id: "answers-switching-parent",
+        kind: "main",
+        session: { sessionManager: manager },
+        sessionFile: host.parentFile,
+      });
+      const childFile = fixture.transcript(`2026-09-23T00-00-00-000Z_${parentID}/Scout.jsonl`);
+      const child = await host.boot("ses_answers_child_switch", childFile);
+      let published = false;
+      const context = {
+        ...child.context,
+        sessionManager: {
+          ...child.context.sessionManager,
+          getBranch: () => child.entries,
+          // The transcript becomes available between the initial lookup and replyAddress.
+          // Its parent's reader is therefore created inside read(), not the first branch pass.
+          getSessionFile: () => {
+            if (published) return childFile;
+            published = true;
+            return undefined;
+          },
+        },
+      };
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const pending = child.handlers.get("context")?.({ messages: [prompt] }, context);
+      await settled("the newly resolved parent's inherited answers read", reading.promise);
+      live = "ses_answers_parent_after_switch";
+      release.resolve();
+      const messages = contextMessages(await pending);
+      const list = renderSessionAnswers([item], { now: Date.now() }).text;
+      expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
+      expect(messages.slice(1, -1)).toEqual([prompt]);
+      expect(messages.at(-1)).toEqual({
+        role: "user",
+        content: [
+          { type: "text", text: list },
+          { type: "text", text: REPLACES },
+        ],
+        timestamp: 0,
+      });
+      expect(JSON.stringify(messages)).not.toContain(queued.text);
+      expect([parentReads, networkReads]).toEqual([1, 1]);
+      expect(structuredClone(answersSent(child.entries))).toEqual([
+        {
+          type: "custom",
+          customType: ANSWERS_SENT,
+          data: {
+            after: "user@1",
+            blocks: [list, REPLACES],
+            words: [expect.any(String)],
+            snapshot: {
+              items: [item],
+              options: { now: expect.any(Number), total: 1, asOf: undefined },
+              shown: [{ kind: "answer", id: "ask_1" }],
+            },
+          },
+        },
+      ]);
+      expect(warnings).toEqual([]);
+    } finally {
+      release.resolve();
+      stopSink();
+      fixture.remove();
+    }
+  });
+
+  test("a nonlocal parent's unavailable Stop reader keeps skill and card annotations and fails answers closed once", async () => {
+    const fixture = transcriptFixture();
+    const warnings: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn" && entry.message.includes("people's answers")) {
+        warnings.push(entry.message);
+      }
+    });
+    try {
+      const { item, reads } = answeringDispatch("An unchecked inherited list must not be shown.");
+      const parentID = "ses_answers_nonlocal_parent";
+      const host = await subagentProcess(
+        "session-answers-nonlocal-parent",
+        parentID,
+        fixture.transcript
+      );
+      // Cross-thread peer handles expose identity, but neither a reducer nor a full branch.
+      testAgentRoster().push({
+        id: "answers-nonlocal-parent",
+        kind: "main",
+        session: { sessionManager: { getSessionId: () => parentID } },
+        sessionFile: host.parentFile,
+      });
+      const child = await host.boot(
+        "ses_answers_nonlocal_child",
+        fixture.transcript(`2026-09-23T00-00-00-000Z_${parentID}/Scout.jsonl`)
+      );
+      const context = {
+        ...child.context,
+        sessionManager: { ...child.context.sessionManager, getBranch: () => child.entries },
+      };
+      const now = Date.now();
+      const list = renderSessionAnswers([item], { now });
+      if (list.text === undefined) throw new Error("The inherited fixture rendered no list");
+      const old = {
+        role: "user",
+        content: [{ type: "text", text: list.text }],
+        timestamp: 0,
+      };
+      child.pi.appendEntry(ANSWERS_SENT, {
+        after: "user@1",
+        blocks: [list.text, REPLACES],
+        snapshot: { items: [item], options: { now }, shown: list.shown },
+      });
+      const delivered = "2026-10-31T11:13:02Z";
+      const card = {
+        role: "custom",
+        customType: "envoy-message",
+        content: 'envoy:\n  at: "2026-10-31T06:27:17Z"\n  summary: Keep this card.',
+        display: true,
+        details: { event_id: "unavailable-parent-card" },
+        timestamp: Date.parse(delivered),
+      };
+      child.pi.appendEntry(CARD_DELIVERED_ENTRY, {
+        event_id: card.details.event_id,
+        at: Date.parse(delivered),
+      });
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const reason = "The live answers parent exposes no Stop-state reader";
+      const failure = {
+        role: "user",
+        content: [{ type: "text", text: sessionAnswersFailureLine(reason) }],
+        timestamp: 0,
+      };
+      const request = async (messages: readonly unknown[]) =>
+        contextMessages(await child.handlers.get("context")?.({ messages }, context));
+      const first = await request([card, prompt, old]);
+      const [skill, annotated] = first;
+      expect(JSON.stringify(skill)).toContain("<dispatch-first-skill>");
+      expect(annotated).toEqual({
+        ...card,
+        content: expect.stringContaining(`\n  delivered: "${delivered}"\n`),
+      });
+      expect(JSON.stringify(annotated)).toContain("Keep this card.");
+      expect(first).toEqual([skill, annotated, prompt, failure]);
+      expect(JSON.stringify(first)).not.toContain(item.text);
+      const round = toolRound(1);
+      expect(await request([card, prompt, ...round])).toEqual([
+        skill,
+        annotated,
+        prompt,
+        failure,
+        ...round,
+      ]);
+      expect(structuredClone(answersSent(child.entries).slice(1))).toEqual([
+        {
+          type: "custom",
+          customType: ANSWERS_SENT,
+          data: { after: "user@1", blocks: [sessionAnswersFailureLine(reason)] },
+        },
+      ]);
+      expect(answersSent(child.entries)).toHaveLength(2);
+      expect(warnings).toEqual([
+        `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`,
+      ]);
+      expect(reads).toEqual([
+        `/api/v1/agents/${parentID}/answers`,
+        `/api/v1/agents/${parentID}/answers`,
+      ]);
+    } finally {
+      stopSink();
+      fixture.remove();
+    }
+  });
+
+  test("a subagent filters its parent's withdrawn ids, including a Stop while its inherited answers read waits", async () => {
+    const fixture = transcriptFixture();
+    const release = Promise.withResolvers<void>();
+    try {
+      const { item } = answeringDispatch("Keep the parent's unrelated answer.");
+      const queued: SessionAnswer = {
+        ...item,
+        kind: "message",
+        relation: "sent_you_a_message",
+        id: "parent-withdrawn-message",
+        text: "Never deliver this parent's queued Send.",
+        ask: undefined,
+      };
+      const reading = Promise.withResolvers<void>();
+      const answering = rowFetch();
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (
+          new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_stop/answers"
+        ) {
+          return answering(input, init);
+        }
+        reading.resolve();
+        await release.promise;
+        return Response.json({
+          session_id: "ses_answers_parent_stop",
+          total: 2,
+          items: [queued, item],
+        });
+      });
+      const host = await subagentProcess(
+        "session-answers-parent-stop",
+        "ses_answers_parent_stop",
+        fixture.transcript
+      );
+      const manager = {
+        getSessionId: () => "ses_answers_parent_stop",
+        getBranch: () => host.parent.entries,
+      };
+      testAgentRoster().push({
+        id: "answers-parent",
+        kind: "main",
+        session: { sessionManager: manager },
+        sessionFile: host.parentFile,
+      });
+      const child = await host.boot(
+        "ses_answers_child_stop",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_stop/Scout.jsonl")
+      );
+      const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+      const pending = child.handlers.get("context")?.({ messages: [prompt] }, child.context);
+      await settled("the child's inherited answers read", reading.promise);
+      host.parent.entries.push({
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { turnId: "parent-stop", messageIds: [queued.id], at: Date.now() },
+      });
+      release.resolve();
+      const messages = contextMessages(await pending);
+      expect(JSON.stringify(messages)).not.toContain(queued.text);
+      expect(JSON.stringify(messages)).toContain(item.text);
+      expect(JSON.stringify(messages)).not.toContain("envoy-stop-withdrawn");
+    } finally {
+      release.resolve();
+      fixture.remove();
+    }
+  });
+
+  test.each(["before", "after", "own"] as const)(
+    "a subagent lifts the %s history fence on the right manager and records its filtered list once",
+    async (fenceAt) => {
+      const fixture = transcriptFixture();
+      const release = Promise.withResolvers<void>();
+      try {
+        const { item } = answeringDispatch("Keep the parent's answer through the history load.");
+        const queued: SessionAnswer = {
+          ...item,
+          kind: "message",
+          relation: "sent_you_a_message",
+          id: `parent-fenced-message-${fenceAt}`,
+          text: "Never restore this parent's queued Send.",
+          ask: undefined,
+        };
+        const reading = Promise.withResolvers<void>();
+        const answering = rowFetch();
+        let networkReads = 0;
+        globalThis.fetch = standInFetch(async (input, init) => {
+          if (
+            new URL(input.toString()).pathname !== "/api/v1/agents/ses_answers_parent_fence/answers"
+          ) {
+            return answering(input, init);
+          }
+          networkReads++;
+          reading.resolve();
+          await release.promise;
+          return Response.json({
+            session_id: "ses_answers_parent_fence",
+            total: 2,
+            items: [queued, item],
+          });
+        });
+        const host = await subagentProcess(
+          `session-answers-parent-fence-${fenceAt}`,
+          "ses_answers_parent_fence",
+          fixture.transcript
+        );
+        let loaded = fenceAt !== "before";
+        let ownLoaded = true;
+        let parentLoads = 0;
+        let childLoads = 0;
+        let rawBranchReads = 0;
+        const manager = {
+          getSessionId: () => "ses_answers_parent_fence",
+          getBranch: () => {
+            rawBranchReads++;
+            throw new Error("A reducer-capable parent's Stop reader must not walk its branch");
+          },
+          isHistoryLoaded: () => loaded,
+          loadHistory: async () => {
+            parentLoads++;
+            loaded = true;
+          },
+          readReducer<State, Answer, Query>(
+            reducer: SessionReducer<State, Answer, Query>,
+            query: Query
+          ): Answer {
+            if (!loaded) throw new TestSessionHistoryNotLoadedError("read parent Stop state");
+            return fullAnswer(reducer, host.parent.entries, host.parent.entries, Date.now(), query);
+          },
+        };
+        testAgentRoster().push({
+          id: "answers-fenced-parent",
+          kind: "main",
+          session: { sessionManager: manager },
+          sessionFile: host.parentFile,
+        });
+        const child = await host.boot(
+          "ses_answers_child_fence",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_answers_parent_fence/Scout.jsonl")
+        );
+        const context = {
+          ...child.context,
+          sessionManager: {
+            ...child.context.sessionManager,
+            isHistoryLoaded: () => ownLoaded,
+            loadHistory: async () => {
+              childLoads++;
+              ownLoaded = true;
+            },
+            readReducer<State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer {
+              if (!ownLoaded) throw new TestSessionHistoryNotLoadedError("read child answers");
+              return fullAnswer(reducer, child.entries, child.entries, Date.now(), query);
+            },
+          },
+        };
+        const prompt = { role: "user", content: [{ type: "text", text: "Look." }], timestamp: 1 };
+        const pending = child.handlers.get("context")?.({ messages: [prompt] }, context);
+        await settled("the child's read after parent admission", reading.promise);
+        if (fenceAt === "after") loaded = false;
+        if (fenceAt === "own") ownLoaded = false;
+        host.parent.entries.push({
+          type: "custom",
+          customType: STOP_WITHDRAWN_ENTRY,
+          data: { turnId: "parent-fenced-stop", messageIds: [queued.id], at: Date.now() },
+        });
+        release.resolve();
+        const messages = contextMessages(await pending);
+        expect(JSON.stringify(messages)).not.toContain(queued.text);
+        expect(JSON.stringify(messages)).toContain(item.text);
+        expect(JSON.stringify(messages)).not.toContain(STOP_WITHDRAWN_ENTRY);
+        expect([parentLoads, childLoads, rawBranchReads, networkReads]).toEqual(
+          fenceAt === "own" ? [0, 1, 0, 1] : [1, 0, 0, 1]
+        );
+        const records = answersSent(child.entries);
+        expect(records).toHaveLength(1);
+        expect(JSON.stringify(records)).not.toContain(queued.text);
+      } finally {
+        release.resolve();
+        fixture.remove();
+      }
+    }
+  );
 
   test("a subagent of a subagent names the process's top-level session", async () => {
     const fixture = transcriptFixture();

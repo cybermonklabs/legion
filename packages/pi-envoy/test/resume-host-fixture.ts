@@ -34,10 +34,12 @@ import rules from "../extensions/askgate/rule-check-system.md" with { type: "tex
 import checks from "./resume-host-checks.json";
 import { type ContextDigest, contextDigest } from "./resume-host-context-digest";
 import {
+  type HostHistoryCounts,
   RESUME_HOST_PREFIX_GATE,
   RESUME_HOST_TRACE,
   RESUME_PROOF_ROOT,
   type ResumeHostEvent,
+  withHostHistoryCounts,
 } from "./resume-host-contract";
 import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
 import { ITEM, LIST } from "./session-answers-requests";
@@ -155,7 +157,7 @@ export interface ObserverRow {
   phase: string;
   sessionId: string;
   loaded: boolean;
-  loads: { partial: number; full: number; history: number };
+  loads: HostHistoryCounts;
   fences: number;
   fenceOperations: Record<string, number>;
   fallbacks: Record<string, number>;
@@ -1225,9 +1227,11 @@ export async function life(
   const observations: ObserverRow[] = [];
   const observe = async () => {
     const end = (await stat(proof.observations)).size;
-    observations.push(
-      ...(await jsonLinesFrom<ObserverRow>(proof.observations, observationBytes, end))
-    );
+    // Every captured row keeps the host's exact counters: a missing recovery count fails here.
+    const rows = await jsonLinesFrom<ObserverRow>(proof.observations, observationBytes, end);
+    for (const row of rows) {
+      observations.push(withHostHistoryCounts(row, `the observer's ${row.phase} row`));
+    }
     observationBytes = end;
     return observations;
   };
@@ -1261,6 +1265,7 @@ export async function life(
         expect(row!.loaded).toBe(true);
         expect(row!.loads.partial + row!.loads.full).toBe(1);
         expect(row!.loads.full + row!.loads.history).toBe(1);
+        expect(row!.loads.recovery).toBe(0);
         expect(row!.fences).toBe(0);
       }
       await run(rpc);
@@ -1273,7 +1278,10 @@ export async function life(
   });
   assertFixtureQuiet(proof);
   await observe();
-  const trace = await jsonLinesFrom<ResumeHostEvent>(proof.trace, traceBytes);
+  const trace: ResumeHostEvent[] = [];
+  for (const event of await jsonLinesFrom<ResumeHostEvent>(proof.trace, traceBytes)) {
+    trace.push(withHostHistoryCounts(event, `the host's ${event.event} event`));
+  }
   return { observations, trace, traceOffset: traceBefore };
 }
 export function assertObservation(rows: readonly ObserverRow[], partial: boolean) {
@@ -1287,6 +1295,7 @@ export function assertObservation(rows: readonly ObserverRow[], partial: boolean
   expect(row.loads.partial).toBe(partial ? 1 : 0);
   expect(row.loads.full).toBe(partial ? 0 : 1);
   expect(row.loads.history).toBe(0);
+  expect(row.loads.recovery).toBe(0);
   expect(row.fences).toBe(0);
   expect(row.fallbacks).toEqual({});
   if (partial) expect(row.recordDigest).toBeString();
@@ -1306,6 +1315,7 @@ export function assertPartial(
     expect(event.fences, `${event.event}/${event.hook ?? ""} crossed a prefix fence`).toBe(0);
     expect(event.loaded).toBe(false);
     expect(event.loads.history).toBe(0);
+    expect(event.loads.recovery).toBe(0);
     expect(event.fallbacks).toEqual({});
   }
   expect(
@@ -1579,6 +1589,7 @@ export async function compare(
     expect(observation.loaded).toBe(false);
     expect(observation.fences).toBe(0);
     expect(observation.loads.history).toBe(0);
+    expect(observation.loads.recovery).toBe(0);
   }
   const partialBuiltRecord = records(await textOf(proof)).findLast(
     (entry) => entry.type === "compaction"

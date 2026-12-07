@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import checks from "./resume-host-checks.json";
-import { RESUME_PROOF_ROOT } from "./resume-host-contract";
+import { type HostHistoryCounts, RESUME_PROOF_ROOT } from "./resume-host-contract";
 
 const output = process.env.LEGION_RESUME_PROOF_OUTPUT;
 if (!output || !path.resolve(output).startsWith(`${RESUME_PROOF_ROOT}/`)) {
@@ -15,11 +15,18 @@ if (!output || !path.resolve(output).startsWith(`${RESUME_PROOF_ROOT}/`)) {
 }
 const Count = z.number().int().nonnegative();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/);
+// The host's exact counters: a missing recovery count, or one this schema does not name, fails.
+const Loads: z.ZodType<HostHistoryCounts> = z.strictObject({
+  partial: Count,
+  full: Count,
+  history: Count,
+  recovery: Count,
+});
 const Observation = z.object({
   phase: z.string(),
   loaded: z.boolean(),
   fences: Count,
-  loads: z.object({ partial: Count, full: Count, history: Count }),
+  loads: Loads,
   fenceOperations: z.record(z.string(), Count),
   fallbacks: z.record(z.string(), Count),
   recordDigest: z.string().optional(),
@@ -151,6 +158,7 @@ for (const cell of checks.recordAccounting.cells) {
         event.loads.partial !== 1 ||
         event.loads.full !== 0 ||
         event.loads.history !== 0 ||
+        event.loads.recovery !== 0 ||
         Object.keys(event.fallbacks).length !== 0
       ) {
         throw new Error(

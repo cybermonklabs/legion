@@ -1,9 +1,59 @@
 // Test-only wire contract shared with the integrated host's resume observer. It contains no SDK
 // runtime import. A missing event or counter is a failed proof, never an implied zero.
+/** The integrated host's `SessionManager.transcriptLoads`, counted for its whole process: each
+ *  `partial` or `full` open, each completed older-history load (`history`), and each recovery
+ *  read started after a bounded older-history read could not prove its answer (`recovery`).
+ *  A normal partial, full-fallback or hook cell starts no recovery read. */
 export interface HostHistoryCounts {
   readonly partial: number;
   readonly full: number;
   readonly history: number;
+  readonly recovery: number;
+}
+
+/** Every history counter name, so the type rejects a counter this table leaves out. */
+const HISTORY_COUNTERS: Record<keyof HostHistoryCounts, true> = {
+  partial: true,
+  full: true,
+  history: true,
+  recovery: true,
+};
+
+/**
+ * `value` as the host's exact history counters: every member of `HostHistoryCounts` as a
+ * nonnegative safe integer, and no other member. A missing, invalid or unknown counter throws,
+ * naming `where`, so no proof reads an absent count as zero or drops a count it does not know.
+ */
+export function hostHistoryCounts(value: unknown, where: string): HostHistoryCounts {
+  if (typeof value !== "object" || value === null) {
+    throw new Error(`${where} has no history counters`);
+  }
+  const counters: object = value;
+  const extra = Object.keys(counters).filter((name) => !Object.hasOwn(HISTORY_COUNTERS, name));
+  if (extra.length > 0) {
+    throw new Error(`${where} has unknown history counters: ${extra.join(", ")}`);
+  }
+  const count = (name: keyof HostHistoryCounts): number => {
+    const found: unknown = Reflect.get(counters, name);
+    if (typeof found !== "number" || !Number.isSafeInteger(found) || found < 0) {
+      throw new Error(`${where} has no valid ${name} history counter`);
+    }
+    return found;
+  };
+  return {
+    partial: count("partial"),
+    full: count("full"),
+    history: count("history"),
+    recovery: count("recovery"),
+  };
+}
+
+/** `row`, read from the host's wire, with its `loads` checked as exact history counters. */
+export function withHostHistoryCounts<Row extends { readonly loads: unknown }>(
+  row: Row,
+  where: string
+): Row & { readonly loads: HostHistoryCounts } {
+  return { ...row, loads: hostHistoryCounts(row.loads, where) };
 }
 
 export interface ResumeHostEvent {

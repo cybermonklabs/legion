@@ -306,9 +306,40 @@ sessions. The request names that turn, so a late request cannot stop the next on
 confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
 that Stop is unavailable.
 
-Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
-ends. A queued follow-up waits for the next turn. You can also send a new message to the same
-session after a stop.
+On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
+and Asides, then aborts the turn without awaiting anything between those steps.
+This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
+started.
+The stopped answer names each withdrawn message once, and Dispatch shows it as **Not run**.
+Cards and inputs the host already wrote or sent to the model stay untouched.
+Once the abort call returns successfully, the plugin records the withdrawn frames as finished,
+so they do not return as cards, and writes one private `envoy-stop-withdrawn` transcript entry
+with the turn id, message ids and time. That entry reaches neither the model nor a card.
+If abort throws synchronously, the frames are released for redelivery without either record,
+as after Escape. Their canceled preparation cannot later hand them to the host.
+A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
+the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
+warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
+Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
+returned by abort.
+Automatic reference context also excludes those message ids, including fresh reads, cached lists
+and lists rebuilt after a restart.
+A subagent's inherited list uses its parent's withdrawal records.
+Other messages, answers and comments remain available.
+The filter changes no Dispatch history or stored message, and a later tagged delivery can run.
+
+These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
+At the bound, a new input gets a delivery error asking the person to resend later, without being
+accepted or queued.
+Writing, withdrawing or refusing an input frees its slot.
+Shell commands and cards use no slot.
+Before exempting a shell-looking frame, the plugin reads the message from Dispatch.
+Direct-message bodies cannot be edited, so that stored classification stays valid through
+acceptance; the frame's text alone never exempts model input from the bound.
+You can send a new message immediately after Stop, even while a withdrawn picture load finishes.
+
+On a host without the withdrawal operation, Stop only aborts, as before.
+Its queued Send can start another turn, and its queued follow-up waits for the next turn.
 
 ## The live view after a restart
 
@@ -344,9 +375,16 @@ On a host with `registerSessionReducer`, the extension declares its historical r
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
 Handled attempts, command receipts, held notices, replay topics and sparse consumer follows have no new expiry.
-Handled-attempt keys, command receipts, card times and replay identities keep a 72-hour storage window; answer records keep the newest 32 records and 128 message positions; card-wake status keeps the newest 256 card ids.
+Handled-attempt keys, command receipts, card times and replay identities keep a 72-hour storage window; answer records keep the newest suffix fitting 32 complete records and 96 KiB of JSON, plus 128 message positions; card-wake status keeps the newest 256 card ids.
 These are storage bounds, not reader limits: a query that might need dropped state throws the host's `SessionHistoryNotLoadedError`, loads full history and retries only that pure read before effects.
 For example, an older anchored answers message remains readable rather than being silently omitted.
+The answers byte bound includes structured snapshots and leaves room for the other reducers within the 256 KiB resume-record requirement.
+Retained snapshots stay complete; a request that anchors an evicted record loads full history rather than treating its snapshot as absent or legacy.
+Stop state keeps at most 256 outstanding message ids and 16 KiB of JSON.
+The count cap allows two fully reserved 100-input Stop batches with headroom; the byte cap still applies to long opaque ids.
+If either bound is exceeded, the stored state keeps an overflow flag instead of an incomplete set, and every withdrawal query throws the canonical history fence until full history is loaded.
+A later tagged user delivery clears its withdrawal in the full fold too.
+Reducer version 2 invalidates older answers states that did not retain Stop state or bound snapshot bytes.
 Failed-call ids that no retained result names are represented by a dropped-key filter, so a later result cannot make an old failed call count as a successful step.
 Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
 The stream and picture readers use the live context without reading pre-cut message bodies.
@@ -403,15 +441,38 @@ blocks: the list, then the sentence "This list replaces every earlier list of pe
 in this conversation, and every earlier line saying the list could not be read: read only the
 newest one as current." The line saying the list could not be read is a message of one block,
 with no sentence. The session file records each answers message a request sends, with its exact
-text and the message it followed. Every later request of the session, in the same process or
-in one that resumed the session, carries each of them again right after that message, with the
-same bytes. So a request changes no byte that an earlier request sent, with two exceptions: a
-request made while a compaction runs (below), and a message the session file did not record,
-because the host moved to another session while the read waited or the write failed. The
-session's next request does not carry such a message again, and adds the list anew after its own
-last message when its read still shows it. A request whose read shows nothing new adds nothing
+text, structured items, the kind/id identities actually printed and the message it followed.
+Every later request of the session, in the same process or in one that resumed the session,
+carries each of them again right after that
+message, with the same bytes unless Stop withdrew an item it contains. Stop filters message
+items by Dispatch id, not by matching words in the rendered prompt. A request otherwise changes
+no byte that an earlier request sent, with three exceptions: a request made while a compaction
+runs (below), an inherited Stop read that becomes unavailable (below), and a message the session
+file did not record, because the host moved to another session while the read waited or the write
+failed. The session's next request does not carry such an unrecorded message again, and adds the
+list anew after its own last message when its read still shows it.
+A request whose read shows nothing new adds nothing
 and ends with its own last message, so the model does not take a list with nothing new in it
 for a new turn.
+
+After Stop, each affected historical list is rebuilt without the withdrawn message items.
+The stored snapshots and transcript remain unchanged.
+Withdrawal reads use each owning session's synchronous reducer query through `readHistory`.
+A task subagent loads its parent's history when the parent's query fences, not its own history.
+A newly resolved parent's Stop state is read before the Dispatch wait, so a parent that switches sessions during that wait retains its last complete answer for this request.
+A listed parent whose manager exposes no Stop-state reader cannot supply a safe inherited list.
+The request then omits its current and historical lists and uses the normal answers-read failure line, without dropping dispatch-first or card annotations.
+After the Dispatch read and after any history load, both branch and withdrawal state are read again before the decision records anything, with no await between those final reads and the decision.
+History loads retry only pure queries; they never repeat the Dispatch read, warning or answers record.
+The current filtered list, or the list with no item, is still appended once when it shows a change.
+Unchanged historical lists keep their exact bytes.
+A withdrawn item that the character cap never showed does not rewrite the old list.
+A list Dispatch explicitly left out at a cut records an empty snapshot and keeps its omission notice byte for byte after Stop.
+The shared envoy-client helpers own window filtering and comparison-word decoding.
+An affected legacy list without structured items uses the current fresh or cached structured source.
+An explicit omission at a cut is no such source.
+If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
+The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
 
 A request adds an answers message after its last message when its read gives a list or the
 failure line and the request holds no answers message. Otherwise it adds one only when the read

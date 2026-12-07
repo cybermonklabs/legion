@@ -179,6 +179,8 @@ export default function resumeHostDriver(pi: PiApi) {
       typeof host.transcriptLoads.full !== "number" ||
       !("history" in host.transcriptLoads) ||
       typeof host.transcriptLoads.history !== "number" ||
+      !("recovery" in host.transcriptLoads) ||
+      typeof host.transcriptLoads.recovery !== "number" ||
       !("historyFenceHits" in host) ||
       typeof host.historyFenceHits !== "object" ||
       host.historyFenceHits === null ||

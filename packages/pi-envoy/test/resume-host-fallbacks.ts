@@ -11,9 +11,9 @@ import {
   type Proof,
   privateSnapshot,
   prompt,
+  type RpcContextReply,
   records,
   restore,
-  type RpcContextReply,
   rpcContextDigest,
   rpcV2Transport,
   textOf,
@@ -179,7 +179,7 @@ export async function compareFullFallback(
       const startup = measured.observations.find((row) => row.phase === "status");
       expect(startup).toBeDefined();
       if (guard) {
-        expect(startup!.loads).toEqual({ partial: 1, full: 0, history: 1 });
+        expect(startup!.loads).toEqual({ partial: 1, full: 0, history: 1, recovery: 0 });
         const reads = measured.trace
           .slice(0, coverage.admission)
           .filter((event) => event.event === "read.end" && event.file === file);

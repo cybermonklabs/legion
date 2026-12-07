@@ -7,6 +7,21 @@ body: |-
     command receipts, card times, replay identities and anchored answers have explicit storage bounds:
     a query beyond one loads full history before effects instead of returning an incomplete answer.
     Failed-call ids are also bounded without forgetting failures a later tool result can name.
+    Stop withdrawals also survive partial resumes: the answers reducer retains up to 256 outstanding
+    ids and 16 KiB of JSON. Overflow stores a flag that makes every withdrawal query throw the
+    canonical history fence, never a truncated answer.
+    Later tagged user deliveries still clear those withdrawals after a full-history load.
+    Complete structured answer snapshots share a 96 KiB JSON budget across the newest suffix of
+    at most 32 records, leaving room for other state under the 256 KiB resume-record requirement.
+    Evicted anchors load full history rather than losing items or treating structured lists as legacy.
+    Each withdrawal query lifts its owning manager's fence, including a task subagent's parent.
+    After Dispatch or a history load waits, both historical reads run again before filtering and
+    recording in one synchronous turn. Neither the network read nor any decision effect is replayed.
+    Newly resolved parent readers capture complete Stop state before the Dispatch wait.
+    A parent switching sessions during that wait retains that answer for the request.
+    A listed parent without a Stop-state reader gives the normal answers-read failure line instead
+    of unchecked current or historical lists, while dispatch-first and card annotations stay intact.
+    Answers reducer version 2 invalidates incompatible earlier stored states.
     The agent stream
     and shown pictures restore from live context without reading pre-cut bodies, a compaction
     that keeps no entry (an empty `firstKeptEntryId`) included. Older hosts use

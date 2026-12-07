@@ -4,6 +4,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
@@ -235,7 +236,7 @@ import {
   RoleNotHeldError,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
-import { historyFence, isHistoryNotLoaded, readHistory } from "@legion/pi-shared/session-history";
+import { historyFence, readHistory } from "@legion/pi-shared/session-history";
 import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
 import {
@@ -283,6 +284,7 @@ import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import {
   ANSWERS_SENT_ENTRY,
+  type AnswersWithdrawals,
   type CarriedAnswers,
   carriedAnswers,
   withSessionAnswers,
@@ -303,6 +305,7 @@ import {
 import { sideTurn } from "../src/side-turn";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
+import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn, withdrawnMessages } from "../src/stop-withdrawn";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import { TypedPictures } from "../src/typed-pictures";
 import {
@@ -830,15 +833,47 @@ type AgentStreamStopReply = {
   readonly subject: string;
 };
 
+/** One frame claim, shared by its reservation and ordered handoff. */
+interface RelayDeliveryClaim extends DeliveryClaim {
+  releaseReservation(): void;
+  handoff(work: () => Promise<void>): Promise<void>;
+}
+
+/** One delivery's Stop reservation, retained from accept through the host's unresolved answer.
+ *  Continuations keep this object after withdrawal, not a process-wide set of message ids. */
+interface PendingDispatchInput {
+  readonly address: CommandAddress;
+  readonly identity: DedupeIdentity | undefined;
+  /** Aborted when Stop withdraws the input: the one mark of a withdrawal. */
+  readonly cancellation: AbortController;
+  /** Resolves when `cancellation` aborts, so a wait races it with no listener of its own. */
+  readonly withdrawn: Promise<undefined>;
+  readonly claim: RelayDeliveryClaim;
+  state: "reserved" | "accepted" | "handed";
+}
+
 type AgentStreamTurn = {
   readonly id: string;
   readonly session: string;
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
+    readonly withdrawn: string[];
+    phase: "withdrawing" | "ended" | "waiting";
     timer?: NodeJS.Timeout;
     failure?: string;
   };
 };
+
+/** When a Stop reply expires: its own deadline, plus the late window while the stop's answer
+ *  names withdrawals. The expiry and its timer both read this one rule. */
+function stopReplyCutoff(
+  stop: NonNullable<AgentStreamTurn["stop"]>,
+  reply: { readonly expiresAt: number }
+): number {
+  return (
+    reply.expiresAt + (stop.withdrawn.length === 0 ? 0 : AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS)
+  );
+}
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
@@ -2246,7 +2281,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     replySessionID: string,
     turn: AcceptedUserTurn,
     content: string | readonly ContentBlock[],
-    pictureAddresses: readonly string[]
+    pictureAddresses: readonly string[],
+    input: PendingDispatchInput | undefined
   ): void => {
     const images =
       typeof content === "string"
@@ -2278,12 +2314,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       send()
         .then(
           (result) => {
+            if (input?.cancellation.signal.aborted) return undefined;
             const submitted = result.handled === "prompt" || result.handled === "skill";
             if (submitted) {
               // Every input handler has run: pictures never handed over never will be.
               typedPictures.inputPassed(turn.messageId);
               // In the host's queue from now on, unless its message was written already.
               unwritten.turnSubmitted(turn.messageId);
+              logger.info("envoy: typed input submitted", {
+                messageID: turn.messageId,
+                sessionID: replySessionID,
+              });
             } else {
               dropInjectedUserTurn(noted, turn.messageId);
               typedPictures.withdraw(turn.messageId);
@@ -2292,6 +2333,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             return typedInputReply(turn.body, result);
           },
           (error: unknown) => {
+            if (input?.cancellation.signal.aborted) return undefined;
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
@@ -2299,6 +2341,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         )
         .then(async (reply) => {
+          if (input?.cancellation.signal.aborted) return;
           // A `/model` or `/effort` has run by now: the viewer's header shows its result before
           // the reply that names it reaches the page.
           refreshAgentStreamSettings(hostSessionID());
@@ -2616,6 +2659,54 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return accepted;
   };
 
+  // A reservation counts a possible model input, not a card or confirmed shell. Dropping only
+  // that reservation leaves the frame claimed. The full claim answers done after recording,
+  // or nak on release; a release during handoff waits so the consumer can count a throw first.
+  const createRelayDeliveryClaim = (
+    owner: Relay,
+    relayed: ConsumerFrame,
+    held: DeliveryClaim
+  ): RelayDeliveryClaim => {
+    let handing = false;
+    let releasedWhileHanding = false;
+    let finished = false;
+    const releaseReservation = (): void => {
+      owner.pendingInputs.delete(held);
+    };
+    return {
+      releaseReservation,
+      settle: () => {
+        releaseReservation();
+        if (finished) return;
+        finished = true;
+        held.settle();
+        relayed.done();
+        owner.delivery.persist();
+      },
+      release: () => {
+        releaseReservation();
+        if (finished) return;
+        finished = true;
+        held.release();
+        if (handing) releasedWhileHanding = true;
+        else relayed.nak();
+      },
+      // A throw belongs to the consumer's failure handling, not the deferred nak path.
+      handoff: async (work) => {
+        handing = true;
+        try {
+          await work();
+        } catch (error) {
+          releasedWhileHanding = false;
+          throw error;
+        } finally {
+          handing = false;
+          if (releasedWhileHanding) relayed.nak();
+        }
+      },
+    };
+  };
+
   // Validate, deduplicate and authorize in consumer order, under the fixed relayed recipient.
   // The ordered host work stays in the promise returned to the consumer, so a throw still goes
   // through the consumer's failure handling rather than acknowledging an unwritten frame.
@@ -2656,6 +2747,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     const held = rendered.skip ? undefined : delivered.claim(identity);
+    const claim = held === undefined ? undefined : createRelayDeliveryClaim(owner, relayed, held);
     // An in-memory claim cannot see a frame written before this process restored the transcript.
     const repeat =
       held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
@@ -2677,8 +2769,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
     try {
       let accepted: AcceptedUserTurnDelivery | undefined;
+      let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
-      if (held !== undefined && !repeat && isUserTurnCandidate(rendered)) {
+      if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
           message_id: rendered.delivery.id,
@@ -2700,12 +2793,81 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           }
           if (resumedCommand === undefined) {
+            const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
+            const reserve = (): PendingDispatchInput | undefined => {
+              if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
+                return undefined;
+              const cancellation = new AbortController();
+              const withdrawn = Promise.withResolvers<undefined>();
+              cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
+                once: true,
+              });
+              const reserved: PendingDispatchInput = {
+                address,
+                identity,
+                cancellation,
+                withdrawn: withdrawn.promise,
+                state: "reserved",
+                claim,
+              };
+              owner.pendingInputs.set(held, reserved);
+              return reserved;
+            };
+            const refuseAtBound = async (): Promise<void> => {
+              owner.waitingHandoffs.delete(held);
+              held.release();
+              relayed.release();
+              await underWay(session, () =>
+                postDispatchReply(
+                  rendered.delivery,
+                  {
+                    error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
+                  },
+                  session
+                )
+              );
+              relayed.done();
+            };
+            // Only Dispatch's read can exempt a shell-looking frame. Direct message bodies
+            // cannot be edited, so this classification stays valid through accept. A failed
+            // read keeps the reservation.
+            const needsReservation = canWithdraw && !handledDispatchAttempts.has(key);
+            let storedShell = false;
+            if (needsReservation && commandKind(rendered.delivery.body) === "shell") {
+              const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+              const body =
+                dispatch === undefined
+                  ? undefined
+                  : await wholeCarriedBody(dispatch, rendered.delivery, session);
+              if (!relayOpen(owner)) {
+                owner.waitingHandoffs.delete(held);
+                held.release();
+                relayed.nak();
+                return;
+              }
+              storedShell = body !== undefined && commandKind(body) === "shell";
+            }
+            // Reserve before accept records the attempt. Skills and slash inputs can expand
+            // to prompts, so only a confirmed shell bypasses the model-input bound.
+            if (needsReservation && !storedShell) {
+              input = reserve();
+              if (input === undefined) {
+                await refuseAtBound();
+                return;
+              }
+            }
             const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
             try {
               accepted = await accepting;
             } finally {
               acceptingDispatchAttempts.delete(scoped);
+            }
+            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
+              claim.releaseReservation();
+              input = undefined;
+            } else if (input !== undefined && relayOpen(owner)) {
+              input.state = "accepted";
             }
             // Flush only for the original handoff. A returned copy can use the close
             // disposition without waiting for the former relay's session file to be written.
@@ -2753,7 +2915,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           return;
         }
-        if (held === undefined) {
+        if (held === undefined || claim === undefined) {
           relayed.done();
           return;
         }
@@ -2772,9 +2934,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered,
           identity,
           held,
+          claim,
           accepted,
           resumedCommand,
-          returnBtw
+          returnBtw,
+          input
         );
       });
       owner.handoff = handoff.catch(() => undefined);
@@ -2785,6 +2949,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       if (held !== undefined) {
         owner.waitingHandoffs.delete(held);
+        claim?.releaseReservation();
         held.release();
       }
       logger.warn(`envoy: failed to deliver envelope ${rendered.envelope?.event_id ?? "unknown"}`, {
@@ -2802,9 +2967,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     initial: RenderInboundResult,
     identity: DedupeIdentity | undefined,
     held: DeliveryClaim,
+    claim: RelayDeliveryClaim,
     accepted: AcceptedUserTurnDelivery | undefined,
     resumedCommand: CommandReceipt | undefined,
-    returnBtw: (() => boolean) | undefined
+    returnBtw: (() => boolean) | undefined,
+    input: PendingDispatchInput | undefined
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
@@ -2818,26 +2985,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // (`writtenCardIdentity`, in `../src/missed-messages`).
     const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
     const envelope = rendered.envelope;
-    // A relay frame's claim answers the listener as the claim ends: `done` once it settles (the
-    // host wrote the frame, or handled it with nothing to write, the ledger recording it first),
-    // `nak` once it is released with nothing recorded (the host dropped the frame unwritten: a
-    // session change, an interrupt that withdrew a person's turn), so the listener sends it again.
-    // A release while this call still runs answers only once the call returns: a throw is the
-    // relay's own to count (its failure notice comes from `createConsumerDelivery`).
-    let handing = true;
-    let releasedWhileHanding = false;
-    const claim: DeliveryClaim = {
-      settle: () => {
-        held.settle();
-        relayed.done();
-        owner.delivery.persist();
-      },
-      release: () => {
-        held.release();
-        if (handing) releasedWhileHanding = true;
-        else relayed.nak();
-      },
-    };
     // A targeted message's delivery is the Dispatch message the card's `details` name
     // (`handCard`). A targeted comment is no message the session's message list holds.
     const deliveredMessage =
@@ -2934,7 +3081,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         })
         .finally(() => owner.waitingHandoffs.delete(held));
     };
-    try {
+    return claim.handoff(async () => {
+      if (input?.cancellation.signal.aborted) return;
       const direct = rendered.delivery;
       const commandKey =
         (accepted !== undefined || resumedCommand !== undefined) && direct !== undefined
@@ -3153,8 +3301,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const { turn } = accepted;
           // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
           // beside their text.
-          const delivery = relayOpen(owner)
-            ? await withDeliveredPictures(
+          if (input?.cancellation.signal.aborted) return;
+          const pictures = relayOpen(owner)
+            ? withDeliveredPictures(
                 turn.body,
                 pictureAddresses(turn.body),
                 () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
@@ -3162,6 +3311,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 shownPictures(session)
               )
             : undefined;
+          const delivery =
+            pictures === undefined
+              ? undefined
+              : input === undefined
+                ? await pictures
+                : await Promise.race([pictures, input.withdrawn]);
+          if (input?.cancellation.signal.aborted) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const open = relayOpen(owner);
@@ -3178,6 +3334,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             owner.pendingCommands.delete(commandKey);
             markCommand(command, "spent");
           }
+          if (input !== undefined) input.state = "handed";
           if (sendUserInput === undefined) {
             // Without typed input, refuse a slash command. Other text goes to the model.
             const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
@@ -3226,19 +3383,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               session,
               turn,
               delivery.content,
-              delivery.shown
+              delivery.shown,
+              input
             );
           }
         }
       }
-    } catch (error) {
-      // Let the consumer count a thrown handoff before it settles the frame.
-      releasedWhileHanding = false;
-      throw error;
-    } finally {
-      handing = false;
-      if (releasedWhileHanding) relayed.nak();
-    }
+    });
   };
 
   const RESUBSCRIBE_DELAY_MS = Number(process.env.ENVOY_RESUBSCRIBE_DELAY_MS ?? "") || 5_000;
@@ -3541,6 +3692,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // callbacks to reply when returned. Closure releases claims so the next relay can take them.
     readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
+    // Per delivery attempt, not per message id: a retry must not replace a pending claim.
+    readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
     subscription: InboundSubscription | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
      *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
@@ -3649,6 +3802,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
+      pendingInputs: new Map(),
       subscription: undefined,
       missing: undefined,
     };
@@ -3731,9 +3885,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
-      claim.release();
+      (owner.pendingInputs.get(claim)?.claim ?? claim).release();
     }
     owner.waitingHandoffs.clear();
+    for (const input of owner.pendingInputs.values()) input.claim.release();
     owner.delivery.close();
     const subscription = owner.subscription;
     owner.subscription = undefined;
@@ -4117,9 +4272,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     stop: NonNullable<AgentStreamTurn["stop"]>
   ): void => {
     const now = performance.now();
-    while (stop.replies[0] !== undefined && stop.replies[0].expiresAt <= now) {
+    while (stop.replies[0] !== undefined && stopReplyCutoff(stop, stop.replies[0]) <= now) {
       stop.replies.shift();
-      logger.warn("envoy: an agent stream stop reply expired", { sessionID: turn.session });
+      logger.warn(
+        "envoy: an agent stream stop reply expired",
+        stop.withdrawn.length === 0
+          ? { sessionID: turn.session }
+          : { sessionID: turn.session, withdrawn: [...stop.withdrawn] }
+      );
     }
   };
 
@@ -4135,13 +4295,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         expireAgentStreamInterrupts(turn, stop);
         timeAgentStreamInterrupts(turn, stop);
       },
-      Math.max(0, Math.ceil(next.expiresAt - performance.now()))
+      Math.max(0, Math.ceil(stopReplyCutoff(stop, next) - performance.now()))
     );
   };
 
   const settleAgentStreamTurn = (): void => {
     const turn = agentStreamTurn;
     if (turn === undefined) return;
+    if (turn.stop !== undefined && turn.stop.phase !== "waiting") {
+      turn.stop.phase = "ended";
+      return;
+    }
     agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (shuttingDown) return;
@@ -4149,13 +4313,112 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (turn.stop === undefined) return;
     expireAgentStreamInterrupts(turn, turn.stop);
     if (turn.stop.replies.length === 0) return;
-    // Oh My Pi owns its input queue. Its abort ends the turn but withdraws no message.
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: [],
+      withdrawn: turn.stop.withdrawn,
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+  };
+
+  // Host removal and cancellation happen before abort, with no durable disposition yet.
+  // A withdrawal failure must never prevent the caller from making the actual abort call.
+  const withdrawForStop = (
+    context: SessionContext | undefined,
+    turn: AgentStreamTurn
+  ): Map<string, PendingDispatchInput | undefined> => {
+    const removed = new Map<string, PendingDispatchInput | undefined>();
+    try {
+      if (typeof context?.withdrawQueued !== "function") return removed;
+      const owner = relay?.sessionID === turn.session ? relay : undefined;
+      const typed = unwritten.typedTurns(turn.session);
+      const inputs = [...(owner?.pendingInputs ?? [])].filter(
+        ([, input]) =>
+          input.state === "accepted" ||
+          (input.state === "handed" && typed.includes(input.address.message_id))
+      );
+      const tags = [...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed])];
+      const withdrawn = new Set(
+        context.withdrawQueued(tags, { forInterrupt: true }).withdrawn.map(({ tag }) => tag)
+      );
+      for (const [held, input] of inputs) {
+        const messageID = input.address.message_id;
+        if (input.state === "handed" && !withdrawn.has(messageID)) continue;
+        removed.set(messageID, input.state === "accepted" ? input : undefined);
+        input.cancellation.abort();
+        input.claim.releaseReservation();
+        owner?.waitingHandoffs.delete(held);
+      }
+      for (const messageID of typed) {
+        if (withdrawn.has(messageID) && !removed.has(messageID)) removed.set(messageID, undefined);
+      }
+    } catch (error) {
+      logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
+        error: messageFor(error),
+        sessionID: turn.session,
+      });
+    }
+    return removed;
+  };
+
+  const finishStopWithdrawal = (
+    turn: AgentStreamTurn,
+    removed: ReadonlyMap<string, PendingDispatchInput | undefined>,
+    aborted: boolean
+  ): void => {
+    const failed = (messageID: string, error: unknown): void => {
+      logger.warn("envoy: a withdrawn Dispatch input could not be recorded or released", {
+        error: messageFor(error),
+        messageID,
+        sessionID: turn.session,
+      });
+    };
+    for (const [messageID, input] of removed) {
+      try {
+        if (!aborted) {
+          if (input === undefined) unwritten.releaseTurn(messageID);
+          else input.claim.release();
+          continue;
+        }
+        if (input !== undefined) {
+          const owner = relay?.sessionID === turn.session ? relay : undefined;
+          const key = handledAttemptKey(messageID, input.address.attempt);
+          const command = owner?.pendingCommands.get(key);
+          if (command !== undefined) {
+            owner?.pendingCommands.delete(key);
+            try {
+              markCommand(command.receipt, "spent");
+            } catch (error) {
+              failed(messageID, error);
+            }
+          }
+        }
+        const recorded =
+          input === undefined
+            ? unwritten.turnWithdrawn(messageID)
+            : unwritten.withdrawUnhanded(messageID, {
+                sessionID: turn.session,
+                identity: input.identity,
+                claim: input.claim,
+              });
+        void recorded.catch((error: unknown) => failed(messageID, error));
+      } catch (error) {
+        failed(messageID, error);
+      }
+    }
+    if (!aborted || removed.size === 0) return;
+    try {
+      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
+        turnId: turn.id,
+        messageIds: [...removed.keys()],
+        at: Date.now(),
+      } satisfies StopWithdrawn);
+    } catch (error) {
+      logger.warn("envoy: could not record queued Dispatch inputs withdrawn by Stop", {
+        error: messageFor(error),
+        sessionID: turn.session,
+      });
+    }
   };
 
   const interruptAgentStreamTurn = (
@@ -4191,7 +4454,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const abortCalled = turn.stop !== undefined;
-    turn.stop ??= { replies: [] };
+    turn.stop ??= { replies: [], withdrawn: [], phase: "withdrawing" };
     const stop = turn.stop;
     expireAgentStreamInterrupts(turn, stop);
     if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
@@ -4202,12 +4465,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...reply,
       expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
     });
+    if (abortCalled) {
+      timeAgentStreamInterrupts(turn, stop);
+      return;
+    }
+    const withdrawal = withdrawForStop(context, turn);
+    stop.withdrawn.push(...withdrawal.keys());
+    // Armed once the answer's withdrawals are known, so the timer reads the cutoff it expires at.
     timeAgentStreamInterrupts(turn, stop);
-    if (abortCalled) return;
-    // The abort can emit agent_end before it returns. Hold the reply first, and do not wait:
-    // Oh My Pi's promise resolves only after the turn it aborts has ended.
     try {
       const pending = abort.call(context);
+      finishStopWithdrawal(turn, withdrawal, true);
+      const ended = stop.phase === "ended";
+      stop.phase = "waiting";
+      if (ended) settleAgentStreamTurn();
       if (pending !== undefined) {
         void pending.catch((error: unknown) => {
           logger.warn("envoy: Oh My Pi's abort rejected", {
@@ -4217,8 +4488,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
       }
     } catch (error) {
-      // A synchronous end may already have answered the request.
-      if (agentStreamTurn !== turn) return;
+      finishStopWithdrawal(turn, withdrawal, false);
+      stop.withdrawn.length = 0;
+      const ended = stop.phase === "ended";
+      stop.phase = "waiting";
       clearTimeout(stop.timer);
       stop.timer = undefined;
       stop.replies.length = 0;
@@ -4240,6 +4513,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           reason: stop.failure,
         })
       );
+      if (ended) settleAgentStreamTurn();
     }
   };
 
@@ -6490,10 +6764,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // cannot place carries no list rather than another session's. A Dispatch with no answers route
   // carries nothing to the model; the read's `notice`, which it gives once per session and
   // Dispatch URL, goes to the log instead.
-  const sessionAnswersText = async (
-    context: SessionContext
-  ): Promise<CarriedAnswers | undefined> => {
-    const session = await replyAddress(context, context.sessionManager.getSessionId());
+  const sessionAnswersText = async (session: string): Promise<CarriedAnswers | undefined> => {
     if (session === "") return undefined;
     try {
       const read = await readSessionAnswers({
@@ -6507,6 +6778,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ).dispatch,
         env: process.env,
         userAgent: PI_ENVOY_USER_AGENT,
+        includeSnapshot: true,
       });
       if (read.notice !== undefined) logger.warn(`envoy: ${read.notice}`);
       return carriedAnswers(read);
@@ -6555,89 +6827,133 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
       const queryMessages = withSkill ?? aged ?? event.messages;
-      // `withSessionAnswers` reads the branch before it does anything else, and throws the fence
-      // there, synchronously, when that read needs entries the session has not loaded: the
-      // request is handed in again once they are, and nothing of it ran twice.
-      const messages = await readHistory(
-        context.sessionManager,
-        () =>
-          withSessionAnswers(queryMessages, {
-            branch: (messages, position, again) => {
-              if (context.sessionManager.getSessionId() !== id) return undefined;
-              try {
-                return readReducer(context.sessionManager, SESSION_REDUCERS.answers, {
-                  messages,
-                  position,
-                });
-              } catch (error) {
-                if (again && isHistoryNotLoaded(error)) return undefined;
-                throw error;
-              }
-            },
-            session: context.sessionManager,
-            id,
-            // Read off the live `AgentSession` (18.12.2), whose getters the declared host surface
-            // leaves out: `get isCompacting() { return this.#C.isCompacting; }` and
-            // `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction
-            // controller's `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined`
-            // (an automatic or manual compaction, or a handoff) and `e.armed ? "armed" : "running"`
-            // for a speculative one. A session the registry does not list reads as not compacting. It
-            // is read after the read too, so it asks about `id`, the session the request was built
-            // from, and not the one the host may have moved to while the read waited.
-            compacting: () => {
-              const live = liveAgentSession(id);
-              return (
-                live !== undefined &&
-                (("isCompacting" in live && live.isCompacting === true) ||
-                  ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
-              );
-            },
-            read: () => sessionAnswersText(context),
-            // The answers message this request appends goes into the session file as it is sent, so
-            // every later request, and the first of a process that resumes the session, rebuilds it
-            // where it went. The write is guarded as `recordNotice` is: when the host moved to another
-            // session while the read waited, the entry would land in that session's file, so nothing
-            // is written and the log says so; the request still carries the message.
-            record: (entry) => {
-              if (context.sessionManager.getSessionId() !== id) {
-                logger.warn(
-                  "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
-                );
-                return;
-              }
-              try {
-                pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
-              } catch (error) {
-                logger.warn(
-                  "envoy: the message of people's answers this request sent could not be recorded in the session file",
-                  { error: messageFor(error) }
+      // The Stop withdrawals a `task` subagent's inherited list follows: those of its parent, the
+      // session whose list it reads (`replyAddress`), read through the parent's answers reducer as
+      // this request reads its own branch, so a parent resumed from its newest compaction is not
+      // made to load its older entries, and read again as the request decides, since the parent
+      // can Stop while the read waits. A parent this process does not list has none. Undefined for
+      // a session that reads its own list, whose request takes them from its own branch read.
+      const withdrawalsOf = (
+        session: string
+      ): (() => AnswersWithdrawals | Promise<AnswersWithdrawals>) | undefined => {
+        if (session === "" || session === id) return undefined;
+        const manager = liveAgentSession(session)?.sessionManager;
+        if (manager === undefined) return () => new Set<string>();
+        let last: AnswersWithdrawals | undefined;
+        return () =>
+          readHistory(
+            manager,
+            () => {
+              if (manager.getSessionId() !== session) {
+                return (
+                  last ?? {
+                    unavailable:
+                      "The answers parent left its session before its Stop state was read",
+                  }
                 );
               }
+              // The local SessionManager exposes the optional reducer/history APIs. Older hosts
+              // have no partial history; their full branch uses the same Stop entry reader.
+              if (manager.readReducer !== undefined) {
+                last = manager.readReducer(SESSION_REDUCERS.answers, {
+                  messages: [],
+                  position: false,
+                }).withdrawn;
+              } else {
+                last =
+                  manager.getBranch === undefined
+                    ? { unavailable: "The live answers parent exposes no Stop-state reader" }
+                    : withdrawnMessages(manager.getBranch());
+              }
+              return last;
             },
-            // The first failed read of a failure episode, which runs until a read Dispatch answers,
-            // whether the request shows the model a message for it (the failure line, or the cached
-            // list when it shows something new, after the last message) or keeps the answers messages
-            // sent, which do not name this read's failure. Logged once per episode, so a lasting
-            // failure logs one line. The reason is this copy's read's own, as its failure line would
-            // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
-            // it, ending with a full stop, `?` or `!`.
-            readFailed: (reason, shown) =>
-              logger.warn(
-                shown
-                  ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
-                  : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
-              ),
-          }),
-        "pi-envoy answer anchors"
-      );
+            "pi-envoy inherited Stop withdrawals"
+          );
+      };
+      const knownAnswersSession =
+        sessionID === "" ? resolveEnvoySession(context.sessionManager.getSessionFile()) : id;
+      let answersWithdrawals = withdrawalsOf(knownAnswersSession);
+      // Each pure reducer query lifts its own manager's fence. withSessionAnswers re-reads both
+      // sources after any load, then filters and records without another await.
+      const messages = await withSessionAnswers(queryMessages, {
+        branch: (messages, position) => {
+          const manager = context.sessionManager;
+          return readHistory(
+            manager,
+            () =>
+              manager.getSessionId() !== id
+                ? undefined
+                : readReducer(manager, SESSION_REDUCERS.answers, {
+                    messages,
+                    position,
+                  }),
+            "pi-envoy answer anchors and Stop withdrawals"
+          );
+        },
+        session: context.sessionManager,
+        id,
+        // Read off the live AgentSession after every await: compaction may have started while
+        // either Dispatch or a history load waited, and the host may now serve another session.
+        compacting: () => {
+          const live = liveAgentSession(id);
+          return (
+            live !== undefined &&
+            (("isCompacting" in live && live.isCompacting === true) ||
+              ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
+          );
+        },
+        read: async () => {
+          const session = await replyAddress(context, id);
+          if (session !== knownAnswersSession) {
+            answersWithdrawals = withdrawalsOf(session);
+            // This reader did not exist during the first historical pass. Capture its real
+            // answer before Dispatch waits, so a parent switch retains that session's Stop state.
+            const initial = answersWithdrawals?.();
+            if (initial instanceof Promise) await initial;
+          }
+          return sessionAnswersText(session);
+        },
+        withdrawals: () => answersWithdrawals?.(),
+        legacyOmitted: () =>
+          logger.warn(
+            "envoy: an older answers list could not be rebuilt after Stop. This request omits only that list and keeps the current list, the omission notice or the failure line.",
+            { sessionID: id }
+          ),
+        // Never append into another session after a switch while the request waited.
+        record: (entry) => {
+          if (context.sessionManager.getSessionId() !== id) {
+            logger.warn(
+              "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
+            );
+            return;
+          }
+          try {
+            pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
+          } catch (error) {
+            logger.warn(
+              "envoy: the message of people's answers this request sent could not be recorded in the session file",
+              { error: messageFor(error) }
+            );
+          }
+        },
+        // A failed read is logged once until Dispatch answers, whether its list was appended.
+        readFailed: (reason, shown) =>
+          logger.warn(
+            shown
+              ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
+              : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
+          ),
+      });
       const result = messages ?? withSkill ?? aged;
       return result === undefined ? undefined : { messages: result };
     });
   }
 
   // A typed user turn begins one nudge period. The shared arming path also handles a
-  // person-authored Dispatch card before its agent-initiated run starts; cards do not fire
-  // `before_agent_start` on the host.
+  // person-authored Dispatch card before its agent-initiated run starts. The host runs
+  // `before_agent_start` for a card's run too, with `reason: "wake"` and an empty prompt
+  // (`#prepareTriggeredTurn` in `agent-session.ts`), so the guard below returns at once for it
+  // and only the shared path arms that card.
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);

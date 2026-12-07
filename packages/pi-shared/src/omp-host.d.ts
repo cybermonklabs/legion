@@ -16,7 +16,22 @@ declare module "@oh-my-pi/pi-coding-agent" {
     /** Null exactly when parked or aborted. These are `AgentSession` getters, absent on a build
      *  older than them. The pin's file commands and prompt templates both require descriptions. */
     readonly session: {
-      readonly sessionManager: { getSessionId(): string };
+      readonly sessionManager: {
+        getSessionId(): string;
+        /** Present on the local SessionManager, not on a cross-thread peer's manager handle
+         *  (`session/agent-session-handle.ts`, `thread/peer-agent-session.ts` of Oh My Pi). */
+        getBranch?(): readonly unknown[];
+        /** Local reducer-capable SessionManager (`session/session-manager.ts`). Each query is
+         *  synchronous and can throw SessionHistoryNotLoadedError, including after admission. */
+        readonly readReducer?: <State, Answer, Query>(
+          reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
+          query: Query,
+          now?: number
+        ) => Answer;
+        /** Local reducer-capable manager's history status and pure prefix load. */
+        isHistoryLoaded?(): boolean;
+        loadHistory?(reason?: string): Promise<void>;
+      };
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       /** The current model; undefined when the session has none selected. */

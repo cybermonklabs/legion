@@ -65,5 +65,5 @@ export function assertPrefixBeforeFirstHook(trace: readonly ResumeHostEvent[]) {
     completed >= 0 && completed < first && trace[first]!.loaded,
     "FULL_HISTORY_BEFORE_FIRST_HOOK"
   ).toBe(true);
-  expect(trace[completed]!.loads).toEqual({ partial: 1, full: 0, history: 1 });
+  expect(trace[completed]!.loads).toEqual({ partial: 1, full: 0, history: 1, recovery: 0 });
 }

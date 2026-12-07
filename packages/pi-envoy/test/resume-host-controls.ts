@@ -4,7 +4,11 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { z } from "zod";
-import { RESUME_PROOF_ROOT, type ResumeHostEvent } from "./resume-host-contract";
+import {
+  RESUME_PROOF_ROOT,
+  type ResumeHostEvent,
+  withHostHistoryCounts,
+} from "./resume-host-contract";
 import { storedCoverage } from "./resume-host-stored-coverage";
 
 const output = process.env.LEGION_RESUME_PROOF_OUTPUT;
@@ -15,6 +19,13 @@ if (!output || !path.resolve(output).startsWith(`${RESUME_PROOF_ROOT}/`)) {
 }
 await mkdir(output, { recursive: true });
 const packageRoot = path.resolve(import.meta.dir, "..");
+/** The host's trace events in `file`, each with its exact history counters. */
+async function hostTrace(file: string): Promise<ResumeHostEvent[]> {
+  return writtenLines(await readFile(file, "utf8"), "gone").map((line) => {
+    const event: ResumeHostEvent = JSON.parse(line);
+    return withHostHistoryCounts(event, `${file} ${event.event} event`);
+  });
+}
 const controls = [
   {
     name: "path-file",
@@ -97,10 +108,7 @@ for (const control of controls) {
     );
   let semanticFailure = exit === 1 && transcript.includes(control.marker) && !setupFailure;
   if (control.name === "omission" && semanticFailure) {
-    const trace = writtenLines(
-      await readFile(path.join(output, "omission-control/host.jsonl"), "utf8"),
-      "gone"
-    ).map((line): ResumeHostEvent => JSON.parse(line));
+    const trace = await hostTrace(path.join(output, "omission-control/host.jsonl"));
     const lastAdmission = trace.findLastIndex((event) => event.event === "admission");
     // A changed module digest that simply invalidated the record is not this control. Its record
     // must first be admitted under the same omitted declarations, then the actual reader fences.
@@ -116,10 +124,7 @@ for (const control of controls) {
     const input = ControlInput.parse(
       JSON.parse(await readFile(path.join(directory, "late-admission-input.json"), "utf8"))
     );
-    const trace: ResumeHostEvent[] = writtenLines(
-      await readFile(path.join(directory, "host.jsonl"), "utf8"),
-      "gone"
-    ).map((line) => JSON.parse(line));
+    const trace = await hostTrace(path.join(directory, "host.jsonl"));
     const end = trace.findLastIndex((event) => event.event === "load.end");
     const suffix = trace.findLastIndex(
       (event, index) =>
@@ -144,7 +149,8 @@ for (const control of controls) {
       completed?.loaded === true &&
       completed.loads.partial === 1 &&
       completed.loads.full === 0 &&
-      completed.loads.history === 1;
+      completed.loads.history === 1 &&
+      completed.loads.recovery === 0;
     const coverage = storedCoverage(trace.slice(suffix, end + 1), input.file, input.bytes);
     semanticFailure &&=
       Number.isSafeInteger(input.bytes) &&
