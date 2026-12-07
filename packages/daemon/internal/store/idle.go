@@ -1103,10 +1103,9 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	// Each start is named by the slot (claim.Token.Slot) of the claim it acts on, the claim its row
-	// names, else its role's own token built from the row (startOwnTokenSQL, as
+	// Each start is named by the slot (claim.Token.Slot) of the claim it acts on (startClaimSQL, as
 	// record.SuperviseRequest.ClaimOf reads it): two agents of one role are two starts.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(nullif(payload->>'claim', ''), `+startOwnTokenSQL+`) from outbox
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', `+startClaimSQL+` from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

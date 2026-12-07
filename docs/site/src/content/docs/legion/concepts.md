@@ -587,10 +587,9 @@ and `plan.md` with its plan checks and its departures from the spec.
 
 A worker's completion names its record, and the daemon reads that record back from Dispatch before
 it moves the issue: it refuses a record another session wrote, one of another issue, phase or
-version, a record the completing agent named before, at any step, and one written before the run
-the completion reports began. No handoff is a commit, so the issue branch carries only work,
-every push gets its own CI, and the merge brings no handoff onto the default branch. Retro
-commits nothing, so nothing of retro's sits above the head the issue's
+version, and a record the completing agent named before, at any step. No handoff is a commit, so
+the issue branch carries only work, every push gets its own CI, and the merge brings no handoff
+onto the default branch. Retro commits nothing, so nothing of retro's sits above the head the issue's
 last step passed — the head the reviewer approved, where its plan has a review step — and nothing
 in Legion compares the head that merges with it: a repository that wants a later push reviewed
 says so in its own rulesets, and GitHub holds the merge to them.

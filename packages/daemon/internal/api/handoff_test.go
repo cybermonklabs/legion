@@ -1692,6 +1692,55 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	}
 }
 
+// The answer to a stale completion (staleCompletion) tells the worker that the same completion in
+// the new run's turn is applied, and it is, though its record was written in the run the issue left,
+// before the new run's entry was raised. The tester writes test v2 in generation 1's turn of entry 1;
+// the issue is admitted again at generation 2, whose start raises the tester's row to entry 2, the
+// row keeping v1, the record its earlier run named, as a new generation's clear keeps the role's row
+// now. The completion naming v2 is refused HANDOFF_STALE_GENERATION, and the same completion in
+// generation 2's turn is applied and recorded on the row: no row of the tester holds v2
+// (record.HandoffNamedBefore), and when Dispatch wrote it is not read.
+//
+// Its control is HANDOFF_NOT_NEW's time half as b1bb06f9 had it (a record Dispatch wrote more than
+// ten seconds before the entry the completion serves was raised is refused), with v2 stamped an
+// hour before generation 2's raise, under which the completion in generation 2's turn is refused
+// HANDOFF_NOT_NEW.
+func TestAStaleCompletionsRecordIsAppliedInTheNewRunsTurn(t *testing.T) {
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress"}
+	h.recordIssue(issue)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	kept := tester.writeHandoff("test", 1)
+	takeTask(t, h, tester.token, "outbox:1", "test LEGION-208", 1, 1)
+	written := tester.writeHandoff("test", 2)
+	raised := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	complete := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 2})
+	}
+
+	issue.Generation = 2
+	h.recordIssue(issue)
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 2,
+			EntryTask: "test LEGION-208", EntryRaisedAt: raised, LastHandoff: kept})
+	}); err != nil {
+		t.Fatalf("raise the tester's row to generation 2's entry 2: %v", err)
+	}
+	refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION")
+
+	takeTask(t, h, tester.token, "outbox:2", "test LEGION-208", 2, 2)
+	completion(t, complete())
+	var recorded string
+	if err := h.store.Pool().QueryRow(context.Background(), "select handoff_record from phases where issue = 'LEGION-208' and role = 'tester'").Scan(&recorded); err != nil {
+		t.Fatalf("read the tester's row: %v", err)
+	}
+	if recorded != written {
+		t.Fatalf("the tester's row records %q after the completion in generation 2's turn, want %s", recorded, written)
+	}
+}
+
 // A pull request waiting to be merged that the merger sends back to the implementer with its own
 // backward move is worked again in the same run, with the same claim. The key the route builds
 // tells one implementing pass from the last by the pass count, so that move back has to open a
@@ -1775,7 +1824,7 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	// of the phase is still the first pass's.
 	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
 	if message := refused(t, complete("fixed", first, 1), http.StatusConflict, "HANDOFF_NOT_NEW"); !strings.Contains(message,
-		"named handoff record "+first+" in an earlier completion of LEGION-208, or the record was written before the run this completion reports began; either way it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase implement") {
+		"named handoff record "+first+" in an earlier completion of LEGION-208, which its row of no step holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue LEGION-208 --phase implement") {
 		t.Fatalf("the completion with no new handoff says %q, want it to name the record and the handoff to write", message)
 	}
 	if got := phaseNow(); got != phase.Implementing {

@@ -9,7 +9,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 ## Every phase
 
-1. Read the issue, your task, and each handoff its `reported:` lines name, one per earlier step, yours too (`dispatch handoff-read --issue <issue> --phase <word> --version <v>`), else each earlier phase's newest handoff.
+1. Read the issue, your task, and each handoff its `reported:` lines name, yours too, else each earlier phase's newest (`dispatch handoff-read`).
    Your architect's decisions for you come in your task and in what its message links: a reply in the plan task's thread, else a comment on the issue.
    Read no list for your work, even one naming you.
    A record beats your memory.

@@ -888,17 +888,15 @@ func artifactNotFound(refusal *Error) bool {
 
 // Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
 // the issue carrying it, its phase word (plan, implement, test or review; phase.Handoff), its
-// version among that phase's records, the actor that wrote it, and when Dispatch wrote it, on
-// Dispatch's clock, which the completion's fact carries (intake.HandoffComplete.HandoffWrittenAt).
-// The record's text is not read here: the daemon holds a completion to who wrote which record and
-// when, and what a handoff says is the next role's to read with `dispatch handoff-read`.
+// version among that phase's records, and the actor that wrote it. The record's text is not read
+// here: the daemon holds a completion to who wrote which record, and what a handoff says is the
+// next role's to read with `dispatch handoff-read`.
 type Handoff struct {
-	ID        string
-	IssueKey  string
-	Phase     string
-	Version   int
-	Author    HandoffAuthor
-	CreatedAt time.Time
+	ID       string
+	IssueKey string
+	Phase    string
+	Version  int
+	Author   HandoffAuthor
 }
 
 // HandoffAuthor is the actor that wrote a handoff record: Kind is `session` for a record a session

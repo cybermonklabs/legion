@@ -1494,21 +1494,19 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	if word, _, ok := phase.Handoff(reported); ok {
 		// A phase with a handoff ends with a Dispatch handoff record, which the route read back
 		// and held to this issue, the phase's word, the reported version and the claim's session:
-		// a record the completing agent named before, on any row of its runs, or one Dispatch
-		// wrote before the run this completion reports began means this phase wrote none
-		// (record.HandoffNotNew states the rule). row is that run's row, and fact.Entry the entry
-		// the completion serves.
+		// a record the completing agent named before, on any row of its runs, means this phase
+		// wrote none (record.HandoffNamedBefore states the rule), and the refusal names that row.
 		if fact.HandoffRecord == "" {
 			return refused("HANDOFF_RECORD_REQUIRED", fmt.Sprintf("the %s's completion of phase %s of %s names no handoff record: write it with `dispatch handoff-write --issue %s --phase %s --body-file <file>`, then complete again; this completion changed nothing",
 				fact.Role, reported, issue.Key, issue.Key, word)), nil
 		}
-		notNew, err := record.HandoffNotNew(rows, row, *issue, fact.Role, factClaim(*issue, fact.Role, fact.Claim), fact.Entry, fact.HandoffRecord, fact.HandoffWrittenAt)
+		holder, named, err := record.HandoffNamedBefore(rows, *issue, fact.Role, factClaim(*issue, fact.Role, fact.Claim), fact.HandoffRecord)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if notNew {
-			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s in an earlier completion of %s, or the record was written before the run this completion reports began; either way it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
-				fact.Role, fact.HandoffRecord, issue.Key, issue.Key, word)), nil
+		if named {
+			return refused("HANDOFF_NOT_NEW", fmt.Sprintf("the %s named handoff record %s in an earlier completion of %s, which %s holds, so it is no report of this run: write this phase's handoff with `dispatch handoff-write --issue %s --phase %s --body-file <file>` before completing",
+				fact.Role, fact.HandoffRecord, issue.Key, heldOn(holder), issue.Key, word)), nil
 		}
 		row.LastHandoff = fact.HandoffRecord
 	}
@@ -1607,6 +1605,20 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		return intake.Result{}, e.rateRetro(ctx, tx, s, *fact.PlanRating)
 	}
 	return intake.Result{}, nil
+}
+
+// heldOn names row, the row of a completing agent's runs that holds the record its completion names
+// again (record.HandoffNamedBefore), by the task and the step it runs: a step's row by its place,
+// the implementer's retro row by its task (place 0), and a row of no step, the row of an issue with
+// no plan rows or one a new generation's clear kept, as such.
+func heldOn(row record.PhaseRow) string {
+	switch {
+	case row.StepPlace > 0:
+		return fmt.Sprintf("its row of step %d of task %s", row.StepPlace, row.StepTask)
+	case row.StepTask != "":
+		return fmt.Sprintf("its row of task %s's retro", row.StepTask)
+	}
+	return "its row of no step"
 }
 
 // claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and

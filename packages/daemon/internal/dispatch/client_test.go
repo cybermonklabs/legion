@@ -1288,9 +1288,8 @@ func TestChangesRequestedLatestNamesOnlyTheLatestVersion(t *testing.T) {
 	}
 }
 
-// A handoff record reads back with its issue, phase, version, the actor that wrote it and when
-// Dispatch wrote it; the body Dispatch answers with is not the daemon's to read. A record Dispatch
-// does not have is Missing.
+// A handoff record reads back with its issue, phase, version and the actor that wrote it; the body
+// Dispatch answers with is not the daemon's to read. A record Dispatch does not have is Missing.
 func TestHandoffReadsTheRecordAndItsAuthor(t *testing.T) {
 	const id = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1315,8 +1314,7 @@ func TestHandoffReadsTheRecordAndItsAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read handoff: %v", err)
 	}
-	want := Handoff{ID: id, IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: "ses_implementer_6"},
-		CreatedAt: time.Date(2026, 10, 26, 8, 0, 0, 0, time.UTC)}
+	want := Handoff{ID: id, IssueKey: "LEGION-6", Phase: "implement", Version: 2, Author: HandoffAuthor{Kind: "session", ID: "ses_implementer_6"}}
 	if handoff != want {
 		t.Fatalf("handoff = %#v, want %#v", handoff, want)
 	}

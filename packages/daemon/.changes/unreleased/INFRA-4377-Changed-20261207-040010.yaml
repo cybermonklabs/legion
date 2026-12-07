@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+    `HANDOFF_NOT_NEW` now refuses a completion naming a handoff record that any phases row of the
+    completing agent holds, at any step or task of the issue, where the release before compared it
+    with the record of the completion's own row alone: an agent that names again the record of
+    another of its steps, of a later step a return went back from, or one a late report spent on a
+    stopped step before it ran a step of another task, is refused. The refusal names the row that
+    holds the record (`its row of step <n> of task <t>`, `its row of task <t>'s retro`, or `its row
+    of no step`). A worker of the release before reads the code as its tool describes it, the record
+    it named for its previous phase, so it writes this phase's handoff and completes naming it,
+    which is what the refusal asks; the refusal is kept under the call's key, so the same call
+    again is answered `HANDOFF_ALREADY_RECORDED`. When Dispatch wrote a record is not read: a
+    completion refused `HANDOFF_STALE_GENERATION`, or as of no run, is applied when the worker
+    calls it again in the new run's turn. Nothing to migrate.
+time: 2026-12-07T04:00:10Z
+custom:
+    Issue: INFRA-4377

@@ -2,7 +2,6 @@ package record
 
 import (
 	"slices"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
@@ -58,8 +57,8 @@ func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
 // spellings of the role's own claim as its token. worker is "" for an issue whose key names no
 // claim (claim.IsIssueKey), whose role has one worker, so every row of the role is its. The
 // workflow's stepRunRow says what a step's row carries from these rows, HandoffNamedBefore which
-// records they hold back from a completion (HandoffNotNew), and OtherStepsEntry which of their
-// entries a completion's entry is held behind.
+// records they hold back from a completion, and OtherStepsEntry which of their entries a
+// completion's entry is held behind.
 func RowsOfWorker(rows []PhaseRow, issue Issue, role claim.Role, worker claim.Token) ([]PhaseRow, error) {
 	var project string
 	if worker != "" {
@@ -87,54 +86,29 @@ func RowsOfWorker(rows []PhaseRow, issue Issue, role claim.Role, worker claim.To
 	return of, nil
 }
 
-// ClockSkew bounds how far the clock of a service that stamps a moment the daemon reads and the
-// daemon's own clock may disagree, wherever a rule places such a moment against one the daemon
-// stamped: GitHub's submission of a review against the reviewer's completion and against the raise
-// of its entry (the workflow's reviewersAnswer and earlierRound), and Dispatch's write of a handoff
-// record against the raise of the entry a completion naming it serves (HandoffNotNew). It is sized
-// to skew alone: a real answer follows the completion it answers within the minute the stuck
-// notice, the architect's request and the reviewer's review take, and a worker writes the record
-// of a run after the start that raised the run's entry reached it.
-const ClockSkew = 10 * time.Second
-
-// HandoffNotNew says whether handoff, the record a completion of role on issue by worker names, is
-// no record of the run the completion reports, which the workflow refuses (HANDOFF_NOT_NEW) and the
-// completion route reads no pull request for: a record that worker named before
-// (HandoffNamedBefore), or one written before that run began. row is the row of that run
-// (CompletionRow) and entry the entry the completion serves, its claim's. A run begins when its
-// entry is raised (PhaseRow.EntryRaisedAt), and written is when Dispatch wrote the record, so a
-// record written more than ClockSkew before row's entry was raised was written for another run.
-// That half refuses what the rows no longer show: a new generation's clear keeps one row of a role,
-// its row now (Store.ClearGeneration), and the rows of a second agent of the role and of the
-// agent's other steps go with the records they held, which the agent's session can still name.
-//
-// The time is judged only where the completion serves the entry row stands on: a completion of no
-// entry serves none, a row raised past the entry served holds no time of it, and the completion of
-// an earlier entry the entry fence takes (intake.EntryFence) reports a run that began before row's.
-// It is judged only where both times are known: written is zero where Dispatch answered no time,
-// and a row no entry was raised on holds none; the rows alone judge such a completion.
-func HandoffNotNew(rows []PhaseRow, row PhaseRow, issue Issue, role claim.Role, worker claim.Token, entry int64, handoff string, written time.Time) (bool, error) {
-	if entry > 0 && row.Entry == entry && !written.IsZero() && !row.EntryRaisedAt.IsZero() && written.Before(row.EntryRaisedAt.Add(-ClockSkew)) {
-		return true, nil
-	}
-	return HandoffNamedBefore(rows, issue, role, worker, handoff)
-}
-
-// HandoffNamedBefore says whether handoff, the record a completion of role on issue by worker
-// names, is a record that worker named before, the rows' half of HandoffNotNew: the last record of
-// any row of its runs (PhaseRow.LastHandoff over RowsOfWorker), at whichever step or task of the
-// issue, not only the row of the run the completion reports. Each run of a step ends with a record
-// its agent writes for it, so a record a row of the same agent holds is the report of another run:
-// one of a later step a return went back from, or one a late report spent on a stopped step (the
-// workflow's spendLateHandoff), whatever step of another task the agent ran since. A record of
-// another agent of the role is no record of worker's, and a new record is in no row. worker is as
-// RowsOfWorker takes it.
-func HandoffNamedBefore(rows []PhaseRow, issue Issue, role claim.Role, worker claim.Token, handoff string) (bool, error) {
+// HandoffNamedBefore is the row of worker's runs that holds handoff, the record a completion of
+// role on issue by worker names, and whether one does: whether it is a record that worker named
+// before, the last record of any row of its runs (PhaseRow.LastHandoff over RowsOfWorker), at
+// whichever step or task of the issue, not only the row of the run the completion reports. Such a
+// completion carries no handoff written since, which the workflow refuses (HANDOFF_NOT_NEW, naming
+// the row's task and step) and the completion route reads no pull request for. Each run of a step
+// ends with a record its agent writes for it, so a record a row of the same agent holds is the
+// report of another run: one of a later step a return went back from, or one a late report spent
+// on a stopped step (the workflow's spendLateHandoff), whatever step of another task the agent ran
+// since. A record of another agent of the role is no record of worker's, and a new record is in no
+// row. So is a record written in a run the issue has since left, whose completion the route refused
+// as stale and recorded nothing for: the refusal tells the worker to name it again in the new run's
+// turn, so when Dispatch wrote a record is not read. worker is as RowsOfWorker takes it.
+func HandoffNamedBefore(rows []PhaseRow, issue Issue, role claim.Role, worker claim.Token, handoff string) (PhaseRow, bool, error) {
 	runs, err := RowsOfWorker(rows, issue, role, worker)
 	if err != nil {
-		return false, err
+		return PhaseRow{}, false, err
 	}
-	return slices.ContainsFunc(runs, func(run PhaseRow) bool { return run.LastHandoff == handoff }), nil
+	held := slices.IndexFunc(runs, func(run PhaseRow) bool { return run.LastHandoff == handoff })
+	if held < 0 {
+		return PhaseRow{}, false, nil
+	}
+	return runs[held], true, nil
 }
 
 // rowOnEntry is role's row among rows that stands on entry, and whether one does: none for entry 0,

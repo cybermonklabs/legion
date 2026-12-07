@@ -1573,15 +1573,6 @@ type HandoffComplete struct {
 	// Empty and zero for a phase that writes none.
 	HandoffRecord  string
 	HandoffVersion int
-	// HandoffWrittenAt is when Dispatch wrote HandoffRecord (the record's created_at), as the route
-	// read it back. The workflow refuses a record written more than record.ClockSkew before the
-	// entry the completion serves was raised, a record of another run (record.HandoffNotNew,
-	// HANDOFF_NOT_NEW). Zero where the fact names no record and where Dispatch answered no time; the
-	// rows alone then judge whether the record is new. The completion route builds the fact in the
-	// request that applies it, and no fact is stored to be applied again: processed_events keeps
-	// only the fact's key, which names no time, and a completion called again is built again from
-	// Dispatch's answer to that call.
-	HandoffWrittenAt time.Time
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
 	// completion that named none. Only the completion that ends the retro carries one, and which
@@ -3081,7 +3072,7 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // record names the phase it is of, and the refusals below the fence hold the completion to it —
 // the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
 // HANDOFF_RECORD_MISMATCH), and is not one its agent named before (the workflow's HANDOFF_NOT_NEW,
-// record.HandoffNotNew). Retro and merging end with no record at all, so a completion of
+// record.HandoffNamedBefore). Retro and merging end with no record at all, so a completion of
 // theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
 // refused. Its clause says that and names no head, because no head such a completion reported
 // on could have taken it — a clause naming the two heads would answer a worker refused at the very

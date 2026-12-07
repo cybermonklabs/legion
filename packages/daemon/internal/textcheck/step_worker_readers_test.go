@@ -51,8 +51,8 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 		test: "TestOtherStepsEntryCountsOnlyTheSameWorkersOtherSteps"},
 	// The runs of one agent of a role, the one filter of a role's rows by agent: what the row of the
 	// step it enters carries (the workflow's stepRunRow), the records a completion of it may not
-	// name again (HandoffNamedBefore, HandoffNotNew), and the other steps the entry fence holds a
-	// completion behind (OtherStepsEntry).
+	// name again (HandoffNamedBefore), and the other steps the entry fence holds a completion behind
+	// (OtherStepsEntry).
 	{file: "internal/record/completion_rows.go", fn: "RowsOfWorker"}: {calls: 1,
 		how:  "the stored claim of each row of the role (WorkerClaimOfRow), both spellings of the role's own claim, keeping only rows of the given worker: the claim that runs the step an entry raises, the completing claim, or the worker of the completing row; every row of the role for no claim, an issue whose key names none",
 		test: "TestEachAgentOfTheReviewerIsNamedOnlyTheCommitItsOwnReviewsRead"},

@@ -1678,7 +1678,7 @@ type PhaseRow struct {
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until
 	// then. The reviewer's orders the reviews its round receives against the completion (workflow's
-	// reviewersAnswer, within ClockSkew), and is read only for a completed round (Completed). It can
+	// reviewersAnswer and answerSkew), and is read only for a completed round (Completed). It can
 	// be stale: a daemon older than migration 0026 writes a completion without it, and
 	// Store.ClearGeneration resets the row without it. Behind a completion an old daemon wrote,
 	// a stale time at worst makes a review read as the reviewer's answer: one extra review-stuck
@@ -1741,9 +1741,7 @@ type PhaseRow struct {
 	EntryAwaiting *Awaiting
 	// EntryRaisedAt is when the entry was raised, read from the transition's own clock. It is
 	// what tells how long a role has been owed the work its entry names, for a reader weighing a
-	// difference that has stood, and when the entry's run began, before which a handoff record a
-	// completion of that run names was written for another run (HandoffNotNew). Zero on a row no
-	// entry has been raised on.
+	// difference that has stood. Zero on a row no entry has been raised on.
 	EntryRaisedAt time.Time
 	// EntryMovedBack is whether the start that raised that entry was a move back to an earlier
 	// phase, written beside the three fields above in the same transaction from the move the

@@ -864,6 +864,21 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return walk.Owner(issue, false), nil
 }
 
+// answerSkew bounds how far GitHub's clock, which stamps a review's submission, and the daemon's,
+// which stamps the reviewer's completion (record.PhaseRow.CompletedAt), may disagree. No ordering
+// between the two avoids comparing those clocks: the delivery order is the race itself, and the
+// completion has no GitHub-side stamp. GitHub's review ids come closest, but GitHub assigns one
+// when a review is created, not when it is submitted, so a draft created before the completion
+// and submitted after it would read as already seen; reading them would also put a GitHub call on
+// the completion path. The bound is sized to skew alone, since a real answer follows the completion
+// within the minute the stuck notice, the architect's request and the reviewer's review take. Its
+// two costs: a GitHub clock more than answerSkew ahead makes a review submitted before the
+// completion read as the reviewer's answer, and tell again; an answer submitted within answerSkew
+// of the completion reads as delivered late, and tells only when the round's stuck cause or head
+// changes (stuckAs). The same two clocks meet where a review is placed against the raise of the
+// reviewer's entry (earlierRound), which takes a review submitted within answerSkew of it.
+const answerSkew = 10 * time.Second
+
 // byReviewer says whether review is the reviewer's own review-App session, not merely a review the
 // review App submitted: the controller now holds the review App's token too, so every role's
 // review arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's
@@ -1044,25 +1059,12 @@ func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // reviewersAnswer says whether fact is the reviewer's answer to a round it completed undecided: a
-// review from the reviewer's own review-App session (byReviewer), more than record.ClockSkew after
-// the completion was applied. A review submitted before the completion but delivered after it is
-// not, since the completion comes through the API and the review by webhook; nor is one with no
+// review from the reviewer's own review-App session (byReviewer), more than answerSkew after the
+// completion was applied. A review submitted before the completion but delivered after it is not,
+// since the completion comes through the API and the review by webhook; nor is one with no
 // submission time, or anyone else's, the review App's other sessions included.
-//
-// The bound is how far GitHub's clock, which stamps a review's submission, and the daemon's, which
-// stamps the reviewer's completion (record.PhaseRow.CompletedAt), may disagree. No ordering
-// between the two avoids comparing those clocks: the delivery order is the race itself, and the
-// completion has no GitHub-side stamp. GitHub's review ids come closest, but GitHub assigns one
-// when a review is created, not when it is submitted, so a draft created before the completion
-// and submitted after it would read as already seen; reading them would also put a GitHub call on
-// the completion path. Its two costs: a GitHub clock more than the bound ahead makes a review
-// submitted before the completion read as the reviewer's answer, and tell again; an answer
-// submitted within the bound of the completion reads as delivered late, and tells only when the
-// round's stuck cause or head changes (stuckAs). The same two clocks meet where a review is placed
-// against the raise of the reviewer's entry (earlierRound), which takes a review submitted within
-// the bound of it.
 func (e *Engine) reviewersAnswer(fact intake.PullRequestReview, reviewer record.PhaseRow, reviewerSession string) bool {
-	return e.byReviewer(fact, reviewerSession) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(record.ClockSkew))
+	return e.byReviewer(fact, reviewerSession) && fact.SubmittedAt.After(reviewer.CompletedAt.Add(answerSkew))
 }
 
 func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) (intake.Result, error) {
@@ -1246,7 +1248,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // review of that round moves nothing. Where the commit stays, the cost is a next round that reads
 // more: from an older commit, or the whole change. Who decides the round is not changed by any of
 // this; a review of an earlier round decides nothing by a rule of its own (earlierRound), which
-// compares those two clocks within record.ClockSkew, and which review applies before this.
+// compares those two clocks within answerSkew, and which review applies before this.
 func reviewedCommitStays(review intake.PullRequestReview, reviewer record.PhaseRow) string {
 	switch named := review.LegionEntry(); {
 	case reviewer.EntryTask == "":
@@ -1261,9 +1263,9 @@ func reviewedCommitStays(review intake.PullRequestReview, reviewer record.PhaseR
 
 // earlierRound is why review, a deciding review, is of a round that is over, and "" when it is not:
 // of an earlier round than the one reviewer's row stands at, which is a review submitted more than
-// record.ClockSkew before the row's entry was raised (record.PhaseRow.EntryRaisedAt) - by a person,
-// on that time alone; by the review App, only when its footer also names an entry, and not the
-// row's (LegionEntry) - or of the round the row still stands at, the one before the wait, which is a
+// answerSkew before the row's entry was raised (record.PhaseRow.EntryRaisedAt) - by a person, on
+// that time alone; by the review App, only when its footer also names an entry, and not the row's
+// (LegionEntry) - or of the round the row still stands at, the one before the wait, which is a
 // review the review App submitted (byApp) while a step of its task waits for its agent (wait,
 // record.StepWaitAgent). Such a review reaches the daemon after the round it decided ended -
 // delivered late, or replayed from a message the intake gave up on, however late - and taking it
@@ -1290,11 +1292,11 @@ func reviewedCommitStays(review intake.PullRequestReview, reviewer record.PhaseR
 // ReviewSeen at each later delivery, and review drops it there, as it drops each review it has
 // seen.
 //
-// The times are GitHub's clock (the submission) and the daemon's (the raise), which
-// record.ClockSkew already bounds for the reviewer's answer to its completion (reviewersAnswer), so
-// a review submitted within that bound of the raise is taken. A review with no submission time, and
-// a row with no raise time, are never of an earlier round by this rule. A review-App review whose
-// footer names no entry, or names the row's, is never of an earlier round by this rule, whatever its
+// The times are GitHub's clock (the submission) and the daemon's (the raise), which answerSkew
+// already bounds for the reviewer's answer to its completion (reviewersAnswer), so a review
+// submitted within answerSkew of the raise is taken. A review with no submission time, and a row
+// with no raise time, are never of an earlier round by this rule. A review-App review whose footer
+// names no entry, or names the row's, is never of an earlier round by this rule, whatever its
 // time, so review goes on to judge it (RefusesRound), save while a step of its task waits for its
 // agent, which drops it here; and one that names an earlier entry but was submitted after the raise
 // goes on too: that is the reviewer's review of the round that stands after a carried hand-over's
@@ -1305,7 +1307,7 @@ func earlierRound(review intake.PullRequestReview, reviewer record.PhaseRow, byA
 	if byApp && wait == record.StepWaitAgent {
 		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's row stood at entry %d, the round the review is of", reviewer.Entry), true
 	}
-	if review.SubmittedAt.IsZero() || reviewer.EntryRaisedAt.IsZero() || !review.SubmittedAt.Before(reviewer.EntryRaisedAt.Add(-record.ClockSkew)) {
+	if review.SubmittedAt.IsZero() || reviewer.EntryRaisedAt.IsZero() || !review.SubmittedAt.Before(reviewer.EntryRaisedAt.Add(-answerSkew)) {
 		return "", false
 	}
 	if !byApp {

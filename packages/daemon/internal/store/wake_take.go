@@ -260,30 +260,35 @@ func ownTokenSQL(project, issue, role string) string {
 }
 
 // startNamesClaim is the one SQL condition, over an outbox start `outbox`, that the start is for the
-// claim token names (an SQL expression): the claim its payload names (record.SuperviseRequest.Claim),
-// or, for a start that names no claim, the own token of the start's own role
-// (record.SuperviseRequest.ClaimOf), and only it, so a start that names none is read by its role's
-// own claim alone — not a second claim of that role, two of which an issue can hold, nor a claim of
-// another role. The own token is built from the start's own row the way the claims table holds it
-// (its project is the issue's, ownTokenSQL), so no caller passes it: a reader that read the own
-// token from a row of its own rather than the start's would read a no-claim start of one role as
-// another's.
+// claim token names (an SQL expression), the claim it acts on (startClaimSQL): the claim its payload
+// names (record.SuperviseRequest.Claim), or, for a start that names no claim, the own token of the
+// start's own role (record.SuperviseRequest.ClaimOf), and only it, so a start that names none is
+// read by its role's own claim alone — not a second claim of that role, two of which an issue can
+// hold, nor a claim of another role. The own token is built from the start's own row the way the
+// claims table holds it (its project is the issue's, ownTokenSQL), so no caller passes it: a reader
+// that read the own token from a row of its own rather than the start's would read a no-claim start
+// of one role as another's.
 func startNamesClaim(token string) string {
-	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and ` + token + ` = ` + startOwnTokenSQL + `))`
+	return `(` + startClaimSQL + ` = ` + token + `)`
 }
 
 // startOwnTokenSQL is the own token of an outbox start's own role (ClaimOf), built from the start's
 // own row `outbox` the way the claims table holds it (ownTokenSQL over the start's issue, project
-// and role columns): the claim a start that names none is read by, which startNamesClaim and
-// startNamesClaimIn share so the two read one token.
+// and role columns): the claim a start that names none is read by.
 var startOwnTokenSQL = ownTokenSQL("lower(split_part(outbox.issue, '-', 1))", "outbox.issue", "coalesce(outbox.payload->>'role', '')")
+
+// startClaimSQL is the claim an outbox start `outbox` acts on (record.SuperviseRequest.ClaimOf), an
+// SQL expression: the claim its payload names, else, for a start that names none (no key, or an
+// empty one), the own token of its own role (startOwnTokenSQL). startNamesClaim, startNamesClaimIn
+// and the idle view's starts that wait for the pod (readIdleView) read a start's claim through it,
+// so the three read one claim.
+var startClaimSQL = `coalesce(nullif(outbox.payload->>'claim', ''), ` + startOwnTokenSQL + `)`
 
 // startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
 // start that names no claim is read by the role's own claim among tokens, and only it (ClaimOf),
-// its own token built from the start's own row (startOwnTokenSQL), not from a correlated claims row.
+// its own token built from the start's own row (startClaimSQL), not from a correlated claims row.
 func startNamesClaimIn(tokens string) string {
-	return `(outbox.payload->>'claim' = any(` + tokens + `) or (coalesce(outbox.payload->>'claim', '') = ''
-		and ` + startOwnTokenSQL + ` = any(` + tokens + `)))`
+	return `(` + startClaimSQL + ` = any(` + tokens + `))`
 }
 
 // StartQueued is whether the outbox holds a `start` that brings issue's role back at generation:

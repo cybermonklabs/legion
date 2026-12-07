@@ -475,9 +475,9 @@ export function legionToolDescription(host: {
     "The report of a retro that Legion runs after the issue's close, or beside the merge while the issue stands in merging or is held from it, carries `summary`, `plan_rating` and `plan_reason` and no `verdict`: " +
     "it needs no handoff and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
-    "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (your agent named the record before, at any step, " +
-    "or it was written before this run began: write this phase's handoff), HANDOFF_NOT_THE_STEPS_WORKER (another claim of your " +
-    "role works the step: end this turn without completing), " +
+    "HANDOFF_SESSION_MISMATCH (another session wrote the record), HANDOFF_NOT_NEW (your agent named the record before, at any step: " +
+    "write this phase's handoff), HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
+    "completing), " +
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one the phase is on: the phase was entered again while your " +
     `turn ran, or the entry is of another of your own steps, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
