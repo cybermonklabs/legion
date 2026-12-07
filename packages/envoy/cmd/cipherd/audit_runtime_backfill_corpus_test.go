@@ -32,10 +32,15 @@ const bfrCorpusIdentities = 10_000
 
 func (b bfrScenario) copiedTiming(t *testing.T) {
 	prepared := time.Now()
+	// Each phase is recorded as it ends, so a run that a guard stops still shows where its time went.
+	phase := func(name string) {
+		b.e.record("", "copied-phase-"+name, auditPass, "information: when this phase of the copied-corpus timing ended, outside any claim", map[string]any{"seconds_since_start": time.Since(prepared).Seconds()})
+	}
 	corpus, templates, captureIdentity, ok := b.captureTemplates(t)
 	if !ok {
 		return
 	}
+	phase("templates-read")
 	old := b.in
 	old.broker = b.in.previous
 	w := fieldsWriter(old, b.e)
@@ -52,15 +57,18 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 		t.Fatal("copied corpus source is not the preceding schema")
 	}
 	bfrExpandCorpus(t, r, p, a, templates, corpus.Substitutions)
+	phase("corpus-expanded")
 	bfrExec(t, r.db, `analyze audit;analyze enrollments;analyze requests;analyze request_secrets`)
 	priorOriginal := bfrOriginal(t, r.db)
 	priorCount := r.count(`select count(*) from audit`)
 	preparation := time.Since(prepared)
+	phase("corpus-prepared")
 	// The destination is EMPTY. This is a logical dump/restore, not a createdb -T copy of the corpus.
 	destination := storetest.DatabaseURL(t)
 	copyStart := time.Now()
 	copyBytes, dumpVersion := bfrLogicalCopy(t, r.dbURL, destination)
 	copyElapsed := time.Since(copyStart)
+	phase("logical-copy")
 	copied := connectToBroker(t, destination)
 	if bfrOriginal(t, copied) != priorOriginal {
 		t.Fatal("logical copy changed original audit or signed authority bytes")
@@ -77,6 +85,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	if !fieldsMigrate(t, b.in, r) {
 		t.Fatal("actual expansion failed on the restored destination")
 	}
+	phase("destination-expanded")
 	cli := r.cliPod(by, "backfill-copied-old-writer")
 	code, _ := r.cli(cli, "WRITER_AUTO", "--reason", "old writer after logical restore", "--", "sh", "-c", "exit 0")
 	if code != 0 {
@@ -96,6 +105,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	widePod := r.enroll(headLogin, "backfill-copied-wide", "", "", "", false)
 	wideRequest := fieldsSignedAsk(r, widePod, "WRITER_HUMAN", "signed bounded oversized-fixture reason")
 	bfrStop(r)
+	phase("writers-wrote")
 	// One dedicated wide migration-time fact. It is not multiplied into two million audit rows.
 	bfrExec(t, r.db, `update requests set decision_detail=repeat('wide-界',1500000) where id=$1`, wideRequest.ID)
 	bfrRows(r, 1, widePod.enrollmentID, wideRequest.ID)
@@ -110,6 +120,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	observed, measuredDSN := bfrRelay(t, r.dbURL)
 	full := b.start(t, measuredDSN).result(t)
 	b.recordRun("copied-initial-complete", full)
+	phase("initial-complete")
 	originalAfterFull := original == bfrOriginal(t, r.db)
 	initialWinners := bfrWinnerWitness(t, r.db)
 
@@ -138,15 +149,18 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	first := interrupted.result(t)
 	bfrDropHold(t, r, holder)
 	b.recordRun("copied-retry-interrupted", first)
+	phase("retry-interrupted")
 	partial := r.count(`select count(*) from audit_facts_backfill`) - initialWinners.count
 	witness, initialKept := initialWinners.witnessKeeping(t, r.db)
 	originalAfterFirst := original == bfrOriginal(t, r.db)
 	retry := b.start(t, measuredDSN).result(t)
 	b.recordRun("copied-interrupted-retry-resumed", retry)
+	phase("retry-resumed")
 	all, keptAfterRetry := witness.witnessKeeping(t, r.db)
 	originalAfterRetry := original == bfrOriginal(t, r.db)
 	repeat := b.start(t, measuredDSN).result(t)
 	b.recordRun("copied-no-op-repeat", repeat)
+	phase("no-op-repeat")
 	originalAfterRepeat := original == bfrOriginal(t, r.db)
 	allWinnersKept := all.kept(t, r.db)
 	mismatches, frozen, matches := bfrCompare(t, r.db, known)

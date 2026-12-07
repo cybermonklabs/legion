@@ -4456,23 +4456,29 @@ These are CI-only runtime proofs, not results of the short local database tests.
 The merge-base identity proves lock/schema compatibility; it does not replace the audit
 harness's separately pinned previous-serving image.
 
-The job runs as a matrix of four legs, each on a runner of its own, so the legs run beside each
+The job runs as a matrix of five legs, each on a runner of its own, so the legs run beside each
 other: `core` is the job as it ran before the legs, under the raised bounds given below, and
-`export`, `export-large` and `reader-resources` each run one audit mode, its head and its controls.
+`backfill`, `export`, `export-large` and `reader-resources` each run one audit mode, its head and
+its controls.
+`backfill` left `core` when its head's 2,000,000-row copied corpus outlasted the mode's 15-minute
+child guard there (at `aaf6e00b`); its child guard is 60 minutes and its leg's bound 120.
 Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
 declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
-checks the shared parser and passes `--integration-base` set to the same `BASELINE_SHA`.
+checks the shared parser, and `core` and `backfill` pass `--integration-base` set to the same
+`BASELINE_SHA`.
 That build makes the head broker, client and driver, and a broker for each code mutant of the
 leg's checks under `testdata/audit-mutants`; a seeded fault under `testdata/audit-seeds` runs the
 unchanged head broker.
 `core`'s build also makes the source-invariant test, the unchanged architecture checker and its
 test binary with the `go list` package inventory the architecture scenario judges, and the
 integration-base broker and client, and it extracts the pinned previous-serving image's binaries
-when the runner's container runtime can pull that image.
-The other legs' modes read none of those, so their builds make none of them.
-In `core` the normal tagged discovery still chooses the tests, less the three parents the other
-legs run (`-skip`), and the step then requires a pass event from each of the eleven audit entry
-points; each other leg runs its one parent (`TestAuditRuntimeExport`,
+when the runner's container runtime can pull that image; `backfill`'s build makes the same, since
+its copied corpus reads the integration-base producers and the previous-serving broker.
+The `export`, `export-large` and `reader-resources` modes read none of those, so their builds make
+none of them.
+In `core` the normal tagged discovery still chooses the tests, less the four parents the other
+legs run (`-skip`), and the step then requires a pass event from each of the ten audit entry
+points; each other leg runs its one parent (`TestAuditRuntimeBackfill`, `TestAuditRuntimeExport`,
 `TestAuditRuntimeExportLarge` or `TestAuditRuntimeReaderResources`) and requires its pass event.
 `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`,
 `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`

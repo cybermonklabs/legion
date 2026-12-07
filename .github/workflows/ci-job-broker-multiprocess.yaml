@@ -44,11 +44,13 @@ jobs:
   # (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
   # A new leg's job_minutes and its go test -timeout (the tagged step's case) are measurement
   # guards, not measured times. Its children hold audit-check.sh's per-child guard (30 minutes
-  # for export and reader-resources, 60 for export-large) and add up to more than GitHub's
-  # 360-minute job limit (export 20 x 30, export-large 15 x 60, reader-resources 23 x 30
+  # for export and reader-resources, 60 for export-large and backfill) and add up to more than
+  # GitHub's 360-minute job limit (export 20 x 30, export-large 15 x 60, reader-resources 23 x 30
   # minutes), so the leg takes that limit, and its go test -timeout of 340 minutes leaves 20 for
   # setup, the build and the uploads, so a hung test prints its dump before GitHub cancels the
-  # job.
+  # job. backfill's head child alone needs the 60 minutes (its 2,000,000-row copy outlasted 15 in
+  # core at aaf6e00b) and its 10 controls each judge a few of its properties, so it takes 120
+  # minutes and a go test -timeout of 110.
   broker-multiprocess:
     name: broker-multiprocess (${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
@@ -58,9 +60,13 @@ jobs:
       matrix:
         include:
           - leg: core
-            checks: c-maintenance-prerequisite,c-ci-multiprocess,c-one-writer,c-judged-type,c-caller-text,c-frozen-facts,c-legacy-backfill,c-generation-lock,c-keep-rows,c-component-file
+            checks: c-maintenance-prerequisite,c-ci-multiprocess,c-one-writer,c-judged-type,c-caller-text,c-frozen-facts,c-generation-lock,c-keep-rows,c-component-file
             evidence: ''
             job_minutes: 60
+          - leg: backfill
+            checks: c-legacy-backfill
+            evidence: -backfill
+            job_minutes: 120
           - leg: export
             checks: c-export-fence
             evidence: -export
@@ -127,14 +133,14 @@ jobs:
       - name: Test the audit harness parsers
         if: matrix.leg == 'core'
         run: bash packages/envoy/scripts/audit-check.test.sh
-      # Each leg builds the controls of its own checks alone; only core's writer and backfill read
-      # the integration base's producers.
+      # Each leg builds the controls of its own checks alone; only the writer's (core) and
+      # backfill's read the integration base's producers.
       - name: Build the audit runtime inputs
         run: |
           set -o pipefail
           baseline=$(cat "$RUNNER_TEMP/baseline-sha")
           base=()
-          [[ "${{ matrix.leg }}" != core ]] || base=(--integration-base "$baseline")
+          [[ "${{ matrix.leg }}" != core && "${{ matrix.leg }}" != backfill ]] || base=(--integration-base "$baseline")
           bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" "${base[@]}" --checks "${{ matrix.checks }}" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
       # core runs every tagged test of ./cmd/cipherd but the parents the other legs run, under a
       # 60-minute job bound and a 45-minute -timeout; each other leg runs its one parent under the
@@ -159,7 +165,8 @@ jobs:
           export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/cipherd)
           case "${{ matrix.leg }}" in
-            core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
+            core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources|TestAuditRuntimeBackfill)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
+            backfill) pattern='^TestAuditRuntimeBackfill$' skip='' timeout=110m parents='["TestAuditRuntimeBackfill"]' ;;
             export) pattern='^TestAuditRuntimeExport$' skip='' timeout=340m parents='["TestAuditRuntimeExport"]' ;;
             export-large) pattern='^TestAuditRuntimeExportLarge$' skip='' timeout=340m parents='["TestAuditRuntimeExportLarge"]' ;;
             reader-resources) pattern='^TestAuditRuntimeReaderResources$' skip='' timeout=340m parents='["TestAuditRuntimeReaderResources"]' ;;
