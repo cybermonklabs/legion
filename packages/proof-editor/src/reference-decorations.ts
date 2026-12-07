@@ -11,6 +11,8 @@ import { Mapping, StepMap } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 
+import { fragmentDiff } from "./fragment-diff";
+
 /** One reference the host's reader finds in a run of the editor's own text: `start` is the index
  *  of its first character, `end` one past its last, and `key` what the host resolves it by
  *  (`EditorReferences.targets`). Two candidates with the same key name the same target. */
@@ -332,35 +334,25 @@ function nextCandidates(
   references: EditorReferences
 ): DecorationSet {
   const { before, doc } = transaction;
-  const start = before.content.findDiffStart(doc.content);
-  const end = before.content.findDiffEnd(doc.content);
-  if (start === null || end === null) return candidates;
-  // Where the new text repeats the text beside it, as a letter typed after the same letter does,
-  // the comparison from the end runs back past the start the comparison from the front found.
-  // Both ends then move forward by that overlap, as prosemirror-view's own reading of a DOM change
-  // does (`findDiff`), so the part changed starts at `start` in both documents.
-  const overlap = Math.max(0, start - Math.min(end.a, end.b));
-  const endBefore = end.a + overlap;
-  const endAfter = end.b + overlap;
+  const diff = fragmentDiff(before.content, doc.content);
+  if (diff === null) return candidates;
+  const { start, endA, endB } = diff;
   // The one replacement the comparison found, so every candidate outside it keeps its place.
-  let next = candidates.map(
-    new Mapping([new StepMap([start, endBefore - start, endAfter - start])]),
-    doc
-  );
-  // One position wider each way, so a block a deletion joined or split is read whole.
-  const from = Math.max(0, start - 1);
-  const to = Math.min(doc.content.size, endAfter + 1);
-  const blocks: Array<[number, number]> = [];
-  doc.nodesBetween(from, to, (node, pos) => {
+  const next = candidates.map(new Mapping([new StepMap([start, endA - start, endB - start])]), doc);
+  // The text blocks the changed part overlaps, read again as one run from the first one's start
+  // to the last one's end. A block the change split is read whole, as the part runs from one of
+  // its halves into the other, and so is a block it joined, which holds the whole part. A part
+  // that overlaps no text block, as a whole block deleted, leaves mapping to carry every candidate.
+  let from = -1;
+  let to = -1;
+  doc.nodesBetween(start, endB, (node, pos) => {
     if (!node.isTextblock) return true;
-    blocks.push([pos, pos + node.nodeSize]);
+    if (from < 0) from = pos;
+    to = pos + node.nodeSize;
     return false;
   });
-  for (const [blockFrom, blockTo] of blocks) {
-    next = next.remove(next.find(blockFrom, blockTo));
-    next = next.add(doc, candidatesBetween(doc, blockFrom, blockTo, references));
-  }
-  return next;
+  if (from < 0) return next;
+  return next.remove(next.find(from, to)).add(doc, candidatesBetween(doc, from, to, references));
 }
 
 /** Where a resolved candidate's title ends: `length` characters into it, and never past its end,
@@ -508,7 +500,8 @@ function dispatchReferenceChange(view: EditorView, change: ReferenceChange): voi
  * `data-dispatch-href` (words and no link for a target that opens no page), with its stored text
  * hidden; while the focused editor's selection touches it,
  * the stored text shows instead, so an author edits what is stored. An edit, the author's or a
- * peer's, re-reads only the text blocks it changed; mapping carries the other candidates.
+ * peer's, re-reads the text blocks from the first place it touched to the last; mapping carries
+ * the other candidates.
  */
 export const referenceDecorationsPlugin = $prose(
   () =>

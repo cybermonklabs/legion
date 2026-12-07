@@ -252,14 +252,9 @@ function randomChange(state: EditorState, next: (count: number) => number): Gene
     const words = TYPED[next(TYPED.length)];
     return { change: `types "${words}" at ${at}`, transaction: tr.insertText(words, at) };
   };
-  const topLevelStart = (child: number): number => {
-    let start = 0;
-    for (let earlier = 0; earlier < child; earlier += 1) start += doc.child(earlier).nodeSize;
-    return start;
-  };
   switch (next(7)) {
     case 0: {
-      const before = topLevelStart(next(doc.childCount + 1));
+      const before = doc.resolve(0).posAtIndex(next(doc.childCount + 1));
       const words = `Added CORE-${10 + next(90)} and #a${next(10)}`;
       return {
         change: `adds the block "${words}" at ${before}`,
@@ -291,7 +286,7 @@ function randomChange(state: EditorState, next: (count: number) => number): Gene
     case 5: {
       if (doc.childCount === 1) return typing();
       const child = next(doc.childCount);
-      const from = topLevelStart(child);
+      const from = doc.resolve(0).posAtIndex(child);
       return {
         change: `deletes top-level block ${child}`,
         transaction: tr.delete(from, from + doc.child(child).nodeSize),
