@@ -19,6 +19,10 @@ export function PickerGrid(props: ComponentProps<"div">): ReactNode {
   return <div {...props} role="grid" />;
 }
 
+/** The selector of an open `PickerGrid`, for a host that asks whether its field's picker is open
+ *  without drawing a grid of its own. */
+export const PICKER_GRID_SELECTOR = '[role="grid"]';
+
 /**
  * A group of the grid's choices, for a host whose choices come inside an element of their own,
  * such as assistant-ui's trigger popover items (`asChild`).

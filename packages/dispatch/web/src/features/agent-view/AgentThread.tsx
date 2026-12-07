@@ -30,6 +30,7 @@ import {
 import TextareaAutosize from "react-textarea-autosize";
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { PICKER_GRID_SELECTOR } from "../../components/PickerGrid";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -1025,11 +1026,11 @@ export function AgentThread({
                 referenceKeys.current?.(event);
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;
                 // assistant-ui takes Tab in an open reference grid or command list on its bubble
-                // handler: a reference door draws a grid (`ReferenceTriggers`), the `/` a listbox.
+                // handler: a reference door draws a grid (`PickerGrid`), the `/` a listbox.
                 if (
                   !event.currentTarget
                     .closest("form")
-                    ?.querySelector('[role="grid"], [role="listbox"]')
+                    ?.querySelector(`${PICKER_GRID_SELECTOR}, [role="listbox"]`)
                 ) {
                   textareaListKey(event, event.currentTarget);
                 }
