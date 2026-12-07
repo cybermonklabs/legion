@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import {
+  BASE_INVENTORY_FILE,
   type BaseInventory,
   CHECKS,
+  type Check,
   type CoverageRecord,
   type CoverageRow,
   type CoverageTuple,
@@ -21,7 +23,6 @@ import {
 // the shape Playwright's JSON reporter writes. A browser run's own report goes through the same
 // reader and comparison in `e2e/tools/check-table-controls-coverage.ts`.
 
-const inventoryFile = new URL("./fixtures/table-controls-base-inventory.tsv", import.meta.url);
 const base = readBaseInventory();
 
 /** A surface at a size, in a row and a project. */
@@ -46,7 +47,9 @@ function headOf(inventory: BaseInventory, pick: "first" | "last"): CoverageRecor
   const tuples = new Map<string, CoverageTuple[]>();
   const add = (spot: Spot, tuple: CoverageTuple) => {
     const id = rowOf(spot.row, spot.project);
-    tuples.set(id, [...(tuples.get(id) ?? []), tuple]);
+    const list = tuples.get(id);
+    if (list === undefined) tuples.set(id, [tuple]);
+    else list.push(tuple);
   };
   // A fork reached only once a way of another is taken, so the forks are walked until a walk
   // takes no new way.
@@ -106,8 +109,13 @@ function unconditional(row: string, project: string, which: (tuple: CoverageTupl
   );
 }
 
+/** The checks of `CHECKS` the base code did not run, each added to a row since the inventory's
+ *  commit. The inventory stays as it was committed, so a new check's name goes here as well as in
+ *  `CHECKS`. */
+const ADDED_SINCE_BASE: readonly Check[] = [];
+
 test("the base inventory is the committed one, read from the base commit, for both projects of each row", () => {
-  const digest = createHash("sha256").update(readFileSync(inventoryFile)).digest("hex");
+  const digest = createHash("sha256").update(readFileSync(BASE_INVENTORY_FILE)).digest("hex");
   expect(digest).toBe("ae3ebae614a352d93fa1406da78975dbc70583a826284cf50bb0fafa3bbab897");
   expect(base.provenance.join("\n")).toContain("5f38fc74b966fd82f7a4f125c4661574a24e112e");
   expect([...base.titles.keys()].sort()).toEqual(
@@ -116,12 +124,13 @@ test("the base inventory is the committed one, read from the base commit, for bo
     )
   );
   expect([base.checks.length, base.forks.length]).toEqual([1891, 169]);
-  // Every check a row records is one the base code ran somewhere, so no name stands unused.
+  // Every check a row records is one the base code ran somewhere or one added since, so no name
+  // stands unused.
   const listed = new Set<string>([
     ...base.checks.map((check) => check.check),
     ...base.forks.flatMap((fork) => fork.ways),
   ]);
-  expect(CHECKS.filter((check) => !listed.has(check))).toEqual([]);
+  expect(CHECKS.filter((check) => !listed.has(check))).toEqual([...ADDED_SINCE_BASE]);
 });
 
 test("the inventory lists the priority page's word search and its Unclaimed flag apart, each with its own acts", () => {
@@ -205,13 +214,12 @@ test("a head with one check left out of a row's pass fails, naming that check at
   }
 });
 
-/** The checks only the pass a head drops made at base, each the one a planted defect at head
- *  proves, with its row and project: each, left out alone, is the one problem the comparison
- *  names. */
-const ONLY_THE_REMOVED_PASS: readonly (readonly [CoverageRow, string, CoverageTuple])[] = [
-  // k-one-row's first pass: a second control row, a control row of height 0, a header line with
-  // no search box, a stray control above the first row, and a phone page wider than its viewport,
-  // which it reads on the phone's Inbox too.
+/** The checks a row made only in its first traversal at the base commit, each with its row and
+ *  project: each, left out alone, is the one problem the comparison names. */
+const FIRST_TRAVERSAL_ONLY: readonly (readonly [CoverageRow, string, CoverageTuple])[] = [
+  // k-one-row's first traversal: one control row, its height, the header line's search box, no
+  // stray control above the first row, and the page within the phone's width, which it reads on
+  // the phone's Inbox too.
   [
     "k-one-row",
     "stub",
@@ -257,9 +265,9 @@ const ONLY_THE_REMOVED_PASS: readonly (readonly [CoverageRow, string, CoverageTu
       width: "390x664",
     },
   ],
-  // k-no-growth's first pass: an options panel whose opening or shutting moves the first row, an
-  // act that moves it from the narrowed top while staying within 1 px of the first, and a word
-  // search on the priority page that moves it by more than 1 px.
+  // k-no-growth's first traversal: the first row at its narrowed top as the options panel opens
+  // and shuts and as the filter panel opens, and the priority page's word search moving it at most
+  // 1 px.
   [
     "k-no-growth",
     "stub-phone",
@@ -302,9 +310,9 @@ const ONLY_THE_REMOVED_PASS: readonly (readonly [CoverageRow, string, CoverageTu
   ],
 ];
 
-test("each check only the removed pass made is a base tuple, and a head without it fails on that tuple alone", () => {
+test("each check a row made only in its first traversal at the base commit is a base tuple, and a head without it fails on that tuple alone", () => {
   const head = headOf(base, "first");
-  for (const [row, project, tuple] of ONLY_THE_REMOVED_PASS) {
+  for (const [row, project, tuple] of FIRST_TRAVERSAL_ONLY) {
     const same = (one: CoverageTuple) =>
       one.surface === tuple.surface &&
       one.width === tuple.width &&
@@ -425,13 +433,13 @@ test("a report's records are read from each row's last attempt, and a record tha
   ]);
 });
 
-test("a report's record is refused where its row did not pass, it is another project's or it is no record", () => {
+test("a report's row whose last attempt did not pass is a problem, its record still read, and a record that is another project's or is no record is refused", () => {
   const [one] = headOf(base, "first");
   if (one === undefined) throw new Error("no record");
   const at = `"${one.title}" in ${one.project}`;
-  expect(coverageOfReport(reportOf([one], "failed")).problems).toEqual([
-    `${at}: its last attempt failed`,
-  ]);
+  const failed = coverageOfReport(reportOf([one], "failed"));
+  expect(failed.problems).toEqual([`${at}: its last attempt failed`]);
+  expect(failed.records).toEqual([one]);
   const elsewhere = reportOf([{ ...one, project: "stub-other" }]);
   const ran = elsewhere.suites[0]?.suites[0]?.specs[0]?.tests[0];
   if (ran === undefined) throw new Error("no test in the report");

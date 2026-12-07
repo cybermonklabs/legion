@@ -1,14 +1,16 @@
 /**
  * The checks the rows `k-one-row`, `k-bar` and `k-no-growth` of `table-controls.stub.e2e.ts` run,
- * and the comparison that holds each row to the inventory of the code that read every page in two
- * passes.
+ * and the comparison that holds each row to the inventory of the code at the base commit.
  *
  * Each of those rows records every check it completes as a tuple: the surface, its size, the state
  * or act it read, and the check. When the row ends it attaches its tuples as one JSON record named
  * `table-controls coverage` (`CoverageRecord`), with the row, the project and the title it ran
  * under. The base inventory, `__tests__/fixtures/table-controls-base-inventory.tsv`, lists the
  * tuples the code at its source commit ran, read from that code row by row and project by project,
- * and `compareCoverage` names each one a record lacks.
+ * and `compareCoverage` names each one a record lacks. Where that code read a page in two passes,
+ * the row reads it once and makes the checks of both: a base check of the second pass that reads
+ * what a check of the first just read is kept with its message and its tuple, and it passes
+ * whenever that check passes.
  *
  * Some checks run only where the page draws one way, which the page decides as it draws: those of
  * the narrow layout only where the bar is under 640 px wide, and those of a `+N more`'s panel only
@@ -25,7 +27,7 @@
 import { readFileSync } from "node:fs";
 
 /** The rows that record their coverage. */
-export const COVERAGE_ROWS = ["k-one-row", "k-bar", "k-no-growth"] as const;
+const COVERAGE_ROWS = ["k-one-row", "k-bar", "k-no-growth"] as const;
 export type CoverageRow = (typeof COVERAGE_ROWS)[number];
 
 /** The name of the attachment each of those rows writes its record in. */
@@ -33,7 +35,7 @@ export type CoverageAttachment = "table-controls coverage";
 const COVERAGE_ATTACHMENT: CoverageAttachment = "table-controls coverage";
 
 /** What a row saw at a read where the page decides which checks follow. */
-export const OBSERVATIONS = [
+const OBSERVATIONS = [
   "the bar takes the narrow layout",
   "the bar takes the wide layout",
   "the line draws a +N more",
@@ -304,10 +306,15 @@ export function parseInventory(text: string): BaseInventory {
   return { checks, forks, provenance, titles };
 }
 
+/** The committed base inventory's file. */
+export const BASE_INVENTORY_FILE = new URL(
+  "./__tests__/fixtures/table-controls-base-inventory.tsv",
+  import.meta.url
+);
+
 /** The committed base inventory. */
 export function readBaseInventory(): BaseInventory {
-  const file = new URL("./__tests__/fixtures/table-controls-base-inventory.tsv", import.meta.url);
-  return parseInventory(readFileSync(file, "utf8"));
+  return parseInventory(readFileSync(BASE_INVENTORY_FILE, "utf8"));
 }
 
 /**
@@ -359,7 +366,7 @@ export function compareCoverage(base: BaseInventory, records: readonly CoverageR
 type Unread<T> = Partial<Record<keyof T, unknown>>;
 
 /** `value` as a record, or the reason it is none. */
-export function parseCoverageRecord(value: unknown): CoverageRecord {
+function parseCoverageRecord(value: unknown): CoverageRecord {
   const record = value as Unread<CoverageRecord> | null;
   if (typeof record !== "object" || record === null) throw new Error("a record is an object");
   const { project, row, title, tuples } = record;
@@ -406,7 +413,8 @@ export interface Report {
   readonly suites?: readonly ReportSuite[];
 }
 
-/** The records a report holds, and why any record it holds could not be read. */
+/** The records a report holds, and its problems: a row whose last attempt did not pass, and a
+ *  record that could not be read. */
 export interface ReportCoverage {
   readonly records: CoverageRecord[];
   readonly problems: string[];
@@ -414,9 +422,10 @@ export interface ReportCoverage {
 
 /**
  * The records of a Playwright JSON report (`--reporter=json`), each from the last attempt of its
- * row, which carries its attachments' bodies in base64, and the reasons a row's record is not to be
- * read: an attempt that did not pass, an attachment with no body, a body that is no record, and a
- * record whose project or title is not the row's own.
+ * row, which carries its attachments' bodies in base64, and the report's problems: a last attempt
+ * that did not pass, whose record is still read and compared; and an attachment with no body, a
+ * body that is no record, and a record whose project or title is not the row's own, none of which
+ * is read.
  */
 export function coverageOfReport(report: Report): ReportCoverage {
   const records: CoverageRecord[] = [];

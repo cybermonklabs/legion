@@ -59,9 +59,9 @@ export async function spendPageClock<T>(
   message: string
 ): Promise<void> {
   await page.clock.runFor(ms);
-  // The date goes back to the wall clock's, as `spendPageTime` (`e2e/agents.ts`) sets it: the
-  // page replaces a live socket that carried no frame for 45 s by its own date
-  // (`LIVE_SOCKET_SILENT_MS`), and the seeds and the fakes date what they write by the wall clock.
+  // The date goes back to the wall clock's: the page replaces a live socket that carried no frame
+  // for 45 s by its own date (`LIVE_SOCKET_SILENT_MS` in `web/src/api/live-socket.ts`), and the
+  // seeds and the fakes date what they write by the wall clock.
   await page.clock.setSystemTime(Date.now());
   await requestRoundTrip(page);
   await expect.poll(settled, { message }).toBe(value);

@@ -3,13 +3,14 @@
  *  Playwright JSON report to the base inventory (`e2e/table-controls-coverage.ts`).
  *
  *  It prints each problem the report's records hold - a row or project with no record, a record of
- *  a row that did not pass, each base tuple a record lacks - and exits 1, or prints how many base
- *  tuples the records hold and exits 0. A report of one run holds both projects only where the run
- *  ran both:
+ *  a row that did not pass, each base tuple a record lacks - and exits 1. Else it prints how many
+ *  records it read, which hold one way of each fork of the inventory they reach and every base
+ *  check of the ways they took, beside the inventory's own numbers of checks and forks, and exits
+ *  0. A report of one run holds both projects only where the run ran both:
  *
  *    PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/report.json bunx playwright test \
  *      --config e2e/playwright.config.ts --project=stub --project=stub-phone \
- *      --reporter=list,json e2e/table-controls.stub.e2e.ts -g "k-one-row|k-bar|k-no-growth"
+ *      --reporter=list,json e2e/table-controls.stub.e2e.ts -g "(k-one-row|k-bar): each page|k-no-growth:"
  *    bun e2e/tools/check-table-controls-coverage.ts /tmp/report.json
  */
 import { readFileSync } from "node:fs";
@@ -31,6 +32,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    `${records.length} coverage records hold the ${base.checks.length} checks and ${base.forks.length} forks of the base inventory`
+    `${records.length} coverage records hold one way of each fork they reach and every check of the ways they took, of the base inventory's ${base.checks.length} checks and ${base.forks.length} forks`
   );
 }

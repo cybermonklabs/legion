@@ -30,13 +30,10 @@ import {
   expectPhoneInboxOneRow,
   HEADER_LINE,
   heightOf,
-  INBOX_PICKS,
   INBOXES,
   isPhoneProject,
-  narrowedAddress,
   openSurface,
   type PlaceholderRoom,
-  pickInboxField,
   placeholderRoom,
   REMOVE_CHIP,
   STUBBABLE_SURFACES,
@@ -170,6 +167,38 @@ const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'link "Answered by you"'] 
 /** The drawer's header line: its title, the search box, and its close button. */
 const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'button "Close"'] as const;
 
+/**
+ * A wide window can still contain a narrow drawer. Check the drawer and bar separately
+ * so a bar that fits the window but overflows the drawer fails. `spot`, standing in the state the
+ * drawer is read in, records both checks.
+ */
+async function expectDrawerNotSideways(
+  drawer: Locator,
+  where: string,
+  spot: CoverageSpot
+): Promise<void> {
+  await assertNoSidewaysScroll(drawer, `${where}: the drawer`);
+  spot.ran("the drawer does not scroll sideways");
+  await assertNoSidewaysScroll(controlRow(drawer), `${where}: the drawer's control bar`);
+  spot.ran("the drawer's bar does not scroll sideways");
+}
+
+/** `k-one-row`'s reading of the header line of `name`, the Inbox or its drawer, open as `surface`,
+ *  at `where`: one line of its parts (`expectOneHeaderLine`), and in the drawer a drawer and a bar
+ *  that do not scroll sideways (`expectDrawerNotSideways`). `spot`, standing in the state the line
+ *  is read in, records each check. */
+async function expectInboxHeaderLine(
+  name: SurfaceName,
+  surface: Surface,
+  where: string,
+  spot: CoverageSpot
+): Promise<void> {
+  const drawer = name === "Inbox drawer";
+  const parts = drawer ? DRAWER_HEADER_LINE : PAGE_HEADER_LINE;
+  await expectOneHeaderLine(surface.root, where, parts, spot);
+  if (drawer) await expectDrawerNotSideways(surface.root, where, spot);
+}
+
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
  *  `web/src/styles.css` stops raising every button to 44 px (`@media (max-width: 1279px)`): the
  *  three recipes of `controlPadding` in `web/src/components/control-names.ts`, whose `min-h-11`
@@ -189,7 +218,7 @@ const BAR_PADDING: Record<ControlSize, string> = {
 
 /** The checks one row completes, each a `CoverageTuple`, which the row attaches as its
  *  `CoverageRecord` when it ends, for `table-controls-coverage.ts` to compare with the inventory of
- *  the code that read each page twice. Each row makes its own, so what it costs is the row's. */
+ *  the code at the base commit. Each row makes its own, so what it costs is the row's. */
 class Coverage {
   readonly #tuples = new Map<string, CoverageTuple>();
 
@@ -284,8 +313,10 @@ async function expectSingleControlRow(
 /** `k-one-row`'s pass over the pages: each opened once at each of the project's widths and read,
  *  with nothing put on it, for its one control row (`expectSingleControlRow`), then - but for the
  *  phone's Inbox, whose bar its own k-one-row case reads - for its one bar with no narrowing on
- *  and under its narrowings (`expectOneBarOn`), on the page as it opened. The control row heights
- *  it read are attached as `control row heights`, so far as it read them. */
+ *  and under its narrowings (`expectOneBarOn`), on the page as it opened. On the Inbox and its
+ *  drawer the same visit reads the header line (`expectInboxHeaderLine`): with no narrowing on
+ *  before the bar is read, and under the bar's six narrowings after. The control row heights it
+ *  read are attached as `control row heights`, so far as it read them. */
 async function expectOneRowAndBarOnEachPage(
   page: Page,
   scene: SurfaceScene,
@@ -305,7 +336,24 @@ async function expectOneRowAndBarOnEachPage(
         });
         await expectSingleControlRow(page, surface, size, phone, measured, spot);
         if (phone && name === "Inbox") continue; // Its bar and strip are read below.
+        const headed = INBOXES.includes(name);
+        const where = `the ${name} at ${size.width}x${size.height}`;
+        const line = spot.under("header line");
+        if (headed) {
+          const plain = line.under("no narrowing on");
+          await expectInboxHeaderLine(name, surface, `${where}, no narrowing on`, plain);
+        }
         await expectOneBarOn(page, name, scene, size, phone, { spot, surface });
+        if (!headed) continue;
+        // `expectOneBarOn` ends with the bar's six narrowings on (`narrowBar`): the six of the
+        // Inbox's address, or the drawer's six picks of `INBOX_PICKS`. Filter counts the six again
+        // before the line is measured under them, so a narrowing left off fails here rather than
+        // passing as a line measured under fewer.
+        const six = line.under("6 narrowings on");
+        await expect(surface.firstRow).toBeVisible();
+        six.ran("the first row is drawn");
+        await settledBar(page, name, surface.row, 6, `${where}, six narrowings on`, six);
+        await expectInboxHeaderLine(name, surface, `${where}, six narrowings on`, six);
       }
     }
   } finally {
@@ -597,22 +645,6 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 
-/**
- * A wide window can still contain a narrow drawer. Check the drawer and bar separately
- * so a bar that fits the window but overflows the drawer fails. `spot`, standing in the state the
- * drawer is read in, records both checks.
- */
-async function expectDrawerNotSideways(
-  drawer: Locator,
-  where: string,
-  spot: CoverageSpot
-): Promise<void> {
-  await assertNoSidewaysScroll(drawer, `${where}: the drawer`);
-  spot.ran("the drawer does not scroll sideways");
-  await assertNoSidewaysScroll(controlRow(drawer), `${where}: the drawer's control bar`);
-  spot.ran("the drawer's bar does not scroll sideways");
-}
-
 // SLOW(>=2s): eight pages at each width with and without narrowings, including the Inbox header
 // checks and six Filter panel picks in the drawer at each width.
 test("k-one-row: each page on the bar's slots draws one bar of one line above its list or table, its search box first or in the Inbox's header line, its placeholder whole @phone @pr", async ({
@@ -620,81 +652,10 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
   scene,
 }, testInfo) => {
   test.setTimeout(440_000);
-  const phone = isPhoneProject(testInfo);
   const coverage = new Coverage();
   try {
-    await test.step("each page draws one row of controls and one bar of one line, with no stray controls above the first row", () =>
+    await test.step("each page draws one row of controls and one bar of one line, with no stray controls above the first row, and the Inbox's header line is one line", () =>
       expectOneRowAndBarOnEachPage(page, scene, testInfo, coverage));
-
-    await test.step("the drawer's header line is one line, its search box after its title and before its close button", async () => {
-      for (const size of widthsOf(page, testInfo)) {
-        if (!phone) await page.setViewportSize(size);
-        const surface = await openSurface(page, "Inbox drawer", scene, { phone });
-        const where = `the Inbox drawer at ${size.width}x${size.height}`;
-        const line = coverage.at("Inbox drawer", size).under("header line");
-        const plain = line.under("no narrowing on");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, no narrowing on`,
-          DRAWER_HEADER_LINE,
-          plain
-        );
-        await expectDrawerNotSideways(surface.root, `${where}, no narrowing on`, plain);
-        for (const [field, option] of INBOX_PICKS) {
-          await pickInboxField(page, field, option, surface.root);
-        }
-        const six = line.under("6 narrowings on");
-        await expect(surface.firstRow).toBeVisible();
-        six.ran("the first row is drawn");
-        // Filter counts the six picks before the line is measured under them, so a pick left off
-        // fails here rather than passing as a line measured under fewer.
-        await settledBar(
-          page,
-          "Inbox drawer",
-          surface.row,
-          INBOX_PICKS.length,
-          `${where}, six narrowings on`
-        );
-        six.ran("the bar stands for the narrowings");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, six narrowings on`,
-          DRAWER_HEADER_LINE,
-          six
-        );
-        await expectDrawerNotSideways(surface.root, `${where}, six narrowings on`, six);
-      }
-    });
-
-    if (phone) return;
-    await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
-      for (const size of widthsOf(page, testInfo)) {
-        await page.setViewportSize(size);
-        const surface = await openSurface(page, "Inbox", scene);
-        const where = `the Inbox at ${size.width}x${size.height}`;
-        const line = coverage.at("Inbox", size).under("header line");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, no narrowing on`,
-          PAGE_HEADER_LINE,
-          line.under("no narrowing on")
-        );
-        const six = line.under("6 narrowings on");
-        await page.goto(narrowedAddress("Inbox", scene, 6));
-        await expect(surface.firstRow).toBeVisible();
-        six.ran("the first row is drawn");
-        // Filter counts the six the address names before the line is measured under them, so a
-        // narrowing left off fails here rather than passing as a line measured under fewer.
-        await settledBar(page, "Inbox", surface.row, 6, `${where}, six narrowings on`);
-        six.ran("the bar stands for the narrowings");
-        await expectOneHeaderLine(
-          surface.root,
-          `${where}, six narrowings on`,
-          PAGE_HEADER_LINE,
-          six
-        );
-      }
-    });
   } finally {
     await coverage.attach(testInfo, "k-one-row");
   }
