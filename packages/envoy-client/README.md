@@ -133,7 +133,10 @@ before, or stored before the current epoch began, is `late`, and a host runs no 
 `beginEpoch` starts a new epoch for each new NATS connection. `resumePoint` is the stream id and
 the sequence below which the session holds nothing unwritten; `snapshot` and `restore` carry it
 and the follow times across a restart, and the `persist` option is offered a snapshot whenever it
-changed, so a host writes only changes. A session with no resume point of its own has its first
+changed, so a host writes only changes. A relay frame that tells the session of a gap or a
+replaced stream offers it at once, whether the frame is answered `done` there or waits for the
+host, with a point that stays below every frame still held: a restart then resumes on the new
+stream and tells nothing again. A session with no resume point of its own has its first
 consumer created at the first message the stream holds on its own agent subject, and at the
 stream's end only when it holds none, so a message stored for it before it registered reaches it.
 A registration answer that reports a gap

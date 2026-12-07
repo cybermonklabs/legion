@@ -3578,10 +3578,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   // The relay of session `id`, its snapshot restored from `entries` (before any `setFollowed`),
   // and every later change of it appended to the transcript of the session it is for
-  // (`CONSUMER_STATE_ENTRY`): after a frame is written, after the followed topics change, and
-  // after a registration answer moves the stream. The follows map goes with an entry only when it
-  // changed, so a written frame costs one resume point beside the frame's own entries; what the
-  // relay restored is stored already and is not appended again.
+  // (`CONSUMER_STATE_ENTRY`): after a frame is written, after the followed topics change, after
+  // a registration answer moves the stream, and as soon as a relay frame tells the session of a
+  // gap or a replaced stream, so a restart resumes on the new stream and tells it nothing again.
+  // The follows map goes with an entry only when it changed, so a written frame costs one resume
+  // point beside the frame's own entries; what the relay restored is stored already and is not
+  // appended again.
   const createRelay = (
     id: string,
     restored: ConsumerDeliverySnapshot | undefined,

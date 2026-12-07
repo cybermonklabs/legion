@@ -692,13 +692,22 @@ export function rpcSessionState(data: unknown): { sessionFile?: string; sessionI
 }
 
 /**
+ * RPC protocol v2's reassembly (`RpcFrameDecoder` in the host's `rpc-frame.ts`): `push` takes each
+ * parsed physical line and answers the logical frame it completes, nothing while a chunked frame
+ * is still arriving, and throws on a broken chunk sequence.
+ */
+export interface RpcFrameDecoder {
+  push(value: unknown): object | undefined;
+}
+
+/**
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
  * skills, rules, LSP or title call, its transcripts under `sessions`, `home` as HOME and `bin`, when
  * given, first on PATH. `args` go on the command line after those flags, which is where a second
- * life of one pane names `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order.
- * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
- * killed at cleanup.
+ * life of one pane names `--resume <session>`. `onFrame` gets each RPC frame omp prints, in order:
+ * with `decoder`, a frame protocol v2 sends in chunks reaches it once, reassembled. Both of omp's
+ * streams are read to the end, so a full pipe never blocks it, and the child is killed at cleanup.
  */
 export function spawnRpc(
   binary: string,
@@ -711,6 +720,8 @@ export function spawnRpc(
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
+    /** This child's own v2 decoder, through which every line it prints passes (`protocolV2`). */
+    readonly decoder?: RpcFrameDecoder;
   },
   cleanup: Cleanup
 ): Rpc {
@@ -763,9 +774,10 @@ export function spawnRpc(
         newline = chunk.indexOf("\n", start)
       ) {
         pieces.push(chunk.slice(start, newline));
-        const frame: unknown = JSON.parse(pieces.join(""));
+        const line: unknown = JSON.parse(pieces.join(""));
         pieces.length = 0;
         start = newline + 1;
+        const frame = options.decoder === undefined ? line : options.decoder.push(line);
         if (typeof frame === "object" && frame !== null) {
           if ("type" in frame && frame.type === "response" && "id" in frame) {
             const reply = pending.get(String(frame.id));
@@ -1394,6 +1406,12 @@ export interface LegionPaneLife {
   /** End this life with a real process death after the callback and get_state, not shutdown hooks.
    * The callback must flush the fixture bytes it needs before returning. */
   readonly killAfterCallback?: boolean;
+  /**
+   * RPC protocol v2 for this life alone: the pane asks the host for it before its first
+   * `get_state`, and reads this child's lines through a decoder `decoder` makes for it. A host that
+   * does not answer version 2 fails the life. Every other life keeps protocol v1.
+   */
+  readonly protocolV2?: { readonly decoder: () => RpcFrameDecoder };
 }
 
 /** Which Legion pane `runLegionPane` runs, and what its stand-in answers beyond the runner's routes. */
@@ -1819,6 +1837,7 @@ export async function runLegionPane(
             runEnded.resolve();
           }
         },
+        decoder: life.protocolV2?.decoder(),
       },
       cleanup
     );
@@ -1827,6 +1846,14 @@ export async function runLegionPane(
       if (state.sessionFile !== undefined) sessionFile = state.sessionFile;
       if (state.sessionId !== undefined) sessionID = state.sessionId;
     };
+    if (life.protocolV2 !== undefined) {
+      // The host answers this request in v1 and writes every frame after the answer in v2.
+      const negotiated = await rpc.command({ type: "negotiate_protocol", protocolVersion: 2 });
+      const version = z.object({ protocolVersion: z.literal(2) }).safeParse(negotiated.data);
+      if (!version.success) {
+        throw new Error(`omp did not take RPC protocol v2: ${JSON.stringify(negotiated)}`);
+      }
+    }
     adoptState((await rpc.command({ type: "get_state" })).data);
     if (life.beforePrompts !== undefined) {
       await Promise.race([life.beforePrompts(rpc), rpc.closed]);

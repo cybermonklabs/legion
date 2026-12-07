@@ -1,16 +1,21 @@
 import { expect } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import type { ContextDigest } from "./resume-host-context-digest";
 import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
 import {
   ANSWER_WORDS,
   digest,
   life,
+  liveContextDigest,
   type Proof,
   privateSnapshot,
   prompt,
   records,
   restore,
+  type RpcContextReply,
+  rpcContextDigest,
+  rpcV2Transport,
   textOf,
   withoutResume,
 } from "./resume-host-fixture";
@@ -71,39 +76,88 @@ export function fallbackInput(text: string, kind: Fallback) {
     .join("\n");
 }
 
+/** The failure of a context-only comparison whose two complete-history opens hold as many
+ *  messages and as many bytes of them, but different text. */
+export const CONTEXT_DIGEST_DIFFERS = "the complete-history opens differ in their context digest";
+
+export interface FullFallbackOptions {
+  /** The second arm's input: by default the candidate without its resume records. */
+  readonly full?: string;
+  /** The name the case's evidence files carry: by default its label. */
+  readonly name?: string;
+  /**
+   * A context-only case also asks each arm's host, on protocol v2 (`rpcV2Transport`), for its whole
+   * `get_messages` reply once, and requires that reply's digest to be the live array's. With
+   * `"measure"`, the host may refuse a reply past its 64 MiB reassembly limit instead: the refusal
+   * is kept with the size of the reply refused, which must then exceed that limit.
+   */
+  readonly rpc?: "equal" | "measure";
+}
+
+/** What a context-only arm read: its live context, the `get_messages` reply beside it when asked
+ *  for, that reply's UTF-8 size, sent or refused, and the stored bytes its open covered. */
+interface ContextArm {
+  live: ContextDigest;
+  rpc?: RpcContextReply;
+  replyBytes?: number;
+  coveredBytes?: number;
+}
+
 /**
  * Each arm is a fresh actual host. No extension explicitly completes history in either arm.
  * Once both are captured, the original transcript and then the original private state are put
  * back whether the comparison passes or throws, the second even when the first fails, so no later
- * case starts from this case's candidate.
+ * case starts from this case's candidate. A context-only case compares the two arms' live
+ * message arrays by their digests (`liveContextDigest`): the message counts and byte counts first,
+ * so that a change of text alone fails on the digest itself (`CONTEXT_DIGEST_DIFFERS`).
  */
 export async function compareFullFallback(
   proof: Proof,
   label: Fallback | "before-half",
-  candidate: string
+  candidate: string,
+  options: FullFallbackOptions = {}
 ) {
+  const name = options.name ?? label;
   const original = await textOf(proof);
-  const resetPrivate = await privateSnapshot(proof, `${label}-private`);
+  const resetPrivate = await privateSnapshot(proof, `${name}-private`);
   try {
     const requests: unknown[] = [];
     const effects: unknown[] = [];
     const measurements: unknown[] = [];
     const contextOnly = label === "no-compaction" || label === "before-half";
-    for (const [arm, input] of [candidate, withoutResume(candidate)].entries()) {
+    if (options.rpc !== undefined && !contextOnly) {
+      throw new Error(`${label} reads no context to compare`);
+    }
+    const transport = options.rpc === undefined ? undefined : await rpcV2Transport();
+    const contexts: ContextArm[] = [];
+    const full = options.full ?? withoutResume(candidate);
+    // A failed equality's message cuts its values short, so the digests read so far are kept, as
+    // read, before a digest assertion below fails (`compare` keeps both records the same way).
+    const keepContexts = () =>
+      writeFile(
+        path.join(proof.output, `${name}-contexts.json`),
+        JSON.stringify({ input: digest(candidate), full: digest(full), contexts }, null, 2)
+      );
+    for (const [arm, input] of [candidate, full].entries()) {
       await restore(proof, input);
       await resetPrivate();
       const from = proof.pane.requests.length;
       const wireFrom = proof.services.wire.length;
       const effectsFrom = proof.services.effects.length;
-      let context: unknown;
       const guard = arm === 0 && (label === "bad-state" || label === "unreadable-state");
       const measured = await life(
         proof,
         async (rpc) => {
           if (contextOnly) {
-            // A complete 50 MiB uncompacted conversation need not fit the provider's context window.
-            // c-resume-reads requires the same open, not an over-budget provider call.
-            context = (await rpc.command({ type: "get_messages" })).data;
+            // A complete 50 MiB uncompacted conversation need not fit the provider's context
+            // window, nor one v1 RPC frame. c-resume-reads requires the same open, not an
+            // over-budget provider call or reply: the driver digests the live array inside the host.
+            const reply =
+              transport === undefined
+                ? undefined
+                : await rpcContextDigest(proof, rpc, transport, options.rpc === "measure");
+            const live = await liveContextDigest(proof, rpc);
+            contexts.push({ live, ...(reply === undefined ? {} : { rpc: reply }) });
           } else {
             await prompt(
               proof,
@@ -114,7 +168,7 @@ export async function compareFullFallback(
         },
         guard
           ? { fullAdmission: true, idStart: 0x73000000 }
-          : { partial: false, idStart: 0x73000000 }
+          : { partial: false, idStart: 0x73000000, protocolV2: transport }
       );
       const provider = proof.pane.requests
         .slice(from)
@@ -141,7 +195,36 @@ export async function compareFullFallback(
         proof.services.wire.slice(wireFrom),
         measured.traceOffset + coverage.admission + 1
       );
-      requests.push(contextOnly ? context : provider);
+      const read = contexts[arm];
+      if (contextOnly) {
+        if (read === undefined) throw new Error("a context-only arm read no live context");
+        read.coveredBytes = coverage.coveredBeforeAdmission;
+        const reply = read.rpc;
+        if (reply?.refusal !== undefined) {
+          // The host refuses a reply past its reassembly limit without naming its size: the reply
+          // it would have written is the live array inside `get_messages`' own envelope.
+          const envelope = JSON.stringify({
+            id: reply.refusal.id,
+            type: "response",
+            command: "get_messages",
+            success: true,
+            data: { messages: [] },
+          });
+          read.replyBytes = Buffer.byteLength(envelope) - "[]".length + read.live.bytes;
+          expect(
+            read.replyBytes,
+            "a refused get_messages reply must exceed the host's reassembly limit"
+          ).toBeGreaterThan(reply.maxReassembledBytes);
+        } else if (reply !== undefined) {
+          read.replyBytes = reply.replyBytes;
+          if (reply.digest.sha256 !== read.live.sha256) await keepContexts();
+          expect(read.live, "the live context digest must be the get_messages reply's").toEqual(
+            reply.digest
+          );
+        }
+      } else {
+        requests.push(provider);
+      }
       effects.push(
         proof.services.effects.slice(effectsFrom).map(({ path, body }) => ({ path, body }))
       );
@@ -153,14 +236,28 @@ export async function compareFullFallback(
         startupEffects,
       });
     }
-    expect(requests[0]).toEqual(requests[1]);
+    if (contextOnly) {
+      const [first, second] = contexts;
+      if (first === undefined || second === undefined) throw new Error("an arm read no context");
+      if (first.live.sha256 !== second.live.sha256) await keepContexts();
+      expect(second.live.messages, "the complete-history opens hold different messages").toBe(
+        first.live.messages
+      );
+      expect(second.live.bytes, "the complete-history opens hold different bytes").toBe(
+        first.live.bytes
+      );
+      expect(second.live.sha256, CONTEXT_DIGEST_DIFFERS).toBe(first.live.sha256);
+    }
+    if (!contextOnly) expect(requests[0]).toEqual(requests[1]);
     expect(effects[0]).toEqual(effects[1]);
     await writeFile(
-      path.join(proof.output, `${label}.json`),
+      path.join(proof.output, `${name}.json`),
       JSON.stringify(
         {
           input: digest(candidate),
+          full: digest(full),
           contextOnly,
+          contexts,
           measurements,
           requests: requests[0],
           effects: effects[0],

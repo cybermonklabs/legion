@@ -185,8 +185,13 @@ export type ConsumerDeliverySnapshot = z.infer<typeof ConsumerDeliverySnapshotSc
 export interface ConsumerDelivery {
   /** The relay subject; the host subscribes to it before it registers. */
   readonly subject: string;
-  /** Takes one message from the relay subscription: a relay frame, or a task frame, which goes
-   *  to the host's `onTaskValue` and nowhere else. */
+  /**
+   * Takes one message from the relay subscription: a relay frame, or a task frame, which goes to
+   * the host's `onTaskValue` and nowhere else. A relay frame that tells the session of a gap or a
+   * replaced stream persists the snapshot once the frame's own place is applied, as `answered`
+   * does, so a restart resumes on the stream the session moved to and tells nothing again; any
+   * other frame persists nothing here.
+   */
   receive(message: RelayMessage): void;
   /** The current epoch; one begins when the delivery is created. */
   epoch(): ConsumerEpoch;
@@ -228,7 +233,8 @@ export interface ConsumerDelivery {
    */
   unfollow(topics: Iterable<string>): void;
   /** Offers the snapshot to the host's `persist`, when it changed: call it after a frame is
-   *  written. */
+   *  written. `answered`, `setFollowed`, `unfollow` and a frame that tells a gap notice
+   *  (`receive`) offer it themselves. */
   persist(): void;
   /**
    * Below this point the session holds nothing unwritten: the lowest stream sequence received and
@@ -370,12 +376,13 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   // Tells `stream_recreated` once when the stream the last registration asked to resume on is not
   // `id`, the stream the listener now relays: that stream was replaced and what it held is gone.
   // It runs on whichever of the registration's answer and the relay's first frame arrives first,
-  // since the listener starts the relay before it writes the answer.
-  const tellReplacedResume = (id: string) => {
+  // since the listener starts the relay before it writes the answer. Says whether it told.
+  const tellReplacedResume = (id: string): boolean => {
     const asked = resumePoint() ?? registeredResume;
-    if (asked === undefined || asked.stream_id === id) return;
+    if (asked === undefined || asked.stream_id === id) return false;
     registeredResume = undefined;
     tellGap("stream_recreated");
+    return true;
   };
 
   const followedAt = (subject: string): number | undefined => {
@@ -588,7 +595,17 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     }
     send(frame.reply, "received");
 
-    if (frame.gap && !gapTold) tellGap("retention_gap");
+    // A gap notice this frame tells is a fact about the stream that must outlive this process, as
+    // the one a registration answer tells is (`answered`): once the frame's own place is applied,
+    // whichever way it leaves below, the snapshot is offered, so a restart resumes on the stream
+    // the session moved to rather than telling the same replacement again. The point it offers
+    // stays below a frame still held (`resumePoint`). A frame that tells nothing offers nothing
+    // here: its host persists once it has written it.
+    let told = false;
+    if (frame.gap && !gapTold) {
+      tellGap("retention_gap");
+      told = true;
+    }
     gapTold = false;
     if (frame.streamID !== streamID) {
       // `written` is the floor a registration answer left as well as what the session wrote
@@ -596,8 +613,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       // that floor was replaced, so what it asked to resume from is gone.
       if (streamID !== undefined && (written !== undefined || held.size > 0)) {
         tellGap("stream_recreated");
+        told = true;
       } else if (streamID === undefined) {
-        tellReplacedResume(frame.streamID);
+        told = tellReplacedResume(frame.streamID) || told;
       }
       switchStream(frame.streamID);
     }
@@ -608,6 +626,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       // A redelivery of a frame still held (the relay restarted at its ack floor): its answers go
       // to every inbox it came with.
       first.replies.push(frame.reply);
+      if (told) persist();
       return;
     }
 
@@ -619,6 +638,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     if (unfollowed || alreadyWritten(identity)) {
       send(frame.reply, "done");
       written = Math.max(written ?? 0, frame.streamSeq);
+      if (told) persist();
       return;
     }
 
@@ -639,6 +659,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     });
     entries.set(key, entry);
     queue.push(entry);
+    if (told) persist();
     pump();
   };
 

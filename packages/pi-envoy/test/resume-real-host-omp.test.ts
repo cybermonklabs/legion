@@ -17,13 +17,19 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import checks from "./resume-host-checks.json";
 import { RESUME_PROOF_ROOT, type ResumeHostEvent } from "./resume-host-contract";
-import { compareFullFallback, FALLBACKS, fallbackInput } from "./resume-host-fallbacks";
+import {
+  CONTEXT_DIGEST_DIFFERS,
+  compareFullFallback,
+  FALLBACKS,
+  fallbackInput,
+} from "./resume-host-fallbacks";
 import {
   ANSWER_WORDS,
   answerAt,
   appendShellBytes,
   assertPartial,
   COLD_GUARD_MS,
+  ContextDigestSchema,
   card,
   clock,
   compact,
@@ -73,6 +79,10 @@ import { sqlTranscriptStorage } from "./resume-host-storage";
 const enabled = process.env.LEGION_RESUME_PROOF === "1";
 const backend = process.env.LEGION_RESUME_BACKEND ?? "file";
 const cell = process.env.LEGION_RESUME_CELL;
+// The 1, 10 and 50 MiB SQL fixtures' no-compaction arms also read their complete context through
+// `get_messages` on protocol v2, in an output subtree of their own (resume-host-checks.json).
+const contextEquivalence = process.env.LEGION_RESUME_CONTEXT_EQUIVALENCE === "1";
+const contextDigestControl = process.env.LEGION_RESUME_NEGATIVE_CONTROL === "context-digest";
 if (enabled && !["file", "sqlite", "postgres"].includes(backend)) {
   throw new Error(`unknown LEGION_RESUME_BACKEND ${backend}`);
 }
@@ -288,6 +298,10 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               "the actual producer must write more than four reachable request anchors"
             ).toBeDefined();
             answerKeep = z.string().min(1).parse(anchor?.id);
+            // The answers producer keys each record to its request as `role@timestamp`, so every
+            // later prompt takes a millisecond of its own: the shared final prompt below would
+            // otherwise read as request 9 with a reply after it.
+            await clock(proof, rpc, proof.now + 1_000);
           } else {
             proof.services.owed = true;
             await prompt(
@@ -335,6 +349,8 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               "Start the interrupted turn before recovering the recreated workspace notice."
             );
           }
+          // Each arm starts from the saved clock, so both move to the same new millisecond.
+          if (scenario === "answers-gate") await clock(proof, rpc, proof.now + 1_000);
           await prompt(
             proof,
             rpc,
@@ -463,6 +479,7 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               proof.services.effects.filter((effect) => effect.path.endsWith("/accept"))
             ).toHaveLength(before);
           }
+          if (scenario === "answers-gate") await clock(proof, rpc, proof.now + 1_000);
           await prompt(proof, rpc, "The producer effects remain exactly once.");
         });
         const resumedRows = await jsonLines<ObserverRow>(proof.observations);
@@ -1150,12 +1167,16 @@ for (const sqlBackend of ["sqlite", "postgres"] as const)
       for (const megabytes of [1, 10, 50])
         describe(`${megabytes} MiB fixture`, () => {
           const fixtureCleanup: Cleanup = [];
+          // The equivalence lane requires the 1 and 10 MiB replies and measures the 50 MiB one,
+          // which may pass the host's 64 MiB reassembly limit.
+          const equivalence = megabytes === 50 ? "measure" : "equal";
           let proof: Proof;
           beforeAll(async () => {
             useRowGuard(COLD_GUARD_MS);
             proof = await startProof({
               output: path.join(
                 required("LEGION_RESUME_PROOF_OUTPUT"),
+                ...(contextEquivalence ? ["context-equivalence"] : []),
                 `${sqlBackend}-${megabytes}MiB`
               ),
               cleanup: fixtureCleanup,
@@ -1271,7 +1292,9 @@ for (const sqlBackend of ["sqlite", "postgres"] as const)
               async () => {
                 useRowGuard(TWO_LIFE_GUARD_MS);
                 const text = await textOf(proof);
-                await compareFullFallback(proof, kind, fallbackInput(text, kind));
+                await compareFullFallback(proof, kind, fallbackInput(text, kind), {
+                  rpc: contextEquivalence && kind === "no-compaction" ? equivalence : undefined,
+                });
               },
               TWO_LIFE_GUARD_MS
             );
@@ -1353,6 +1376,73 @@ describe.skipIf(!enabled || process.env.LEGION_RESUME_NEGATIVE_CONTROL !== "omis
         // Deliberately unchanged positive assertion: this isolated command must exit 1 here for the
         // unexpected host fallback/wrong consumer result, never at an import or missing witness.
         await compare(proof, "omitted-live-reducer");
+      },
+      TWO_LIFE_GUARD_MS
+    );
+  }
+);
+
+// One ASCII character of an old generated user message, far before the tail, changes in the
+// second arm alone. Both arms still hold as many messages and bytes and read the whole stored
+// history, so the comparison must fail on the digest itself; the same comparison of the exactly
+// restored input must then pass.
+describe.skipIf(!enabled || backend !== "file" || !contextDigestControl)(
+  "actual-host context-digest semantic control",
+  () => {
+    test(
+      "one changed character of an old user message fails the digest, and the exact input passes",
+      async () => {
+        useRowGuard(TWO_LIFE_GUARD_MS);
+        const proof = await fixture("context-digest-control");
+        const text = await textOf(proof);
+        const candidate = fallbackInput(text, "no-compaction");
+        const lines = candidate.split("\n");
+        const index = lines.findIndex((line) => {
+          if (!line) return false;
+          const entry = JSON.parse(line);
+          return (
+            entry.type === "message" &&
+            entry.message?.role === "user" &&
+            JSON.stringify(entry.message.content).includes("Archive evidence ")
+          );
+        });
+        expect(index, "the fixture must hold an old generated user message").toBeGreaterThan(0);
+        const at = lines.slice(0, index).join("\n").length + 1 + lines[index]!.indexOf("Archive");
+        expect(candidate[at]).toBe("A");
+        expect(
+          Buffer.byteLength(candidate.slice(0, at)),
+          "the changed message must lie before the host's 512 KiB tail window"
+        ).toBeLessThan(Buffer.byteLength(candidate) - 512 * 1024);
+        const changed = `${candidate.slice(0, at)}a${candidate.slice(at + 1)}`;
+        let failure: unknown;
+        try {
+          await compareFullFallback(proof, "no-compaction", candidate, {
+            full: changed,
+            name: "context-digest-changed",
+          });
+        } catch (error) {
+          failure = error;
+        }
+        expect(String(failure)).toContain(CONTEXT_DIGEST_DIFFERS);
+        // The two arms' digests, which the comparison kept before its digest assertion failed.
+        const evidence = path.join(proof.output, "context-digest-changed-contexts.json");
+        const arm = z.object({ live: ContextDigestSchema, coveredBytes: z.number() });
+        const { contexts } = z
+          .object({ contexts: z.tuple([arm, arm]) })
+          .parse(JSON.parse(await readFile(evidence, "utf8")));
+        const [kept, mutated] = contexts;
+        expect(mutated.live.messages).toBe(kept.live.messages);
+        expect(mutated.live.bytes).toBe(kept.live.bytes);
+        expect(mutated.live.sha256).not.toBe(kept.live.sha256);
+        expect(kept.coveredBytes).toBe(Buffer.byteLength(candidate));
+        expect(mutated.coveredBytes).toBe(Buffer.byteLength(changed));
+        // The failed comparison put the session's own transcript back exactly as it found it.
+        expect(digest(await textOf(proof))).toBe(digest(text));
+        const restored = `${changed.slice(0, at)}A${changed.slice(at + 1)}`;
+        await compareFullFallback(proof, "no-compaction", candidate, {
+          full: restored,
+          name: "context-digest-restored",
+        });
       },
       TWO_LIFE_GUARD_MS
     );

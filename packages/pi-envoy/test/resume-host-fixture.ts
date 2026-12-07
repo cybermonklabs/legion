@@ -19,6 +19,7 @@ import {
   type PaneTranscriptStorage,
   type Request,
   type Rpc,
+  type RpcFrameDecoder,
   roleLaneEnvelope,
   rpcSessionState,
   runLegionPane,
@@ -31,6 +32,7 @@ import { z } from "zod";
 import charter from "../extensions/askgate/askgate-system.md" with { type: "text" };
 import rules from "../extensions/askgate/rule-check-system.md" with { type: "text" };
 import checks from "./resume-host-checks.json";
+import { type ContextDigest, contextDigest } from "./resume-host-context-digest";
 import {
   RESUME_HOST_PREFIX_GATE,
   RESUME_HOST_TRACE,
@@ -273,6 +275,207 @@ export function cut(proof: Proof, rpc: Rpc, keep: string) {
 }
 export function status(proof: Pick<Proof, "frames" | "observer">, rpc: Rpc) {
   return fixtureCommand(proof, rpc, "/resume-reader-status");
+}
+/** The shape of a context digest a driver row or an evidence file carries (`ContextDigest`). */
+export const ContextDigestSchema = z.object({
+  messages: z.number().int().nonnegative(),
+  bytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+/**
+ * The digest of the live session's whole message array, taken inside the actual host by the
+ * driver's `context-digest` action from the host's own registry: the row that action wrote after
+ * this call began, never an earlier one.
+ */
+export async function liveContextDigest(proof: Proof, rpc: Rpc): Promise<ContextDigest> {
+  const from = (await stat(proof.driverOutput)).size;
+  await command(proof, rpc, { action: "context-digest" });
+  const rows = await jsonLinesFrom<{ phase: string; context?: unknown }>(proof.driverOutput, from);
+  return ContextDigestSchema.parse(rows.findLast((row) => row.phase === "context-digest")?.context);
+}
+
+/** One logical frame the host sent in protocol v2 chunks: how many chunk lines carried it, and the
+ *  frame's UTF-8 byte length that each chunk declared and the host's own decoder held it to. */
+export interface ChunkedFrame {
+  readonly chunks: number;
+  readonly byteLength: number;
+}
+/** What every measured run records of the protocol v2 transport it read through. */
+export interface RpcV2Evidence {
+  readonly harness: string;
+  readonly harnessSha256: string;
+  readonly decoderSourceSha256: string;
+  readonly decoderModuleSha256: string;
+  /** The decoder module's own reassembly limit. */
+  readonly maxReassembledBytes: number;
+}
+/** The frozen host's protocol v2 reassembly, which the context-equivalence lane alone reads. */
+export interface RpcV2Transport {
+  /** A fresh decoder of the host's own for one child, noting each chunked frame it completes. */
+  decoder(): RpcFrameDecoder;
+  /** The logical frames the decoders completed from chunks, each with its chunks. */
+  readonly chunked: WeakMap<object, ChunkedFrame>;
+  readonly evidence: RpcV2Evidence;
+}
+/** The host's own limits (`rpc-frame.ts`): a decoder module that raised either is not its own. */
+const MAX_RPC_FRAME_BYTES = 1024 * 1024;
+const MAX_RPC_REASSEMBLED_BYTES = 64 * 1024 * 1024;
+let rpcV2: Promise<RpcV2Transport> | undefined;
+function isFrameDecoder(value: unknown): value is RpcFrameDecoder {
+  return (
+    typeof value === "object" && value !== null && typeof Reflect.get(value, "push") === "function"
+  );
+}
+/**
+ * The context-equivalence lane's protocol v2 transport, loaded once per process. Its decoder is
+ * the integrated host's own `RpcFrameDecoder`, from the module the proof packet built of
+ * `rpc-frame.ts` (`LEGION_TEST_OMP_RPC_DECODER`). That module's bytes, and the integrated source's
+ * `rpc-frame.ts`, must hash as the packet bound them, and the module must export the decoder with
+ * the host's 1 MiB frame and 64 MiB reassembly limits unchanged.
+ */
+export function rpcV2Transport(): Promise<RpcV2Transport> {
+  rpcV2 ??= loadRpcV2Transport();
+  return rpcV2;
+}
+async function loadRpcV2Transport(): Promise<RpcV2Transport> {
+  const decoderModule = required("LEGION_TEST_OMP_RPC_DECODER");
+  const decoderModuleSha256 = await fileDigest(decoderModule);
+  expect(decoderModuleSha256, "the RPC v2 decoder must be the packet's built module").toBe(
+    required("LEGION_TEST_OMP_RPC_DECODER_SHA256")
+  );
+  const source = required("LEGION_TEST_OMP_SOURCE");
+  const decoderSourceSha256 = await fileDigest(
+    path.join(source, "packages/coding-agent/src/modes/rpc/rpc-frame.ts")
+  );
+  expect(
+    decoderSourceSha256,
+    "the decoder module must be built from the integrated host's own rpc-frame.ts"
+  ).toBe(required("LEGION_TEST_OMP_RPC_DECODER_SOURCE_SHA256"));
+  // The packet names the module at run time; the plugin workspace installs no host SDK to import.
+  const loaded: unknown = await import(decoderModule);
+  if (typeof loaded !== "object" || loaded === null) {
+    throw new Error("the RPC v2 decoder module exports nothing");
+  }
+  const Decoder: unknown = Reflect.get(loaded, "RpcFrameDecoder");
+  if (typeof Decoder !== "function") throw new Error("the module exports no RpcFrameDecoder");
+  expect(Reflect.get(loaded, "MAX_RPC_FRAME_BYTES")).toBe(MAX_RPC_FRAME_BYTES);
+  expect(Reflect.get(loaded, "MAX_RPC_REASSEMBLED_BYTES")).toBe(MAX_RPC_REASSEMBLED_BYTES);
+  const harness = path.resolve(import.meta.dir, "../../pi-shared/test/omp-harness.ts");
+  const chunked = new WeakMap<object, ChunkedFrame>();
+  return {
+    decoder() {
+      const decoder: unknown = Reflect.construct(Decoder, []);
+      if (!isFrameDecoder(decoder)) throw new Error("the host's RpcFrameDecoder has no push()");
+      let chunks = 0;
+      return {
+        push(value) {
+          // The host's decoder checks every chunk; this only notes the ones it took.
+          const frame = decoder.push(value);
+          if (typeof value !== "object" || value === null) return frame;
+          if (Reflect.get(value, "type") !== "rpc_chunk") return frame;
+          chunks++;
+          if (frame !== undefined) {
+            chunked.set(frame, { chunks, byteLength: Number(Reflect.get(value, "byteLength")) });
+            chunks = 0;
+          }
+          return frame;
+        },
+      };
+    },
+    chunked,
+    evidence: {
+      harness,
+      harnessSha256: await fileDigest(harness),
+      decoderSourceSha256,
+      decoderModuleSha256,
+      maxReassembledBytes: MAX_RPC_REASSEMBLED_BYTES,
+    },
+  };
+}
+
+/** What every context-equivalence arm records of the `get_messages` it asked for on protocol v2. */
+interface RpcContextRead extends RpcV2Evidence {
+  /** The version the host answered this life's `negotiate_protocol` with. */
+  readonly protocolVersion: number;
+}
+/** A `get_messages` reply the host sent whole. */
+interface RpcContextAnswer extends RpcContextRead {
+  /** The digest of the reply's message array. */
+  readonly digest: ContextDigest;
+  /** The chunks that carried a reply larger than one physical frame. */
+  readonly chunked?: ChunkedFrame;
+  /** The reply's UTF-8 byte size: its chunks' declared length, or that of the one frame it was. */
+  readonly replyBytes: number;
+  readonly refusal?: undefined;
+}
+/** A `get_messages` reply the host refused past its reassembly limit. */
+interface RpcContextRefusal extends RpcContextRead {
+  /** The host's refusal, with the id of the command it refused. */
+  readonly refusal: { readonly id: string; readonly error: string };
+  readonly digest?: undefined;
+  readonly chunked?: undefined;
+  readonly replyBytes?: undefined;
+}
+/** What one context-equivalence arm read: the reply's digest or the host's refusal, never both. */
+export type RpcContextReply = RpcContextAnswer | RpcContextRefusal;
+const RpcResponseSchema = z.object({
+  type: z.literal("response"),
+  id: z.string().optional(),
+  command: z.string(),
+  success: z.boolean(),
+  error: z.string().optional(),
+  data: z.unknown(),
+});
+/** This life's first RPC response to `command`, among its frames from `from` on. */
+function responseTo(proof: Proof, command: string, from = 0) {
+  for (const frame of proof.frames.slice(from)) {
+    const response = RpcResponseSchema.safeParse(frame);
+    if (response.success && response.data.command === command) return response.data;
+  }
+  return undefined;
+}
+/**
+ * The actual `get_messages` reply of a context-equivalence life, asked for once and whole and read
+ * through the host's own v2 decoder: its message array's digest, by the steps the driver takes of
+ * the live array, the chunks that carried it and its UTF-8 byte size. With `mayRefuse`, the host's
+ * refusal of a reply past its reassembly limit is the answer instead; every other failure fails
+ * the caller.
+ */
+export async function rpcContextDigest(
+  proof: Proof,
+  rpc: Rpc,
+  transport: RpcV2Transport,
+  mayRefuse: boolean
+): Promise<RpcContextReply> {
+  const negotiated = z
+    .object({ protocolVersion: z.number() })
+    .parse(responseTo(proof, "negotiate_protocol")?.data);
+  const read = { ...transport.evidence, protocolVersion: negotiated.protocolVersion };
+  const from = proof.frames.length;
+  let reply: Record<string, unknown>;
+  try {
+    reply = await rpc.command({ type: "get_messages" });
+  } catch (error) {
+    const refused = responseTo(proof, "get_messages", from);
+    if (
+      !mayRefuse ||
+      refused?.success !== false ||
+      refused.error !== "RPC response exceeded the transport limit" ||
+      refused.id === undefined
+    ) {
+      throw error;
+    }
+    return { ...read, refusal: { id: refused.id, error: refused.error } };
+  }
+  const { messages } = z.object({ messages: z.array(z.unknown()) }).parse(reply.data);
+  const chunked = transport.chunked.get(reply);
+  return {
+    ...read,
+    digest: contextDigest(messages),
+    ...(chunked === undefined ? {} : { chunked }),
+    // A reply that came unchunked fit one 1 MiB physical frame, so writing it again is small.
+    replyBytes: chunked?.byteLength ?? Buffer.byteLength(JSON.stringify(reply)),
+  };
 }
 const SettledState = z.object({
   isSettled: z.boolean(),
@@ -1013,6 +1216,8 @@ export async function life(
     binary?: string;
     /** Flush, then kill the real child while its deliberately held provider call is still active. */
     crash?: boolean;
+    /** Protocol v2 for this life alone, read through the host's own decoder (`rpcV2Transport`). */
+    protocolV2?: RpcV2Transport;
   } = {}
 ) {
   proof.frames.length = 0;
@@ -1038,6 +1243,7 @@ export async function life(
   await proof.pane.resume([], [], {
     killAfterCallback: options.crash,
     binary: options.binary,
+    protocolV2: options.protocolV2,
     env: {
       OMP_TEST_RESUME_PREPARE_RECORD: options.prepare ? "1" : "0",
       OMP_TEST_PROOF_NOW: String(options.now ?? proof.now),

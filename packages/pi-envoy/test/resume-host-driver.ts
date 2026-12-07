@@ -1,9 +1,15 @@
-// Loaded before the real plugins, with the frozen host observer loaded last. Runtime SDK imports
-// are deliberately absent: all operations below use the manager and storage of the compiled host.
+// Loaded before the real plugins, with the frozen host observer loaded last. Beside node's own
+// modules it imports at run time only the pure digest beside it and, as its one SDK import, the
+// compiled host's own embedded `AgentRegistry`; only the context-digest action reads either. Every
+// other operation uses the manager and storage of the compiled host.
 import crypto from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import type { PiApi, SessionReducer } from "@legion/pi-shared/pi-types";
+// The namespace, not a named import: a host without the export answers the context-digest action
+// with a refusal rather than failing this driver's load, as in envoy.ts.
+import * as sdk from "@oh-my-pi/pi-coding-agent";
+import { type ContextDigest, contextDigest } from "./resume-host-context-digest";
 
 // Structural types only for the real compiled manager. The plugin workspace deliberately does
 // not install a second SDK; these members were read from the frozen host source.
@@ -42,6 +48,56 @@ function requireHostManager(manager: unknown): asserts manager is HostManager {
   ) {
     throw new Error("the actual host is missing a required session manager method");
   }
+}
+
+/**
+ * The live message array of `session`: `session.messages` (the agent's own `state.messages`), the
+ * array `get_messages` answers with, found in the actual host's process-wide roster as envoy.ts's
+ * `liveAgentSession` finds it. The plugin workspace declares less of a live session than the host
+ * holds, so each member read here is checked at run time. Refused on a host without the registry,
+ * for a session it lists no live session or more than one under, and for a busy one: one that is
+ * streaming or compacting, which `get_messages_page` refuses as `session_busy` too. Nothing is
+ * loaded, built or changed: the array is the one the session already holds.
+ */
+function liveMessages(session: string): readonly unknown[] {
+  const member = (value: unknown, key: string): unknown =>
+    typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+  const registry: unknown = sdk.AgentRegistry;
+  if (typeof registry !== "function" || typeof Reflect.get(registry, "global") !== "function") {
+    throw new Error("the actual host exports no AgentRegistry");
+  }
+  const roster: unknown = sdk.AgentRegistry.global();
+  const list = member(roster, "list");
+  if (typeof list !== "function") throw new Error("the actual host's AgentRegistry has no list()");
+  const refs: unknown = Reflect.apply(list, roster, []);
+  if (!Array.isArray(refs)) throw new Error("the actual host's AgentRegistry listed no array");
+  const found = new Set<object>();
+  for (const ref of refs) {
+    const candidate = member(ref, "session");
+    // A parked or aborted agent lists no live session.
+    if (typeof candidate !== "object" || candidate === null) continue;
+    const manager = member(candidate, "sessionManager");
+    const getSessionId = member(manager, "getSessionId");
+    if (typeof getSessionId !== "function") {
+      throw new Error("a live session of the actual host has no sessionManager.getSessionId()");
+    }
+    if (Reflect.apply(getSessionId, manager, []) === session) found.add(candidate);
+  }
+  if (found.size !== 1) {
+    throw new Error(`the actual host lists ${found.size} live sessions under ${session}, not one`);
+  }
+  const [live] = found;
+  const messages = member(live, "messages");
+  const streaming = member(live, "isStreaming");
+  const compacting = member(live, "isCompacting");
+  if (!Array.isArray(messages)) throw new Error("the actual live session has no messages array");
+  if (typeof streaming !== "boolean" || typeof compacting !== "boolean") {
+    throw new Error("the actual live session reports no isStreaming or isCompacting");
+  }
+  if (streaming || compacting) {
+    throw new Error("the actual live session is streaming or compacting, so it is not read");
+  }
+  return messages;
 }
 
 const NativeDate = Date;
@@ -109,7 +165,7 @@ export default function resumeHostDriver(pi: PiApi) {
   if (!output) throw new Error("OMP_TEST_PROOF_DRIVER_OUTPUT must name an owned JSONL file");
   if (!pi.registerSessionReducer) throw new Error("the actual host must support session reducers");
   pi.registerSessionReducer(fixtureState);
-  const observe = (phase: string, manager: unknown) => {
+  const observe = (phase: string, manager: unknown, context?: ContextDigest) => {
     requireHostManager(manager);
     const host: unknown = manager.constructor;
     if (
@@ -153,6 +209,7 @@ export default function resumeHostDriver(pi: PiApi) {
         prefixGateConfigured: process.env.OMP_TEST_RESUME_PREFIX_GATE_URL !== undefined,
         recordDigest:
           compaction?.type === "compaction" ? compaction.resume?.reducers.digest : undefined,
+        ...(context === undefined ? {} : { context }),
       })}\n`
     );
   };
@@ -173,6 +230,7 @@ export default function resumeHostDriver(pi: PiApi) {
       const input: { action: string; at?: number; keep?: string } = JSON.parse(args);
       const manager = ctx.sessionManager;
       requireHostManager(manager);
+      let context: ContextDigest | undefined;
       if (input.action === "clock") {
         if (!Number.isSafeInteger(input.at)) throw new Error("clock needs integer at");
         now = input.at!;
@@ -199,12 +257,15 @@ export default function resumeHostDriver(pi: PiApi) {
           }
         );
         await manager.flush();
+      } else if (input.action === "context-digest") {
+        // The command's own session as the host holds it now; no row of an earlier read is reused.
+        context = contextDigest(liveMessages(manager.getSessionId()));
       } else if (input.action === "flush") {
         await manager.flush();
       } else if (input.action !== "status") {
         throw new Error(`unknown resume-proof action ${input.action}`);
       }
-      observe(input.action, manager);
+      observe(input.action, manager, context);
     },
   });
 }
