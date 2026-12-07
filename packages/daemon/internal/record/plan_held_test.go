@@ -374,8 +374,11 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
+	// k and r are names of no role, so each step runs on its role's own claim (PlaceAgents'
+	// claimAgent), which the step's second name, RunsAsAgent, names.
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
-		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent}
+		return RunningStep{Task: task, Place: TaskPlace{Kind: PlaceStep, Position: position}, Role: role, Phase: p, Agent: agent,
+			RunsAsAgent: claim.RoleAgentName(role)}
 	}
 	x := stepOf("x", 1, claim.RoleImplementer, phase.Implementing, "k")
 	y := stepOf("y", 1, claim.RoleImplementer, phase.Implementing, "k")

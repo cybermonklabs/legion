@@ -31,7 +31,10 @@ import (
 // reads (checkReport, doneNotServed). The snapshot also holds the newest run with a retro opened
 // after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route
 // reads a role's row where the task stands from these (roleRow), and the run of the role's entry
-// there (roleEntry).
+// there (roleEntry), and holds the asking claim to stepClaim as the completion route holds a
+// completion to it (workflow's HANDOFF_NOT_THE_STEPS_WORKER): stepClaim is the claim of the agent
+// that works the role's step while the role's row where the task stands runs a step of the plan
+// (stepWorker), "" for a row that runs no step.
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -72,6 +75,7 @@ type completionPosition struct {
 	entries         []record.Run
 	check           *record.ProductionCheck
 	newestOpenCheck *record.ProductionCheck
+	stepClaim       claim.Token
 	retro           *record.RunRetro
 }
 
@@ -102,12 +106,35 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
 }
 
-// handoffPosition reads key's position (completionPosition) for the claim completing, the
-// completing claim or the claim asking what it owes, and, where one is named, the production check
+// stepWorker is the claim of the agent that works role's step where the task stands, in project:
+// the claim of the run whose start raised the entry role stands on there (roleEntry), where it names
+// a claim of project (record.Run.ClaimOf), as the workflow's fence reads it (entryWorker); and for a
+// step no run of which has started, the claim its start will run it on, by the start's rule
+// (workflow's stepRunsOn): the claim of the agent record.PlaceAgents names for the plan step at
+// role's place there (record.RunPlaceAt, record.StepOfPlace) — a second agent of the role on its
+// own numbered claim, a keyed agent of another role on that role's own claim — and role's own token
+// (claim.NewToken) where it names none. So a step's worker is the same claim before its run starts
+// and after. p holds an issue.
+func (p completionPosition) stepWorker(project string, role claim.Role) (claim.Token, error) {
+	if worker, ours := p.roleEntry(role).ClaimOf(project); ours {
+		return worker, nil
+	}
+	if place, placed := record.RunPlaceAt(role, p.task, p.at, p.steps, p.merges, record.StandsAtOf(p.phase, p.hold)); placed {
+		if step, planned := record.StepOfPlace(p.steps, record.TaskPlace{Kind: place.Kind, Position: place.Place}); planned {
+			if _, agent := record.PlaceAgents(step, planned, role); agent != "" {
+				return claim.AgentToken(project, p.issue.Key, agent)
+			}
+		}
+	}
+	return claim.NewToken(project, p.issue.Key, role)
+}
+
+// handoffPosition reads key's position (completionPosition) for the claim completing, the claim of
+// role that completes or that asks what it owes, and, where one is named, the production check
 // opened at checkOpenedAt; an issue the workflow does not record is a position with no issue and
 // no error. The pull request is the completing run's row, else the task's, else the issue's merge
 // row: each route reads its head and state and writes nothing of it.
-func (s *server) handoffPosition(ctx context.Context, key string, completing claim.Token, checkOpenedAt *time.Time) (completionPosition, error) {
+func (s *server) handoffPosition(ctx context.Context, key string, role claim.Role, completing claim.Token, checkOpenedAt *time.Time) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -204,6 +231,11 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 		}
 		if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 			return err
+		}
+		if pos.roleRow(role).StepTask != "" {
+			if pos.stepClaim, err = pos.stepWorker(s.project, role); err != nil {
+				return err
+			}
 		}
 		position = pos
 		return nil

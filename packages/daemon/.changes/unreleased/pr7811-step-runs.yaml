@@ -11,6 +11,10 @@ body: |-
   whose current generation has runs and no plan rows a plan of one task, `default`, of today's
   steps. Every daemon of one database moves past it together: its way back, in
   `docs/rollbacks/20261207052831_step_runs.md`, folds the table back to one row for each place.
+  A claim's reports resolve only runs that store that claim, not runs whose current plan names the
+  same logical agent. Production-check starts, retirement, close and look-id repair use the
+  checking run's claim at the check's recorded task and generation, including an ended numbered
+  agent's run after the merge.
 time: 2026-12-07T09:00:00Z
 custom:
   Issue: pr7811

@@ -27,6 +27,8 @@ var (
 	writtenAll          = record.WrittenAll
 	forgetNothing       = record.ForgetNothing
 	sameInstant         = record.SameInstant
+	sameProductionCheck = record.SameProductionCheck
+	closedIssueFixture  = record.ClosedIssueFixture
 	outboxKeys          = record.OutboxKeys
 	rowsText            = record.RowsText
 	putRoot             = record.PutRoot

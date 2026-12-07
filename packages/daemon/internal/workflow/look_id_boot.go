@@ -113,7 +113,10 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		if err != nil {
 			return 0, 0, err
 		}
-		start := lookStart(*issue, check, checks, unread)
+		start, err := e.lookStart(ctx, tx, *issue, check, checks, unread)
+		if err != nil {
+			return 0, 0, err
+		}
 		start.LookReissue = true
 		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return 0, 0, err
@@ -130,17 +133,16 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 // (RepairOpenChecks). The tasks are each start row of the look queued for check's role on issue,
 // which carries its id and which the fence finishes unrun where the id does not hold (the
 // outbox's checkLookHolds), and the task held by the claim the look's start reaches, the claim of
-// the worker on the step of the check's role (roleWorker: the claim of the open run that role
-// works, and the role's own where it works none, as a production check, which runs no step, leaves
-// it), whose delivery holds its id
+// the checking role's run at the check's generation (checkWorker, the rule lookStart reads: an
+// ended run after the merge included, else the role's own claim), whose delivery holds its id
 // and which the send drops where the id does not hold. A task that gives the current id reaches
 // the claim and takes the place of any other, as the boot's new task would, so a second boot
 // before such a row runs gives the look no other id. A task of no look, of another look or of
 // another check of the issue (no check at that opening) counts for neither: it gives no id of the
 // current look, and the release before writes a look's task only for the current look of the
 // check (its start fence), so such a task changes nothing of what the claim holds of the current
-// look. A claim the store does not hold holds no task, and a key or a role that makes no claim
-// token has no claim, as admission's resumeSlottedWorkers passes one over.
+// look. A claim the store does not hold holds no task, and a key that names no claim has no claim
+// (checkWorker answers none), as admission's resumeSlottedWorkers passes one over.
 func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (bool, error) {
 	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
 	if err != nil {
@@ -154,16 +156,13 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 		}
 		other = other || record.LookGivesAnotherID(issue, check, look, start.LookID)
 	}
-	project, err := claim.ProjectToken(e.cfg.Project)
+	// The claim the check's looks run on (checkWorker): the claim of the checking role's run at the
+	// check's generation, an ended one after a merge included, which holds the look's task.
+	token, err := e.checkWorker(ctx, tx, *issue, *check)
 	if err != nil {
 		return false, err
 	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return false, err
-	}
-	token, err := roleWorker(project, issue.Key, check.Role, runs)
-	if err != nil {
+	if token == "" {
 		return other, nil
 	}
 	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{token})

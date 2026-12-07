@@ -16,7 +16,7 @@ func bodyHTMLValues(doc *Node) []string {
 	var values []string
 	Walk(doc, func(node *Node) bool {
 		if node.Type == "html" {
-			value, _ := node.Attrs["value"].(string)
+			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
 			values = append(values, value)
 		}
 		return true
