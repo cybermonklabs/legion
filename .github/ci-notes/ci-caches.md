@@ -770,8 +770,8 @@ deep dispatch of ci.yaml on main
 dispatch restores but leaves no entry.
 
 Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore
-reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
-that saves.
+reads only the newest entry of a prefix, so the family holds about a week of main's entries, since
+main alone saves.
 
 ## The two entries the changes job restores
 
