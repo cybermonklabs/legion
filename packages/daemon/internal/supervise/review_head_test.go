@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -381,7 +382,7 @@ func TestARequestOverEnvoyAtAMovedHeadGoesOnInAProcessAtTheRecordedHead(t *testi
 	h.relaunched()
 	h.m.Wait()
 	prompts := h.wantPrompts(2)
-	if said := prompts[1].Message; !strings.Contains(said, endReviewTurn) || !strings.HasSuffix(said, "Recorded review head: "+merged+".") {
+	if said := prompts[1].Message; !strings.Contains(said, endReviewTurn) || !strings.HasSuffix(said, reviewround.LaunchHeadLabel+": "+merged+".") {
 		t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and the recorded head %s", said, merged)
 	}
 	if c := h.claim(); c.ReviewLaunchHead != merged || c.ReviewLaunchGeneration != c.Generation {

@@ -545,7 +545,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		if !relaunch && !d.RoundNamed {
 			text += reviewround.Sentences("", 0)
 		}
-		switch recorded := "\n\nRecorded review head: " + c.ReviewLaunchHead + "."; {
+		switch recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."; {
 		case !reviewround.IsHead(c.ReviewLaunchHead):
 		case relaunch:
 			text += recorded

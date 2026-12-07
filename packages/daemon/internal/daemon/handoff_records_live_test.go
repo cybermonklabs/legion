@@ -224,13 +224,14 @@ func (r *handoffRecordsLive) seed() {
 	// the head the record holds until its implementer pushes a round. A7's tester passes, and the
 	// reviewer that pass starts is launched at the head the record holds, a full commit ID, over the
 	// base tip GitHub answers for that pull request (readReviewBase), so GitHub answers A7's.
-	r.renewHead.pushed("head-" + r.renew)
+	renew := handoffRecordsPull{number: int(number) + 2, branch: claim.IssueBranch(r.renew), head: "head-" + r.renew}
+	r.renewHead.pushed(renew.head)
 	a7 := handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7), head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
-	r.github = handoffRecordsDaemonGitHub(t, claim.IssueBranch(r.renew), int(number)+2, &r.renewHead, a7)
+	r.github = handoffRecordsDaemonGitHub(t, renew.branch, renew.number, &r.renewHead, a7)
 	r.seedIssues([]dispatchSeed{
 		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
 		{key: r.a7, phase: phase.Testing, role: claim.RoleTester, pr: a7.number, head: a7.head},
-		{key: r.renew, phase: phase.Implementing, role: claim.RoleImplementer, pr: int(number) + 2, head: "head-" + r.renew},
+		{key: r.renew, phase: phase.Implementing, role: claim.RoleImplementer, pr: renew.number, head: renew.head},
 		{key: r.a10, phase: phase.Planning, role: claim.RolePlanner},
 	})
 }
@@ -928,7 +929,10 @@ type handoffClaimant struct {
 	sh         *shim
 	mu         sync.Mutex
 	turnSince  time.Time
-	prompts    chan shimwire.Prompt
+	// replaced is whether a relaunch let this pane go (relaunchClaimant): its write half is shut,
+	// so it sends the daemon nothing more, while its reader goes on to the connection's end.
+	replaced bool
+	prompts  chan shimwire.Prompt
 }
 
 // claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
@@ -938,17 +942,35 @@ func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *h
 	return r.registerClaimant(launch, session)
 }
 
-// relaunchClaimant waits for a newer launch, closes the old pane's stream, and registers the
-// new pane on the same session.
+// relaunchClaimant waits for a newer launch, lets the old pane go, and registers the new pane on
+// the same session. The fake runtime records the replacement but does not end the old pane's
+// connection, so the old pane shuts its own write half, as a process that exits does: the daemon
+// reads the end of the stream and closes its side, and the old pane's reader goes on reading every
+// frame the daemon sent it before that close, to the connection's end, so a prompt the daemon sent
+// the old generation still reaches its prompts (sentNothingMore).
 func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handoffClaimant {
 	r.t.Helper()
 	launch := r.awaitClaimantLaunch(previous.token, previous.generation)
-	// The fake runtime records the replacement but does not close the old pane's connection.
-	_ = previous.sh.conn.Close()
+	previous.letGo()
 	testwait.Eventually(r.t, "the old shim of "+string(previous.token)+" to disconnect", func() bool {
 		return !r.built.connected(previous.token)
 	})
 	return r.registerClaimant(launch, previous.session)
+}
+
+// letGo shuts the write half of c's connection, under the lock every write takes, and marks it
+// replaced, so no answer of its reader is written after it.
+func (c *handoffClaimant) letGo() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replaced = true
+	half, ok := c.sh.conn.(interface{ CloseWrite() error })
+	if !ok {
+		c.r.t.Fatalf("the shim of %s's generation %d dialled a %T, which has no write half to shut", c.token, c.generation, c.sh.conn)
+	}
+	if err := half.CloseWrite(); err != nil {
+		c.r.t.Fatalf("shut the write half of %s's generation %d: %v", c.token, c.generation, err)
+	}
 }
 
 // awaitClaimantLaunch waits for the fake runtime to record a launch of token whose generation is
@@ -981,7 +1003,7 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 		return r.d.claim(token).State == string(supervise.StateShimConnected)
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
+		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: handoffSessionFile(session),
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
@@ -1001,6 +1023,12 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	r.claimants[token] = c
 	r.note("%s's %s is registered and ready as session %s", launch.Issue, launch.Role, session)
 	return c
+}
+
+// handoffSessionFile is the Oh My Pi session file a claimant registers for session, which a
+// relaunch of its claim resumes.
+func handoffSessionFile(session string) string {
+	return "/sessions/" + session + ".jsonl"
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes or the test ends
@@ -1043,10 +1071,14 @@ func (c *handoffClaimant) serve() {
 	}
 }
 
-// send writes one frame to the daemon; the reader and the step both write.
+// send writes one frame to the daemon; the reader and the step both write. A pane a relaunch let
+// go (letGo) writes nothing: its write half is shut, as a process that has exited writes nothing.
 func (c *handoffClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.replaced {
+		return
+	}
 	if err := c.sh.writer.WriteFrame(frame); err != nil {
 		c.r.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
 	}
@@ -1295,9 +1327,7 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 			_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z"}]`,
 				number, branch, head.at(), repo, repo)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 4 && parts[2] == "pulls" && parts[3] == strconv.Itoa(reviewed.number):
-			repo := parts[0] + "/" + parts[1]
-			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
-				reviewed.number, reviewed.branch, reviewed.head, repo, reviewed.base, repo)
+			writeOpenPull(w, parts[0]+"/"+parts[1], reviewed.number, reviewed.branch, reviewed.head, reviewed.base)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -1305,8 +1335,18 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 	}})
 }
 
-// handoffRecordsPull is a pull request the stand-in answers whole: its number, the branch it is
-// open on, the head it stands at and the base tip it is on, each head a full commit ID.
+// writeOpenPull writes GitHub's answer to GET /pulls/{number} for an open pull request of repo:
+// number, open on branch at head over the base tip base, mergeable and clean, with the clock the
+// stand-ins' list answers carry. A reviewer's launch reads its base from it (readReviewBase), and
+// the daemon's own read of the pull request (readIssuePullRequest) its head.
+func writeOpenPull(w io.Writer, repo string, number int, branch, head, base string) {
+	_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
+		number, branch, head, repo, base, repo)
+}
+
+// handoffRecordsPull is one pull request of the proof: its number, the branch it is open on, the
+// head it stands at, and, for the one the stand-in answers whole, the base tip it is on, its head
+// and its base each a full commit ID.
 type handoffRecordsPull struct {
 	number             int
 	branch, head, base string

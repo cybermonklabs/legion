@@ -4,9 +4,10 @@
 // when the head the daemon records for an issue's pull request moves between two review rounds,
 // the whole daemon starts the reviewer's process again, on its session, at the new head before it
 // sends the reviewer its task, and that task names the new head (`Recorded review head: <sha>.`,
-// supervise's Delivery.message) just before its two closing sentences; a send to the reviewer at
-// the head its process was launched at starts nothing. scripts/e2e/review-head-relaunch.sh builds
-// this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// reviewround.LaunchHeadLabel, which supervise's Delivery.message writes) just before its two
+// closing sentences; a send to the reviewer at the head its process was launched at starts
+// nothing. scripts/e2e/review-head-relaunch.sh builds this driver with `-tags e2e` and owns the
+// nats-server and the PostgreSQL it runs against.
 //
 // The rig is the review range proof's (reviewRangeLive, review_range_live_test.go), over the
 // handoff records proof's (startOnDispatch, handoff_records_live_test.go): the real Dispatch
@@ -33,24 +34,17 @@ package daemon
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// reviewHeadLabel opens the sentence each prompt to a reviewer names its launch head with
-// (supervise's Delivery.message), which a task puts just before its two closing sentences.
-const reviewHeadLabel = "Recorded review head: "
 
 // reviewHeadRelaunchLive is one run of the proof: the review range rig and its two issues.
 type reviewHeadRelaunchLive struct {
@@ -74,28 +68,15 @@ func TestReviewHeadRelaunchLive(t *testing.T) {
 
 // newReviewHeadRelaunchLive starts Dispatch, creates the two issues on it, seeds them in testing on
 // open pull requests at their first heads, each with its tester's launch for the boot to relaunch,
-// and boots the daemon at Dispatch with reviewRangeGitHub as GitHub.
+// and boots the daemon at Dispatch with reviewRangeGitHub as GitHub (startReviewRange).
 func newReviewHeadRelaunchLive(t *testing.T) *reviewHeadRelaunchLive {
 	t.Helper()
-	r := &reviewHeadRelaunchLive{reviewRangeLive: &reviewRangeLive{
-		handoffRecordsLive: startOnDispatch(t, "scripts/e2e/review-head-relaunch.sh", "RH", "Review head relaunch live proof"),
-	}}
-	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
 	// duplicate, so the two are titled apart.
-	r.moved = r.newIssue("moved", "the reviewer starts again where its pull request moved", int(number)+1)
-	r.held = r.newIssue("held", "a control whose branch keeps one commit", int(number)+2)
-	r.pulls = newReviewRangeGitHub(t, r.moved, r.held)
-	r.github = r.pulls.url
-	r.seedIssues([]dispatchSeed{
-		{key: r.moved.key, phase: phase.Testing, role: claim.RoleTester, pr: r.moved.number, head: r.moved.first},
-		{key: r.held.key, phase: phase.Testing, role: claim.RoleTester, pr: r.held.number, head: r.held.first},
-	})
-	r.boot()
-	return r
+	rig, issues := startReviewRange(t, "scripts/e2e/review-head-relaunch.sh", "RH", "Review head relaunch live proof",
+		reviewRangeTitled{"moved", "the reviewer starts again where its pull request moved"},
+		reviewRangeTitled{"held", "a control whose branch keeps one commit"})
+	return &reviewHeadRelaunchLive{reviewRangeLive: rig, moved: issues[0], held: issues[1]}
 }
 
 // Check round-1-launches-the-reviewer-at-the-first-head. The tester passes the moved issue, and the
@@ -119,13 +100,13 @@ func (r *reviewHeadRelaunchLive) roundTwoAtTheMovedHead() {
 	issue := r.moved
 	r.requestChanges(issue)
 	first := issue.reviewer
-	task := r.roundTwo(issue)
+	task := r.roundTwo(issue, issue.second)
 	second := issue.reviewer
 	if second.generation <= first.generation {
 		r.t.Fatalf("the reviewer of round 2 is generation %d, want one above %d, the generation launched at %s", second.generation, first.generation, issue.first)
 	}
 	spec := r.launchedAt(issue, issue.second)
-	if file := "/sessions/" + first.session + ".jsonl"; spec.ResumeSessionFile != file {
+	if file := handoffSessionFile(first.session); spec.ResumeSessionFile != file {
 		r.t.Fatalf("the reviewer's generation %d resumes session file %q, want %s, the session its generation %d registered", second.generation, spec.ResumeSessionFile, file, first.generation)
 	}
 	r.note("generation %d resumes %s, the session generation %d registered", second.generation, spec.ResumeSessionFile, first.generation)
@@ -163,40 +144,23 @@ func (r *reviewHeadRelaunchLive) sendAtTheSameHead() {
 }
 
 // Check control-a-held-head-relaunches-nothing. The held issue walks the same first round and the
-// same request for changes, and the same second round with no push: the implementer completes at
-// the first head, which the record still holds, and the tester passes. The reviewing task of round 2
-// reaches the process launched at the first head in round 1, names that head, and no launch follows.
-// round-2-relaunches-the-reviewer-at-the-moved-head is this walk with the push, so the generation it
-// reads rising is the moved head's doing and not the second round's.
+// same request for changes, and then round 2 at its first head (roundTwo), which pushes nothing:
+// the implementer completes at the first head, which the record still holds, and the tester passes.
+// The reviewing task of round 2 reaches the process launched at the first head in round 1, names
+// that head, and no launch follows. round-2-relaunches-the-reviewer-at-the-moved-head is the same
+// walk at the second head, which roundTwo pushes, so the generation it reads rising is the moved
+// head's doing and not the second round's.
 func (r *reviewHeadRelaunchLive) controlAtAHeldHead() {
 	issue := r.held
-	t := r.t
 	task := r.roundOne(issue)
 	r.launchedAt(issue, issue.first)
 	r.namesHead("the held issue's reviewer task of round 1", task, issue.first)
 	r.requestChanges(issue)
-	reviewer := issue.reviewer
-	implementer := r.claimant(claim.RoleImplementer, issue.key, "ses_"+issue.name+"_implementer")
-	implementer.awaitPrompt("Phase: implementing.")
-	implement := r.write(implementer.session, issue.key, "implement", r.smallBody(issue.key, "implement", "round 2 at the same head"))
-	status, failure := implementer.complete(api.HandoffCompleteRequest{Summary: "implemented round 2 at the same head", Commit: issue.first, HandoffID: implement.id, HandoffVersion: implement.version})
-	if status != http.StatusOK {
-		t.Fatalf("the implementer's completion of round 2 at %s = %d %+v, want 200", issue.first, status, failure)
-	}
-	implementer.endTurn()
-	r.waitPhase(issue.key, phase.Testing)
-	if got := r.pullRequestHead(issue.key); got != issue.first {
-		t.Fatalf("the head the record holds for %s with no push = %q, want %s", issue.key, got, issue.first)
-	}
-	r.note("the implementer completed at %s with no push, naming %s; read back: %s is in testing and its pull request still at %s", issue.first, implement.line, issue.key, issue.first)
-	issue.tester.awaitPrompt("Phase: testing.", handoffLine(issue.key, "implement", implement.version))
-	test := r.pass(issue, 2)
-	task = reviewer.awaitPrompt("Phase: reviewing.", handoffLine(issue.key, "test", test.version)).Message
-	r.note("round 2: the shim of generation %d was prompted: %q", reviewer.generation, task)
+	task = r.roundTwo(issue, issue.first)
 	r.namesHead("the held issue's reviewer task of round 2", task, issue.first)
 	r.noRelaunch(issue)
 	r.launchedAt(issue, issue.first)
-	reviewer.endTurn()
+	issue.reviewer.endTurn()
 }
 
 // launchedAt holds that issue's reviewer, as its latest claimant registered, was launched at head:
@@ -216,7 +180,7 @@ func (r *reviewHeadRelaunchLive) launchedAt(issue *reviewRangeIssue, head string
 	if spec.Claim != token {
 		t.Fatalf("the runtime recorded no launch of %s at generation %d", token, generation)
 	}
-	base := r.baseOf(issue)
+	base := r.pulls.base(issue.key)
 	if spec.ReviewHead != head || spec.ReviewBase != base {
 		t.Fatalf("the launch of %s at generation %d reviews %s..%s, want %s..%s", token, generation, spec.ReviewBase, spec.ReviewHead, base, head)
 	}
@@ -236,34 +200,50 @@ func (r *reviewHeadRelaunchLive) launchedAt(issue *reviewRangeIssue, head string
 	return spec
 }
 
-// baseOf is the base tip GitHub's stand-in answers issue's pull request on.
-func (r *reviewHeadRelaunchLive) baseOf(issue *reviewRangeIssue) string {
-	r.pulls.mu.Lock()
-	defer r.pulls.mu.Unlock()
-	return r.pulls.pulls[claim.IssueBranch(issue.key)].base
-}
-
 // namesHead holds that task, the reviewer's task named what, ends with the two sentences of its
-// review round, names head just before them in the daemon's sentence (reviewHeadLabel), and names
-// a launch head nowhere else.
+// review round, names head just before them in the daemon's sentence (reviewround.LaunchHeadLabel),
+// and names a launch head nowhere else.
 func (r *reviewHeadRelaunchLive) namesHead(what, task, head string) {
 	r.t.Helper()
+	label := reviewround.LaunchHeadLabel + ": "
 	body, closing, named := reviewround.Split(task)
-	want := "\n\n" + reviewHeadLabel + head + "."
-	if !named || !strings.HasSuffix(body, want) || strings.Count(task, reviewHeadLabel) != 1 {
+	want := "\n\n" + label + head + "."
+	if !named || !strings.HasSuffix(body, want) || strings.Count(task, label) != 1 {
 		r.t.Fatalf("%s = %q, want it to name %q once, just before its two closing sentences", what, task, strings.TrimSpace(want))
 	}
 	r.note("%s names %q just before %q", what, strings.TrimSpace(want), closing)
 }
 
-// sentNothingMore holds that the daemon prompted c's shim with nothing after the task its step
-// took last, read once its connection has ended: every prompt it was sent is in its channel.
+// sentNothingMore holds that the daemon prompted c's shim with nothing after the task its step took
+// last. A relaunch let c's pane go (relaunchClaimant, letGo): its write half is shut, so the daemon
+// closes its own side, and c's reader reads every frame the daemon wrote before that close, to the
+// connection's end. So the check waits for that reader to return, failing on any prompt it hands
+// on meanwhile, and then reads once more for a prompt handed on as it returned. The wait runs on a
+// goroutine of its own that closes ended: a reader handing a prompt to a full channel returns only
+// once the prompt is taken, which this loop does.
 func (r *reviewHeadRelaunchLive) sentNothingMore(c *handoffClaimant) {
 	r.t.Helper()
-	select {
-	case prompt := <-c.prompts:
-		r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
-	default:
+	ended := make(chan struct{})
+	go func() {
+		c.sh.serving.Wait()
+		close(ended)
+	}()
+	bound := testwait.Bounded(r.t, time.Minute, time.Second)
+	deadline := time.After(bound)
+	for {
+		select {
+		case prompt := <-c.prompts:
+			r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
+		case <-ended:
+			select {
+			case prompt := <-c.prompts:
+				r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
+			default:
+			}
+			return
+		case <-deadline:
+			r.t.Fatalf("the reader of %s's generation %d did not reach the end of its connection within %s, so what it was sent is unread", c.token, c.generation, bound)
+		}
 	}
 }
 
@@ -274,18 +254,18 @@ func (r *reviewHeadRelaunchLive) noRelaunch(issue *reviewRangeIssue) {
 	t := r.t
 	t.Helper()
 	token, generation := issue.reviewer.token, issue.reviewer.generation
-	deadline := time.Now().Add(liveSettle)
-	for {
+	var relaunch runtime.SpawnSpec
+	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {
 		for _, call := range launchesSince(r.rt, token, 0) {
 			if call.Spec.Generation > generation {
-				t.Fatalf("%s was launched again at generation %d, reviewing %s, after generation %d, want no launch at an unchanged head",
-					token, call.Spec.Generation, call.Spec.ReviewHead, generation)
+				relaunch = call.Spec
+				return true
 			}
 		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("%s was launched again at generation %d, reviewing %s, after generation %d, want no launch at an unchanged head",
+			token, relaunch.Generation, relaunch.ReviewHead, generation)
 	}
 	if got := r.d.claim(token).Generation; got != generation {
 		t.Fatalf("the daemon's state names %s at generation %d, want %d", token, got, generation)

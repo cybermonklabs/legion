@@ -299,7 +299,7 @@ func (r *sessionsRun) seed() {
 				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
 				}
-				if member.phase == phase.Testing || member.phase == phase.Reviewing {
+				if reviewerLaunchedFrom(member.phase) {
 					r.pulls[pr.Number] = versionNewsPull{key: member.key, head: pr.HeadSHA}
 				}
 			}

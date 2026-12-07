@@ -22,8 +22,8 @@
 // handoff_complete and request_backward_move.
 //
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is pullsGitHub, which the daemon is
-// booted with: each repository with default branch main, as the package's repositoriesGitHub
+// script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
+// is booted with: each repository with default branch main, as the package's repositoriesGitHub
 // answers it, the pull request of each member seeded in testing or reviewing at its head on a
 // base tip of its own, which a reviewer's launch reads, and every other request answered 404.
 // Envoy's listener is the package's noticeListener, the two
@@ -91,6 +91,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -345,14 +346,13 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	r.standAtTheirEntries()
 }
 
-// pullsGitHub is the GitHub this boot's daemon reads (versionNewsGitHub), answering the pull
-// request the seed recorded for each member seeded in testing or reviewing, the two phases a
-// reviewer is launched from.
+// pullsGitHub builds the pull requests this boot's GitHub answers (versionNewsGitHub): the one the
+// seed recorded for each member a reviewer is launched for (reviewerLaunchedFrom).
 func (r *versionNewsLive) pullsGitHub() string {
 	pulls := map[int]versionNewsPull{}
 	for _, tree := range r.trees {
 		for _, member := range tree.members {
-			if member.pr != 0 && (member.phase == phase.Testing || member.phase == phase.Reviewing) {
+			if member.pr != 0 && reviewerLaunchedFrom(member.phase) {
 				pulls[member.pr] = versionNewsPull{key: member.key, head: versionNewsHead(member.key)}
 			}
 		}
@@ -369,13 +369,10 @@ type versionNewsPull struct {
 // two's: each repository with default branch main, as the package's repositoriesGitHub answers
 // it, and each pull request of pulls, by its number, open at its head on its issue's base tip
 // (versionNewsBase), mergeable and clean, from which a reviewer's launch reads its base
-// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it. It is a
-// server of the test's own, built from net/http/httptest alone, so part one's control, which lays
-// this file over an older base, needs nothing that base lacks.
+// (readReviewBase). Every other request is answered 404, as repositoriesGitHub answers it.
 func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
 		parts := strings.Split(rest, "/")
 		number := 0
@@ -394,9 +391,7 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+	}})
 }
 
 // rootIssuesFixture is the first run's trees, each named for the step that drives it. No root
