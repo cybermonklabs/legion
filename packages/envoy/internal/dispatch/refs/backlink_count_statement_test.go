@@ -129,10 +129,8 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	// buffers is what text, run under mode's plan, reads in shared buffers, hit and read, with
 	// the plan, whose outline a failure prints. Each explain runs with the statement_timeout off
 	// (storetest.WithoutStatementTimeout): it runs main's statement at 16d6d3e2, which is slow on
-	// purpose, and on a busy runner that statement took 37.95 s, past the role's default of 30 s
-	// (SQLSTATE 57014, cybermonklabs/legion#6931's envoy-go leg 4, job 146533868210). The test
-	// measures buffers, not time, and the statement under test keeps the role's default in
-	// production.
+	// purpose and can run past the role's default of 30 s on a busy machine. The test measures
+	// buffers, not time, and the statement under test keeps the role's default in production.
 	buffers := func(mode, name, text string) (float64, []byte) {
 		t.Helper()
 		var plan []byte
