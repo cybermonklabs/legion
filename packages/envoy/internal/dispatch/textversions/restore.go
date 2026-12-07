@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -292,23 +291,15 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 // database whose fill never wrote has no mark to restore, and a restore writes nothing there. A row
 // a reset emptied and wrote again while the lock waited is gone from the lock's snapshot, so it is
 // locked again once, as lockCursor reads it again.
-// The lock lifts only the session's default statement_timeout and restores it after the statement;
-// restoreTx's own statement_timeout and lock_timeout stay in force.
+// The lock lifts only the session's default statement_timeout and restores it after the statement
+// (store.ExecLockWaitTag); restoreTx's own statement_timeout and lock_timeout stay in force.
 func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
-	var rows int64
-	batch := &pgx.Batch{}
-	restore := store.QueueLiftDefaultStatementTimeout(batch)
-	batch.Queue(lockCursorQuery).Exec(func(tag pgconn.CommandTag) error {
-		rows = tag.RowsAffected()
-		return nil
-	})
-	restore()
 	for attempt := 0; ; attempt++ {
-		err := tx.SendBatch(ctx, batch).Close()
+		tag, err := store.ExecLockWaitTag(ctx, tx, lockCursorQuery)
 		switch {
 		case err != nil:
 			return fmt.Errorf("keyword spec vector restore: lock the keyword fill's cursor: %w", err)
-		case rows > 0 || attempt > 0:
+		case tag.RowsAffected() > 0 || attempt > 0:
 			return nil
 		}
 	}

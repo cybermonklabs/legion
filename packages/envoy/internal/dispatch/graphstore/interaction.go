@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -128,21 +127,14 @@ const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 fo
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
 // (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
 // lifts the session's default statement_timeout for that statement alone and keeps any bound the
-// transaction set of its own (store.QueueLiftDefaultStatementTimeout), since a writer of the run
-// ahead holds the row through its whole transaction.
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	batch := &pgx.Batch{}
-	restore := store.QueueLiftDefaultStatementTimeout(batch)
-	held := false
-	batch.Queue(NodeRowLockSQL, KindInteraction, run).Exec(func(tag pgconn.CommandTag) error {
-		held = tag.RowsAffected() == 1
-		return nil
-	})
-	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
+	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
-	return held, nil
+	return tag.RowsAffected() == 1, nil
 }
 
 // FrameValueSQL is the value of one frame tuple as SQL over the frame's sequence, name and data,

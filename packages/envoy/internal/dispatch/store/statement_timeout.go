@@ -163,9 +163,26 @@ type LockWaiter interface {
 // force. The statements after it in q's transaction run under the statement_timeout in force
 // before it.
 func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
+	_, err := ExecLockWaitTag(ctx, q, sql, args...)
+	return err
+}
+
+// ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
+// many rows the lock took (RowsAffected): the lift, the lock and the restore in one round trip,
+// as ExecLockWait sends them.
+func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &pgx.Batch{}
-	QueueLockWait(batch, "", sql, args...)
-	return q.SendBatch(ctx, batch).Close()
+	restore := QueueLiftDefaultStatementTimeout(batch)
+	var tag pgconn.CommandTag
+	batch.Queue(sql, args...).Exec(func(answered pgconn.CommandTag) error {
+		tag = answered
+		return nil
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return tag, nil
 }
 
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to

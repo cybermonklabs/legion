@@ -461,8 +461,8 @@ func builderFields(file *ast.File, constants map[string]string) map[string]map[s
 
 // lockWaitHelperNames are the lock-wait helpers, as a call names them by its selector's name or
 // a bare identifier (calledName, issue_route_writer_guard_test.go's): store.ExecLockWait,
-// store.QueueLockWait and (*store.WriteBatch).QueueLockWait.
-var lockWaitHelperNames = []string{"ExecLockWait", "QueueLockWait"}
+// store.ExecLockWaitTag, store.QueueLockWait and (*store.WriteBatch).QueueLockWait.
+var lockWaitHelperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 // liftsTheDefault reports whether call lifts the session's default statement_timeout for the
 // statement queued after it by hand: a store.QueueLiftDefaultStatementTimeout, or a Queue of
