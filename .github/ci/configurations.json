@@ -958,6 +958,20 @@
       ]
     },
     {
+      "name": "x86-64-go-release-notices",
+      "architecture": "x86-64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=60,300,900,2200"],
+      "restores": ["go-notices"],
+      "pattern_sets": [
+        {
+          "from": "lint/go-release-notices",
+          "patterns": ["//.github/scripts:go_release_notices"]
+        }
+      ]
+    },
+    {
       "name": "x86-64-heldport-image",
       "architecture": "x86-64",
       "job": "shard",
@@ -1443,7 +1457,6 @@
             "//.github/scripts:release_push_fold_orphans",
             "//.github/scripts:gofmt_check",
             "//.github/scripts:check_legion_release_paths",
-            "//.github/scripts:go_release_notices",
             "//.github/scripts:quality_class_check",
             "//.github/scripts:check_private_names_public",
             "//packages/dispatch:census_names",

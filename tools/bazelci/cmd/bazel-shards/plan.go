@@ -63,10 +63,14 @@ type admissionConfiguration struct {
 
 // entry is one job of a matrix: a shard, a browser job or lint.
 type entry struct {
-	Entry        string  `json:"entry"`
-	Architecture string  `json:"architecture"`
-	RunsOn       string  `json:"runs_on"`
-	Groups       []group `json:"groups"`
+	Entry        string `json:"entry"`
+	Architecture string `json:"architecture"`
+	RunsOn       string `json:"runs_on"`
+	// Restores is each restore its groups' configurations declare, once and sorted, in a shard
+	// entry, and absent where none declares one: the shard job's setup step runs before the plan
+	// is downloaded, so it reads them off the entry's matrix entry.
+	Restores []string `json:"restores,omitempty"`
+	Groups   []group  `json:"groups"`
 	// ColdSeconds is the cold seconds of its labels summed: the Bazel time plan predicts for the
 	// entry in a run that reads no cache. The plan file does not hold it.
 	ColdSeconds float64 `json:"-"`
@@ -348,7 +352,10 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 				labels := byConfiguration[name]
 				slices.Sort(labels)
 				e.Groups = append(e.Groups, groupOf(name, labels))
+				e.Restores = append(e.Restores, byName[name].Restores...)
 			}
+			slices.Sort(e.Restores)
+			e.Restores = slices.Compact(e.Restores)
 			p.Shard = append(p.Shard, e)
 		}
 	}

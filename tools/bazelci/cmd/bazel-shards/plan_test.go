@@ -622,6 +622,93 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 	}
 }
 
+// TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem: a shard entry carries the restores its
+// groups' configurations declare, once however many of its groups declare them, and an entry
+// none of whose groups declares one holds no restores field, so its matrix entry asks for
+// nothing; the plan reads back with the field.
+func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	shard := func(name, architecture string, restores ...string) configurations.Configuration {
+		return configurations.Configuration{Name: name, Architecture: architecture, Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"}, Restores: restores,
+			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}}}
+	}
+	file := configurations.File{Configurations: []configurations.Configuration{
+		shard("notices", "x86-64", "go-notices"), shard("notices-too", "x86-64", "go-notices"), shard("x", "x86-64"), shard("y", "arm64"),
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+			PatternSets: []configurations.PatternSet{{From: "lint/lint", Patterns: []string{"//lint:a"}}}},
+	}}
+	configs := filepath.Join(t.TempDir(), "configurations.json")
+	writeJSON(t, configs, file)
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		var got []target
+		for _, label := range map[string][]string{
+			"notices": {"//n:a"}, "notices-too": {"//n:b"}, "x": {"//x:a", "//x:b", "//x:c"}, "y": {"//y:a"}, "lint": {"//lint:a"},
+		}[c.Name] {
+			got = append(got, target{Label: label})
+		}
+		answers[c.Expression()] = got
+	}
+	// Longest first over two x86-64 entries: //n:a (100) goes to x86-64-1, //x:a (60) and //x:b
+	// (50) to x86-64-2, then //n:b (10) and //x:c (5) to x86-64-1, so x86-64-1 holds both groups
+	// that declare go-notices beside one that declares none, and x86-64-2 neither.
+	cold := writeColdSeconds(t, t.TempDir(),
+		"notices\t//n:a\t100", "notices-too\t//n:b\t10", "x\t//x:a\t60", "x\t//x:b\t50", "x\t//x:c\t5", "y\t//y:a\t20", "lint\t//lint:a\t15")
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		t.Fatalf("exit %d: %s", status, &stderr)
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string][]string{}
+	for _, e := range p.entries() {
+		for _, g := range e.Groups {
+			groups[e.Entry] = append(groups[e.Entry], g.Configuration)
+		}
+	}
+	if want := map[string][]string{"x86-64-1": {"notices", "notices-too", "x"}, "x86-64-2": {"x"}, "arm64-1": {"y"}, "lint": {"lint"}}; !reflect.DeepEqual(groups, want) {
+		t.Fatalf("the entries' groups are %v, want %v", groups, want)
+	}
+
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written struct {
+		Shard []map[string]json.RawMessage `json:"shard"`
+		Lint  []map[string]json.RawMessage `json:"lint"`
+	}
+	if err := json.Unmarshal(raw, &written); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, e := range append(written.Shard, written.Lint...) {
+		var name string
+		if err := json.Unmarshal(e["entry"], &name); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = nil
+		if held, ok := e["restores"]; ok {
+			var restores []string
+			if err := json.Unmarshal(held, &restores); err != nil {
+				t.Fatal(err)
+			}
+			got[name] = append([]string{}, restores...)
+		}
+	}
+	if want := map[string][]string{"x86-64-1": {"go-notices"}, "x86-64-2": nil, "arm64-1": nil, "lint": nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the plan file's entries hold the restores %v, want %v (nil: no restores field)", got, want)
+	}
+	for _, e := range p.entries() {
+		if want := got[e.Entry]; !reflect.DeepEqual(e.Restores, want) {
+			t.Errorf("%s reads back with the restores %v, want %v", e.Entry, e.Restores, want)
+		}
+	}
+}
+
 // TestColdSecondsCostAnUnlistedLabelItsConfigurationsMedian: a label with a row costs its row; one
 // without costs its configuration's median row (the mean of the middle two of an even number), or
 // its architecture's where the configuration has no row.

@@ -1517,10 +1517,11 @@ go_srcs(
 # target's undeclared outputs. go-third-party-notices.sh builds go-licenses from the tools module
 # (in //:go_work) and copies the LICENSE of internal/natschart, and each NOTICE file beside it, into
 # the notices of pulumi-resource-envoy-infra, which links that package. The host go compiles from
-# the build cache setup-bazel moves in from main's go-notices entry on every lint run
-# (.github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry),
+# the build cache setup-bazel moves in from main's go-notices entry on every run of the shard entry
+# that holds it, since its configuration, x86-64-go-release-notices, declares that restore
+# (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry),
 # and fetches from the proxy any module the job's module cache lacks. Its cross builds of every
-# release command, cold, took 1,095.4 s in run 47846105895: eternal, which the lint configuration's
+# release command, cold, took 1,095.4 s in run 47846105895: eternal, which its configuration's
 # --test_timeout gives 2,200 s (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 step_test(
     name = "go_release_notices",

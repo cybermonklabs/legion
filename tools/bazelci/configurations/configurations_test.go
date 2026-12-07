@@ -111,9 +111,9 @@ func TestReadDoesNotBoundBrowserOrLintTimeout(t *testing.T) {
 }
 
 // declaredFieldsFixture is a configuration file whose every declared field stands where Read takes
-// it: git_reads on a shard and a lint configuration, each database skip report on a shard
-// configuration of its own, full_runs_only on a set whose source job is no held-back suite, and
-// dispatch_admission on a held-back suite's set.
+// it: git_reads on a shard and a lint configuration, restores on a shard configuration, each
+// database skip report on a shard configuration of its own, full_runs_only on a set whose source
+// job is no held-back suite, and dispatch_admission on a held-back suite's set.
 func declaredFieldsFixture() File {
 	configuration := func(name, job, from string) Configuration {
 		return Configuration{Name: name, Architecture: "arm64", Job: job, Command: "test", Flags: []string{"--test_timeout=900"},
@@ -130,6 +130,7 @@ func declaredFieldsFixture() File {
 	}
 	file.Configurations[0].GitReads = []string{"stamp", "order"}
 	file.Configurations[0].PatternSets[0].FullRunsOnly = true
+	file.Configurations[0].Restores = []string{"go-notices"}
 	file.Configurations[1].DatabaseSkips = BrokerSkips
 	file.Configurations[1].PatternSets[0].DispatchAdmission = true
 	file.Configurations[2].DatabaseSkips = DispatchAPISkips
@@ -155,10 +156,11 @@ func TestReadTakesEachDeclaredField(t *testing.T) {
 	}
 }
 
-// TestReadRefusesADeclaredFieldItCannotHonour: a git read or a database skip report that is none
-// of the reader's, a git read named twice, the git read stamp without order, database_skips on a
-// browser or lint configuration or on two configurations of one report, and full_runs_only on a
-// held-back suite's set are refused, each with its reason, where the fixture otherwise reads.
+// TestReadRefusesADeclaredFieldItCannotHonour: a git read, a restore or a database skip report that
+// is none of the reader's, a git read or a restore named twice, the git read stamp without order,
+// a restore or database_skips on a browser or lint configuration, database_skips on two
+// configurations of one report, and full_runs_only on a held-back suite's set are refused, each
+// with its reason, where the fixture otherwise reads.
 func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
 	for _, tc := range []struct {
@@ -172,6 +174,16 @@ func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
 			`configuration "lints" names the git read "order" twice`},
 		{"the git read stamp without order", func(f *File) { f.Configurations[0].GitReads = []string{"stamp"} },
 			`configuration "reads-git" names the git read stamp and not order`},
+		{"an unknown restore", func(f *File) { f.Configurations[0].Restores = []string{"go-notices", "go-modules"} },
+			`configuration "reads-git" names the restore "go-modules", which is none of go-notices`},
+		{"a repeated restore", func(f *File) { f.Configurations[0].Restores = []string{"go-notices", "go-notices"} },
+			`configuration "reads-git" names the restore "go-notices" twice`},
+		{"a restore of a lint configuration", func(f *File) { f.Configurations[3].Restores = []string{"go-notices"} },
+			`configuration "lints" names the restore "go-notices" and runs in the job lint`},
+		{"a restore of a browser configuration", func(f *File) {
+			c := &f.Configurations[0]
+			c.Job, c.BrowserJob = "browser", "alone"
+		}, `configuration "reads-git" names the restore "go-notices" and runs in the job browser`},
 		{"an unknown database skip report", func(f *File) { f.Configurations[1].DatabaseSkips = "envoy-go" },
 			`configuration "counts-broker" names the database skip report "envoy-go", which is none of broker, dispatch-api`},
 		{"a database skip report of a lint configuration", func(f *File) {

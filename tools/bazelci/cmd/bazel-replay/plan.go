@@ -90,6 +90,7 @@ type planEntry struct {
 	Entry        string      `json:"entry"`
 	Architecture string      `json:"architecture"`
 	RunsOn       string      `json:"runs_on"`
+	Restores     []string    `json:"restores,omitempty"`
 	Groups       []planGroup `json:"groups"`
 }
 

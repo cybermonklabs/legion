@@ -38,6 +38,11 @@ type Configuration struct {
 	// one of gitReads once. Each group of the configuration in the shard plan carries it, and
 	// ci.yaml's history step reads it there.
 	GitReads []string `json:"git_reads,omitempty"`
+	// Restores is what the configuration's tests read of the Actions caches that
+	// .github/actions/setup-bazel restores only where its job asks, each one of restores once, on a
+	// shard configuration. Each shard entry of the plan that holds a group of the configuration
+	// carries it, and ci.yaml's shard job reads it there.
+	Restores []string `json:"restores,omitempty"`
 	// DatabaseSkips names the database skip report of bazel-shards report-skips that counts the
 	// skips of the configuration's Go tests: one of DatabaseSkipReports, on one shard
 	// configuration.
@@ -68,6 +73,13 @@ var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobu
 // stamp, that order as scripts/daemon-contract-order.sh --stamp prints it from the history order
 // fetches, which the step writes as its output stamp.
 var gitReads = []string{"order", "stamp"}
+
+// restores are what a configuration's restores may name, each a restore of
+// .github/actions/setup-bazel that ci.yaml's shard job asks for where its entry carries it:
+// go-notices, main's newest go-notices entry on every run (the action's input go-notices set to
+// always), the build cache .github/scripts/go-release-notices.sh compiles from. The shard job's
+// setup step runs before it downloads the plan, so it reads the entry, not the groups.
+var restores = []string{"go-notices"}
 
 // The database skip reports of bazel-shards report-skips, each the value of database_skips on
 // the shard configuration whose Go test logs it reads.
@@ -243,6 +255,17 @@ func (c Configuration) validate(shardJobSeconds int) error {
 	}
 	if slices.Contains(c.GitReads, "stamp") && !slices.Contains(c.GitReads, "order") {
 		return fmt.Errorf("names the git read stamp and not order: the stamp reads the merge-order history that order fetches, which a depth-1 checkout lacks")
+	}
+	for i, restore := range c.Restores {
+		if !slices.Contains(restores, restore) {
+			return fmt.Errorf("names the restore %q, which is none of %s", restore, strings.Join(restores, ", "))
+		}
+		if slices.Contains(c.Restores[:i], restore) {
+			return fmt.Errorf("names the restore %q twice", restore)
+		}
+		if c.Job != "shard" {
+			return fmt.Errorf("names the restore %q and runs in the job %s: only the shard job's setup step reads an entry's restores", restore, c.Job)
+		}
 	}
 	if c.DatabaseSkips != "" {
 		if !slices.Contains(DatabaseSkipReports, c.DatabaseSkips) {

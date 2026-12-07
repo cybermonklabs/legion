@@ -93,6 +93,7 @@
 //	  "tag": "memory",             optional: a Go build tag whose tests alone run (tagged-tests below)
 //	  "run_under": "<path>",       optional: a wrapper each test runs under, from the checkout's root
 //	  "git_reads": ["order"],      optional: what its tests read of git that a depth-1 checkout lacks
+//	  "restores": ["go-notices"],  optional, on a shard: the Actions caches its shard entry restores
 //	  "database_skips": "broker",  optional: the database skip report of its Go tests (report-skips)
 //	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
 //	}
@@ -118,6 +119,11 @@
 //     scripts/daemon-contract-order.sh --stamp prints it from the history order fetches. Each
 //     group of the configuration carries it into the shard plan, where ci.yaml's history step
 //     (.github/scripts/ci-entry-history.sh) reads it beside the groups' flags.
+//   - restores names, each once, go-notices, main's newest go-notices entry, which
+//     .github/actions/setup-bazel restores on every run where its input go-notices is always, on
+//     a shard configuration. Each shard entry that holds a group of the configuration carries it
+//     once, where ci.yaml's shard job reads it off the entry's matrix entry: the job's setup
+//     step runs before the plan is downloaded.
 //   - database_skips names the report of report-skips (below) that reads the configuration's Go
 //     test logs, broker or dispatch-api, on a shard configuration, and each report on one
 //     configuration at most.
@@ -127,9 +133,10 @@
 //   - A pattern set's "dispatch_admission": true makes its tests part of the Dispatch
 //     compatibility suite, which the shard plan records as dispatch_admission (below).
 //
-// A git read or report of any other name, a git read named twice, the git read stamp without
-// order, database_skips on a browser or lint configuration or on two configurations of one
-// report, and full_runs_only on a held-back suite's set are refused.
+// A git read, a restore or a report of any other name, a git read or a restore named twice, the
+// git read stamp without order, a restore or database_skips on a browser or lint configuration,
+// database_skips on two configurations of one report, and full_runs_only on a held-back suite's
+// set are refused.
 //
 // # The cold-seconds file
 //
@@ -175,6 +182,7 @@
 //	  "entry": "x86-64-1",         x86-64-<n> or arm64-<n> for a shard, the browser job's name, or lint
 //	  "architecture": "x86-64",
 //	  "runs_on": "ubuntu-24.04",   the runner label: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64
+//	  "restores": [...],           a shard entry's: its groups' configurations' restores, once and sorted, absent for none
 //	  "groups": [{
 //	    "configuration": "<name>",
 //	    "command": "test",

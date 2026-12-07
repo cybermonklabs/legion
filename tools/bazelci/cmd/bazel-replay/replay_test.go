@@ -244,7 +244,8 @@ func TestReplayColdAndWarmMinutes(t *testing.T) {
 func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
 	// One merge-group build whose change edits fail_test.sh, pass_test.sh and timeout_test.sh,
 	// which reach two shards. The shard-plan envelope and fixed costs come from their files; the
-	// x86-64 group's git_reads is the plan's, which the replay reads and does not replay.
+	// x86-64 entry's restores and its group's git_reads are the plan's, which the replay reads and
+	// does not replay.
 	plan := writeShardPlan(t, `{
   "head": "d679cfeb6efb6d31582c7a8b5ec4502cc63be8fd",
   "ci_base_sha": "0d51350de0ac78891abaf81b031eafd95655e418",
@@ -255,6 +256,7 @@ func TestReplayWallTimeIsTheLongestJob(t *testing.T) {
       "entry": "x86-64-1",
       "architecture": "x86-64",
       "runs_on": "ubuntu-24.04",
+      "restores": ["go-notices"],
       "groups": [
         {
           "configuration": "x86-64-ci",
