@@ -804,11 +804,10 @@ func (r *heldReplay) endedWith() error {
 // is in flight beside it. Once the session answers, the page gets the replay with no second
 // responder verdict, since the verdict has not changed, and then the frame the view held.
 //
-// The version of this test that came with the asynchronous retry had the live frame reach the page
-// while the retry waited. The relay's hold sends no frame of the session before its replay: such a
-// frame would land on the transcript the page kept, with the turns the view missed neither shown
-// nor marked. So here the frame waits behind the replay, and the drop, which the loop takes while
-// the retry waits, is what shows the retry leaves the loop free.
+// The relay's hold sends no frame of the session before its replay: such a frame would land on the
+// transcript the page kept, with the turns the view missed neither shown nor marked. So here the
+// frame waits behind the replay, and the drop, which the loop takes while the retry waits, is what
+// shows the retry leaves the loop free.
 //
 // The server's clock is a fake only the test moves, so each request ends by its deadline when the
 // test moves the clock there, by its view's end, or by the release.
