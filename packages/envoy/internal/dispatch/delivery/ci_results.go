@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -316,7 +317,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 	for _, id := range checksJobs(judged.tree) {
 		checkRun := id
 		if push {
-			checkRun = callerJob + specresults.CalledJobSeparator + id
+			checkRun = callerJob + checkrunjob.CalledJobSeparator + id
 		}
 		job, refused := reportingJob(jobs, checkRun, id, key)
 		if refused != nil {
@@ -414,7 +415,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
 		root = root.Content[0]
 	}
-	jobsNode, why := onlyValue(specresults.YAMLValue(root), "jobs", "it")
+	jobsNode, why := onlyValue(checkrunjob.YAMLValue(root), "jobs", "it")
 	if why != "" {
 		return "", why
 	}
@@ -423,7 +424,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	}
 	var ids []string
 	for i := 0; i+1 < len(jobsNode.Content); i += 2 {
-		id, called := jobsNode.Content[i].Value, specresults.YAMLValue(jobsNode.Content[i+1])
+		id, called := jobsNode.Content[i].Value, checkrunjob.YAMLValue(jobsNode.Content[i+1])
 		ids = append(ids, fmt.Sprintf("%q", githubapp.ShownBody(id)))
 		if uses, why := onlyValue(called, "uses", "job"); job == "" && why == "" && isCallOf(uses, repository) {
 			job = id
@@ -432,7 +433,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 	if len(ids) != 1 {
 		return job, fmt.Sprintf("holds %d jobs (%s)", len(ids), strings.Join(ids, ", "))
 	}
-	id, called := jobsNode.Content[0].Value, specresults.YAMLValue(jobsNode.Content[1])
+	id, called := jobsNode.Content[0].Value, checkrunjob.YAMLValue(jobsNode.Content[1])
 	if called.Kind != yaml.MappingNode {
 		return job, fmt.Sprintf("holds the job %s, which is no mapping of keys", ids[0])
 	}
@@ -447,7 +448,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 		return job, fmt.Sprintf("holds the job %s, whose keys are %s", ids[0], callerKeys(called))
 	}
 	if permissions.Kind != yaml.MappingNode || len(permissions.Content) != 2 || !isString(permissions.Content[0]) ||
-		permissions.Content[0].Value != "contents" || !isString(specresults.YAMLValue(permissions.Content[1])) || specresults.YAMLValue(permissions.Content[1]).Value != "read" {
+		permissions.Content[0].Value != "contents" || !isString(checkrunjob.YAMLValue(permissions.Content[1])) || checkrunjob.YAMLValue(permissions.Content[1]).Value != "read" {
 		return job, fmt.Sprintf("holds the job %s, whose permissions are not exactly {contents: read}", ids[0])
 	}
 	if !isCallOf(uses, repository) {
@@ -462,7 +463,7 @@ func callerShape(content []byte, repository string) (job, why string) {
 		case len(with.Content) != 2 || !isString(with.Content[0]) || with.Content[0].Value != "depth":
 			return job, fmt.Sprintf("holds the job %s, whose with has keys %s", ids[0], callerKeys(with))
 		}
-		depth := specresults.YAMLValue(with.Content[1])
+		depth := checkrunjob.YAMLValue(with.Content[1])
 		if !isString(depth) || depth.Value != "ci" && depth.Value != "deep" {
 			return job, fmt.Sprintf("holds the job %s, whose with.depth is %s", ids[0], callerValue(depth))
 		}
@@ -516,7 +517,7 @@ func onlyValue(mapping *yaml.Node, key, what string) (*yaml.Node, string) {
 			if value != nil {
 				return nil, fmt.Sprintf("%s names %s twice", what, key)
 			}
-			value = specresults.YAMLValue(mapping.Content[i+1])
+			value = checkrunjob.YAMLValue(mapping.Content[i+1])
 		}
 	}
 	if value == nil {

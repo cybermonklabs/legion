@@ -363,6 +363,38 @@ func TestTheBuiltBinary(t *testing.T) {
 		}
 	})
 
+	// --check-run-name and --workflow pick the checks of the job the check run's name maps to by
+	// the jobs of the workflow file its job ran (R5, checkrunjob.JobOf).
+	legsWorkflow := filepath.Join(t.TempDir(), "ci-job-go-checks.yaml")
+	writeFile(t, legsWorkflow, []byte("jobs:\n  go-checks-legs:\n    name: go-checks (leg ${{ matrix.leg }})\n    strategy:\n      matrix:\n        leg: [1, 2]\n  lint:\n    runs-on: ubuntu-24.04\n"))
+	t.Run("checks prints the program checks of the job a check run's name maps to", func(t *testing.T) {
+		t.Parallel()
+		byJob := runBinary(t, binary, "", "checks", "--dir", valid, "--job", "go-checks")
+		if byJob.code != 0 || byJob.stdout == "[]\n" {
+			t.Fatalf("checks --job go-checks: exit %d, stdout %q; want the checks of go-checks", byJob.code, byJob.stdout)
+		}
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "go-checks (leg 2)", "--workflow", legsWorkflow), byJob)
+	})
+	t.Run("checks prints [] for a check run of a calling job's call, whose job no check names", func(t *testing.T) {
+		t.Parallel()
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "ci / go-checks (leg 2)", "--workflow", legsWorkflow), result{stdout: "[]\n"})
+	})
+	t.Run("checks prints [] and says why for a check run of no job of the workflow file", func(t *testing.T) {
+		t.Parallel()
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "lint (leg 2)", "--workflow", legsWorkflow), result{
+			stdout: "[]\n",
+			stderr: "spec-check: " + legsWorkflow + `: the check run "lint (leg 2)" is a run of no job of this file: no job with no matrix in the workflow file is named "lint (leg 2)", and no matrix job of it makes a leg of that name; so no check is its job's` + "\n",
+		})
+	})
+	t.Run("checks exits 2 for a workflow file it cannot read", func(t *testing.T) {
+		t.Parallel()
+		missing := filepath.Join(t.TempDir(), "missing.yaml")
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "go-checks (leg 2)", "--workflow", missing), result{
+			code:   2,
+			stderr: "spec-check: " + missing + ": cannot be read: open " + missing + ": no such file or directory\n",
+		})
+	})
+
 	t.Run("compare", func(t *testing.T) {
 		t.Parallel()
 		testCompare(t, binary)
@@ -388,6 +420,9 @@ func TestTheBuiltBinary(t *testing.T) {
 			{[]string{"tree", "--bogus"}, "tree: flag provided but not defined: -bogus"},
 			{[]string{"changes", "--dir", valid}, "changes: --base is required"},
 			{[]string{"checks", "--dir", valid}, "checks: --job is required"},
+			{[]string{"checks", "--dir", valid, "--check-run-name", "go-checks (leg 2)"}, "checks: --workflow is required with --check-run-name"},
+			{[]string{"checks", "--dir", valid, "--workflow", "ci.yaml"}, "checks: --check-run-name is required with --workflow"},
+			{[]string{"checks", "--dir", valid, "--job", "go-checks", "--check-run-name", "go-checks (leg 2)", "--workflow", "ci.yaml"}, "checks: takes --job, or --check-run-name with --workflow, and not both"},
 			{[]string{"compare", "--dir", valid}, "compare: --approved is required"},
 			{[]string{"compare", "--approved", approved}, "compare: --dir is required"},
 			{[]string{"print", "--approved", approved}, "print: --id is required"},

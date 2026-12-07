@@ -72,4 +72,5 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
              "`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`")
       for path in files_but_tests(ENVOY, suffix="", tree=True, skip=(".changes",))
       if not path.startswith(tuple(f"{ENVOY}/{d}/" for d in ("internal/integration", "internal/smoke", "deploy")))],
-) + setup_go("envoy-smoke", f"{ENVOY}/go.mod") + install_gotestsum("envoy-smoke") + go_test_events("envoy-smoke"))
+) + setup_go("envoy-smoke", f"{ENVOY}/go.mod") + install_gotestsum("envoy-smoke") + go_test_events("envoy-smoke")
+  + dispatch_results("envoy-smoke"))

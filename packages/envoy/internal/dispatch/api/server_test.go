@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -185,6 +186,9 @@ type testServerOptions struct {
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
+	// actionsTokens is the GitHub Actions token verifier (DepsInput.ActionsTokens), one of a
+	// stand-in issuer; nil is the deployment that set no audience for such tokens.
+	actionsTokens *oidc.LazyVerifier
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
 	// is, because the verifier's DPoP replay store is a table of it (store.NewDPoPProofs); nil
@@ -584,6 +588,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		HorizonStallAfter:      horizontest.StallWarning,
 		HorizonWarnEvery:       horizontest.StallWarning,
 		OIDC:                   options.oidc,
+		ActionsTokens:          options.actionsTokens,
 		BrokerTokens:           brokerTokens,
 		AgentSecretsURL:        options.agentSecretsURL,
 		AgentSecretsTokenFile:  agentSecretsTokenFile,

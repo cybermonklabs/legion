@@ -815,6 +815,38 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
+	// The refusals of a CI job's own GitHub Actions OIDC token, which /api/v2 never takes as a
+	// credential (package api's actions_token.go), and of a result written with one
+	// (spec_results.go), beside the codes above whose words fit such a result too:
+	// REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS, CHECK_RUN_NOT_SHOWN, SPEC_FILES_REFUSED,
+	// CHECK_NOT_IN_FILES, CHECK_NOT_THIS_JOBS, WORKFLOW_NOT_SHOWN and the three 503s.
+	//
+	// ActionsTokenAudience refuses a GitHub Actions token minted for another audience than
+	// Dispatch's (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL).
+	ActionsTokenAudience = v1Only("ACTIONS_TOKEN_AUDIENCE", http.StatusUnauthorized)
+	// ActionsTokenExpired refuses a GitHub Actions token whose exp has passed.
+	ActionsTokenExpired = v1Only("ACTIONS_TOKEN_EXPIRED", http.StatusUnauthorized)
+	// ActionsTokenInvalid refuses a GitHub Actions token for any other fault: a signature GitHub's
+	// keys do not verify, a token that is no JWT, or a claim of the run that is not in GitHub's
+	// form.
+	ActionsTokenInvalid = v1Only("ACTIONS_TOKEN_INVALID", http.StatusUnauthorized)
+	// ActionsIssuerUnavailable is GitHub's issuer not answering the read of its discovery document
+	// or its keys: the token was not judged, and the job writes again.
+	ActionsIssuerUnavailable = v1Only("ACTIONS_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
+	// RunEventRefused refuses a GitHub Actions token of a run that no pull_request, merge_group
+	// or schedule event started.
+	RunEventRefused = v1Only("RUN_EVENT_REFUSED", http.StatusForbidden)
+	// WorkflowNotCI refuses a GitHub Actions token whose workflow_ref is not its repository's
+	// .github/workflows/ci.yaml at the run's own ref, or whose job_workflow_ref is no workflow
+	// file of its repository at that ref.
+	WorkflowNotCI = v1Only("WORKFLOW_NOT_CI", http.StatusForbidden)
+	// CommitNotTheCheckRuns refuses a result written with a GitHub Actions token for another
+	// commit than the head_sha of the token's check run.
+	CommitNotTheCheckRuns = v1Only("COMMIT_NOT_THE_CHECK_RUNS", http.StatusForbidden)
+	// CheckRunNoJob refuses a result written with a GitHub Actions token whose check run's name
+	// maps to no job of the workflow file the job ran (checkrunjob.JobOf).
+	CheckRunNoJob = v1Only("CHECK_RUN_NO_JOB", http.StatusConflict)
+
 	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
 	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
 	// of the run showed), beside the codes above whose condition the read holds a run to as the

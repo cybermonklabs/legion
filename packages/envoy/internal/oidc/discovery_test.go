@@ -275,6 +275,39 @@ func TestLazyVerifierVerifiesOnceItsIssuerIsDiscovered(t *testing.T) {
 	}
 }
 
+// A lazy verifier's VerifyClaims fails with ErrIssuerUnavailable until its issuer is discovered,
+// and then reads a private claim from the verified payload, as Verifier.VerifyClaims does, and
+// refuses a token Verify refuses, reading nothing into its target.
+func TestALazyVerifiersVerifyClaimsReadsAPrivateClaimOnceDiscovered(t *testing.T) {
+	issuer := oidctest.New(t)
+	signing := issuer.PublishKey(t, "signing-key")
+	issuer.FailDiscovery(http.StatusServiceUnavailable)
+	verifier := NewLazyVerifier(issuer.URL(), testAudience)
+	clock := newTestClock()
+	verifier.discovery.now = clock.Now
+	claims := issuer.Claims(testSubject, testAudience)
+	claims["check_run_id"] = "146435644447"
+	token := issuer.Mint(t, signing, claims)
+	var private struct {
+		CheckRunID string `json:"check_run_id"`
+	}
+
+	if _, err := verifier.VerifyClaims(context.Background(), token, &private); !errors.Is(err, ErrIssuerUnavailable) {
+		t.Fatalf("VerifyClaims before discovery: err = %v, want ErrIssuerUnavailable", err)
+	}
+	issuer.FailDiscovery(0)
+	clock.advance(discoveryRetrySpacing)
+	verified, err := verifier.VerifyClaims(context.Background(), token, &private)
+	if err != nil || verified.Subject != testSubject || private.CheckRunID != "146435644447" {
+		t.Fatalf("VerifyClaims once the issuer answers: %+v, check_run_id %q, %v; want %s and 146435644447", verified, private.CheckRunID, err, testSubject)
+	}
+	claims["aud"] = []string{"another-audience"}
+	claims["check_run_id"] = "7"
+	if _, err := verifier.VerifyClaims(context.Background(), issuer.Mint(t, signing, claims), &private); !errors.Is(err, ErrAudience) || private.CheckRunID != "146435644447" {
+		t.Fatalf("VerifyClaims of a token for another audience: err = %v, check_run_id %q; want ErrAudience and the target untouched", err, private.CheckRunID)
+	}
+}
+
 // Issues picks a lazy verifier's tokens by their iss claim alone, before its issuer is discovered
 // and while the issuer cannot be read, and reads nothing from the issuer to do it: a server that
 // trusts two issuers sends a token to the one it is for, which then answers it as unchecked

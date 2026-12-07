@@ -22,10 +22,10 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     not count, since GitHub gives the `job` context to a step's `env:` and not to theirs
     (docs.github.com, "Contexts reference", "Context availability"). The revision is the repository
     and commit of the workflow file that defines the job, and a job can come from another workflow
-    revision than its checkout: a push run of a branch runs main's ci-results.yaml, so without the
-    revision the read-back holds main's server to the branch's list. It is in `env:`, not in the
-    arguments, because main's step runs a branch's copy of the script, and a copy older than the
-    variables refuses more arguments and ignores a variable.
+    revision than its checkout, as a job of main's workflow file that checks out a branch does, so
+    without the revision the read-back holds main's server to the branch's list. It is in `env:`,
+    not in the arguments, because main's step runs a branch's copy of the script, and a copy older
+    than the variables refuses more arguments and ignores a variable.
 
 A service the check cannot tell is Postgres by its key or its image is not its business. If
 `.github/scripts/postgres-service-settings.sh --command` cannot be read, that failure is reported
@@ -164,8 +164,8 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                     f"(line {line}) in a step whose own `env:` does not set "
                     + " and ".join(f"{variable} to `${{{{ {expression} }}}}`" for variable, expression in REVISION)
                     + f": {', and '.join(faults)}. A job can come from another workflow revision than its "
-                    f"checkout: a push run of a branch runs main's ci-results.yaml, so without the "
-                    f"revision the read-back holds main's server to the branch's list. The revision is "
+                    f"checkout, as a job of main's workflow file that checks out a branch does, so without "
+                    f"the revision the read-back holds main's server to the branch's list. The revision is "
                     f"in `env:`, not in the arguments, because main's step runs a branch's copy of the "
                     f"script, and a copy older than the variables refuses more arguments and ignores a "
                     f"variable; a job's or the workflow's `env:` does not count, since GitHub gives the "
