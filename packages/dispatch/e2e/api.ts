@@ -1437,6 +1437,15 @@ export function quiesceDocuments(options: ApiOptions = {}) {
 }
 
 /**
+ * Appends to the document, with no editor, a task item whose first paragraph is empty and that
+ * holds a list, `B` under it, as a document already stored holds one. A test hook, which
+ * dispatchd-test serves (run-server.sh builds it).
+ */
+export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
+  return postHook("/api/v1/artifacts/{id}/_test/emptied-task", { params: { id } }, options);
+}
+
+/**
  * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
  * the server: once Dispatch has claimed its key, the run waits that long on the handler's own
  * context before the handler runs, so a write Dispatch is slow to finish is slow server-side

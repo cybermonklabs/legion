@@ -10,5 +10,6 @@ import "context"
 type hookAPI interface {
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
+	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
 	Quiesce(ctx context.Context) error
 }
