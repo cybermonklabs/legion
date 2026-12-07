@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The order CI ran cmd/listener's TestSessionsHandler_IncludesTitle in when it failed
-// ("expected 1 session, got 0", main_test.go:1909, run 44283375746, job 134752350774), held here
-// so it runs the same way every time. That test opens the session registry, whose watcher starts
-// its first read at once, and registers its session (Put) while that read is starting: the read's
-// consumer is made on a bucket with nothing pending, the session's record is stored after it, and
-// then the read begins. GET /v1/sessions answers List from the copy once the copy can be served.
+// This test forces session registration as the first read starts, guarding cmd/listener's
+// TestSessionsHandler_IncludesTitle assertion ("expected 1 session, got 0", main_test.go:1909).
+// That test opens the session registry, whose watcher starts its first read at once, and registers
+// its session (Put) while that read is starting: the read's consumer is made on a bucket with
+// nothing pending, the session's record is stored after it, and then the read begins.
+// GET /v1/sessions answers List from the copy once the copy can be served.
 //
 // Here the watch is held once its consumer is made, the session is registered, and the watch is
 // released. The consumer then hands over its scan's end at once, since nothing was pending when it

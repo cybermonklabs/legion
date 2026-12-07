@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The order the round-4 reviews of #4238 derived from nats-server v2.15.1's pending count. Window
+// This test forces an order that nats-server v2.15.1's pending count allows. Window
 // writes A@1 and K@2 reach the copy before the read begins, so the read has no evidence of them;
 // the read's barrier is B@3; and while the read waits past it another writer stores A@4 and K@5,
 // which replace A@1 and K@2 before the read's consumer has reached them. The consumer skips the
@@ -76,7 +76,7 @@ func TestAReadKeepsRowsAFalseZeroPendingCountWouldSweep(t *testing.T) {
 	}
 }
 
-// The order the round-5 deep review of #4238 derived. The read's consumer is made on an empty
+// This test checks that a read keeps a window key. The read's consumer is made on an empty
 // bucket and paused, so nats.go queues the scan's end at once, having found nothing pending
 // (nats.go v1.53.1 jetstream/kv.go:1369-1377). Another listener then writes K@1 in the window,
 // through its own connection, so the copy never holds K; the read's barrier is B@2; and the other
