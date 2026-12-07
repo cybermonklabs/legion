@@ -42,7 +42,7 @@ func (m *Machine) reviewHeadHolds(ctx context.Context) (bool, error) {
 	if !RoleReviewsInOwnClone(m.deps.RoleCommits, m.claim.Role) || m.deps.ReviewHead == nil {
 		return true, nil
 	}
-	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role)
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
 	if err != nil {
 		return false, err
 	}

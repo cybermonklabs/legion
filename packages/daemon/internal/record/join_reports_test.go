@@ -55,8 +55,8 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 		putPlan(t, tx, v, tasks, steps)
 	})
 	at := TaskPlace{Kind: PlaceStep, Position: 2}
-	tester := RunningStep{Task: plan.DefaultTask, Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester"}
-	reviewer := RunningStep{Task: plan.DefaultTask, Place: at, Role: claim.RoleReviewer, Phase: phase.Testing, Agent: "reviewer"}
+	tester := RunningStep{Task: plan.DefaultTask, Place: at, Role: claim.RoleTester, Phase: phase.Testing, Agent: "tester", RunsAsAgent: "tester"}
+	reviewer := RunningStep{Task: plan.DefaultTask, Place: at, Role: claim.RoleReviewer, Phase: phase.Testing, Agent: "reviewer", RunsAsAgent: "reviewer"}
 	stands := func(tx pgx.Tx, when string, running []RunningStep, reported []int, returnTo int) {
 		t.Helper()
 		read, err := records.Issue(ctx, tx, planIssue)

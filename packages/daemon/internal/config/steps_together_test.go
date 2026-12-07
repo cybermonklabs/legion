@@ -46,9 +46,13 @@ func TestStepsThatRunTogether(t *testing.T) {
 		return err.Error()
 	}
 	t.Run("its own key on each joined step", func(t *testing.T) {
-		want := "projects.ACME.default_steps: step 2 of task default names the key t." + yet + " step 3 of task default names the key r." + yet
-		if got := refused(t, "[implementer, tester:t+reviewer:r]"); got != want {
-			t.Fatalf("Load error = %q, want the keys alone, %q", got, want)
+		cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, tester:t+reviewer:r]}")), noEnv)
+		if err != nil {
+			t.Fatalf("Load(default_steps: [implementer, tester:t+reviewer:r]) = %v, want the keys taken, each naming the agent of its own step", err)
+		}
+		want := []plan.Step{{Role: "implementer"}, {Role: "tester", Key: "t"}, {Role: "reviewer", Key: "r", Together: true}}
+		if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+			t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 		}
 	})
 	t.Run("one key on two joined steps", func(t *testing.T) {

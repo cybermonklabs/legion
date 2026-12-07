@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -143,7 +144,8 @@ func artifactMissing(err error) bool {
 // shape every ask read has (askReadColumns, with the newest reply beside the row). An ask is open
 // as its node holds it (asks.NodeAnswer.ApplyTo), which every read of an answer reads (R3), so the
 // statement reads each of the spec's asks and the scan keeps the open ones. An ask's block is in
-// the spec where the spec's block index holds an ask block under its block id (document_blocks): a
+// the spec where the spec's block index holds a block of a type that waits on a person
+// (pmdoc.WaitingTypes) under its block id (document_blocks): a
 // row that names the spec and a block it no longer holds - one a reopen restored with no block to
 // write, which a later settlement retracts - is no question of it. An ask a stored value of which
 // does not decode - one its node holds, or its row's author, options, anchor, answer, resolution
@@ -161,9 +163,9 @@ func (s *server) specOpenQuestions(
 		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
 		  and exists (
 			select 1 from document_blocks d
-			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = 'ask')
+			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($3::text[]))
 		order by a.created_at, a.id
-	`, key, specID)
+	`, key, specID, pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, err
 	}

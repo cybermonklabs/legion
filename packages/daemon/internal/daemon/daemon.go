@@ -1636,10 +1636,10 @@ type plan struct {
 	// ensureReviewClone provisions each isolated review role's private host clone at its task
 	// PR head on every launch (workflowRuntime.ensureReviewClone). Nil means no workflow.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, role claim.Role, defaultBranch, head string) error
-	// reviewHead reads an isolated review role's current task PR head. Launches, task sends
+	// reviewHead reads an isolated review claim's current task PR head. Launches, task sends
 	// and held messages use this same head (workflowRuntime.reviewHead, supervise.Deps.ReviewHead).
 	// Nil means no workflow.
-	reviewHead func(ctx context.Context, issue string, role claim.Role) (string, error)
+	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// owner is the architect that owns a claim on an issue that is not its tree's root, read from
 	// the claims the store records at each launch (workflowRuntime.owningArchitect), which the
 	// launch's addressing names; nil without a workflow.
@@ -4663,8 +4663,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	// The slots reading names the cap beside the slots in use, and reads each holder's roles
 	// through the statement the tick's own reading reads them through, the one that holds when a
-	// suspended or a retired claim stopped and what start of each role is on its way: each start
-	// row the outbox holds, a role's first included, and a released pod's wake
+	// suspended or a retired claim stopped and what start of each claim is on its way: each start
+	// row the outbox holds that names the claim, and a released pod's wake of it
 	// (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
 	if err != nil {

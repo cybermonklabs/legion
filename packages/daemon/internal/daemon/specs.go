@@ -167,10 +167,10 @@ type specs struct {
 	// Tmux starts that role in the private directory (reviewerGit).
 	// Nil means no workflow and no repository work.
 	ensureReviewClone func(ctx context.Context, issue string, repo ghrepo.Repository, role claim.Role, defaultBranch, head string) error
-	// reviewHead reads the current task PR head for an isolated review role, or "" for none.
+	// reviewHead reads the current task PR head for an isolated review claim, or "" for none.
 	// Host provisioning and pod role-init must place the clone there or refuse the launch.
 	// Nil means no workflow.
-	reviewHead func(ctx context.Context, issue string, role claim.Role) (string, error)
+	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// mergedHeads is the merged heads an issue's record names at the launch, read from the
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
 	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
@@ -306,7 +306,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if reviews && s.reviewHead != nil && !spec.Repository.IsZero() {
-		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue, c.Role); err != nil {
+		if spec.ReviewHead, err = s.reviewHead(ctx, c.Issue, c.Role, c.Token); err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the head %s reviews: %w", c.Token, err)
 		}
 	}
@@ -409,16 +409,30 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead reads the pull request head of the task on role's current phase row. With no
-// recorded task, it reads the no-plan-rows task. A task branch never borrows the issue PR's head.
-func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role) (string, error) {
+// reviewHead reads the pull request head of the running step of token's agent
+// (record.Issue.StepOfClaimAgent), provided the step runs as role. A claim that runs no step of a
+// plan reads no head. With no plan rows, it reads the no-plan-rows task, as before plans.
+// A task branch never borrows the issue PR's head.
+func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := w.records.Phases(ctx, tx, issue)
+		recorded, err := w.records.Issue(ctx, tx, issue)
+		if err != nil || recorded == nil {
+			return err
+		}
+		stored, err := w.records.Plan(ctx, tx, issue, recorded.Generation)
 		if err != nil {
 			return err
 		}
-		task := record.PhaseRowOf(rows, role).StepTask
+		task := ""
+		if stored != nil {
+			_, agent, _ := token.Cut()
+			step, running := recorded.StepOfClaimAgent(agent)
+			if !running || step.Role != role {
+				return nil
+			}
+			task = step.Task
+		}
 		pr, err := w.records.PullRequestOfTask(ctx, tx, issue, task)
 		if err != nil || pr == nil {
 			return err

@@ -100,7 +100,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/phase/phase.go", fn: "Of"}:                             {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
 	{file: "internal/projection/project.go", fn: "Project"}:                 {calls: 1, tests: []string{"TestProjectShowsARootsArchitectHandshake"}},
 	{file: "internal/record/design_news.go", fn: "untold"}:                  {calls: 1, tests: []string{"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
-	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                {calls: 2, tests: []string{"TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands"}},
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                {calls: 2, tests: []string{"TestRoleRowAtIsTheRowOfARolesStepWhereTheTaskStands"}},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:             {calls: 1, tests: []string{"TestALaterVersionChangesTheTextOfARunningTaskAlone", "TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks"}},
 	{file: "internal/record/record.go", fn: "RunningOf"}:                    {calls: 1, tests: []string{"TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"}},
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}:               {calls: 1, tests: []string{"TestAnIssueAtAdmittedRunsNoStep"}},
@@ -119,7 +119,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, tests: []string{"TestTwoTasksOfTwoRolesKeepTheirOwnCounts"}},
 	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
-	// names its task by (api's heldTaskOfRole); no hold is from admitted.
+	// names its task by (api's heldTaskOfClaim); no hold is from admitted.
 	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, tests: []string{"TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"}},
 	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.
@@ -173,21 +173,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	// acceptance, the architect's, so a review there decides no round.
 	{file: "internal/record/record.go", fn: "Issue.ReviewOpen"}:   {calls: 1, tests: []string{"TestAJoinKeepsEachReportUntilItsTaskMoves"}},
 	{file: "internal/record/record.go", fn: "Issue.ReviewStands"}: {calls: 1, tests: []string{"TestAReviewOutsideReviewingRecordsNoRound"}},
-	// Whether a task queued for the tester's or the reviewer's claim still has its role's step
-	// running at the phase it was queued for (TaskHolds, after PhaseHolds). The architect is no
-	// role of that check, so its answer for admitted and accepting is PhaseHolds's, and at admitted
-	// no step runs.
-	{file: "internal/record/record.go", fn: "TaskHolds"}: {calls: 1, tests: []string{"TestATaskOfAJoinsStepHoldsOnlyWhileItsStepRuns"}},
-	// Whether the completing role's step runs at the phase the issue stands in, so that its
-	// completion is held to its record there (recordBacked), as the reviewer's of tester+reviewer
-	// in testing is. At admitted no step runs, the architect's among them, so the read is false and
-	// the completion is answered as before; at accepting the architect's completion is of the
-	// issue's phase already (phase.Of), so the read adds nothing for the architect.
-	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{"TestArchitectUnchangedByItsCompletionAtAdmitted"}},
-	// Whether a completion at a join is current: a running step of the completing role at the
-	// issue's phase. It is read only where the task stands at a join, whose steps plan.Supported
-	// holds to the tester and the reviewer (joinRole), so it never reads admitted or accepting.
-	{file: "internal/workflow/engine.go", fn: "Engine.handoff"}: {calls: 1, tests: []string{"TestAReviewersCompletionAtAJoinInTestingIsTaken"}},
 	// The role of each step of the join a task stands at, by the phase its step runs as: the tester
 	// and the reviewer, the only roles plan.Supported joins (joinRole), so testing and reviewing and
 	// never a phase the architect works.

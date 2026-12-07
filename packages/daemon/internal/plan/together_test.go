@@ -42,16 +42,14 @@ func TestStepsThatRunTogether(t *testing.T) {
 		t.Errorf("ChangedTasks(tester reviewer, then tester+reviewer) = %q, want the task changed", got)
 	}
 
-	// Its own key on each joined step: refused for the keys alone.
-	if got, want := Refusals(oneTask("a", "implementer tester:t+reviewer:r acceptance:owner"), builtin), []Refusal{
-		{Task: "a", Reason: "step 2 of task a names the key t." + yet},
-		{Task: "a", Reason: "step 3 of task a names the key r." + yet},
-	}; !reflect.DeepEqual(got, want) {
-		t.Errorf("Refusals(tester:t+reviewer:r) =\n%+v\nwant its keys alone\n%+v", got, want)
+	// Its own key on each joined step: taken, since each key names the agent of its own step, and
+	// the join is refused for nothing.
+	if got := Refusals(oneTask("a", "implementer tester:t+reviewer:r acceptance:owner"), builtin); len(got) != 0 {
+		t.Errorf("Refusals(tester:t+reviewer:r) = %+v, want the plan taken", got)
 	}
 
-	// One key on two joined steps: a reason of its own beside the keys', naming the task, the join
-	// and the key, which no release takes.
+	// One key on two joined steps: a reason of its own, naming the task, the join and the key,
+	// which no release takes.
 	refusals := Refusals(oneTask("a", "implementer tester:k+reviewer:k acceptance:owner"), builtin)
 	joinKey := slices.IndexFunc(refusals, func(r Refusal) bool { return strings.Contains(r.Reason, "tester:k+reviewer:k") })
 	switch {

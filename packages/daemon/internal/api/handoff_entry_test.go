@@ -837,7 +837,7 @@ func holdPhases(h *harness) {
 		if d.ID == "" {
 			return record.PhaseHolds(issue, d.Phase, d.Generation), nil
 		}
-		return record.TaskHolds(issue, c.Role, d.Phase, d.Generation), nil
+		return record.TaskHolds(issue, c.Role, c.Token, d.Phase, d.Generation), nil
 	}
 }
 

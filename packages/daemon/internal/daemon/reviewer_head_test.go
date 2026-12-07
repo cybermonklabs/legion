@@ -36,7 +36,7 @@ func (p *pullRequestHead) set(head string) {
 	p.head = head
 }
 
-func (p *pullRequestHead) read(context.Context, string, claim.Role) (string, error) {
+func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.head, nil
@@ -167,7 +167,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	if err != nil || !supervise.RoleReviewsInOwnClone(s.commits, c.Role) {
 		return spec, err
 	}
-	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role)
+	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role, c.Token)
 	return spec, err
 }
 
