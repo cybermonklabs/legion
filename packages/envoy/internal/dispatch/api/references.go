@@ -789,6 +789,12 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // a version the document lacks, to one whose blocks are not on record (an older build wrote it and
 // none indexed it) or to one that did not hold the block answers 404, each saying which. A block
 // who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
+//
+// An unpinned block of a document whose block index is owed is owedBlock's: the node the write
+// that accepted the owed version stated, with its whole text as the document stands
+// (owedBlockText), or 409 BLOCK_INDEX_OWED; a block who may not see answers as a block no current
+// version holds. A pinned one names the version it pins, whose record the index holds whatever
+// version it owes, so it is read as pinnedBlockNode reads any.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -798,6 +804,18 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	}
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
+	}
+	if ref.Pin == 0 {
+		node, stated, owed, err := owedBlock(ctx, pool, who, "", query.ID)
+		switch {
+		case err != nil:
+			return model.GraphNode{}, err
+		case owed && !stated:
+			return s.movedBlockNode(ctx, who, query.ID, ref, document)
+		case owed:
+			node.Text, err = s.owedBlockText(ctx, document.ID, ref.Block)
+			return node, err
+		}
 	}
 	node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 	if err != nil {
@@ -811,6 +829,24 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		return node, err
 	}
 	return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+}
+
+// owedBlockText is the whole text of block blockID of the document artifactID as the document
+// stands, for a block whose document's block index is owed: its slice of the document's markdown
+// over the byte range the same read gives for it (docs.Service.TextWithBlocks), the text the
+// block-index reconciliation records of it (refs.CurrentBlockText) once it indexes that version.
+// A block the document does not hold has none.
+func (s *server) owedBlockText(ctx context.Context, artifactID, blockID string) (string, error) {
+	markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	for _, block := range blocks {
+		if block.ID == blockID {
+			return sliceMarkdown(markdown, block.From, block.To), nil
+		}
+	}
+	return "", nil
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as

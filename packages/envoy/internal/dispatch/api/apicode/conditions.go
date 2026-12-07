@@ -333,6 +333,9 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
+	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
+	// owed, a block no node the accepting write of the owed version stated answers for.
+	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.

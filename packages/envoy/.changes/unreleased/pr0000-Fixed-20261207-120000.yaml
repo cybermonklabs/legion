@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A route that names a block of a document whose block index is owed no longer answers
+  `404 NOT_FOUND` for a block the newest version holds. A write of more than 2,000 blocks leaves
+  the block index to the block-index reconciliation, which runs every 30 s, and until it runs
+  `document_blocks` holds the earlier version's rows, or none. A decision or a reading of that
+  version now resolves through the node its write stated, as it does once indexed. Every other
+  block of the document, an earlier version's row standing for it or not, answers
+  `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the document and the owed version. The
+  routes are `POST /api/v1/issues/{key}/nodes/{id}/state`, `/settle`, `/findings` and `/pointers`
+  (the node and its `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),
+  `POST /api/v1/issues/{key}/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks
+  (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` and
+  `envoy-dispatch premortem-convert`), `GET /api/v1/lenses?on=` and an unpinned
+  `GET /api/v1/references` or `GET /api/v2/references` read. A caller who may not see the
+  document, and a document of another issue than the route's, still get the `404`.
+time: 2026-12-07T12:00:00Z
+custom:
+    Issue: pr0000

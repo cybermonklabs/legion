@@ -719,18 +719,21 @@ var pinnedKinds = refs.PinnedKinds()
 // of its document, or no current revision of its comment or ask, holds is read at the version or
 // the revision a `dispatch://` address pins, as GET /api/v1/references reads one (pinnedBlockNode,
 // pinnedItemBlockNode), which is the address a lens on it answers as its on; unpinned, or pinned
-// to a version or a revision that did not hold it, it is no node, which found false says.
+// to a version or a revision that did not hold it, it is no node, which found false says. An
+// unpinned block of a document whose block index is owed is read as documentBlockNode reads it:
+// the node the accepting write stated, or 409 BLOCK_INDEX_OWED. A pinned one names the version it
+// pins, whose record the index holds whatever version it owes, so refs.Node reads it.
 func lensReadNode(ctx context.Context, q refs.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
 	}
+	ref, parsed := text.ParseRef(address, text.Origins{})
+	if !parsed || ref.Pin == 0 {
+		return nodeOf(ctx, q, who, "", kind, id)
+	}
 	node, found, err := refs.Node(ctx, q, who, kind, id, true)
 	if err != nil || found || !slices.Contains(pinnedKinds, kind) {
 		return node, found, err
-	}
-	ref, parsed := text.ParseRef(address, text.Origins{})
-	if !parsed || ref.Pin == 0 {
-		return model.GraphNode{}, false, nil
 	}
 	var removed model.GraphNode
 	if kind == refs.BlockNodeKind {

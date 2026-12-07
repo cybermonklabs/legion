@@ -113,8 +113,11 @@ type PremortemRisk struct {
 // came from. An entry naming a check of another project than the issue's, a check of a retired
 // document, or a check of the document the conversion retires, is refused by the store's rule
 // (graphstore's pointerRules) once the conversion writes: refusal is that refusal, naming the
-// check, which Problem words and the error wraps, so the route answers it 400 INVALID_POINTER; it
-// is nil for every other refusal.
+// check, which Problem words and the error wraps, so the route answers it 400 INVALID_POINTER. An
+// entry naming a check of a document whose block index is owed is refused before anything is
+// written: refusal is its 409 BLOCK_INDEX_OWED (owedBlock), which Problem words and the error
+// wraps, so the route answers it 409 BLOCK_INDEX_OWED with that refusal's Retry-After. refusal is
+// nil for every other refusal.
 type PremortemMapError struct {
 	Entry   int
 	Risk    int
@@ -470,11 +473,12 @@ type premortemPrevention struct {
 // one entry for each risk the document holds, each naming a risk it holds, once, with a reason and
 // with check addresses each named once, each a check block that is not gone and that who may see
 // (premortemChecks). The first entry that breaks one of those, in the map's order, is refused, and
-// then the first risk no entry names; each is a PremortemMapError. It answers each entry by its
-// risk's number. That each check stands in the issue's project is the store's rule, which the
-// write holds (refusedPrevention).
+// then the first risk no entry names; each is a PremortemMapError. A check of a document whose block
+// index is owed is no check the map can name yet: its entry's PremortemMapError wraps the check's
+// 409 BLOCK_INDEX_OWED. It answers each entry by its risk's number. That each check stands in the
+// issue's project is the store's rule, which the write holds (refusedPrevention).
 func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, document premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
-	checks, err := premortemChecks(ctx, q, who, entries)
+	checks, owed, err := premortemChecks(ctx, q, who, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -502,6 +506,9 @@ func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, doc
 		}
 		prevention := premortemPrevention{entry: entry, position: index + 1}
 		for _, address := range entry.Checks {
+			if refusal, held := owed[address]; held {
+				return nil, &PremortemMapError{Entry: index + 1, Risk: entry.Risk, Problem: refusal.Error(), refusal: refusal}
+			}
 			check, found := checks[address]
 			if !found {
 				return nil, refused("%s names no check block that is not gone", address)
@@ -528,7 +535,13 @@ func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, doc
 // it. An address that decodes to no document block, a block no current version holds, one who may
 // not see, one that is gone and one that is no check are all absent, alike, so the answer tells
 // nothing of a node who may not see.
-func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, error) {
+//
+// A block of a document whose block index is owed is read first, each on its own (owedBlock): no
+// check of such a document resolves before the block-index reconciliation indexes it, since the
+// accepting write states no check's node, so each address naming one who may see is answered in
+// owed, by address, with its 409 BLOCK_INDEX_OWED. A decision or a reading that write stated is
+// no check, and a block who may not see is none either, so both are absent.
+func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
 	for _, entry := range entries {
@@ -548,12 +561,35 @@ func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entri
 		}
 	}
 	checks := make(map[string]premortemCheck, len(named))
+	owed := map[string]error{}
 	if len(targets) == 0 {
-		return checks, nil
+		return checks, owed, nil
 	}
-	nodes, err := refs.Nodes(ctx, q, who, targets)
+	refusals := map[refs.Target]error{}
+	indexed := make([]refs.Target, 0, len(targets))
+	for _, target := range targets {
+		_, _, isOwed, err := owedBlock(ctx, q, who, "", target.ID)
+		var refusal *apiError
+		switch {
+		case errors.As(err, &refusal) && refusal.code == apicode.BlockIndexOwed:
+			refusals[target] = refusal
+		case err != nil:
+			return nil, nil, err
+		case !isOwed:
+			indexed = append(indexed, target)
+		}
+	}
+	for address, target := range named {
+		if refusal, refused := refusals[target]; refused {
+			owed[address] = refusal
+		}
+	}
+	if len(indexed) == 0 {
+		return checks, owed, nil
+	}
+	nodes, err := refs.Nodes(ctx, q, who, indexed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	standing := make([]string, 0, len(nodes))
 	for _, node := range nodes {
@@ -563,18 +599,18 @@ func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entri
 	}
 	rows, err := q.Query(ctx, `select node_id from document_blocks where node_id = any($1) and type = $2`, standing, graphstore.BlockTypeCheck)
 	if err != nil {
-		return nil, fmt.Errorf("read the types of the blocks the map names: %w", err)
+		return nil, nil, fmt.Errorf("read the types of the blocks the map names: %w", err)
 	}
 	typed, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read the types of the blocks the map names: %w", err)
+		return nil, nil, fmt.Errorf("read the types of the blocks the map names: %w", err)
 	}
 	for address, target := range named {
 		if node, found := nodes[target]; found && node.State != graphstore.StateGone && slices.Contains(typed, node.ID) {
 			checks[address] = premortemCheck{node: node, end: farEndOf(node, address)}
 		}
 	}
-	return checks, nil
+	return checks, owed, nil
 }
 
 // ConvertPremortem converts the pre-mortem document slug of the issue key into nodes, in the
@@ -866,7 +902,9 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 // 400 ARTIFACT_INPUT naming the entry by its position and its risk, or the risk no entry names; an
 // entry naming a check of another project, of a retired document or of the document {slug} itself,
 // which the conversion retires, is the store's 400 INVALID_POINTER, naming the entry, its risk and
-// the check, in a dry run as in a real one; no document {slug} of the issue is 404
+// the check, in a dry run as in a real one; an entry naming a check of a document whose block
+// index is owed is 409 BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the
+// document and the owed version; no document {slug} of the issue is 404
 // ARTIFACT_NOT_FOUND, and a document that is no pre-mortem, or that something other than a
 // conversion retired, 400 ARTIFACT_INPUT. Each writes nothing, and leaves the document unretired. A
 // document converted already answers 200 naming its lens and writes nothing, and so does a dry
@@ -896,9 +934,13 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	report, events, err := ConvertPremortem(ctx, tx, caller.proving, caller.recorded, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
+	var owed *apiError
 	switch {
 	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
 		writeError(w, r, apicode.InvalidPointer, refusedMap.Error())
+		return
+	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.code == apicode.BlockIndexOwed:
+		s.writeHandlerError(w, r, &apiError{code: owed.code, retryAfter: owed.retryAfter, message: refusedMap.Error()})
 		return
 	case errors.As(err, &refusedMap):
 		writeError(w, r, apicode.ArtifactInput, refusedMap.Error())
