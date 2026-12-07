@@ -333,12 +333,14 @@ test("the selection bar over the whole document stands where its rule puts it af
     }
     expectAtItsPlace(after, "after the change");
 
-    // The composer's quote is the document's text, its paragraphs one line each. The mark's own
-    // spans are not read: the other reader's cursor label stands inside the marked range, in the
-    // paragraph that reader changed, and its name is text of the spans around it.
+    // The composer's quote is the document's text. `toHaveText` with a string normalizes the
+    // whitespace of both sides, so the paragraphs are joined here by a space, and the row does not
+    // read where one paragraph ends. The mark's own spans are not read: the other reader's cursor
+    // label stands inside the marked range, in the paragraph that reader changed, and its name is
+    // text of the spans around it.
     await barAction(page, "Comment");
     await expect(composer(page).locator("blockquote")).toHaveText(
-      [OPENING, `${EARLIER} ${WIDE}`, LATER].join("\n")
+      [OPENING, `${EARLIER} ${WIDE}`, LATER].join(" ")
     );
   });
 });

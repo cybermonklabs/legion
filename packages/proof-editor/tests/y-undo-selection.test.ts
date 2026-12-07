@@ -21,11 +21,11 @@
 
 import { expect, test } from "bun:test";
 import type { ResolvedPos } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yUndoPluginKey } from "y-prosemirror";
 import { pressKey, typeText } from "./marks-editor";
-import { SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { placeCaret } from "./paste";
+import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** The paragraph after `Alpha`, which no key changes. */
 const LATER = "Omega is the later paragraph, which no key changes.";
@@ -50,6 +50,9 @@ type End = { offset: number; pos: number; text: string };
 /** The selection's anchor and head. */
 type Held = { anchor: End; head: End };
 
+/** The row's steps, each the point where it reads the selection. */
+type Step = "before" | "typed" | "undo" | "redo" | "undoAgain";
+
 /** The selection's anchor and head, each as its absolute position and as its paragraph's text
  *  and its offset there. */
 function held(view: EditorView): Held {
@@ -71,7 +74,7 @@ function caret(text: string, offset: number, pos: number): Held {
  *  recorded from a run of this file there on 2026-12-07. The first Undo puts the caret at the
  *  start of the later paragraph rather than after `Alpha`, where the typing started: that is
  *  where `main` places it, and what this row holds. */
-const MAIN: Record<string, Held> = {
+const MAIN: Record<Step, Held> = {
   before: caret("Alpha", 5, 76),
   typed: caret("Alpha beta gamma", 16, 87),
   undo: caret(LATER, 0, 78),
@@ -84,14 +87,8 @@ test("type after Alpha, Undo, Redo, Undo: each selection is the one main gives",
     DOCUMENT,
     ({ alice, sync }) => {
       alice.dom.focus();
-      let afterAlpha = -1;
-      alice.state.doc.descendants((node, pos) => {
-        if (node.isTextblock && node.textContent === "Alpha") afterAlpha = pos + 1 + 5;
-      });
-      alice.dispatch(
-        alice.state.tr.setSelection(TextSelection.create(alice.state.doc, afterAlpha))
-      );
-      const seen: Record<string, Held> = { before: held(alice) };
+      placeCaret(alice, endOfParagraph(alice.state.doc, 2));
+      const seen: Partial<Record<Step, Held>> = { before: held(alice) };
       // A character at a time, each relayed as a live room relays it. The characters land well
       // inside the undo manager's capture window, so the typing is one undo step, as a reader's
       // burst of typing is.

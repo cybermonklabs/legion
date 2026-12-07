@@ -428,7 +428,10 @@ for (const action of ["hide", "destroy"] as const) {
       controller.update(fixture.view);
       assert(fixture.pendingFrames() === 1, "Expected the update to schedule a frame");
       if (action === "hide") {
-        fixture.setSelection(1, 1);
+        // A read-only view with read access offers nothing, so the update hides the bar while the
+        // range stays valid, and a late callback meets the check for a hidden bar.
+        fixture.view.editable = false;
+        setAccess(fixture.view, "read");
         controller.update(fixture.view);
       } else {
         controller.destroy();
