@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -245,17 +246,44 @@ func TestTheCensusFindsEachPlantedRequest(t *testing.T) {
 			if !slices.Equal(added, p.added) {
 				t.Errorf("the census of the planted tree adds the lines %q to the unplanted tree's, want %q", added, p.added)
 			}
-			var wantRemoved []string
+			// A plant that leaves its package out drops that package's lines on purpose: each line
+			// dropped must be a line of a file of removedDir, of no other package, and every line of
+			// removedDir's files goes. Any other plant drops nothing.
+			var dirLines []string
 			for _, line := range unplanted {
-				if fields := strings.Fields(line); p.removedDir != "" && len(fields) == 3 && fields[0] != "SKIP" && path.Dir(strings.SplitN(fields[1], ":", 2)[0]) == p.removedDir {
-					wantRemoved = append(wantRemoved, line)
+				if p.removedDir != "" && siteDir(line) == p.removedDir {
+					dirLines = append(dirLines, line)
 				}
 			}
-			if !slices.Equal(removed, wantRemoved) {
-				t.Errorf("the census of the planted tree drops the lines %q of the unplanted tree's, want %q", removed, wantRemoved)
+			slices.Sort(dirLines)
+			for _, line := range removed {
+				if p.removedDir == "" || siteDir(line) != p.removedDir {
+					t.Errorf("the census of the planted tree drops %q of the unplanted tree's lines, which is no line of a file of %q", line, p.removedDir)
+				}
+			}
+			if p.removedDir != "" && !slices.Equal(removed, dirLines) {
+				t.Errorf("the census of the planted tree drops %d lines of the unplanted tree's, where %s's files have %d: it drops %q, want %q", len(removed), p.removedDir, len(dirLines), removed, dirLines)
+			}
+			// In a package left out, the planted request is printed nowhere.
+			if p.removedDir != "" {
+				for _, line := range planted {
+					if fields := strings.Fields(line); len(fields) == 3 && strings.HasPrefix(fields[1], p.dir+"/"+p.file+":") {
+						t.Errorf("the census printed %q for the plant, in %s, which it leaves out", line, p.dir)
+					}
+				}
 			}
 		})
 	}
+}
+
+// siteDir is the package directory of a census line's file, "" for a line that names no file.
+func siteDir(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) != 3 || fields[0] == "SKIP" {
+		return ""
+	}
+	file, _, _ := strings.Cut(fields[1], ":")
+	return path.Dir(file)
 }
 
 // censusLines are the lines the census prints for root, without their newlines; it fails the
@@ -481,10 +509,30 @@ const (
 	census4278Branch = "refs/heads/fix/INFRA-4150-request-lost-reply"
 )
 
+// The REQ lines that no row covers and that the census table answers otherwise (direction (b)
+// of TestTheCensusFindsEachRequestSiteOf4278sTable): the file the table's preamble covers whole,
+// and the two kinds of call that wait for an answer only in some forms.
+const (
+	boundJetStreamFile     = "internal/bus/bound_jetstream.go"
+	boundJetStreamPreamble = "The 16 this branch adds are the wrappers in bound_jetstream.go"
+	// unsubscribe is kind 3: it sends a request only for a JetStream subscription whose consumer
+	// nats.go made.
+	unsubscribe = "nats.Subscription.Unsubscribe"
+)
+
+// acknowledgements are kind 2: a message's acknowledgement waits for the server's answer only
+// under nats.Context or nats.AckWait.
+var acknowledgements = map[string]bool{"nats.Msg.Ack": true, "nats.Msg.NakWithDelay": true, "nats.Msg.InProgress": true}
+
+// elsewhereMark is the mark of a row whose call site the table gives at another commit or pull
+// request: "(at 5f4bc14267)", "(#4807, at c8622e7d86)", "(#4807)".
+var elsewhereMark = regexp.MustCompile(`\((at [0-9a-f]{7,40}|#[0-9][^)]*)\)`)
+
 // TestTheCensusFindsEachRequestSiteOf4278sTable holds the census's REQ lines to the census table
 // of #4278's body, which a go/packages walk of every call of nats.go found at #4278's census
-// commit (Decision 3 of INFRA-8447's plan). The census runs on packages/envoy at that commit, and
-// the table is read by this rule (census4278Rows):
+// commit (Decision 3 of INFRA-8447's plan), in both directions, as INFRA-8447's architect decided
+// (dispatch://INFRA-8447/comment/a6c1907b-7512-4367-b40a-700dd333f163). The census runs on
+// packages/envoy at that commit, and the table is read by this rule (census4278Rows):
 //
 //   - A row's first cell names its files, each a path relative to packages/envoy, or a bare name
 //     (kv.go, reaper.go) in the directory of the file before it in the cell. After a file come its
@@ -494,15 +542,44 @@ const (
 //     of its first cell (the agent-stream replay's call before #4286). A path that names no
 //     .go file names a directory (internal/bus/bustest, loadtest/*): the row covers every file
 //     under it.
-//   - A row covers a REQ line when the line's file is one of the row's files, and the row gives
-//     that file no line and no function (the whole file, as for requests_under.go), or lists that
-//     line or a range holding it, or names the function that holds it: Recv.Method, or a bare name
-//     that is the function's, or the method's name. A line in a function literal is in the named
-//     function that holds it. The lines the table marks "(at <commit>)" are matched as written.
+//   - A row covers a census line when the line's file is one of the row's files, and the row
+//     gives that file no line and no function (the whole file, as for requests_under.go), or lists
+//     that line or a range holding it, or names the function that holds it: Recv.Method, or a
+//     bare name that is the function's, or the method's name. A line in a function literal is in
+//     the named function that holds it. The lines the table marks "(at <commit>)" are matched as
+//     written.
 //   - A row whose last cell says first that it is no request ("a dial, not a request", "sends
-//     nothing") is a false hit of #4278's walk.
+//     nothing") is a false hit of #4278's walk, and covers no REQ line.
 //
-// Each REQ line must be covered by a row that is a request, and no REQ line by a row that is not.
+// Direction (b): each REQ line is covered by a row that is a request, or it is one of these, each
+// logged with its reason:
+//
+//   - a line of internal/bus/bound_jetstream.go, which the table's preamble covers whole: "The 16
+//     this branch adds are the wrappers in bound_jetstream.go" (the test fails if the fixture no
+//     longer says so);
+//   - kind 2, a call of nats.Msg.Ack, NakWithDelay or InProgress, which waits for the server's
+//     answer only with nats.Context or nats.AckWait: nats.go v1.55.0 js.go:3785, in Msg.ackReply,
+//     sets sync = sync || usesCtx || usesWait;
+//   - kind 3, a call of nats.Subscription.Unsubscribe, which sends a request only for a JetStream
+//     subscription whose consumer nats.go made: nats.go v1.55.0 nats.go:5477-5499 calls
+//     deleteConsumer only when s.jsi != nil && s.jsi.dc, and js.go:1472-1487, deleteConsumer,
+//     waits for js.DeleteConsumer.
+//
+// Every other REQ line fails, and so does each REQ line a row that is no request covers.
+//
+// Direction (a): each row that names a request covers at least one REQ line of 59f34a9dd3's tree,
+// but for two kinds of row, each logged with its reason:
+//
+//   - a row whose request is a PublishRequest (its Request cell names `PublishRequest`, or the
+//     session consumer's pull, which sends its batch request with one) covers at least one LOCAL
+//     nats.Conn.PublishRequest line instead;
+//   - a row whose first cell marks it at another commit or pull request (elsewhereMark) describes
+//     that tree, not 59f34a9dd3's, when its files hold no nats.go call where it names one at
+//     59f34a9dd3: each file is gone, or the census prints no line the row covers there. Where
+//     they hold one, the row is checked as any other.
+//
+// Every other row that names a request and covers no REQ line fails. The row that names test and
+// load-test tools by directory names no request.
 func TestTheCensusFindsEachRequestSiteOf4278sTable(t *testing.T) {
 	root := censusRoot(t)
 	if err := gitCommand(root, "cat-file", "-e", census4278Commit+"^{commit}").Run(); err != nil {
@@ -535,18 +612,23 @@ func TestTheCensusFindsEachRequestSiteOf4278sTable(t *testing.T) {
 	}
 	tree := filepath.Join(tmp, filepath.FromSlash(prefix))
 
-	rows := census4278Rows(t, "testdata/4278-census.md")
-	var requests []string
+	const fixture = "testdata/4278-census.md"
+	rows := census4278Rows(t, fixture)
+	if text, err := os.ReadFile(fixture); err != nil {
+		t.Fatal(err)
+	} else if !strings.Contains(string(text), boundJetStreamPreamble) {
+		t.Fatalf("%s no longer says %q, the sentence that covers the REQ lines of %s", fixture, boundJetStreamPreamble, boundJetStreamFile)
+	}
+
+	// Every REQ, LOCAL and VALUE line of the census, with the named function that holds it.
+	var sites []censusSite
 	functions := map[string][]*ast.FuncDecl{}
 	fset := token.NewFileSet()
-	covered := map[*censusRow]int{}
-	var problems []string
 	for _, line := range censusLines(t, tree) {
 		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] != "REQ" {
+		if len(fields) != 3 || fields[0] == "SKIP" {
 			continue
 		}
-		requests = append(requests, line)
 		file, number, _ := strings.Cut(fields[1], ":")
 		at, err := strconv.Atoi(number)
 		if err != nil {
@@ -557,6 +639,7 @@ func TestTheCensusFindsEachRequestSiteOf4278sTable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			functions[file] = []*ast.FuncDecl{}
 			for _, decl := range parsed.Decls {
 				if decl, ok := decl.(*ast.FuncDecl); ok {
 					functions[file] = append(functions[file], decl)
@@ -569,29 +652,92 @@ func TestTheCensusFindsEachRequestSiteOf4278sTable(t *testing.T) {
 				function = declName(decl)
 			}
 		}
-		var by []*censusRow
+		sites = append(sites, censusSite{text: line, kind: fields[0], file: file, line: at, callee: fields[2], function: function})
+	}
+
+	// Direction (b): each REQ line is in a row that is a request, or the table answers it otherwise.
+	requests := 0
+	covered := map[*censusRow]int{}
+	var problems []string
+	for _, s := range sites {
+		if s.kind != "REQ" {
+			continue
+		}
+		requests++
+		inRequest, inNoRequest := false, false
 		for _, row := range rows {
-			if row.covers(file, at, function) {
-				by = append(by, row)
-				covered[row]++
+			if row.covers(s.file, s.line, s.function) {
+				if row.notARequest {
+					inNoRequest = true
+				} else {
+					inRequest = true
+					covered[row]++
+				}
 			}
 		}
 		switch {
-		case !slices.ContainsFunc(by, func(row *censusRow) bool { return !row.notARequest }):
-			problems = append(problems, fmt.Sprintf("%s, in %s, is in no row of #4278's census table that is a request", strings.TrimSpace(line), function))
-		case slices.ContainsFunc(by, func(row *censusRow) bool { return row.notARequest }):
-			problems = append(problems, fmt.Sprintf("%s, in %s, is in a row of #4278's census table that is no request", strings.TrimSpace(line), function))
+		case inNoRequest:
+			problems = append(problems, fmt.Sprintf("%s, in %s, is in a row of #4278's census table that is no request", s.text, s.function))
+		case inRequest:
+		case s.file == boundJetStreamFile:
+			t.Logf("%s, in %s, is in no row: its file is covered by the table's preamble, %q", s.text, s.function, boundJetStreamPreamble)
+		case acknowledgements[s.callee]:
+			t.Logf("%s, in %s, is in no row: kind 2, an acknowledgement, which waits for the server's answer only with nats.Context or nats.AckWait (nats.go v1.55.0 js.go:3785, Msg.ackReply: sync = sync || usesCtx || usesWait)", s.text, s.function)
+		case s.callee == unsubscribe:
+			t.Logf("%s, in %s, is in no row: kind 3, an unsubscribe, which sends a request only for a JetStream subscription whose consumer nats.go made (nats.go v1.55.0 nats.go:5477-5499 calls deleteConsumer only when s.jsi != nil && s.jsi.dc; js.go:1472-1487, deleteConsumer, waits for js.DeleteConsumer)", s.text, s.function)
+		default:
+			problems = append(problems, fmt.Sprintf("%s, in %s, is in no row of #4278's census table that is a request", s.text, s.function))
 		}
 	}
-	if len(requests) == 0 {
+	if requests == 0 {
 		t.Fatalf("the census of %s at %s printed no REQ line, so it matched nothing", prefix, census4278Commit)
 	}
+
+	// Direction (a): each row that names a request covers a REQ line of this tree.
 	for _, row := range rows {
-		t.Logf("row on line %d of the fixture covers %d REQ lines: %s", row.line, covered[row], row.sites)
+		coveredBy := func(kind, callee string) int {
+			n := 0
+			for _, s := range sites {
+				if (kind == "" || s.kind == kind) && (callee == "" || s.callee == callee) && row.covers(s.file, s.line, s.function) {
+					n++
+				}
+			}
+			return n
+		}
+		switch {
+		case row.notARequest:
+			t.Logf("row on line %d of the fixture is no request: %s", row.line, row.sites)
+		case len(row.files) == 0:
+			t.Logf("row on line %d of the fixture names test and load-test tools by directory, and no request: %s", row.line, row.sites)
+		case covered[row] > 0:
+			t.Logf("row on line %d of the fixture covers %d REQ lines: %s", row.line, covered[row], row.sites)
+		case row.publishRequest && coveredBy("LOCAL", "nats.Conn.PublishRequest") > 0:
+			t.Logf("row on line %d of the fixture is a PublishRequest, and covers %d LOCAL nats.Conn.PublishRequest lines: %s", row.line, coveredBy("LOCAL", "nats.Conn.PublishRequest"), row.sites)
+		case row.elsewhere != "" && coveredBy("", "") == 0:
+			var gone []string
+			for file := range row.files {
+				if _, err := os.Lstat(filepath.Join(tree, filepath.FromSlash(file))); errors.Is(err, fs.ErrNotExist) {
+					gone = append(gone, file)
+				}
+			}
+			slices.Sort(gone)
+			t.Logf("row on line %d describes %s's tree, not %s's: at %s its files hold no nats.go call where it names one (files not in the tree: %q): %s", row.line, row.elsewhere, census4278Commit, census4278Commit, gone, row.sites)
+		case row.elsewhere != "":
+			problems = append(problems, fmt.Sprintf("the row on line %d of #4278's census table names a request, marked at %s, and at %s its files hold %d nats.go calls where it names one, none of them a REQ line: %s", row.line, row.elsewhere, census4278Commit, coveredBy("", ""), row.sites))
+		default:
+			problems = append(problems, fmt.Sprintf("the row on line %d of #4278's census table names a request, and the census of %s prints no REQ line in it: %s", row.line, census4278Commit, row.sites))
+		}
 	}
 	for _, problem := range problems {
 		t.Error(problem)
 	}
+}
+
+// censusSite is one REQ, LOCAL or VALUE line of the census, with the named function that holds it.
+type censusSite struct {
+	text, kind, file string
+	line             int
+	callee, function string
 }
 
 // censusRow is one row of #4278's census table, as TestTheCensusFindsEachRequestSiteOf4278sTable's
@@ -600,8 +746,12 @@ type censusRow struct {
 	line        int
 	sites       string
 	notARequest bool
-	files       map[string]*censusFile
-	dirs        []string
+	// publishRequest is whether its request is a PublishRequest, and elsewhere the commit or pull
+	// request its first cell marks its call site at ("at 5f4bc14267", "#4807"), "" for none.
+	publishRequest bool
+	elsewhere      string
+	files          map[string]*censusFile
+	dirs           []string
 }
 
 // censusFile is what a row names of one file: its lines, as ranges, and its functions.
@@ -672,6 +822,14 @@ func census4278Rows(t *testing.T, name string) []*censusRow {
 			last = strings.TrimSpace(last[:end])
 		}
 		row.notARequest = last == "a dial, not a request" || last == "sends nothing"
+		row.publishRequest = strings.Contains(cells[1], "`PublishRequest`") || strings.Contains(cells[1], "pull")
+		if mark := elsewhereMark.FindStringSubmatch(cells[0]); mark != nil {
+			if commit, ok := strings.CutPrefix(mark[1], "at "); !ok {
+				row.elsewhere = mark[1]
+			} else if !strings.HasPrefix(commit, census4278Commit) && !strings.HasPrefix(census4278Commit, commit) {
+				row.elsewhere = commit
+			}
+		}
 		file := row.readSites(cells[0])
 		for _, cell := range cells[1:] {
 			for rest := cell; file != nil; {
