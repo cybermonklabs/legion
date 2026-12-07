@@ -3592,9 +3592,10 @@ func notOpen(where string) string {
 // kept. Every row of the issue stands until the delete, and PutMergeSnapshot lets any merged row's
 // merge replace a snapshot of another, so a save of each would keep whichever the read gave last,
 // in an order nothing fixes. The one row saved is the same in any order (clearedMerge): the newest
-// merge of the issue's set (dispatch://INFRA-5910 D6), as the leave of the issue takes it
-// (workflow's checkMergeAtLeave), by the moment GitHub made it (CompareMergeTimes: its merged_at,
-// else the moment GitHub last changed the pull request). A merge of the set is a row on the branch
+// merge of the issue's set (dispatch://INFRA-5910 D6), as the move into verifying takes the merge
+// snapshot (workflow's newestMergeOfRun), by the moment GitHub made it (CompareMergeTimes: its
+// merged_at, else the moment GitHub last changed the pull request). A merge of the set is a row
+// on the branch
 // of the task that merges in the plan of the generation the clear leaves (StoredPlan.MergingTask,
 // as MergePullRequest reads it), or, where that generation has no plan rows, on the issue's own
 // branch in its repository (StoredPlan.HoldsBranch); the task's own row where it merged as its

@@ -23,7 +23,7 @@ import (
 // run: no check opens.
 //
 // The faults it catches: a read of the new link that records the merge GitHub made before the run
-// began, and a leave that counts the issue's own merge whenever GitHub made it (checkMergeAtLeave),
+// began, and a leave that counts the issue's own merge whenever GitHub made it (mergesOfRun),
 // under which the done opens the check of a merge made before the run began.
 func TestARelinkedMergeOfAnEarlierRunOpensNoCheck(t *testing.T) {
 	t.Parallel()

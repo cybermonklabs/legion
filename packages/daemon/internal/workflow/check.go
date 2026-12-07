@@ -60,9 +60,10 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
-// merge is the merge of the issue's set whose check this is (dispatch://INFRA-5910 D6): the
-// snapshot the move into verifying wrote (keepMergeOfRun), which the read in verifying and the end
-// of a next change hand it, the merge a leave chooses (checkMergeAtLeave, through carriedMerge), or
+// merge is the merge of one pull request of the issue's set whose check this is
+// (dispatch://INFRA-5910 D6): the snapshot the move into verifying wrote (keepMergeOfRun) or another
+// merge of the run, which the read in verifying and the end of a next change hand it
+// (openChecksInVerifying), a merge of the run a leave reads (mergesOfRun, through carriedMerge), or
 // the later merge that carries a stacked merge on (openStackedChecks).
 // Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
@@ -193,7 +194,7 @@ func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) b
 }
 
 // checkStands says whether check stands for merge, so an opening of issue's check on that merge
-// passes over it (openCheck, openCheckAtRead) and a leave reads that merge's check as had
+// passes over it (openCheck, openChecksInVerifying) and a leave reads that merge's check as had
 // (podFree). Where issue waits in verifying, its close waits on the production term, and only a
 // check the term counts stands (record.ProductionCheck.CountsFor): the opening and the term read
 // one rule, or a check this rule took and the term did not, one of generation 0 or one that names
@@ -1097,7 +1098,7 @@ func (e *Engine) checkWakeDue(ctx context.Context, tx pgx.Tx, fact intake.CheckW
 // it works that run, and the new run's merge opens its own check.
 // Otherwise the last look is told the elapsed time at the check's own bound (BoundAt less
 // OpenedAt). A settings change does not move that bound. It counts from the read in verifying
-// that opened the check (openCheckAtRead), or the merged issue's leave (leave, openCheckIfMerged).
+// that opened the check (openCheckAtRead), or the merged issue's leave (leave, openChecksIfMerged).
 // Both doors come after the merge, and later still if the merge waited on issues beneath it.
 // The look is told nothing of why earlier looks were pending. The daemon does not know if
 // production lacked the merge or if it still lacked evidence of a requirement after the deploy.

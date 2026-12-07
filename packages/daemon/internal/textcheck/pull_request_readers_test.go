@@ -142,7 +142,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestASignOffNamesItsTask"},
 	{file: "internal/workflow/linger.go", fn: "Engine.leave"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
-	{file: "internal/workflow/linger.go", fn: "Engine.checkMergeAtLeave"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "INFRA-5910",
+	{file: "internal/workflow/linger.go", fn: "Engine.mergesOfRun"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "INFRA-5910",
 		test: "TestEachMergeOpensItsOwnProductionCheck"},
 	{file: "internal/workflow/linger.go", fn: "Engine.closeAwaitingMerge"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "INFRA-5910",
 		test: "TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge"},

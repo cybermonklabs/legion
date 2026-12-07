@@ -810,7 +810,7 @@ func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 // issue's branch (record.PullRequest.MergedIntoIssueBase), which writes no snapshot and moves the
 // child nowhere. That pull request is no merge of the child, so the close of the run that left
 // never reads it as the merge snapshot (mergeOf), which names the earlier run's merge and so the
-// earlier check: it reads the stacked merge's own check path (checkPathAtClose). Where the base
+// earlier check: it reads the stacked merge's own check path (checkPathsAtClose). Where the base
 // has not merged yet, the earlier check closes as not run because the new run's merge opens no
 // check now, and not as a run that left with no merge. Where the base merged into main before the
 // close, the earlier check stays open for the carrier's check to replace, which closes it as not

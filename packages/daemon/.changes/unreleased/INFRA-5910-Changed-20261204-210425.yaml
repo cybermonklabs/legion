@@ -17,31 +17,35 @@ body: |-
     and close-wait.md and `closeWait.pullRequests` name each pull request that holds it; while one
     holds it, no production check opens, at a read of the checks or at the end of a next change
     with no pull request, and when the last one stops holding it with no newer merge (its link
-    removed, or it closed without a merge) the checks are read again at once, so the check opens,
+    removed, or it closed without a merge) the checks are read again at once, so the checks open,
     or the issue closes, at that read.
-    No merge opens a production check while the issue is in the workflow: the move into `verifying`
-    takes the newest merge of its pull requests, a linked one's included, newest by GitHub's merge
-    time (a read of a link records it as a merge event does), among the merges GitHub made after the
-    run began, the issue's own included (a run with no start, one that left before its first phase
-    or one the release before recorded with none, counts its own merge whenever GitHub made it, and
-    a merge it counted so stays its merge once its start is written, at its first phase or at the
-    start of its retro: for a known merge time, that start is written no later than the second of
-    the merge, so the entry into `merging` on it moves the issue into `verifying` as before), and the read of its checks
-    there opens the check of that merge and starts its first look; a later merge of the set,
-    recorded while the issue waits in
-    `verifying`, takes its place, and a merge of an earlier run moves the issue into no `verifying`
-    and sets back no architect's `done` on a child. A person's `done` opens the check of the same
-    choice. A merge with no `merged_at` counts at the leave as its event does, even without a
-    recorded run start; its older head update cannot place it before the run and does not lower
-    the run's first start. Ordering still uses `HeadUpdatedAt` for a legacy merged row with no
-    `merged_at`. An issue that runs at the release keeps its work and its phase: where its record
-    holds its own merge, recorded by the release before, that GitHub made before the run's start that
-    release wrote, the entry into `merging` on it, or the boot's sweep, moves the issue into
-    `verifying` on that merge, as before, and its check is of that merge, a `done` included, which
-    opens the check of the merge the issue's snapshot names where the record still holds its pull
-    request merged (after a rerun whose clear deleted that row, a `done` with no merge in the new
-    run opens no check); by that same merge, an architect's `done` on such a child is set back and
-    `close_root` refuses such a root, as before. A pull request that GitHub
+    No merge opens a production check while the issue is in the workflow. Each merge of the
+    issue's pull requests that is of its run, a linked one's included, opens a production check of
+    its own, which names its pull request's repository, its number and its merge commit, where the
+    check of the task's merge opens: at the read of the checks in `verifying`, at the end of a next
+    change with no pull request, and at a `done`; a later check replaces no earlier one of the run.
+    A merge is of the run where GitHub made it after the run began, the issue's own included (a
+    run with no start, one that left before its first phase or one the release before recorded
+    with none, counts its own merge whenever GitHub made it, and a merge it counted so stays its
+    merge once its start is written, at its first phase or at the start of its retro: for a known
+    merge time, that start is written no later than the second of the merge, so the entry into
+    `merging` on it moves the issue into `verifying` as before). The move into `verifying` takes the
+    newest of those merges, newest by GitHub's merge time (a read of a link records it as a merge
+    event does), as the issue's merge, at which the close reads its checks; a later merge of the
+    set, recorded while the issue waits in `verifying`, takes its place beside the checks that
+    stand, and a merge of an earlier run moves the issue into no `verifying` and sets back no
+    architect's `done` on a child. A merge with no `merged_at` counts as of the run as its event
+    does, even without a recorded run start; its older head update cannot place it before the run
+    and does not lower the run's first start. Ordering still uses `HeadUpdatedAt` for a legacy
+    merged row with no `merged_at`. An issue that runs at the release keeps its work and its phase:
+    where its record holds its own merge, recorded by the release before, that GitHub made before
+    the run's start that release wrote, the entry into `merging` on it, or the boot's sweep, moves
+    the issue into `verifying` on that merge, as before, and that merge opens its check, a `done`
+    included, which opens the check of the merge the issue's snapshot names where the record still
+    holds its pull request merged and no other merge is of the run (after a rerun whose clear
+    deleted that row, a `done` with no merge in the new run opens no check); by that same merge, an
+    architect's `done` on such a child is set back and `close_root` refuses such a root, as before.
+    A pull request that GitHub
     merged or closed before the run began, by its
     `merged_at` or `closed_at` before the second the run began in (GitHub gives its times to the
     second, so a change in that second is of the run),

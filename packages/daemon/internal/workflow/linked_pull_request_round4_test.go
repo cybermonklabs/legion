@@ -77,15 +77,15 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 
 // The production check of a linked pull request's merge that lands while its issue still runs
 // opens when the issue leaves the workflow, whatever ends it, and its first look starts then: no
-// merge opens a check while the issue is in the workflow, and the leave opens the check of the
-// newest merge of the issue's set (checkMergeAtLeave; dispatch://INFRA-5910 D6 and the architect's
+// merge opens a check while the issue is in the workflow, and the leave opens the check of each
+// merge of the issue's run (mergesOfRun; dispatch://INFRA-5910 D6 and the architect's
 // decision of round 4). LEGION-209, in reviewing, links acme/deploy#6990, open; #6990 merges into
 // main, and no check opens. Its own #43 is then closed without a merge, and a person ends
 // LEGION-209 with done. The check of #6990's merge stands open, and a start of its first look that
 // the outbox runs is queued by then.
 //
 // The fault it catches: a leave that opens the check of the issue's own merge alone (leave's
-// merged, openCheckIfMerged), under which #6990's merge, the one merge of the set, is never checked.
+// merged, openChecksIfMerged), under which #6990's merge, the one merge of the set, is never checked.
 func TestTheCheckOfALinkedMergeStartsItsFirstLookWhenTheIssueEndsWithoutItsOwnMerge(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

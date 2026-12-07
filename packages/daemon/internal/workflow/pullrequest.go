@@ -609,8 +609,9 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // each case, a merge advances production checks waiting for its branch: they open when a later
 // merge reaches the default branch or a base that is not another issue's branch. No merge opens a
 // production check while its issue runs (dispatch://INFRA-5910 D6): the move into verifying writes
-// the merge of the set whose check the close waits for as the snapshot (closeMerged,
-// keepMergeOfRun). A merge that GitHub made before the issue's run began, of a pull request the
+// the newest merge of the set as the snapshot, at which the close reads the checks (closeMerged,
+// keepMergeOfRun), and each merge of the run opens its own check in verifying or at the leave. A
+// merge that GitHub made before the issue's run began, of a pull request the
 // record holds open (a row a clear kept, whose merge event GitHub delivers late) or closed (one
 // whose reopen has not reached the daemon), records nothing of the pull request and is asked before
 // anything is written (earlierRunChange, decision
@@ -1050,10 +1051,11 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // again (judgeMergeWait), which calls this function at that merge (applied) or at none. Then the
 // checks': with nothing of the set holding it, the merge makes the move into verifying, where the
 // close waits for the checks of the issue's goal and for the issues beneath it. The move writes
-// first, as the issue's merge snapshot, the merge of the set whose check that close reads
-// (checkMergeAtLeave, keepMergeOfRun: the newest by GitHub's merge time of the merges GitHub made
-// in the run, a linked one included, applied breaking a tie, D6), so the stored wait, each read of
-// the checks and the production check verifying opens (openCheckAtRead) are of that merge. No fact
+// first, as the issue's merge snapshot, the merge of the set at which that close reads the checks
+// (newestMergeOfRun, keepMergeOfRun: the newest by GitHub's merge time of the merges GitHub made
+// in the run, a linked one included, applied breaking a tie, D6), so the stored wait and each read
+// of the checks are of that merge. The read in verifying opens a production check of that merge and
+// one of each other merge of the run (openCheckAtRead, openChecksInVerifying). No fact
 // records a merge that GitHub's own time places before the run, neither the read of a link
 // (earlierRunCause) nor a merge event (earlierRunChange), and a change of no known time counts in
 // the run; the start a run's first phase, or its retro step where the record holds no row of the
@@ -1068,17 +1070,17 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // dispatch://INFRA-5910/comment/a846b6dc-2461-4a95-8b68-654e77f96dc4 and
 // dispatch://INFRA-5910/comment/43272276-9769-4e4d-8951-a7841325e1ee), so main's rule decides there,
 // by the rule every leave reads: the merge the issue's snapshot names, where the record holds its
-// row merged (checkMergeAtLeave, heldSnapshotMerge), which is the merge main recorded and so pr;
+// row merged (mergesOfRun, heldSnapshotMerge), which is the merge main recorded and so pr;
 // and where no snapshot names one, a row a release before the snapshot wrote, pr itself.
 // The move into verifying is on that merge, so the read of its checks there opens its check, and
 // a leave from verifying before that read opens it, as on main.
 //
 // In a tree that does not linger the move is the table's: the merge's row into verifying, where
 // the close waits for anything, which is every merge, since no read of the checks made before it
-// counts (enterVerifying), and its row into done where it waits for nothing (transition), whose
-// leave reads applied from the transition's context (withAppliedMerge). The issues beneath it are
-// a term of what the close waits for (record.CloseFacts.Beneath, which reads record.OpenBeneath),
-// so it waits for them in verifying and holds no slot there; a child that waits in verifying is
+// counts (enterVerifying), and its row into done where it waits for nothing (transition). The
+// issues beneath it are a term of what the close waits for (record.CloseFacts.Beneath, which reads
+// record.OpenBeneath), so it waits for them in verifying and holds no slot there; a child that
+// waits in verifying is
 // among them, though it holds neither the sign-off nor a parent's hold before its retro, which
 // read record.WorkBeneath. A merge is the one fact GitHub never sends again, so one that lands
 // while the tree lingers, where no transition runs, still stands the member in verifying: it
@@ -1130,12 +1132,12 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "lingers", lingers)
 		return nil, nil
 	}
-	merge, err := e.checkMergeAtLeave(ctx, tx, s.issue, applied)
+	merge, err := e.newestMergeOfRun(ctx, tx, s.issue, applied)
 	if err != nil {
 		return nil, err
 	}
 	if merge == nil {
-		e.logOnCommit(ctx, "workflow: the leave found no merge of the issue's run and its snapshot names none the record holds merged, so the merge applied moves the issue as main does (D10)",
+		e.logOnCommit(ctx, "workflow: no merge of the issue's run counts and its snapshot names none the record holds merged, so the merge applied moves the issue as main does (D10)",
 			"issue", s.issue.Key, "tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "mergedAt", pr.MergedAt)
 		merge = pr
 	}
@@ -1143,7 +1145,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 		return nil, err
 	}
 	if !lingers {
-		return nil, e.transition(withAppliedMerge(ctx, applied), tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+		return nil, e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}
 	w := s.walk
 	now := e.now()

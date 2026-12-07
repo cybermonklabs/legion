@@ -4225,7 +4225,7 @@ func (e *Engine) markRunStarted(ctx context.Context, tx pgx.Tx, issue record.Iss
 // set the run counted while it had no start, a linked one recorded past its first phase among
 // them, stays a merge of the run (decision
 // dispatch://INFRA-5910/comment/0d33da28-d342-4987-8e3d-3796f2b7b54a), and the leave opens the
-// check of the newest of them (checkMergeAtLeave). A run the record holds a row of keeps that row,
+// check of each of them (mergesOfRun). A run the record holds a row of keeps that row,
 // its tree and its start as they stand. A run with no row walks the line of the release before
 // (record.StoredPlan.RetroBesideMerge) and stands in its retro now, so the row it writes keeps that
 // line (record.RunRetro.RetroBesideMerge false). The retro's own start is the caller's to write

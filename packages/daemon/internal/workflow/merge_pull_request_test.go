@@ -129,8 +129,8 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 //     the cutover left stopped on its open pull request, and is not once #45 merges.
 //   - leave: a person's done closes the issue with no production check, and the architect is told
 //     its pull request #45 is open.
-//   - openCheckIfMerged, on the pull request a leave reads for it (openCheckOfMerge): no
-//     production check opens, and once #45 merges one opens on #45.
+//   - openChecksIfMerged, on the merges a leave reads for it (openCheckOfMerge): no production
+//     check opens, and once #45 merges one opens on #45.
 //   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
 //     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
 //     as the issue's, as the boot's sweep does.
@@ -209,7 +209,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			},
 		},
 		{
-			reader: "openCheckIfMerged",
+			reader: "openChecksIfMerged",
 			open: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
 					return openCheckOfMerge(ctx, tx, m.engine, child)
@@ -293,7 +293,7 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 					LookID: "LOOKIDOFANEARLIERRUN000001", LookIDLook: 1, LookIDOpenedAt: checkOpened, OpenedGeneration: 2,
 				})
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus, nil)
+					return m.engine.closeCheckOfARunThatLeft(ctx, tx, child, record.DoneStatus)
 				})
 				if check := productionCheck(t, m.pool, "LEGION-209"); check == nil || check.Open() || check.Outcome != record.CheckNotRun {
 					t.Fatalf("the check of an earlier run after a done of LEGION-209 while #45 is open = %+v, want it closed as not run", check)
@@ -314,20 +314,20 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	}
 }
 
-// openCheckOfMerge opens child's production check as the leave of a child does (Engine.leave): on
-// the pull request of its task that merges, read as its row alone
-// (record.Store.MergePullRequestRow), and the path that merge takes to the default branch
-// (checkPathAtClose).
+// openCheckOfMerge opens child's production checks as the leave of a child does (Engine.leave): on
+// each merge of its run (mergesOfRun), whose own pull request is the one of its task that merges,
+// read as its row alone (record.Store.MergePullRequestRow), and the path each merge takes to the
+// default branch (checkPathsAtClose).
 func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
-	pr, err := e.store.MergePullRequestRow(ctx, tx, child.Key)
+	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
 	if err != nil {
 		return err
 	}
-	path, err := e.checkPathAtClose(ctx, tx, pr)
+	paths, err := e.checkPathsAtClose(ctx, tx, merges)
 	if err != nil {
 		return err
 	}
-	return e.openCheckIfMerged(ctx, tx, child, pr, path, false)
+	return e.openChecksIfMerged(ctx, tx, child, merges, paths, false)
 }
 
 // mergingFinished is whether LEGION-209's merging is finished (PhaseFinished).

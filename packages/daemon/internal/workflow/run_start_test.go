@@ -66,8 +66,9 @@ func TestAMergeInTheSecondTheRunBeganIsOfTheRun(t *testing.T) {
 //
 //   - a person sets LEGION-209 done with #43 open: the leave opens the check of #6990 at
 //     merge-6990, the newest merge of the run;
-//   - GitHub merges #43 at 10:30: LEGION-209 moves into verifying, and the read of its checks opens
-//     the check of #43 at merge-43, the newest merge of the run, made after #6990's.
+//   - GitHub merges #43 at 10:30: LEGION-209 moves into verifying at #43's merge, the newest merge
+//     of the run, made after #6990's, and the read of its checks opens the check of each merge of
+//     the run, #43's at merge-43 and #6990's at merge-6990.
 //
 // The fault it catches: a retro step that writes the run's first start at its own start
 // (MarkRetroStarted's insert, with no runStart), under which the run starts at 10:00 and #6990's
@@ -99,7 +100,11 @@ func TestARunsFirstStartWrittenAtItsRetroKeepsTheMergesItCounted(t *testing.T) {
 				t.Fatalf("after the merge of #43 %s stands in %s, want verifying: nothing of its set holds its close", child, got)
 			}
 			r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
-			checkOf43(t, r, "the read of "+child+"'s checks")
+			if got := issueRecord(t, r.pool, child).Merge; got.Repo != "sjawhar/legion" || got.Number != 43 || got.SHA != "merge-43" {
+				t.Fatalf("after the merge of #43 the merge snapshot of %s = %+v, want #43's at merge-43, the newest merge of its run", child, got)
+			}
+			checkOfEachMerge(t, r.pool, child, "the read of "+child+"'s checks",
+				record.Merge{Repo: "sjawhar/legion", Number: 43, SHA: "merge-43"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

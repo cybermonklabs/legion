@@ -314,21 +314,26 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	})
 }
 
-// The merge that closes the issue opens the production check of that merge, the newest merge of
-// the set, a linked one included, naming its repository, its number and its merge commit
-// (dispatch://INFRA-5910 D6, spec v15 / Verification v20). Each merge here is made by GitHub at the
-// moment the daemon hears it, so the merge that closes the issue is the one GitHub made last (D6,
-// v16: newest by merged_at). Keeping two checks side by side is INFRA-4116 part 2 (#6136). A merge
-// that leaves the issue in merging opens no check, since no look runs while the issue is in the
-// workflow (record.WhyLookDoesNotHold), and the merge that closes the issue queues the first look
-// of its check, one the outbox runs (dispatch://INFRA-5910, the architect's decision of round 4).
+// Each merge of the issue's set, a linked one of a second repository included, opens its own
+// production check, which names its pull request's repository, its number and its merge commit,
+// and a later check replaces no earlier one (dispatch://INFRA-5910 D6). In one row the linked merge
+// follows the task's own, so GitHub made it last and it is the merge snapshot; in the other the
+// task's own follows the linked one and is the snapshot. Each merge here is made by GitHub at the
+// moment the daemon hears it. A merge that leaves the issue in merging opens no check, since no
+// look runs while the issue is in the workflow (record.WhyLookDoesNotHold), and the read of the
+// checks after the close's move into verifying opens both checks and queues the first look of
+// each, one the outbox runs.
+//
+// The fault it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
+// under which the merge GitHub made first, the task's own in one row and the linked one in the
+// other, is never checked.
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
 	for _, linkedFirst := range []bool{true, false} {
-		name := "the task's merge first"
+		name := "the linked merge after the task's own, so the linked one is the snapshot"
 		if linkedFirst {
-			name = "the linked merge first"
+			name = "the task's own merge after the linked one, so the own is the snapshot"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -341,55 +346,64 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 
 			type step struct {
-				id       string
-				fact     intake.PullRequestMerged
-				names    string
-				other    string
-				mergeSHA string
+				id    string
+				fact  intake.PullRequestMerged
+				names string
+				other string
 			}
-			ownStep := step{"merged-42", ownMerge, ownPR + ", merge commit merge-a", linkedPR, "merge-a"}
-			linkedStep := step{"merged-6990", deployMerged, linkedPR + ", merge commit merge-6990", ownPR, "merge-6990"}
+			ownStep := step{"merged-42", ownMerge, ownPR + ", merge commit merge-a", linkedPR}
+			linkedStep := step{"merged-6990", deployMerged, linkedPR + ", merge commit merge-6990", ownPR}
 			steps := []step{ownStep, linkedStep}
 			if linkedFirst {
 				steps = []step{linkedStep, ownStep}
 			}
 
-			for i, s := range steps {
+			for i := range steps {
 				if i > 0 {
 					clock.now = clock.now.Add(time.Minute)
 				}
-				fact := s.fact
-				fact.MergedAt = clock.now
-				mustSpend(t, s.id, apply(s.id, fact))
-				if i == len(steps)-1 {
-					closedDone(t, pool, root.Key, s.id+", the second merge")
-					readTheChecks(t, pool, apply, root.Key)
-				}
-				check := productionCheck(t, pool, root.Key)
-				all := lookStarts(t, pool, root.Key)
-				if i < len(steps)-1 {
+				steps[i].fact.MergedAt = clock.now
+				s := steps[i]
+				mustSpend(t, s.id, apply(s.id, s.fact))
+				if i == 0 {
 					stillOpen(t, pool, root.Key, phase.Merging, s.id+" with "+s.other+" open")
-					if check != nil || len(all) > 0 {
+					if check, all := productionCheck(t, pool, root.Key), lookStarts(t, pool, root.Key); check != nil || len(all) > 0 {
 						t.Fatalf("after %s, which leaves %s in merging, its check = %+v and %d look start(s) are queued, want none while it runs",
 							s.id, root.Key, check, len(all))
 					}
-					continue
 				}
-				if check == nil || !check.Open() || check.Repo != s.fact.Repo || check.Number != s.fact.Number || check.MergeSHA != s.mergeSHA {
-					t.Fatalf("after %s the check of %s = %+v, want open for %s#%d at %s", s.id, root.Key, check, s.fact.Repo, s.fact.Number, s.mergeSHA)
+			}
+			last := steps[len(steps)-1]
+			closedDone(t, pool, root.Key, last.id+", the second merge")
+			if got := storedIssue(t, pool, root.Key).Merge; got.Repo != last.fact.Repo || got.Number != last.fact.Number || got.SHA != last.fact.MergeSHA {
+				t.Fatalf("premise: after %s the merge snapshot of %s = %+v, want %s#%d at %s, made last", last.id, root.Key, got, last.fact.Repo,
+					last.fact.Number, last.fact.MergeSHA)
+			}
+			readTheChecks(t, pool, apply, root.Key)
+
+			merges := make([]record.Merge, 0, len(steps))
+			for _, s := range steps {
+				merges = append(merges, record.Merge{Repo: s.fact.Repo, Number: s.fact.Number, SHA: s.fact.MergeSHA})
+			}
+			checks := checkOfEachMerge(t, pool, root.Key, "the read of the checks after both merges", merges...)
+			done := storedIssue(t, pool, root.Key)
+			all := lookStarts(t, pool, root.Key)
+			for at, s := range steps {
+				check := checks[at]
+				if !check.Open() || check.Generation != done.Generation {
+					t.Fatalf("after both merges the check of %s = %+v, want it open at generation %d: no later check replaces it", s.id, check, done.Generation)
 				}
-				done := storedIssue(t, pool, root.Key)
 				var runs []record.SuperviseRequest
 				for _, start := range all {
-					if record.WhyLookDoesNotHold(&done, check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
+					if record.WhyLookDoesNotHold(&done, &check, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) == "" {
 						runs = append(runs, start)
 					}
 				}
 				if len(runs) != 1 || runs[0].Role != claim.RoleTester {
-					t.Fatalf("after %s, which closes %s, the look starts the outbox runs = %+v of %d queued, want one for tester", s.id, root.Key, runs, len(all))
+					t.Fatalf("after both merges the look starts the outbox runs for the check of %s = %+v of %d queued, want one for tester", s.id, runs, len(all))
 				}
 				if want := "Repository " + s.fact.Repo + ", pull request " + s.names + "."; !strings.Contains(runs[0].Task, want) || strings.Contains(runs[0].Task, s.other) {
-					t.Fatalf("after %s the look task = %q, want %q and not %q", s.id, runs[0].Task, want, s.other)
+					t.Fatalf("the look task of the check of %s = %q, want %q and not %q", s.id, runs[0].Task, want, s.other)
 				}
 			}
 		})

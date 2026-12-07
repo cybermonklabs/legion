@@ -6827,14 +6827,16 @@ func (r *outbox) startMergedHead(ctx context.Context, issue record.Issue, at rec
 
 // mergedHeadFromGitHub reads the final head the issue's last pull request merged, for a next
 // change's start whose record carries none (supervise, rule 3): the head GitHub answers for the
-// merged pull request the snapshot names (issue.Merge.Number), read as the implement App as the
-// branch move reads (pullRequestOnGitHub). It returns "" with no error where the snapshot names no
-// pull request, and the caller's start then waits (noStartMergedHead, mergedHeadWait).
+// merged pull request the snapshot names (issue.Merge.Number), in the repository the snapshot
+// names, a linked pull request's of another repository among them, and in the issue's own where it
+// names none (snapshotPullRequestOnGitHub), read as the implement App as the branch move reads. It
+// returns "" with no error where the snapshot names no pull request, and the caller's start then
+// waits (noStartMergedHead, mergedHeadWait).
 func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (string, error) {
 	if issue.Merge.Number == 0 {
 		return "", nil
 	}
-	pull, _, err := r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
+	pull, _, err := r.snapshotPullRequestOnGitHub(ctx, issue)
 	if err != nil {
 		return "", fmt.Errorf("read the merged head of %s's pull request #%d for its next change's start: %w", issue.Key, issue.Merge.Number, err)
 	}
@@ -6842,9 +6844,10 @@ func (r *outbox) mergedHeadFromGitHub(ctx context.Context, issue record.Issue) (
 }
 
 // pullRequestOnGitHub reads pull request number of issue's repository from GitHub, the
-// repository the issue's record names (pullRequestOnGitHubIn). The next change's start reads the
-// merged head with it (mergedHeadFromGitHub), and the close read the fields an incomplete merge
-// snapshot that names no repository lacks (closeRead's completeSnapshotFromGitHub).
+// repository the issue's record names (pullRequestOnGitHubIn): the pull request a merge snapshot
+// that names no repository names (snapshotPullRequestOnGitHub), which the next change's start reads
+// the merged head of (mergedHeadFromGitHub) and the close read the fields an incomplete snapshot
+// lacks of (closeRead's completeSnapshotFromGitHub).
 func (r *outbox) pullRequestOnGitHub(ctx context.Context, issue record.Issue, number int) (githubPullRequest, ghrepo.Repository, error) {
 	recorded, err := issue.Repository()
 	if err != nil {

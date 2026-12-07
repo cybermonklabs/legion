@@ -11,18 +11,20 @@ import (
 )
 
 // A leave at no merge (here the departure of the issue beneath, which judges the root's close again
-// with no merge applied) opens the check of the merge of the set that landed last (dispatch://INFRA-5910
-// D6: the check of the newest merge of the set). LEGION-208, in merging, waits for LEGION-209 beneath
-// it. It links acme/deploy#6990, which merged at 09:00 before its link was read: the first read
-// records it merged, with GitHub's updated_at of 09:00 and no merge time, since the read carries
-// none. Its own #42, last pushed at 08:00, merges at 10:00. Then LEGION-209 leaves, and LEGION-208
-// closes: its check is of #42's merge, the one that landed last, whichever order the newest is
-// read by, GitHub's merge times or the order the daemon applied the merges.
+// with no merge applied) takes as the merge snapshot the merge of the set that landed last
+// (dispatch://INFRA-5910 D6: the newest merge of the set), and the read of the checks opens a check
+// of each merge of the run. LEGION-208, in merging, waits for LEGION-209 beneath it. It links
+// acme/deploy#6990, which merged at 09:00 before its link was read: the first read records it
+// merged, with GitHub's updated_at of 09:00 and no merge time, since the read carries none. Its own
+// #42, last pushed at 08:00, merges at 10:00. Then LEGION-209 leaves, and LEGION-208 closes: its
+// snapshot is #42's merge, the one that landed last, whichever order the newest is read by, GitHub's
+// merge times or the order the daemon applied the merges, and a check of #42's merge and one of
+// #6990's stand.
 //
 // The fault it catches: a choice of the newest merge that compares merge times only where both
 // pull requests carry one and otherwise the moment GitHub last changed each (mergedAfter,
 // record.PullRequest.ChangedAfter), under which #42's 08:00 push is weighed against #6990's 09:00
-// update rather than #42's 10:00 merge, and the check opens on #6990, the older merge.
+// update rather than #42's 10:00 merge, and the snapshot is #6990, the older merge.
 func TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -56,9 +58,10 @@ func TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast(t *testing
 		Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
 	closedDone(t, pool, root.Key, child.Key+"'s leave")
 	readTheChecks(t, pool, apply, root.Key)
-	check := productionCheck(t, pool, root.Key)
-	if check == nil || check.Repo != "sjawhar/legion" || check.Number != 42 || check.MergeSHA != "merge-42" {
-		t.Fatalf("after the close of %s at %s's leave its check = %+v, want the check of #42's merge at 10:00, which landed after %s's at 09:00",
-			root.Key, child.Key, check, linkedPR)
+	if got := storedIssue(t, pool, root.Key).Merge; got.Repo != "sjawhar/legion" || got.Number != 42 || got.SHA != "merge-42" {
+		t.Fatalf("after the close of %s at %s's leave its merge snapshot = %+v, want #42's merge at 10:00, which landed after %s's at 09:00",
+			root.Key, child.Key, got, linkedPR)
 	}
+	checkOfEachMerge(t, pool, root.Key, "the close of "+root.Key+" at "+child.Key+"'s leave",
+		record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
 }

@@ -2331,10 +2331,10 @@ func MergeMadeAt(pr *PullRequest) time.Time {
 // CompareMergeTimes orders the merges of two pull requests of an issue's set by the moments GitHub
 // made them (MergeMadeAt), the one rule of the newest merge of the set (dispatch://INFRA-5910 D6):
 // negative where a merged before b, positive where a merged after b, and 0 at one moment, which
-// each reader breaks by a rule of its own and only then. The leave of an issue takes by it the
-// merge whose production check it opens (workflow's checkMergeAtLeave), a tie going to the merge
-// the daemon applied last, and a clear the merge it keeps as the issue's snapshot (clearedMerge), a
-// tie going to the task's own pull request.
+// each reader breaks by a rule of its own and only then. The move into verifying takes by it the
+// merge it writes as the issue's merge snapshot (workflow's newestMergeOfRun), a tie going to the
+// merge the daemon applied last, and a clear the merge it keeps as the issue's snapshot
+// (clearedMerge), a tie going to the task's own pull request.
 func CompareMergeTimes(a, b *PullRequest) int {
 	return MergeMadeAt(a).Compare(MergeMadeAt(b))
 }

@@ -27,19 +27,19 @@ func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequ
 	return read
 }
 
-// The check an issue's leave opens is of the merge of its set that GitHub made last, by GitHub's
-// merge time (merged_at), whatever order the daemon heard the merges in (dispatch://INFRA-5910 D6,
-// v16): the order in which webhooks and reads arrive is chance. LEGION-208, in merging, links
-// acme/deploy#6990, which GitHub merged at 09:00, and its own #42 merges at 10:00. #42's merge
-// event comes first, and #6990 holds the close; #6990's merge reaches the daemon after it, once as
-// its merge event and once as the read of its link, owed until then, whose answer GitHub last
-// changed at 10:30. The close happens at #6990's merge, and its check is of #42's, made last.
+// The merge snapshot an issue's move into verifying takes is the merge of its set that GitHub made
+// last, by GitHub's merge time (merged_at), whatever order the daemon heard the merges in
+// (dispatch://INFRA-5910 D6, v16): the order in which webhooks and reads arrive is chance. Each
+// merge of the run then opens a check of its own. LEGION-208, in merging, links acme/deploy#6990,
+// which GitHub merged at 09:00, and its own #42 merges at 10:00. #42's merge event comes first, and
+// #6990 holds the close; #6990's merge reaches the daemon after it, once as its merge event and once
+// as the read of its link, owed until then, whose answer GitHub last changed at 10:30. The close
+// happens at #6990's merge, its snapshot is #42's, made last, and a check of each merge stands.
 //
-// The fault it catches: a leave that takes the merge the close happens at, the one the daemon
-// applied last, ahead of GitHub's merge times (round 4's checkMergeAtLeave, through
-// appliedMerge), under which the check is of #6990, which GitHub merged an hour before #42; and a
-// link read that drops GitHub's merge time (intake.LinkRead), under which #6990 is weighed by its
-// updated_at of 10:30.
+// The fault it catches: a move that takes the merge the close happens at, the one the daemon
+// applied last, ahead of GitHub's merge times (newestMergeOfRun's tie-break taken first), under
+// which the snapshot is #6990, which GitHub merged an hour before #42; and a link read that drops
+// GitHub's merge time (intake.LinkRead), under which #6990 is weighed by its updated_at of 10:30.
 func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -87,11 +87,12 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 			mustSpend(t, "the merge of "+linkedPR+" at 09:00, heard after #42's", apply("merged-6990", tc.merged(root.Key)))
 			closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 			readTheChecks(t, pool, apply, root.Key)
-			check := productionCheck(t, pool, root.Key)
-			if check == nil || check.Repo != "sjawhar/legion" || check.Number != 42 || check.MergeSHA != "merge-42" {
-				t.Fatalf("after the close of %s at the merge of %s, which GitHub made at 09:00, its check = %+v, want the check of #42's merge, made at 10:00",
-					root.Key, linkedPR, check)
+			if got := storedIssue(t, pool, root.Key).Merge; got.Repo != "sjawhar/legion" || got.Number != 42 || got.SHA != "merge-42" {
+				t.Fatalf("after the close of %s at the merge of %s, which GitHub made at 09:00, its merge snapshot = %+v, want #42's merge, made at 10:00",
+					root.Key, linkedPR, got)
 			}
+			checkOfEachMerge(t, pool, root.Key, "the close of "+root.Key+" at the merge of "+linkedPR,
+				record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
 		})
 	}
 }
@@ -214,14 +215,15 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 	}
 }
 
-// Each path that opens an issue's production check at its leave, beside the ones the tests above
-// and TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast drive, opens the check of the
-// merge of the issue's set that GitHub made last, by its merged_at (dispatch://INFRA-5910 D6, v16),
-// and no merge opens one while the issue runs. In each row two merges are in hand at the leave,
-// and the one GitHub made last is not the one the daemon heard last, or is the issue's own beside a
-// linked merge whose read GitHub last changed after it. Each of the first five paths moves the
-// issue into verifying and writes that merge as its snapshot (keepMergeOfRun), whose check the
-// read of its checks then opens (readTheChecks, openCheckAtRead; dispatch://INFRA-5580):
+// Each path that opens an issue's production checks at its leave, beside the ones the tests above
+// and TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast drive, opens the check of
+// each merge of the issue's run, and takes as the merge snapshot the merge of its set that GitHub
+// made last, by its merged_at (dispatch://INFRA-5910 D6, v16), and no merge opens a check while
+// the issue runs. In each row two merges are in hand at the leave, and the one GitHub made last is
+// not the one the daemon heard last, or is the issue's own beside a linked merge whose read GitHub
+// last changed after it. Each of the first five paths moves the issue into verifying and writes
+// that merge as its snapshot (keepMergeOfRun), and the read of its checks then opens the check of
+// each merge of the run (readTheChecks, openCheckAtRead; dispatch://INFRA-5580):
 //
 //   - the close at the branch read that follows the close without a merge of the last pull
 //     request that held it (lastClosed);
@@ -233,10 +235,10 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 //   - the close at its own merge of a member of a lingering tree (closeMerged's lingering branch);
 //   - a person's done, after the issue's own merge in reviewing, which opens no check.
 //
-// The faults it catches: a choice that ranks the merge the daemon applied last first, a link read
+// The faults it catches: a snapshot that ranks the merge the daemon applied last first, a link read
 // that drops GitHub's merge time (under which a linked merge is weighed by the read's updated_at,
-// later than the own merge), a choice that counts a merge into another issue's branch, and a
-// merge that opens a check while the issue runs.
+// later than the own merge), a merge into another issue's branch counted as a merge of the run,
+// and a merge that opens a check while the issue runs.
 func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 	t.Parallel()
 	eight := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
@@ -256,14 +258,16 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// key is the issue whose check the row reads, and number the pull request of the merge GitHub
-		// made last that the check is of: sjawhar/legion's own, or acme/deploy#6990.
+		// key is the issue whose checks the row reads, number the pull request of the merge GitHub
+		// made last, its merge snapshot, and merges the pull request of each merge of its run, each
+		// of which has its check: sjawhar/legion's own, or acme/deploy#6990.
 		key    string
 		number int
+		merges []int
 		drive  func(t *testing.T, r rig)
 	}{
 		{
-			name: "the close after the last pull request that held it closes without a merge", key: "LEGION-208", number: 42,
+			name: "the close after the last pull request that held it closes without a merge", key: "LEGION-208", number: 42, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				other := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7000}
@@ -280,7 +284,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "the entry into merging on its own pull request merged already", key: "LEGION-208", number: 42,
+			name: "the entry into merging on its own pull request merged already", key: "LEGION-208", number: 42, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Retro)
 				seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
@@ -295,7 +299,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "the boot's sweep", key: "LEGION-208", number: deployLink.Number,
+			name: "the boot's sweep", key: "LEGION-208", number: deployLink.Number, merges: []int{42, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				linkDeploy(t, r.pool, r.apply, root.Key, "", 2, "fix/deploy")
@@ -311,7 +315,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: 42,
+			name: "a linked merge into another issue's branch that ends the hold", key: "LEGION-208", number: 42, merges: []int{42},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Merging)
 				seedIssue(t, r.pool, record.Issue{Key: "LEGION-300", Repo: "acme/deploy", DefaultBranch: "main", GitHubRepo: "acme/deploy", Tree: "LEGION-300",
@@ -332,7 +336,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "the close at its own merge of a member of a lingering tree", key: "LEGION-209", number: deployLink.Number,
+			name: "the close at its own merge of a member of a lingering tree", key: "LEGION-209", number: deployLink.Number, merges: []int{43, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Implementing)
 				child := stepChild(t, r.pool, "LEGION-209", phase.Merging, nil)
@@ -350,7 +354,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			},
 		},
 		{
-			name: "a person's done after its own merge in reviewing, which opens no check", key: "LEGION-209", number: 43,
+			name: "a person's done after its own merge in reviewing, which opens no check", key: "LEGION-209", number: 43, merges: []int{43, deployLink.Number},
 			drive: func(t *testing.T, r rig) {
 				root := stepRoot(t, r.pool, phase.Implementing)
 				child := stepChild(t, r.pool, "LEGION-209", phase.Reviewing, nil)
@@ -375,13 +379,21 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 			clock := &checkClock{now: stepClock}
 			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 			tc.drive(t, rig{pool: pool, engine: engine, apply: applyFacts(t, pool, engine)})
-			repo, sha := "sjawhar/legion", fmt.Sprintf("merge-%d", tc.number)
-			if tc.number == deployLink.Number {
-				repo = deployLink.Repo
+			merge := func(number int) record.Merge {
+				if number == deployLink.Number {
+					return record.Merge{Repo: deployLink.Repo, Number: number, SHA: fmt.Sprintf("merge-%d", number)}
+				}
+				return record.Merge{Repo: "sjawhar/legion", Number: number, SHA: fmt.Sprintf("merge-%d", number)}
 			}
-			if check := productionCheck(t, pool, tc.key); check == nil || check.Repo != repo || check.Number != tc.number || check.MergeSHA != sha {
-				t.Fatalf("after the leave of %s its check = %+v, want the check of %s#%d at %s, the merge GitHub made last", tc.key, check, repo, tc.number, sha)
+			want := merge(tc.number)
+			if got := storedIssue(t, pool, tc.key).Merge; got.Repo != want.Repo || got.Number != want.Number || got.SHA != want.SHA {
+				t.Fatalf("after the leave of %s its merge snapshot = %+v, want %s#%d at %s, the merge GitHub made last", tc.key, got, want.Repo, want.Number, want.SHA)
 			}
+			merges := make([]record.Merge, 0, len(tc.merges))
+			for _, number := range tc.merges {
+				merges = append(merges, merge(number))
+			}
+			checkOfEachMerge(t, pool, tc.key, "the leave of "+tc.key, merges...)
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,28 +37,37 @@ var (
 )
 
 // startMergedRig is an outbox over a fresh database holding LEGION-208, with GitHub answering the
-// pull requests pulls names and recording whether its pulls endpoint was read (readPull).
+// pull requests pulls names in acme/widgets, the issue's own repository, and deployPulls names in
+// acme/deploy, a repository the issue links a pull request of, and recording whether its pulls
+// endpoint was read (readPull) and each path of it that was read (pullPaths).
 type startMergedRig struct {
-	t        *testing.T
-	runner   *outbox
-	issue    record.Issue
-	pulls    map[int]string
-	readPull bool
+	t           *testing.T
+	runner      *outbox
+	issue       record.Issue
+	pulls       map[int]string
+	deployPulls map[int]string
+	readPull    bool
+	pullPaths   []string
 }
 
 func newStartMergedRig(t *testing.T, merge record.Merge) *startMergedRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	rig := &startMergedRig{t: t, pulls: map[int]string{}}
+	rig := &startMergedRig{t: t, pulls: map[int]string{}, deployPulls: map[int]string{}}
 	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		pulls := rig.pulls
 		number, isPull := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/pulls/")
+		if deployNumber, isDeployPull := strings.CutPrefix(r.URL.Path, "/repos/acme/deploy/pulls/"); isDeployPull {
+			pulls, number, isPull = rig.deployPulls, deployNumber, true
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets":
 			_, _ = w.Write([]byte(`{"full_name":"acme/widgets","default_branch":"main","node_id":"R_kgDOwidgets"}`))
 		case r.Method == http.MethodGet && isPull:
 			rig.readPull = true
-			head, found := rig.pulls[atoiOrZero(number)]
+			rig.pullPaths = append(rig.pullPaths, r.URL.Path)
+			head, found := pulls[atoiOrZero(number)]
 			if !found {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"message":"Not Found","status":"404"}`))
@@ -149,6 +159,9 @@ func TestANextChangeStartWithNoHeadOnItsRowTakesTheMergeSnapshotsHead(t *testing
 // reads the head GitHub answers for the merged pull request the snapshot names
 // (issue.Merge.Number) and writes it onto the merge snapshot (record.Store.FillMergeHead), so the
 // record names that head from then on and a later start of the same change reads GitHub no more.
+// It reads that pull request in the repository the snapshot names (snapshotPullRequestOnGitHub):
+// a snapshot of a linked merge of acme/deploy#7 reads acme/deploy's #7, and not the issue's own
+// repository's #7, another pull request whose head is no merge of the issue.
 func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12})
@@ -173,6 +186,20 @@ func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	if r.readPull {
 		t.Fatal("second startMergedHead read GitHub again, want it to take the head written onto the merge snapshot")
 	}
+
+	t.Run("a snapshot of a linked merge of another repository", func(t *testing.T) {
+		t.Parallel()
+		r := newStartMergedRig(t, record.Merge{Number: 7, Repo: "acme/deploy"})
+		r.pulls[7] = startMergedSnapshotHead
+		r.deployPulls[7] = startMergedGitHubHead
+		head, err := r.runner.startMergedHead(context.Background(), r.issue, at)
+		if err != nil || head != startMergedGitHubHead {
+			t.Fatalf("startMergedHead = %q, %v; want GitHub's merged head %s of acme/deploy#7", head, err, startMergedGitHubHead)
+		}
+		if want := []string{"/repos/acme/deploy/pulls/7"}; !slices.Equal(r.pullPaths, want) {
+			t.Fatalf("startMergedHead read the pull requests %v from GitHub, want %v: the snapshot names acme/deploy#7", r.pullPaths, want)
+		}
+	})
 }
 
 // Where no place gives a merged head, the start reads none, so its caller's start waits: the owning

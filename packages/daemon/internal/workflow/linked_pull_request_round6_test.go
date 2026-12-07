@@ -70,7 +70,7 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckWhenTheNextRunLeavesBeforeItsFirs
 // the clear deleted the merge for good.
 //
 // The fault it catches: a read the clear queued that records the merged #43 again, which a leave
-// that counts the issue's own merge whenever GitHub made it (checkMergeAtLeave) takes as the run's,
+// that counts the issue's own merge whenever GitHub made it (mergesOfRun) takes as the run's,
 // under which the done opens the check of a merge made before the run began.
 func TestTheOwnMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 	t.Parallel()

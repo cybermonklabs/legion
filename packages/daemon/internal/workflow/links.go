@@ -336,7 +336,7 @@ func (e *Engine) forkHead(head, base string) bool { return head == "" || !e.same
 // merged), so the first read of a link whose pull request GitHub merged in the run, before that
 // read, records the merge, its commit and GitHub's merge time, as the merge's event would, and tells the
 // architect (mergedNotOwn); the move of the issue's merge weighs that merge by that time
-// (keepMergeOfRun, checkMergeAtLeave), and a merge event delivered after the read finds the row
+// (keepMergeOfRun, newestMergeOfRun), and a merge event delivered after the read finds the row
 // merged and does nothing again.
 //
 // A pull request that GitHub merged or closed before the issue's run began is no part of that run
@@ -532,7 +532,7 @@ func (e *Engine) ownOfLinkRead(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // ownOfRow says whether pr, a row the record holds of a pull request of issue, is the issue's own
-// as a leave takes it (checkMergeAtLeave, record.Store.MergePullRequestRow) and as its merge's own
+// as a leave takes it (mergesOfRun, record.Store.MergePullRequestRow) and as its merge's own
 // handler does (merged): the own pull request of the task that merges, linked or not (ownOfTask, on
 // the scope of its branch, pullRequestScope).
 func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (bool, error) {
@@ -576,12 +576,13 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 // judged again (judgeMergeWait), at pr's merge. It opens no production check while the issue is in
 // the workflow (dispatch://INFRA-5910 D6): the move into verifying that the judge makes writes the
 // merge of the set GitHub made last as the issue's merge snapshot (keepMergeOfRun,
-// checkMergeAtLeave), pr's or another's, whatever order the daemon heard them in, and verifying
-// opens the check of it (openCheckAtRead). Where the issue waits in verifying already, the judge
-// writes pr's merge as the snapshot where GitHub made it after the snapshot's, and the issue enters
-// verifying again at it (judgeVerifyingSet), so the check that opens there is pr's. A pull request
-// that is neither linked nor on a branch held by the issue is none of its set, and its merge tells
-// nobody.
+// newestMergeOfRun), pr's or another's, whatever order the daemon heard them in, and the read in
+// verifying opens the check of each merge of the run, pr's among them (openCheckAtRead,
+// openChecksInVerifying). Where the issue waits in verifying already, the judge writes pr's merge
+// as the snapshot where GitHub made it after the snapshot's, and the issue enters verifying again
+// at it (judgeVerifyingSet); either way pr's check opens at a later read in verifying or at the
+// leave, beside the checks that stand. A pull request that is neither linked nor on a branch held
+// by the issue is none of its set, and its merge tells nobody.
 func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest) error {
 	issue := s.issue
 	if !pr.Linked && !s.plan.HoldsBranch(issue, pr.Repo, pr.Branch) {

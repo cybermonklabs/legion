@@ -126,11 +126,11 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 // earlier merge opens a check or closes the issue. LEGION-208's own #42 merges at 09:00 and the
 // issue waits in verifying. A person links acme/deploy#6990, whose read finds it merged at 10:00. A
 // read of the checks begun before that read is then applied and opens nothing; the next read opens
-// the production check of #6990's merge.
+// the production check of #6990's merge and the one of #42's, each merge of the run having its own.
 //
 // The fault it catches: a merge in verifying that leaves the snapshot where the move into verifying
 // wrote it (mergedNotOwn's judge returning for an issue that does not await its merge), under which
-// the read made at #42's merge opens the check of #42, made an hour before #6990.
+// the read made at #42's merge counts and opens the check of #42 alone, made an hour before #6990.
 func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -171,9 +171,8 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 	closedDone(t, pool, root.Key, "a read begun before the merge of "+linkedPR)
 
 	readTheChecks(t, pool, apply, root.Key)
-	if check := productionCheck(t, pool, root.Key); check == nil || check.Repo != deployLink.Repo || check.Number != deployLink.Number || check.MergeSHA != "merge-6990" {
-		t.Fatalf("after the read of the checks of %s its check = %+v, want the check of %s at merge-6990", root.Key, check, linkedPR)
-	}
+	checkOfEachMerge(t, pool, root.Key, "the read of the checks of "+root.Key,
+		record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
 }
 
 // The close-waits notice of an entry into verifying names, as owner/name#number, the merge whose
@@ -332,7 +331,7 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 // row the record holds open or closed, under which the row stands merged for every reader of a
 // merged row (the leave, PhaseFinished, pickOwnRow), the architect is told of it, and the entry
 // into merging takes a merge that counts for no leave of the run (closeMerged with
-// checkMergeAtLeave finding none) as main does, under which the issue waits in verifying on that
+// newestMergeOfRun finding none) as main does, under which the issue waits in verifying on that
 // merge and the read there opens the check of #43; and a merge event with no merged_at placed by
 // the head's last change, under which it records nothing of the run's own merge and the issue waits
 // in merging with no way out.
@@ -495,7 +494,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 //
 // The fault it catches: a first phase that writes the run's start after the merge the run counted
 // while it had no start, under which that merge counts for no leave of the run (madeInRun), the
-// entry into merging finds no merge of the run (checkMergeAtLeave), and the issue waits in merging
+// entry into merging finds no merge of the run (newestMergeOfRun), and the issue waits in merging
 // with no way out.
 func TestAnOwnMergeRecordedBeforeTheRunStartsIsTheRunsMerge(t *testing.T) {
 	t.Parallel()
@@ -607,7 +606,7 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 //     and the architect told so, and LEGION-209 stays in reviewing, as on main.
 //
 // The faults it catches: an entry into merging that takes that merge in hand with no merge of the
-// run (closeMerged with checkMergeAtLeave finding none) and reads no merge, under which the fact
+// run (closeMerged with newestMergeOfRun finding none) and reads no merge, under which the fact
 // fails, or moves the issue nowhere, under which it waits in merging with no way out; a leave that
 // finds no merge of the run and takes none, under which the done opens no check; a leave that
 // takes the snapshot's merge whatever the record holds, under which the done after the rerun opens

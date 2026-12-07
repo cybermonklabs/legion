@@ -449,10 +449,11 @@ func changeResolved(issue record.Issue, view closeView) bool {
 // endChange ends the issue's open next change with no pull request, once each reason it carries
 // is resolved (D7, B08): issues.next_change is cleared, the issue stands in verifying again with
 // a new entry in its stored wait, which says that the change ended and how, a read of the checks
-// is queued, and a production check of this generation opens at the retained merge where the
-// project runs one, nothing beneath it is in the workflow and no pull request of its set holds its
-// close (checkHeldBack, as the read in verifying holds it: openCheckAtRead); where one holds it,
-// the check opens at the read that follows the end of the hold (judgeVerifyingSet). A start row
+// is queued, and the production checks of this generation open at the retained merge and at each
+// other merge of the run (openChecksInVerifying) where the project runs one, nothing beneath it is
+// in the workflow and no pull request of its set holds its close (checkHeldBack, as the read in
+// verifying holds it: openCheckAtRead); where one holds it, the checks open at the read that
+// follows the end of the hold (judgeVerifyingSet). A start row
 // of the change's phases is stale from then on, since the phase changed. Each task of the change's
 // run ends where it stands, done (endTasks, as a leave ends them: endTaskWithLeave), so the issue
 // stands in verifying over the done of its tasks (derivedStanding), whatever the change's plan's
@@ -503,11 +504,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, ended.Tree)
-	if err != nil {
-		return err
-	}
-	return e.openCheck(ctx, tx, ended, ended.Merge, lingers)
+	return e.openChecksInVerifying(ctx, tx, ended, after.facts.Production)
 }
 
 // changeMerged ends the issue's open next change at its merge: issues.next_change is cleared and
