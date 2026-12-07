@@ -373,6 +373,54 @@ test("a Stop's answer waits until its withdrawal is on disk, however slow the re
   }
 })
 
+// The Stop names a Send only once the session's record of its withdrawal is on disk, since Dispatch
+// marks Not run every message the answer names. A Send whose record could not be written is left
+// out of the answer, and its frame, which has read the withdrawal already, never writes it: the
+// Send is answered with an error reply on its attempt instead, so the person is told it did not run.
+test("a Stop whose withdrawal record could not be written leaves the Send out of its answer and answers it with an error reply", async () => {
+  const acceptance = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const written = Promise.withResolvers<void>()
+  void written.promise.catch(() => undefined)
+  const rig = await bridge(
+    async () => {
+      acceptance.resolve()
+      await release.promise
+    },
+    { entered: () => written.reject(new Error("the disk is full")), written: written.promise },
+  )
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery)
+    await acceptance.promise
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    const stop = await rig.next(0)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [] })
+    expect(rig.logs).toContain(
+      `envoy-channel: could not record that a Stop withdrew message ${messageId(1)} — the disk is full\n`,
+    )
+    // The error reply is one action on the attempt's owner, which the open accept holds.
+    release.resolve()
+    expect(await sent).toBe("refused")
+    expect(rig.replies).toEqual([
+      {
+        id: messageId(1),
+        error:
+          "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
+      },
+    ])
+    // The next line the bridge is handed is this notice: the Send never reached it.
+    const notice = rig.delivery.notice("non-person message")
+    const next = await rig.next(1)
+    expect(next.line.content).toBe("non-person message")
+    next.answer({ ok: true })
+    await notice
+  } finally {
+    release.resolve()
+    rig.close()
+  }
+})
+
 test("Stop holds an accepted slash command until its atomic host handoff, then withdraws it", async () => {
   const rig = await bridge(async (id) => (id === messageId(2) ? "/compact" : undefined))
   try {
@@ -785,7 +833,7 @@ function terminalStop(
   const stop = createClaudeStop({
     inboxSocket: undefined,
     stopSocket: undefined,
-    markWaiting: input.mark ?? (() => ({ finish: () => [] })),
+    markWaiting: input.mark ?? (() => ({ finish: async () => [] })),
     sessionId: input.sessionId ?? (() => SESSION),
     log: (line) => logs.push(line),
     tmux: { mod, pane },
@@ -916,7 +964,7 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
   const finishes: boolean[] = []
   const mark = () => ({
-    finish: (stopped: readonly string[] | undefined) => {
+    finish: async (stopped: readonly string[] | undefined) => {
       finishes.push(stopped !== undefined)
       return []
     },
@@ -975,7 +1023,7 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
         return committing.promise
       },
       mark: () => ({
-        finish: (stopped) => {
+        finish: async (stopped) => {
           finishes.push(stopped)
           return stopped === undefined ? [] : [messageId(12)]
         },
@@ -1004,7 +1052,7 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
   const reason = "Claude Code did not append the withdrawal note"
   const finishes: (readonly string[] | undefined)[] = []
   const mark = () => ({
-    finish: (stopped: readonly string[] | undefined) => {
+    finish: async (stopped: readonly string[] | undefined) => {
       finishes.push(stopped)
       return []
     },
@@ -1127,7 +1175,7 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
         sessionId: () => session,
         signal: abort.signal,
         mark: () => ({
-          finish: (stopped) => {
+          finish: async (stopped) => {
             finishes.push(stopped !== undefined)
             return []
           },

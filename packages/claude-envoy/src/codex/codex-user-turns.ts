@@ -203,9 +203,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     const actorId = options.sessionId()
     await options.nativeReady?.()
     checkActor(actorId)
-    await recoverCommandReplies(options, CODEX_COMMAND_REFUSAL, actorId, (step) =>
-      logQueuedRecovery(log, step),
-    )
+    await recoverCommandReplies(options, CODEX_COMMAND_REFUSAL, actorId)
     await recoverReservations({
       actorId,
       dispatch: async () => {
@@ -250,7 +248,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       return recovering
     },
     commandRefusal: CODEX_COMMAND_REFUSAL,
-    async prepare(rendered, checkRecipient, startHandoff, frame, _guardWrite, handoffEnds) {
+    async prepare(rendered, checkRecipient, startHandoff, { frame, handoffEnds } = {}) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
@@ -310,24 +308,24 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           )
         },
       })
+      if (accepted === undefined) {
+        check()
+        return undefined
+      }
+      const { delivery, turn, endHandoff } = accepted
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
       try {
         // A legacy accept has no receipt recovery. Return its disposition even after closure so
         // the original relay can post its moved-Send reply; handoff still checks before any work.
-        if (accepted?.receipt !== "legacy") check()
-      } catch (error) {
-        accepted?.endHandoff()
-        throw error
-      }
-      if (accepted === undefined) return undefined
-      const { delivery, turn, endHandoff } = accepted
-      const key = handledAttemptKey(delivery.id, delivery.attempt)
-      if (accepted.receipt === "settled" || accepted.receipt === "written") {
-        try {
+        if (accepted.receipt !== "legacy") check()
+        if (accepted.receipt === "settled" || accepted.receipt === "written") {
           await actOnAttempt(key, () => settleReservation(reservations, key, accepted))
-        } finally {
           endHandoff()
+          return { handoff: startHandoff }
         }
-        return { handoff: startHandoff }
+      } catch (error) {
+        endHandoff()
+        throw error
       }
       if (turn.body.startsWith("/")) {
         return {

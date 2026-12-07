@@ -895,6 +895,10 @@ function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise
 
 const AGENT_STREAM_STOP_REPLY_LIMIT = 16;
 const NO_AGENT_STREAM_ABORT = "This Oh My Pi build gives its extensions no abort.";
+/** The error reply of a Send a Stop withdrew that no `stopped` answer named
+ *  (`answerUnnamedWithdrawals`). */
+const STOP_WITHDREW_SEND =
+  "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.";
 
 type AgentStreamStopReply = {
   readonly transport: SessionInbound;
@@ -907,8 +911,8 @@ type AgentStreamTurn = {
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
     /** The person's Sends this stop withdrew while the plugin still held them
-     *  (`withdrawHeldSends`), which its answer names. */
-    readonly withdrawn: string[];
+     *  (`withdrawHeldSends`), which its `stopped` answer names. */
+    readonly withdrawn: DispatchDelivery[];
     timer?: NodeJS.Timeout;
     failure?: string;
   };
@@ -1211,7 +1215,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     },
     outcomeSaved: (address) => commandOutcomes.saved(address),
     warn: warnDeliveryWrite,
-    // The point a run waits for before it lets the attempt's holder go.
+    // Says when a recovery step waits behind another action on its attempt, and when that step
+    // ends, so a test can wait for the first line before it lets that other action go.
     queued: (step) => {
       logger.info("envoy: a recovery of a person's Send waits behind another action on it", {
         attempt: step.key,
@@ -1239,10 +1244,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // A same-id return can receive the frame again before its former relay's accept answers.
   // Wait for that answer to be classified before deciding whether this copy can become a card.
   const acceptingDispatchAttempts = new Map<string, Promise<UserTurnHandoff | "withdrawn">>();
-  // The person's Sends whose accept is open now, by `commandAddressKey`: a Stop withdraws them,
-  // since Oh My Pi does not have them yet (`withdrawHeldSends`).
-  const openUserTurnAccepts = new Map<string, CommandAddress>();
+  // The person's Sends whose first accept of an attempt this process never handled before is open
+  // now, by `commandAddressKey`: a Stop withdraws them, since Oh My Pi does not have them yet
+  // (`withdrawHeldSends`).
+  const openUserTurnAccepts = new Map<
+    string,
+    { readonly address: CommandAddress; readonly delivery: DispatchDelivery }
+  >();
   const movedSendReplies = new Set<Promise<void>>();
+  // The error replies of the Sends a Stop withdrew that no `stopped` answer named
+  // (`answerUnnamedWithdrawals`), which shutdown waits for.
+  const withdrawnSendReplies = new Set<Promise<void>>();
   // The session ids this instance noted a person's turn under (`noteTypedUserTurn`,
   // `noteInjectedUserTurn`). The record is process-wide, and an ACP host serves several top-level
   // sessions in one process, each with its own instance: leaving an id forgets only the turns
@@ -2040,9 +2052,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     });
 
-  // Each reply posted on a person's Send or Aside attempt is one action on the attempt's owner
-  // (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), as its accept and its handoff to Oh My
-  // Pi are, so no two paths of this process answer one attempt at once.
+  // Each refusal and reply posted on a person's Send or Aside attempt is one action on the
+  // attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), as its accept and its
+  // handoff to Oh My Pi are, so no two paths of this process answer one attempt at once. Two posts
+  // do not take it: the moved-Send reply (`replyToMovedSend`), which goes out as a relay closes and
+  // must not hold up the returned copies of its frame, and the reply to a command a restart
+  // interrupted (`recoverInterruptedCommands`), which `ownedCommands` keeps every other path of
+  // this process from answering.
   const postAttemptReply = (
     delivery: DispatchDelivery,
     result: { readonly body?: string; readonly error?: string },
@@ -2728,7 +2744,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // A Send a Stop withdrew while its accept was open (`withdrawHeldSends`) answers "withdrawn",
-  // whatever the accept answered: it never reaches Oh My Pi, as a turn or as a card.
+  // whatever the accept answered: it never reaches Oh My Pi, as a turn or as a card. Only a frame's
+  // first accept of an attempt this process never handled before is open for a Stop to withdraw:
+  // a frame that recovers an attempt already handled may be one Oh My Pi already has.
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
@@ -2739,20 +2757,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     frameDone: Promise<void>
   ): Promise<UserTurnHandoff | "withdrawn"> => {
     const scoped = commandAddressKey(address);
-    openUserTurnAccepts.set(scoped, address);
+    const fresh = !handledDispatchAttempts.has(key);
+    if (fresh) openUserTurnAccepts.set(scoped, { address, delivery: rendered.delivery });
     let answered: UserTurnHandoff;
     try {
       answered = await acceptedUserTurn(rendered, owner, address, frame, frameDone);
     } finally {
-      openUserTurnAccepts.delete(scoped);
+      if (fresh) openUserTurnAccepts.delete(scoped);
     }
     // The Stop's withdrawal and the accept's answer, read as one action on the attempt.
     const accepted = await actOnAttempt(key, () => {
       if (nativeWrites.withdrawn(address)) return "withdrawn" as const;
-      if (typeof answered !== "object" || answered.turn.messageId !== address.message_id) {
-        return answered;
-      }
-      nativeWrites.accepted(address, answered);
+      if (typeof answered === "object" && answered.turn.messageId === address.message_id)
+        nativeWrites.accepted(address, answered);
       return answered;
     });
     if (typeof accepted !== "object") {
@@ -4397,15 +4414,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // record before it counts (`NativeWriteReceipts.withdraw`), whatever the accept answers later,
   // and takes no turn at the attempt's owner, which the open accept holds: the record only ever
   // adds the withdrawal, and the accept's answer reads it as its action on the attempt
-  // (`acceptForHandoff`). The Stop's answer names each one so recorded, and only those, so
-  // Dispatch marks Not run no Send this session could still write after a restart. A Send whose
-  // record could not be written is not withdrawn, and goes on as if the Stop came after it.
-  const withdrawHeldSends = (session: string): string[] => {
-    const withdrawn: string[] = [];
-    for (const address of openUserTurnAccepts.values()) {
+  // (`acceptForHandoff`). The Stop's `stopped` answer names each one so recorded, and only those,
+  // so Dispatch marks Not run no Send this session could still write after a restart; one that no
+  // such answer names is answered with an error reply instead (`answerUnnamedWithdrawals`). A Send
+  // whose record could not be written is not withdrawn, and goes on as if the Stop came after it.
+  const withdrawHeldSends = (session: string): DispatchDelivery[] => {
+    const withdrawn: DispatchDelivery[] = [];
+    for (const { address, delivery } of openUserTurnAccepts.values()) {
       if (address.session_id !== session) continue;
       try {
-        if (nativeWrites.withdraw(address)) withdrawn.push(address.message_id);
+        if (nativeWrites.withdraw(address)) withdrawn.push(delivery);
       } catch (error) {
         logger.warn("envoy: could not record that a Stop withdrew a person's Send", {
           attempt: address.attempt,
@@ -4417,22 +4435,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return withdrawn;
   };
 
+  // Dispatch marks a withdrawn Send Not run only from a `stopped` answer that names it. Each Send
+  // the turn's Stop withdrew that no such answer names, because the abort failed, every held reply
+  // expired before the turn ended, or the plugin shut down first, is answered with an error reply
+  // on its attempt instead, as one action on the attempt's owner (`postAttemptReply`): its record
+  // keeps it from Oh My Pi, so the person is told it did not run.
+  const answerUnnamedWithdrawals = (turn: AgentStreamTurn): void => {
+    for (const delivery of turn.stop?.withdrawn.splice(0) ?? []) {
+      const reply = underWay(turn.session, () =>
+        postAttemptReply(delivery, { error: STOP_WITHDREW_SEND }, turn.session)
+      )
+        .catch((error: unknown) => {
+          logger.warn("envoy: could not tell a person that a Stop withdrew their Send", {
+            attempt: delivery.attempt,
+            error: messageFor(error),
+            messageID: delivery.id,
+          });
+        })
+        .finally(() => withdrawnSendReplies.delete(reply));
+      withdrawnSendReplies.add(reply);
+    }
+  };
+
   const settleAgentStreamTurn = (): void => {
     const turn = agentStreamTurn;
     if (turn === undefined) return;
     agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
-    if (shuttingDown) return;
+    if (shuttingDown) {
+      answerUnnamedWithdrawals(turn);
+      return;
+    }
     publishAgentStreamTurn(turn.session);
     if (turn.stop === undefined) return;
     expireAgentStreamInterrupts(turn, turn.stop);
-    if (turn.stop.replies.length === 0) return;
+    if (turn.stop.replies.length === 0) {
+      answerUnnamedWithdrawals(turn);
+      return;
+    }
     // Oh My Pi owns its input queue. Its abort ends the turn but withdraws no message of that
     // queue: the answer names only the Sends the plugin still held (`withdrawHeldSends`).
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: turn.stop.withdrawn,
+      withdrawn: turn.stop.withdrawn.map((delivery) => delivery.id),
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
   };
@@ -4482,8 +4528,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       expiresAt: performance.now() + AGENT_STREAM_INTERRUPT_ANSWER_MS,
     });
     timeAgentStreamInterrupts(turn, stop);
-    for (const id of withdrawHeldSends(session)) {
-      if (!stop.withdrawn.includes(id)) stop.withdrawn.push(id);
+    for (const delivery of withdrawHeldSends(session)) {
+      if (!stop.withdrawn.some((held) => held.id === delivery.id)) stop.withdrawn.push(delivery);
     }
     if (abortCalled) return;
     // The abort can emit agent_end before it returns. Hold the reply first, and do not wait:
@@ -4522,6 +4568,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           reason: stop.failure,
         })
       );
+      answerUnnamedWithdrawals(turn);
     }
   };
 
@@ -6701,6 +6748,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
         Promise.allSettled([
           ...movedSendReplies,
+          ...withdrawnSendReplies,
           ...movedBtwReplies.values(),
           ...returnedCommandReplies,
         ])

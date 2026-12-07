@@ -13,6 +13,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   acceptUserTurn,
   type QueuedRecovery,
@@ -1041,14 +1042,6 @@ function reservedSession(input: {
   };
 }
 
-/** Lets every callback the event loop holds run once: a request that nothing holds back has been
- *  made by then. */
-function drained(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setImmediate(resolve);
-  return promise;
-}
-
 // A recovery pass that comes while this process's accept of the attempt is open waits behind it
 // on the attempt's owner and asks Dispatch nothing meanwhile, whatever `/recover` would answer:
 // Dispatch's 200 once the accept committed, or its "no acceptance" before. Once the accept has
@@ -1216,7 +1209,7 @@ test("a frame of an attempt whose accept is open in this process waits for that 
   try {
     await accepting.promise;
     again = acceptUserTurn({ ...input, canRecover: () => true }).catch((error: unknown) => error);
-    await drained();
+    await turn();
     expect(calls).toEqual(["accept"]);
   } finally {
     answered.resolve();
@@ -1256,7 +1249,7 @@ test("a frame that arrives while a recovery pass's step holds its attempt waits 
   try {
     await recovering.promise;
     frame = session.frame();
-    await drained();
+    await turn();
     expect(session.calls).toEqual(["recover"]);
   } finally {
     answered.resolve();

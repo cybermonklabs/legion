@@ -150,7 +150,9 @@ export interface UserTurnState {
    *  attempt no Stop withdrew. */
   withdrawal(key: string): string | undefined
   /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
-   *  resolves once the file holding it is in place. */
+   *  resolves once the file holding it is in place. The withdrawals made before that write starts
+   *  share it. A write that fails rejects each of them and takes each back, so `withdrawal` no
+   *  longer reads it: the Send goes on as if no Stop had withdrawn it. */
   withdraw(key: string, reason: string): Promise<void>
 }
 
@@ -170,6 +172,11 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let lastWrite: Promise<void> = Promise.resolve()
   let settled = lastWrite
+  /** The write the withdrawals made since the last one started wait for (`withdraw`). */
+  let withdrawalWrite: Promise<void> | undefined
+  /** Each withdrawal that write carries, with the reason it replaced: what a failed write puts
+   *  back. */
+  const unwrittenWithdrawals = new Map<string, string | undefined>()
 
   /** Bounds apply only to settled history, never to work a restart still has to finish. */
   const pruneSettled = <Status>(records: Map<string, Status>, settled: Status): void => {
@@ -264,9 +271,27 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     },
     withdrawal: (key) => withdrawn.get(key),
     withdraw(key, reason) {
+      if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, withdrawn.get(key))
       withdrawn.set(key, reason)
       pruneWithdrawals()
-      return write()
+      withdrawalWrite ??= afterWrites(async () => {
+        withdrawalWrite = undefined
+        const carried = new Map(unwrittenWithdrawals)
+        unwrittenWithdrawals.clear()
+        try {
+          await writeAtomicStateFile(file, snapshot())
+        } catch (error) {
+          for (const [key, previous] of carried) {
+            // A withdrawal made again since this write started rides the next one, whose failure
+            // puts back what came before both.
+            if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
+            else if (previous === undefined) withdrawn.delete(key)
+            else withdrawn.set(key, previous)
+          }
+          throw error
+        }
+      })
+      return withdrawalWrite
     },
     receiptAttempts: () =>
       [...receipts].filter(([, status]) => status !== "confirmed").map(([key]) => key),

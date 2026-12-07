@@ -33,7 +33,7 @@ import {
   type FrameUserTurnDelivery,
   isUserTurnCandidate,
   type QueuedRecovery,
-  queueOnAttempt,
+  recoverOnAttempt,
   recoverReservations,
   settleReservation,
   type UserTurnAcceptFrame,
@@ -164,10 +164,17 @@ export function acceptLanded(messageId: string, error: DispatchWriteLandedError)
   return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn or card follows; the delivery waits for recovery`
 }
 
+/** What stderr says of a Stop's withdrawal of message `messageId` whose record in the session's
+ *  turn state could not be written (`UserTurnState.withdraw`). The router and the channel's Stop
+ *  (`./envoy-channel-server`) say it in these words. */
+export function withdrawalNotRecorded(messageId: string, error: unknown): string {
+  return `could not record that a Stop withdrew message ${messageId} — ${messageFor(error)}`
+}
+
 /** What stderr says when a recovery pass's step for an attempt waits behind another action on
  *  that attempt (`recoverReservations`' `queued`), and when that step has ended. Every host of
- *  this package says it in these words (`./codex/codex-user-turns`), so a run can wait for the
- *  first line before it lets the holder go. */
+ *  this package says it in these words (`./codex/codex-user-turns`), so a test can wait for the
+ *  first line before it lets that other action go. */
 export function recoveryQueuedLine(step: Pick<QueuedRecovery, "key">): string {
   return `the recovery of attempt ${step.key} waits behind another action on that attempt`
 }
@@ -309,8 +316,25 @@ export interface UserTurnRouterOptions {
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
 
+/** The outcome of a write a Stop withdrew for `reason`: "" where the Stop held the write back
+ *  itself, and otherwise the bridge's words (`UserTurnState.withdrawal`). */
+const withdrawnOutcome = (reason: string): PersonWriteOutcome =>
+  reason === "" ? "withdrawn" : { outcome: "withdrawn", reason }
+
 /** Wait for a Stop to settle before handing off an already accepted person message. */
 type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
+
+/** What the channel adds to a frame it prepares (`UserTurnRouter.prepare`). */
+interface PrepareOptions {
+  /** The relay frame, whose timing the accept reports (`UserTurnAcceptFrame`). */
+  readonly frame?: UserTurnAcceptFrame | undefined
+  /** Waits for a Stop after picture reads and before the host write. */
+  readonly guardWrite?: GuardPersonWrite
+  /** Settles once the channel is done with the frame: the frame's claim on the attempt's
+   *  handoff (`FrameUserTurnDelivery`) ends then at the latest, and otherwise when its handoff
+   *  ends. */
+  readonly handoffEnds?: Promise<unknown>
+}
 
 export type PreparedUserTurn =
   | { readonly acceptedKind: "command"; readonly handoff: () => void }
@@ -332,17 +356,12 @@ export interface UserTurnRouter {
    * The channel uses it to record commands and decide what to reply when the relay closes.
    * Check the recipient before accepting. For commands the channel guards the handoff itself;
    * for other frames, call `startHandoff` after any reads and just before starting host work.
-   * `guardWrite` waits for Stop after picture reads and before the host write. `handoffEnds`
-   * settles once the channel is done with the frame: the frame's claim on the attempt's handoff
-   * (`FrameUserTurnDelivery`) ends then at the latest, and otherwise when its handoff ends.
    */
   prepare(
     rendered: RenderInboundResult,
     checkRecipient: () => void,
     startHandoff: () => void,
-    frame?: UserTurnAcceptFrame,
-    guardWrite?: GuardPersonWrite,
-    handoffEnds?: Promise<unknown>,
+    options?: PrepareOptions,
   ): Promise<PreparedUserTurn | undefined>
   /** Identifies possible turns for admission only; Dispatch still decides whether to accept. */
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
@@ -428,7 +447,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  comes back (`prepare`). A failed record is a warning: the Stop withdrew the Send either way. */
   const recordWithdrawal = (messageId: string, key: string, reason: string): Promise<void> =>
     state.withdraw(key, reason).catch((error: unknown) => {
-      warn(`could not record that a Stop withdrew message ${messageId} — ${messageFor(error)}`)
+      warn(withdrawalNotRecorded(messageId, error))
     })
 
   const accepted = (
@@ -506,11 +525,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     > =>
       actOnAttempt(key, () => {
         const withdrawal = state.withdrawal(key)
-        if (withdrawal !== undefined) {
-          return withdrawal === ""
-            ? ("withdrawn" as const)
-            : { outcome: "withdrawn" as const, reason: withdrawal }
-        }
+        if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs.
@@ -776,7 +791,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // a bridge's withdrawal posts its reason as the refusal (`bridgeWithdrew`).
       return plain(async () => {
         startHandoff()
-        return withdrawal === "" ? "withdrawn" : { outcome: "withdrawn", reason: withdrawal }
+        return withdrawnOutcome(withdrawal)
       })
     }
     if (turn.body.startsWith("/")) {
@@ -823,9 +838,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     recover() {
       const actorId = options.sessionId()
       recovering ??= (async () => {
-        await recoverCommandReplies(options, undefined, actorId, (step) =>
-          logQueuedRecovery(options.log, step),
-        )
+        await recoverCommandReplies(options, undefined, actorId)
         await recoverReservations({
           actorId,
           dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
@@ -845,7 +858,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const { delivery } = rendered
       return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
     },
-    async prepare(rendered, checkRecipient, startHandoff, frame, guardWrite, handoffEnds) {
+    async prepare(rendered, checkRecipient, startHandoff, { frame, guardWrite, handoffEnds } = {}) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
@@ -909,36 +922,37 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 }
 
 /** A restart retries missing command replies, never the command itself. Stored replies win.
- *  Each reply is one action on its attempt's owner (`queueOnAttempt`): one whose attempt another
- *  action holds waits its turn without holding up the pass, `queued` hears of it, and it reads
- *  the command's state when its turn comes. */
+ *  Each reply is one action on its attempt's owner (`recoverOnAttempt`): one whose attempt another
+ *  action holds waits its turn without holding up the pass, `log` says so
+ *  (`logQueuedRecovery`), and it reads the command's state when its turn comes. */
 export async function recoverCommandReplies(
-  options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "warn">,
+  options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "warn" | "log">,
   refusal: string | undefined,
   actorId: string,
-  queued?: (step: QueuedRecovery) => void,
 ): Promise<void> {
   for (const [key] of options.state.unansweredCommands()) {
     const parsed = parseAttemptKey(key)
     if (parsed === undefined) continue
     const { messageId: id, attempt } = parsed
-    const step = queueOnAttempt(key, async () => {
-      try {
-        await options.state.settleCommand(key, async () => {
-          const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-          if (dispatch === undefined) return false
-          await dispatch.deliveryReply("message", id, {
-            actor: { kind: "session", id: actorId },
-            attempt,
-            body: commandRecoveryReply(options.state.command(key), refusal),
+    await recoverOnAttempt(
+      key,
+      async () => {
+        try {
+          await options.state.settleCommand(key, async () => {
+            const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+            if (dispatch === undefined) return false
+            await dispatch.deliveryReply("message", id, {
+              actor: { kind: "session", id: actorId },
+              attempt,
+              body: commandRecoveryReply(options.state.command(key), refusal),
+            })
+            return true
           })
-          return true
-        })
-      } catch (error) {
-        options.warn(`could not recover a command reply: ${messageFor(error)}`)
-      }
-    })
-    if (!step.queued) await step.done
-    else queued?.({ key, messageId: id, attempt, ended: step.done })
+        } catch (error) {
+          options.warn(`could not recover a command reply: ${messageFor(error)}`)
+        }
+      },
+      (step) => logQueuedRecovery(options.log, step),
+    )
   }
 }

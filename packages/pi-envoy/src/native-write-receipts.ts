@@ -99,25 +99,33 @@ export class NativeWriteReceipts {
     return receipt;
   }
 
+  private writeRecord(file: string, record: NativeRecord): void {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeAtomically(file, `${JSON.stringify(record)}\n`);
+  }
+
+  // Private state belongs to the original recipient even while another transcript is open.
+  // The custom record also survives compaction without reading any old message body.
+  private appendRecord(record: NativeRecord): void {
+    try {
+      this.options.append(record.session_id, NATIVE_WRITE_RECEIPT_ENTRY, record);
+    } catch (error) {
+      this.options.warn(error);
+    }
+  }
+
   private persist(receipt: Receipt): void {
     if (receipt.state === "reserved") return;
     const record: NativeRecord = { ...receipt.address, state: receipt.state };
     const file = this.file(receipt.address);
     let privateError: unknown;
     try {
-      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-      writeAtomically(file, `${JSON.stringify(record)}\n`);
+      this.writeRecord(file, record);
       receipt.dirty = false;
     } catch (error) {
       privateError = error;
     }
-    // Private state belongs to the original recipient even while another transcript is open.
-    // The custom record also survives compaction without reading any old message body.
-    try {
-      this.options.append(record.session_id, NATIVE_WRITE_RECEIPT_ENTRY, record);
-    } catch (error) {
-      this.options.warn(error);
-    }
+    this.appendRecord(record);
     if (privateError !== undefined) throw privateError;
   }
 
@@ -209,17 +217,11 @@ export class NativeWriteReceipts {
     if (receipt.state === "written" || receipt.state === "confirmed") return false;
     if (receipt.state === "withdrawn") return true;
     const record: NativeRecord = { ...receipt.address, state: "withdrawn" };
-    const file = this.file(receipt.address);
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    writeAtomically(file, `${JSON.stringify(record)}\n`);
+    this.writeRecord(this.file(receipt.address), record);
     receipt.state = "withdrawn";
     receipt.recoverNative = false;
     receipt.dirty = false;
-    try {
-      this.options.append(record.session_id, NATIVE_WRITE_RECEIPT_ENTRY, record);
-    } catch (error) {
-      this.options.warn(error);
-    }
+    this.appendRecord(record);
     return true;
   }
 
@@ -366,7 +368,7 @@ export class NativeWriteReceipts {
           },
         },
         warn: (_message, error) => this.options.warn(error),
-        ...(this.options.queued === undefined ? {} : { queued: this.options.queued }),
+        queued: this.options.queued,
       });
       return;
     }

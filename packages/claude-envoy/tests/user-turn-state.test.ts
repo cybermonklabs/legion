@@ -400,3 +400,26 @@ test("a withdrawal whose reservation is still held outlives a thousand later wit
   expect(settled.withdrawal("held#1")).toBeUndefined()
   expect(settled.withdrawal("after-settling#1")).toBe("")
 })
+
+// The withdrawals a Stop makes before the session's file is written share that one write. A
+// write that fails rejects each of them and takes each back, so the session reads none of them: no
+// Send is held back by a withdrawal a restart would not find. A withdrawal made again once the
+// file can be written is on disk as any other.
+test("the withdrawals made before a write share it, and a write that fails takes each of them back", async () => {
+  const directory = commandState()
+  const blocker = join(directory, "turns")
+  const file = userTurnStateFile(directory, "withdrawn-unwritten")
+  await writeFile(blocker, "")
+  const state = userTurnState(file, { handled: [], commands: [], rows: [] })
+  const first = state.withdraw("first#1", "")
+  const second = state.withdraw("second#1", "withdrawn by a stop of turn t1")
+  expect(second).toBe(first)
+  expect(state.withdrawal("first#1")).toBe("")
+  const results = await Promise.allSettled([first, second])
+  expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
+  expect(state.withdrawal("first#1")).toBeUndefined()
+  expect(state.withdrawal("second#1")).toBeUndefined()
+  await rm(blocker)
+  await state.withdraw("first#1", "")
+  expect((await readUserTurnState(file)).withdrawn).toEqual([["first#1", ""]])
+})

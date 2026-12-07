@@ -927,6 +927,144 @@ describe("the live view's stop", () => {
     }
   );
 
+  // A Stop's withdrawal is on disk at once, before the Stop knows its answer, and Dispatch marks a
+  // Send Not run only from a `stopped` answer that names it. Where no such answer goes out, because
+  // Oh My Pi's abort fails, every held reply expires before the turn ends, or the plugin shuts
+  // down first, the withdrawn Send is answered with an error reply on its attempt instead: it never
+  // reaches the session, and the person is told it did not run.
+  test.each(["the abort fails", "every held reply expires", "the plugin shuts down"] as const)(
+    "a Send a Stop withdrew that no stopped answer names is answered with an error reply when %s",
+    async (end) => {
+      const accepting = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      const slug = `stop-unnamed-${{ "the abort fails": "abort", "every held reply expires": "expiry", "the plugin shuts down": "shutdown" }[end]}`;
+      const { agent, context, fixture, replies, sends } = await bootDirectSession(slug, {
+        abort: () => {
+          if (end === "the abort fails") throw new Error("the host refused the abort");
+        },
+        accept: async (count) => {
+          if (count > 1) return { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+          accepting.resolve();
+          await answered.promise;
+          return { accepted: true, writeReceipt: "pending" };
+        },
+      });
+      const emit = (name: string, event: unknown = {}) =>
+        fixture.handlers.get(name)?.(event, context);
+      const relay = (subject: string) =>
+        natsState.published
+          .filter((published) => published.subject === subject)
+          .map(({ data }) => new TextDecoder().decode(data));
+      const inbox = `_INBOX.${slug}`;
+      await watch();
+      await emit("agent_start");
+      const turn = running();
+      agent.push(directDispatchEnvelope("steer", slug), inbox);
+      let shutdown: unknown;
+      try {
+        await settled("the Send's accept to reach Dispatch", accepting.promise);
+        if (end === "every held reply expires") jest.useFakeTimers();
+        try {
+          await interrupt(turn, "stop-reply");
+          if (end === "every held reply expires") {
+            jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+          }
+        } finally {
+          jest.useRealTimers();
+        }
+        if (end === "the plugin shuts down") shutdown = emit("session_shutdown");
+        else await emit("agent_end");
+        expect(answers("stop-reply")).toEqual(
+          end === "the abort fails"
+            ? [
+                {
+                  outcome: "cannot_stop",
+                  reason: "Oh My Pi's abort failed: the host refused the abort",
+                  v: protocol,
+                },
+              ]
+            : []
+        );
+      } finally {
+        answered.resolve();
+      }
+      if (end === "the plugin shuts down") await shutdown;
+      else await until("the withdrawn Send's frame to settle", () => relay(inbox).includes("done"));
+      expect(replies).toEqual([
+        {
+          path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
+          body: {
+            actor: { id: session, kind: "session" },
+            attempt: 1,
+            error:
+              "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
+          },
+        },
+      ]);
+      expect(sends).toEqual([]);
+    }
+  );
+
+  // Only a frame's first accept of an attempt this session never handled is open for a Stop to
+  // withdraw. A second frame of a Send the plugin already handed to Oh My Pi recovers its attempt,
+  // and a Stop while that recovery is open leaves the Send alone: Oh My Pi has it and writes it
+  // before the stopped turn ends, so the Stop's answer does not name it, and its write receipt
+  // posts.
+  test("a Stop while a second frame recovers a Send Oh My Pi already has leaves it alone, and its write receipt posts", async () => {
+    const recovering = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    let written = false;
+    const slug = "stop-handled-attempt";
+    const { agent, context, delivered, fixture, sends } = await bootDirectSession(slug, {
+      abort: () => undefined,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      dispatch: async (url, init) => {
+        if (url.pathname.endsWith("/written")) written = true;
+        else if (url.pathname.endsWith("/recover")) {
+          recovering.resolve();
+          await recovered.promise;
+        } else return undefined;
+        return keyedLayer(() => acceptResponse(1, { accepted: true, writeReceipt: "written" }), {
+          judged: () => true,
+        })(url, init);
+      },
+    });
+    const emit = (name: string, event: unknown = {}) =>
+      fixture.handlers.get(name)?.(event, context);
+    const relay = (subject: string) =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const again = `_INBOX.${slug}.again`;
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    agent.push(directDispatchEnvelope("steer", slug));
+    await delivered(1);
+    // The first frame's claim on the attempt's handoff ends once its delivery returns.
+    await settle();
+    agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+    try {
+      await settled("the second frame's recovery to reach Dispatch", recovering.promise);
+      await interrupt(turn, "stop-reply");
+      await emit("message_end", {
+        message: {
+          role: "user",
+          tag: DIRECT_MESSAGE_ID,
+          timestamp: 10,
+          content: [{ type: "text", text: DIRECT_MESSAGE_BODY }],
+        },
+      });
+      await emit("agent_end");
+      expect(answers("stop-reply")).toEqual([stopped]);
+      await until("the Send's write receipt", () => written);
+    } finally {
+      recovered.resolve();
+    }
+    await until("the second frame to settle", () => relay(again).includes("done"));
+    expect(sends).toHaveLength(1);
+  });
+
   test("an abort that emits agent_end synchronously answers the held reply", async () => {
     let end: (() => void) | undefined;
     const { emit } = await bootStop("sync-end", { abort: () => end?.() });

@@ -2129,7 +2129,7 @@ for (const held of [
     else await pictureRead.promise
     const stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([MESSAGE])
-    expect(stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
     expect(await withdrawnSend).toBe("withdrawn")
     // The Stop's withdrawal is on disk before the frame settles.
     expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
@@ -2351,7 +2351,7 @@ for (const answer of ["200", "a lost answer"] as const) {
       await accepting.promise
       const stop = channel.markWaitingPersonMessages()
       expect(await stop.ids?.()).toEqual([MESSAGE])
-      expect(stop.finish([MESSAGE])).toEqual([MESSAGE])
+      expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
       expect(await withdrawnSend).toBe("withdrawn")
       expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
       expect(requests).toEqual(["accept"])

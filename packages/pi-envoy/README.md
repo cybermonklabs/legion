@@ -275,7 +275,9 @@ Old transcripts with only a tag and a reservation must first recover that exact 
 A refused attempt that kept its card cannot become a user turn through a later frame.
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
 After restart, that handled attempt first uses the dedicated recovery route.
-Each step that acts on an attempt in this process takes the attempt's one owner first (`actOnAttempt`): a frame's accept, a recovery step, each reply posted on the attempt and the handoff to Pi.
+Each step that acts on an attempt in this process takes the attempt's one owner first (`actOnAttempt`): a frame's accept, a recovery step, each refusal and reply posted on the attempt but two, and the handoff to Pi.
+The two are the moved-Send reply, which goes out as a relay closes and must not hold up the returned copies of its frame, and the reply to a command a restart interrupted, which the plugin's record of that command keeps every other path from answering.
+A Stop records its withdrawal without taking the owner, and every path that would hand the Send to Pi reads that record as its action on the attempt.
 A recovery step for an attempt another step holds waits its turn without holding up the rest, and the log says so (`a recovery of a person's Send waits behind another action on it`) and says again when it has ended; when its turn comes it leaves alone an attempt a frame accepted and has not yet handed over.
 When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
@@ -359,7 +361,11 @@ session after a stop.
 A Send the plugin still holds, because Dispatch has not answered its accept yet, is withdrawn by
 a stop: the plugin records the withdrawal on disk before the stop's answer names it, Dispatch
 marks the Send **Not run**, and no later answer of its accept, frame of it or restart hands it to
-Oh My Pi.
+Oh My Pi. Where no `stopped` answer names the Send, because Oh My Pi's abort failed, the stop's
+wait for the turn's end ran out, or the plugin shut down first, the Send is answered instead with
+an error saying a stop withdrew it and to send it again. A Send whose record could not be written
+is not withdrawn, and reaches Oh My Pi as if the stop came after it. Only a Send's first accept
+counts: a frame that recovers an attempt this session already handled is not withdrawn.
 
 ## The live view after a restart
 
