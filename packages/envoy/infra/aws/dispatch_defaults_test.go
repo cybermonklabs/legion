@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,31 @@ func minimalDispatchArgs() *envoyaws.DispatchArgs {
 			DnsName:         "dispatch.example-tailnet.ts.net",
 		},
 	}
+}
+
+// listenerDispatchArgs are the minimal inputs served behind a load balancer in the operator's VPC,
+// with sign-in, the broker and Cloud Map, so every optional piece of the service is registered.
+func listenerDispatchArgs() *envoyaws.DispatchArgs {
+	args := minimalDispatchArgs()
+	args.Tailnet = nil
+	args.VpcId = pulumi.String("vpc-example")
+	args.SubnetIds = pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.Listener = &envoyaws.DispatchListenerArgs{
+		ListenerArn:           pulumi.String("arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/app/example/1/2"),
+		LoadBalancerArnSuffix: pulumi.String("app/example/1"), LoadBalancerDnsName: pulumi.String("example.elb.internal.example"),
+		LoadBalancerSecurityGroupId: pulumi.String("sg-alb"), RulePriority: 10, Hostname: "dispatch.internal.example",
+	}
+	args.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns-example")}
+	args.SignIn = &envoyaws.DispatchSignInArgs{
+		UserPoolId: pulumi.String("us-west-2_example"), IdentityProviderName: pulumi.String("Google"),
+		Issuer: pulumi.String("https://cognito-idp.us-west-2.amazonaws.com/us-west-2_example"), Group: "dispatch-users",
+	}
+	args.Broker = &envoyaws.DispatchBrokerArgs{
+		Url: "https://broker.internal.example", Namespace: "example", ServiceAccount: "dispatch", Audience: "example",
+		EksClusterName: pulumi.String("example"), EksClusterEndpoint: pulumi.String("https://eks.internal.example"),
+		EksClusterCaData: pulumi.String("ca"),
+	}
+	return args
 }
 
 // defaultDispatchMocks are the oracle's mocks plus what a made database and network read back.
@@ -109,6 +135,94 @@ func TestDispatchDefaultsMakeWhatItRunsOn(t *testing.T) {
 	// The service starts once its tasks can reach the internet.
 	deps := children["dispatch-service"].RPC.GetDependencies()
 	require.Contains(t, strings.Join(deps, " "), "dispatch-private-routes")
+	// Bucket names are unique across the partition: with no namePrefix each carries the account
+	// and region, and the backup key's alias follows its bucket.
+	for logical, name := range map[string]string{
+		"dispatch-files-bucket":       "dispatch-files-000000000000-us-west-2",
+		"dispatch-asset-store-bucket": "dispatch-assets-000000000000-us-west-2",
+		"dispatch-migration-bucket":   "dispatch-migration-000000000000-us-west-2",
+		"dispatch-backup-bucket":      "dispatch-pg-backups-000000000000-us-west-2",
+	} {
+		require.Equal(t, name, children[logical].Inputs["bucket"].StringValue(), logical)
+	}
+	require.Equal(t, "alias/dispatch-pg-backups-000000000000-us-west-2", children["dispatch-backup-kms-key-alias"].Inputs["name"].StringValue())
+	// In its own VPC the task may reach any address: Envoy's ports are whatever its URLs name.
+	egress := children["dispatch-task-sg-egress"].Inputs
+	require.Equal(t, "-1", egress["protocol"].StringValue())
+	require.Equal(t, "0.0.0.0/0", egress["cidrBlocks"].ArrayValue()[0].StringValue())
+	require.NotContains(t, children, "dispatch-task-egress-https")
+}
+
+// With a namePrefix, which a deployment that names its own pieces sets, bucket names are exact.
+func TestDispatchBucketNamesAreExactUnderANamePrefix(t *testing.T) {
+	args := minimalDispatchArgs()
+	args.NamePrefix = "example-"
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	require.Equal(t, "example-dispatch-files", children["dispatch-files-bucket"].Inputs["bucket"].StringValue())
+	require.Equal(t, "example-dispatch-pg-backups", children["dispatch-backup-bucket"].Inputs["bucket"].StringValue())
+}
+
+// On the tailnet the node keeps its state on EFS and joins once, not ephemerally, and the service
+// runs one task at a time, so a deploy never starts a second node that takes a suffixed name.
+func TestDispatchTailnetNodeOutlivesItsTask(t *testing.T) {
+	children, err := runDefaultDispatch(t, minimalDispatchArgs())
+	require.NoError(t, err)
+	service := children["dispatch-service"].Inputs
+	require.Equal(t, 100.0, service["deploymentMaximumPercent"].NumberValue())
+	require.Equal(t, 0.0, service["deploymentMinimumHealthyPercent"].NumberValue())
+	require.Equal(t, "aws:efs/fileSystem:FileSystem", children["dispatch-tsnet-efs"].Type)
+	definitions := children["dispatch-task"].Inputs["containerDefinitions"].StringValue()
+	require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
+	require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
+	require.Contains(t, definitions, `"sourceVolume": "tsnet-state"`)
+	require.Contains(t, children["dispatch-task"].Inputs["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
+}
+
+// Behind a listener the service keeps ECS's rolling deployment.
+func TestDispatchListenerKeepsTheRollingDeployment(t *testing.T) {
+	children, err := runDefaultDispatch(t, listenerDispatchArgs())
+	require.NoError(t, err)
+	service := children["dispatch-service"].Inputs
+	require.NotContains(t, service, resource.PropertyKey("deploymentMaximumPercent"))
+	require.NotContains(t, service, resource.PropertyKey("deploymentMinimumHealthyPercent"))
+	require.NotContains(t, children, "dispatch-tsnet-efs")
+}
+
+// startService false holds back exactly what runs or watches Dispatch's own task, and registers
+// everything a deployment needs to seed its secrets, the sign-in client included.
+func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
+	on, err := runDefaultDispatch(t, listenerDispatchArgs())
+	require.NoError(t, err)
+	args := listenerDispatchArgs()
+	off := false
+	args.StartService = &off
+	held, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	var missing []string
+	for name := range on {
+		if _, ok := held[name]; !ok {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	require.Equal(t, []string{
+		"dispatch-backup-dump-absent", "dispatch-backup-execution-policy", "dispatch-backup-execution-secrets-read",
+		"dispatch-backup-first-run", "dispatch-backup-log-group", "dispatch-backup-schedule",
+		"dispatch-backup-schedule-boundary", "dispatch-backup-schedule-role", "dispatch-backup-schedule-run-task",
+		"dispatch-backup-target", "dispatch-backup-task", "dispatch-backup-task-role", "dispatch-backup-task-write-dumps",
+		"dispatch-broker-caller-token-stale", "dispatch-broker-caller-token-written-filter",
+		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task",
+		"dispatch-execution-policy", "dispatch-execution-secrets-read", "dispatch-listener-rule",
+		"dispatch-log-group", "dispatch-nested-pool-acquire", "dispatch-nested-pool-acquire-filter",
+		"dispatch-no-healthy-targets", "dispatch-service", "dispatch-start-if-stopped",
+		"dispatch-stream-subject-dropped", "dispatch-stream-subject-dropped-filter",
+		"dispatch-target-group", "dispatch-task", "dispatch-task-asset-read", "dispatch-task-bedrock-embed-access",
+		"dispatch-task-ecs-exec-session", "dispatch-task-files-access", "dispatch-unhealthy-targets",
+	}, missing)
+	require.Contains(t, held, "dispatch-signin-client")
+	require.Contains(t, held, "dispatch-backup-bucket")
+	require.Contains(t, held, "dispatch-internal-cloudmap")
 }
 
 // deletionProtection false protects nothing, and disposable lets a destroy empty every bucket.
@@ -170,7 +284,19 @@ func TestDispatchRefusals(t *testing.T) {
 		{"listener and tailnet", "tailnet", func(a *envoyaws.DispatchArgs) { a.Listener = listener }},
 		{"neither way in", "listener", func(a *envoyaws.DispatchArgs) { a.Tailnet = nil }},
 		{"server beside a capacity", "databaseMaxCapacity", func(a *envoyaws.DispatchArgs) {
+			*a = *listenerDispatchArgs()
 			a.ExistingDatabaseServer, a.DatabaseMaxCapacity = server, &capacity
+		}},
+		{"a listener in a VPC the component makes", "listener", func(a *envoyaws.DispatchArgs) { a.Tailnet, a.Listener = nil, listener }},
+		{"a database server in a VPC the component makes", "existingDatabaseServer", func(a *envoyaws.DispatchArgs) { a.ExistingDatabaseServer = server }},
+		{"peers in a VPC the component makes", "peers", func(a *envoyaws.DispatchArgs) {
+			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "nats", SecurityGroupId: pulumi.String("sg-nats"), Port: 4222}}
+		}},
+		{"tailnet in the operator's VPC", "tailnet", func(a *envoyaws.DispatchArgs) {
+			a.VpcId, a.SubnetIds = pulumi.String("vpc-example"), pulumi.ToStringArray([]string{"subnet-a"})
+		}},
+		{"a client id of no GitHub shape", "githubAppClientId", func(a *envoyaws.DispatchArgs) {
+			a.GithubAppPemSecretArn, a.GithubAppClientId = pulumi.String("arn:p"), "Iv1example0000000000"
 		}},
 		{"an image by tag", "image", func(a *envoyaws.DispatchArgs) { a.Image = "example.registry/envoy:latest" }},
 		{"no envoy url", "envoyUrl", func(a *envoyaws.DispatchArgs) { a.EnvoyUrl = nil }},

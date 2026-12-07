@@ -11,7 +11,7 @@ import (
 // empties it first, its tags, and the options of the bucket itself (protect, say), apart from the
 // children's.
 type privateBucket struct {
-	physical     string
+	physical     pulumi.StringOutput
 	forceDestroy bool
 	tags         pulumi.StringMap
 	bucketOpts   []pulumi.ResourceOption
@@ -26,7 +26,7 @@ func newPrivateBucket(ctx *pulumi.Context, bucketLogical, prefix string, b priva
 	sse *s3.BucketServerSideEncryptionConfigurationRuleArgs, child []pulumi.ResourceOption,
 ) (*s3.Bucket, error) {
 	bucket, err := s3.NewBucket(ctx, bucketLogical, &s3.BucketArgs{
-		Bucket:       pulumi.String(b.physical),
+		Bucket:       b.physical,
 		ForceDestroy: pulumi.Bool(b.forceDestroy),
 		Tags:         b.tags,
 	}, append(append([]pulumi.ResourceOption{}, child...), b.bucketOpts...)...)
@@ -65,7 +65,7 @@ func newPrivateBucket(ctx *pulumi.Context, bucketLogical, prefix string, b priva
 	}
 	if _, err := s3.NewBucketPolicy(ctx, prefix+"-policy", &s3.BucketPolicyArgs{
 		Bucket: bucket.ID(),
-		Policy: pulumi.String(tlsOnlyPolicy("arn:aws:s3:::" + b.physical)),
+		Policy: b.physical.ApplyT(func(name string) string { return tlsOnlyPolicy("arn:aws:s3:::" + name) }).(pulumi.StringOutput),
 	}, child...); err != nil {
 		return nil, err
 	}

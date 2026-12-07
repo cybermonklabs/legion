@@ -106,7 +106,16 @@ type DispatchArgs struct {
 	Broker                *DispatchBrokerArgs `pulumi:"broker,optional"`
 	AlarmTopicArn         pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
 	BackupSchedule        string              `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
-	CensusReportOnly      bool                `pulumi:"censusReportOnly,optional"`
+	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
+	// replaces a policy whose description changes, so an adopted deployment passes its own.
+	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
+	CensusReportOnly                  bool   `pulumi:"censusReportOnly,optional"`
+	// StartService (unset: true) registers Dispatch's service, its pre-deploy census and the
+	// backup's first run. False holds exactly those back, with the start command and the alarms on
+	// the service, and registers everything else, the sign-in client included: a deployment whose
+	// secrets the operator has not seeded yet, whose tasks would fail to start, applies once with
+	// it false, seeds them, and applies again with it true.
+	StartService *bool `pulumi:"startService,optional"`
 }
 
 // DispatchPeerArgs is one security group Dispatch's task reaches on port: the component adds
@@ -204,8 +213,8 @@ type Dispatch struct {
 	pulumi.ResourceState
 	Url                          pulumi.StringOutput      `pulumi:"url"`
 	Image                        pulumi.StringOutput      `pulumi:"image"`
-	ServiceName                  pulumi.StringOutput      `pulumi:"serviceName"`
-	CensusReport                 pulumi.StringOutput      `pulumi:"censusReport"`
+	ServiceName                  pulumi.StringPtrOutput   `pulumi:"serviceName,optional"`
+	CensusReport                 pulumi.StringPtrOutput   `pulumi:"censusReport,optional"`
 	ClusterArn                   pulumi.StringOutput      `pulumi:"clusterArn"`
 	VpcId                        pulumi.StringOutput      `pulumi:"vpcId"`
 	SubnetIds                    pulumi.StringArrayOutput `pulumi:"subnetIds"`
@@ -224,19 +233,22 @@ type Dispatch struct {
 	RestoreLogGroupName          pulumi.StringOutput      `pulumi:"restoreLogGroupName"`
 	RestoreContainerName         pulumi.StringOutput      `pulumi:"restoreContainerName"`
 	BackupBucket                 pulumi.StringOutput      `pulumi:"backupBucket"`
-	BackupTaskDefinitionArn      pulumi.StringOutput      `pulumi:"backupTaskDefinitionArn"`
-	BackupLogGroupName           pulumi.StringOutput      `pulumi:"backupLogGroupName"`
-	BackupAlarmName              pulumi.StringOutput      `pulumi:"backupAlarmName"`
+	BackupTaskDefinitionArn      pulumi.StringPtrOutput   `pulumi:"backupTaskDefinitionArn,optional"`
+	BackupLogGroupName           pulumi.StringPtrOutput   `pulumi:"backupLogGroupName,optional"`
+	BackupAlarmName              pulumi.StringPtrOutput   `pulumi:"backupAlarmName,optional"`
 }
 
 // dispatchSettings are a Dispatch's inputs with each value left out replaced by its default.
 type dispatchSettings struct {
 	name, prefix, secretPrefix, iamPath    string
 	base                                   string // <namePrefix><name>, every physical name's stem
-	backupPrefix, backupBucket             string
+	backupPrefix                           string
+	backupBucket                           string // the backup bucket's name, "" for the derived one
 	metricNamespace, backupMetricNamespace string
 	databaseName, databaseUser, schedule   string
 	protect, scheduleBoundary, disposable  bool
+	startService                           bool
+	scheduleBoundaryDescription            string
 	minCapacity, maxCapacity               float64
 	publicURL                              string
 	signInClientName                       string
@@ -255,7 +267,7 @@ func (s dispatchSettings) logical(part string) string { return s.name + "-" + pa
 
 var (
 	dispatchImageShape  = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
-	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14}|Iv1example[0-9]{10})$`)
+	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
 	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 )
@@ -307,6 +319,19 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.SubnetIds != nil && args.VpcId == nil {
 		return dispatchSettings{}, core.InputErrorf("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
+	}
+	if args.Tailnet != nil && args.SubnetIds != nil {
+		return dispatchSettings{}, core.InputErrorf("tailnet", "tailnet keeps its node's state on EFS, with a mount target in each subnet, and subnetIds is a list the component cannot count before it resolves: serve on the tailnet from the component's own network (leave vpcId and subnetIds unset), or use listener")
+	}
+	if args.SubnetIds == nil {
+		for _, in := range []struct {
+			input string
+			set   bool
+		}{{"listener", args.Listener != nil}, {"existingDatabaseServer", args.ExistingDatabaseServer != nil}, {"peers", len(args.Peers) > 0}} {
+			if in.set {
+				return dispatchSettings{}, core.InputErrorf(in.input, "%s names a security group in your VPC, and without vpcId and subnetIds the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetIds", in.input)
+			}
+		}
 	}
 	seen := map[string]bool{}
 	for i, p := range args.Peers {
@@ -370,10 +395,16 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,
-		minCapacity:           0.5,
-		maxCapacity:           4,
+		startService:          args.StartService == nil || *args.StartService,
+		scheduleBoundaryDescription: or(args.BackupScheduleBoundaryDescription,
+			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),
+		minCapacity: 0.5,
+		maxCapacity: 4,
 	}
-	s.backupBucket = or(args.BackupBucketName, s.physical("pg-backups"))
+	s.backupBucket = args.BackupBucketName
+	if s.prefix == "" && len(s.physical("migration"))+len(bucketNameSuffixMax) > 63 {
+		return dispatchSettings{}, core.InputErrorf("namePrefix", "%q with its account-and-region suffix is longer than the 63 characters a bucket's name takes: shorten the component's name, or set namePrefix", s.physical("migration"))
+	}
 	if args.DatabaseMinCapacity != nil {
 		s.minCapacity = *args.DatabaseMinCapacity
 	}
@@ -438,8 +469,17 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 
 	comp.Url = pulumi.String(s.publicURL).ToStringOutput()
 	comp.Image = pulumi.String(args.Image).ToStringOutput()
-	comp.ServiceName = b.service.Name
-	comp.CensusReport = b.census.Stdout
+	// The service's outputs, unset while startService holds the service back.
+	comp.ServiceName = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
+	comp.CensusReport = comp.ServiceName
+	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = comp.ServiceName, comp.ServiceName, comp.ServiceName
+	if s.startService {
+		comp.ServiceName = b.service.Name.ToStringPtrOutput()
+		comp.CensusReport = b.census.Stdout.ToStringPtrOutput()
+		comp.BackupTaskDefinitionArn = b.backupTask.Arn.ToStringPtrOutput()
+		comp.BackupLogGroupName = b.backupLogs.Name.ToStringPtrOutput()
+		comp.BackupAlarmName = b.backupAlarm.Name.ToStringPtrOutput()
+	}
 	comp.ClusterArn = b.cluster
 	comp.VpcId = b.vpcId
 	comp.SubnetIds = b.subnetIds
@@ -458,9 +498,6 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.RestoreLogGroupName = b.restoreLogs.Name
 	comp.RestoreContainerName = pulumi.String(s.logical("restore")).ToStringOutput()
 	comp.BackupBucket = b.backupBucket.Bucket
-	comp.BackupTaskDefinitionArn = b.backupTask.Arn
-	comp.BackupLogGroupName = b.backupLogs.Name
-	comp.BackupAlarmName = b.backupAlarm.Name
 	return comp, nil
 }
 

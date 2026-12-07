@@ -787,6 +787,17 @@ host (container `tailscale`) or the session listener's pod (container `listener`
 Cloud Monitoring's `kubernetes.io/container/*` metrics, which GKE reports whether or not the pod's
 exporter runs.
 
+### Holding the service back
+
+ECS resolves every secret a task reads when the task starts, so a deployment whose secrets the
+operator has not seeded yet cannot start Dispatch. With `startService: false` the component
+registers everything else, the sign-in client and every secret container included, so the
+operator can seed them; and holds back the task definition and the service, the pre-deploy census,
+the start command, the target group and listener rule, the alarms on Dispatch's logs and targets,
+and the nightly backup with its schedule, first run and alarm. The next apply with `startService:
+true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
+three outputs are unset.
+
 ### Outputs
 
 `serviceUrl` is `nats://<serviceName>.<namespace>.svc.cluster.local:4222`; `podSelector` the hub
@@ -4013,11 +4024,21 @@ its schedule and absence alarm, the operator-run restore and files backfill, and
 lines and targets. It needs an `aws`, a `command` and a `random` provider in its `providers` option.
 
 Given only `image`, `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` and `tailnet`, it makes what it
-runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), an ECS cluster,
+runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), whose task
+group may reach any address, an ECS cluster,
 an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
 an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic. The bootstrap
-task then makes Dispatch's database and login inside the server, whichever server it is.
+task then makes Dispatch's database and login inside the server, whichever server it is. S3 bucket
+names are unique across the whole partition, so with no `namePrefix` each bucket's name ends in
+`-<account id>-<region>` (`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are
+exactly `<namePrefix><N>-<part>`.
+
+On the tailnet, the sidecar keeps its node's state on an EFS file system of its own and joins once
+as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
+healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
+`tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement. The
+tailnet needs the component's own network, since a mount target goes in each subnet.
 
 ### Inputs
 
@@ -4031,7 +4052,7 @@ task then makes Dispatch's database and login inside the server, whichever serve
 | `iamPath` | `/<N>/` | the path of every role and of the schedule boundary |
 | `baseTags` | `{}` | tags on every child; the component adds `service` |
 | `backupLogicalNamePrefix` | `<N>-backup` | logical name prefix of the backup bucket, its key and alias |
-| `backupBucketName` | `<namePrefix><N>-pg-backups` | the backup bucket; its key's alias is `alias/<this>` |
+| `backupBucketName` | `<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset | the backup bucket; its key's alias is `alias/<this>` |
 | `metricNamespace`, `backupMetricNamespace` | `Dispatch/<N>`, `Dispatch/<N>-backup` | CloudWatch namespaces |
 | `environment` | `<namePrefix><N>` | the backup metric's `Environment` dimension |
 | `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, and the database it makes |
@@ -4040,7 +4061,7 @@ task then makes Dispatch's database and login inside the server, whichever serve
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
 | `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
-| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither |
+| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
 | `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
@@ -4056,7 +4077,9 @@ task then makes Dispatch's database and login inside the server, whichever serve
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
+| `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
 | `censusReportOnly` | `false` | a census refusal passes while no Dispatch task runs (a planned stop) |
+| `startService` | `true` | `false` holds back what runs or watches Dispatch's own task (below) |
 | `adopt` | `false` | as for the Envoy components |
 
 ### Outputs

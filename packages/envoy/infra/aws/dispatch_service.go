@@ -18,6 +18,8 @@ import (
 // renewed, and the line each write logs.
 const (
 	brokerCallerContainer   = "broker-caller"
+	tailnetStateVolume      = "tsnet-state"
+	tailnetStateDir         = "/var/lib/tailscale"
 	brokerCallerTokenDir    = "/run/dispatch-broker-caller"
 	brokerCallerTokenFile   = brokerCallerTokenDir + "/token"
 	brokerCallerWrittenLine = "dispatch-broker-caller: token written"
@@ -34,6 +36,10 @@ type dispatchTargetGroup struct {
 // it when someone scaled it to zero, Cloud Map's alias, and the alarms on its logs and targets.
 func (b *dispatchBuild) newService() error {
 	s, args := b.s, b.args
+	if !s.startService {
+		// Everything that runs Dispatch's own task, or watches it, waits for startService.
+		return b.newPrivateDns()
+	}
 	logs, err := b.logGroup("log-group", s.physical(""), 14, "")
 	if err != nil {
 		return err
@@ -99,11 +105,37 @@ func (b *dispatchBuild) newService() error {
 	}
 
 	definitions := b.containerDefinitions(logs)
-	volumes := []string(nil)
+	volumes := ecs.TaskDefinitionVolumeArray{}
 	if args.Broker != nil {
-		volumes = []string{brokerCallerContainer}
+		volumes = append(volumes, scratchVolumes(brokerCallerContainer)...)
 	}
 	waits := append([]pulumi.Resource{attachment, read, exec, assetRead, filesAccess, bedrock}, b.secretPolicies...)
+	var tailnetState *fileSystem
+	if args.Tailnet != nil {
+		// The sidecar's node state, so the node keeps its name, and with it tailnet.dnsName, across
+		// tasks and deploys. containerboot runs as root.
+		if tailnetState, err = newFileSystem(b.ctx, s.name, "tsnet-efs", b.tags("-tsnet"), filesystemPlace{
+			vpcId: b.vpcId, subnets: b.network.subnets, taskGroup: b.taskGroup,
+		}, b.child, fileSystemShape{
+			groupDescription: "EFS mount targets for " + s.name + " tsnet state",
+			groupTags:        b.tags("-tsnet-efs"),
+			ruleNames:        [2]string{s.logical("tsnet-efs-ingress"), s.logical("tsnet-nfs-egress")},
+			owner:            0,
+			root:             "/tsnet-state",
+			permissions:      "700",
+			accessPointTags:  b.tags("-tsnet-ap"),
+		}); err != nil {
+			return err
+		}
+		write, err := b.inlinePolicy("task-tsnet-efs-write", b.roles.task, tailnetState.fileSystem.Arn.ApplyT(func(arn string) string {
+			return efsWritePolicy([]string{arn})
+		}).(pulumi.StringOutput))
+		if err != nil {
+			return err
+		}
+		waits = append(waits, write)
+		volumes = append(volumes, tailnetState.volume(tailnetStateVolume))
+	}
 	task, err := b.fargateDefinition("task", s.physical(""), "1024", "4096", b.roles.execution, b.roles.task,
 		definitions, volumes, "", waits, b.keptPolicies())
 	if err != nil {
@@ -133,6 +165,13 @@ func (b *dispatchBuild) newService() error {
 			TargetGroupArn: b.targetGroup.arn, ContainerName: pulumi.String(s.name), ContainerPort: pulumi.Int(dispatchPort),
 		}}
 		serviceWaits = append(serviceWaits, rule)
+	}
+	if tailnetState != nil {
+		// One task at a time, so the node the new task starts is the one the old task stopped
+		// being, under the same name, rather than a second node that takes a suffixed name.
+		serviceArgs.DeploymentMaximumPercent = pulumi.Int(100)
+		serviceArgs.DeploymentMinimumHealthyPercent = pulumi.Int(0)
+		serviceWaits = append(serviceWaits, tailnetState.mountTargets...)
 	}
 	serviceWaits = append(serviceWaits, b.network.egress()...)
 	b.service, err = ecs.NewService(b.ctx, s.logical("service"), serviceArgs, withOpts(b.child,
@@ -348,16 +387,16 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	}).(pulumi.StringOutput)
 }
 
-// tailnetSidecar serves Dispatch on the tailnet: containerboot joins as hostname with the OAuth
-// client's ephemeral, preauthorized key, keeping its state in memory, and serves HTTPS at its
-// MagicDNS name, proxied to Dispatch's port in the task.
+// tailnetSidecar serves Dispatch on the tailnet: containerboot joins once as hostname with the
+// OAuth client's preauthorized key, as a node that outlives its task, keeping its state on the
+// tsnet-state volume, and serves HTTPS at its MagicDNS name, proxied to Dispatch's port in the task.
 func tailnetSidecar(t *DispatchTailnetArgs, secretArn, group, region string) core.Object {
 	serve := `{"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:` + strconv.Itoa(dispatchPort) + `"}}}}}`
 	script := strings.Join([]string{
 		"set -eu;",
 		"mkdir -p /tmp/ts;",
 		"echo '" + serve + "' > /tmp/ts/serve.json;",
-		`export TS_AUTHKEY="${TS_OAUTH_SECRET}?ephemeral=true&preauthorized=true";`,
+		`export TS_AUTHKEY="${TS_OAUTH_SECRET}?ephemeral=false&preauthorized=true";`,
 		"unset TS_OAUTH_SECRET;",
 		"exec /usr/local/bin/containerboot",
 	}, " ")
@@ -370,10 +409,13 @@ func tailnetSidecar(t *DispatchTailnetArgs, secretArn, group, region string) cor
 		{Key: "environment", Value: []core.Object{
 			environment("TS_HOSTNAME", t.Hostname),
 			environment("TS_USERSPACE", "true"),
+			environment("TS_STATE_DIR", tailnetStateDir),
 			environment("TS_SERVE_CONFIG", "/tmp/ts/serve.json"),
 			environment("TS_EXTRA_ARGS", "--advertise-tags="+strings.Join(t.Tags, ",")),
+			environment("TS_AUTH_ONCE", "true"),
 		}},
 		{Key: "secrets", Value: []core.Object{secretFrom("TS_OAUTH_SECRET", secretArn)}},
+		{Key: "mountPoints", Value: []core.Object{mountAt(tailnetStateVolume, tailnetStateDir, false)}},
 		{Key: "logConfiguration", Value: awslogs(group, region, "tailscale-sidecar")},
 	}
 }

@@ -18,7 +18,7 @@ func (b *dispatchBuild) newBuckets() error {
 	s := b.s
 	var err error
 	if b.files, err = newPrivateBucket(b.ctx, s.logical("files-bucket"), s.logical("files"), privateBucket{
-		physical: s.physical("files"), forceDestroy: s.disposable, tags: b.tags("-files"),
+		physical: b.bucketName("files"), forceDestroy: s.disposable, tags: b.tags("-files"),
 		bucketOpts: []pulumi.ResourceOption{pulumi.Protect(s.protect)},
 	}, true, nil, b.child); err != nil {
 		return err
@@ -37,7 +37,7 @@ func (b *dispatchBuild) newBuckets() error {
 	}
 
 	if b.assets, err = newPrivateBucket(b.ctx, s.logical("asset-store-bucket"), s.logical("asset-store"), privateBucket{
-		physical: s.physical("assets"), forceDestroy: true, tags: b.tags("-assets"),
+		physical: b.bucketName("assets"), forceDestroy: true, tags: b.tags("-assets"),
 	}, true, nil, b.child); err != nil {
 		return err
 	}
@@ -49,7 +49,7 @@ func (b *dispatchBuild) newBuckets() error {
 
 	migration := s.logical("migration-bucket")
 	if b.migration, err = newPrivateBucket(b.ctx, migration, migration, privateBucket{
-		physical: s.physical("migration"), forceDestroy: s.disposable, tags: b.tags("-restore"),
+		physical: b.bucketName("migration"), forceDestroy: s.disposable, tags: b.tags("-restore"),
 	}, false, nil, b.child); err != nil {
 		return err
 	}
@@ -61,6 +61,10 @@ func (b *dispatchBuild) newBuckets() error {
 
 	// The backup's key: only the account administers it, and the backup task uses it through S3.
 	p := s.backupPrefix
+	backupName := b.bucketName("pg-backups")
+	if s.backupBucket != "" {
+		backupName = pulumi.String(s.backupBucket).ToStringOutput()
+	}
 	protect := pulumi.Protect(s.protect)
 	key, err := kms.NewKey(b.ctx, p+"-kms-key", &kms.KeyArgs{
 		Description:       pulumi.String("Encryption key for Dispatch Postgres backup data"),
@@ -79,12 +83,12 @@ func (b *dispatchBuild) newBuckets() error {
 	}
 	b.backupKey = key
 	if _, err := kms.NewAlias(b.ctx, p+"-kms-key-alias", &kms.AliasArgs{
-		Name: pulumi.String("alias/" + s.backupBucket), TargetKeyId: key.KeyId,
+		Name: pulumi.Sprintf("alias/%s", backupName), TargetKeyId: key.KeyId,
 	}, withOpts(b.child, protect)...); err != nil {
 		return err
 	}
 	if b.backupBucket, err = newPrivateBucket(b.ctx, p+"-bucket", p, privateBucket{
-		physical: s.backupBucket, forceDestroy: s.disposable, tags: b.tags("-backup"),
+		physical: backupName, forceDestroy: s.disposable, tags: b.tags("-backup"),
 		bucketOpts: []pulumi.ResourceOption{protect},
 	}, true, &s3.BucketServerSideEncryptionConfigurationRuleArgs{
 		ApplyServerSideEncryptionByDefault: s3.BucketServerSideEncryptionConfigurationRuleApplyServerSideEncryptionByDefaultArgs{
@@ -107,4 +111,19 @@ func (b *dispatchBuild) newBuckets() error {
 		},
 	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{backupVersioning}))...)
 	return err
+}
+
+// bucketNameSuffixMax is the longest suffix bucketName adds: an account id and the longest region.
+const bucketNameSuffixMax = "-000000000000-ap-southeast-4"
+
+// bucketName is the name of the bucket <namePrefix><name>-<part>. S3 names are unique across the
+// whole partition, so with no namePrefix, which a deployment that names its own pieces sets, the
+// name carries the account and region the component deploys into, so two operators who keep the
+// component's default name do not contend for one bucket.
+func (b *dispatchBuild) bucketName(part string) pulumi.StringOutput {
+	name := b.s.physical(part)
+	if b.s.prefix != "" {
+		return pulumi.String(name).ToStringOutput()
+	}
+	return pulumi.Sprintf("%s-%s-%s", name, b.account, b.region)
 }

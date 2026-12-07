@@ -28,7 +28,7 @@ const (
 // fargateDefinition registers <name>-<part>, a Fargate task definition of family with the given
 // size, roles (no task role when nil), containers and volumes, after waits.
 func (b *dispatchBuild) fargateDefinition(part, family, cpu, memory string, execution, task *iam.Role,
-	containers pulumi.StringOutput, volumes []string, tagService string, waits []pulumi.Resource, extra ...pulumi.ResourceOption,
+	containers pulumi.StringOutput, volumes ecs.TaskDefinitionVolumeArray, tagService string, waits []pulumi.Resource, extra ...pulumi.ResourceOption,
 ) (*ecs.TaskDefinition, error) {
 	args := &ecs.TaskDefinitionArgs{
 		Family: pulumi.String(family), Cpu: pulumi.String(cpu), Memory: pulumi.String(memory),
@@ -39,11 +39,7 @@ func (b *dispatchBuild) fargateDefinition(part, family, cpu, memory string, exec
 		args.TaskRoleArn = task.Arn
 	}
 	if len(volumes) > 0 {
-		vs := ecs.TaskDefinitionVolumeArray{}
-		for _, v := range volumes {
-			vs = append(vs, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(v)})
-		}
-		args.Volumes = vs
+		args.Volumes = volumes
 	}
 	return ecs.NewTaskDefinition(b.ctx, b.s.logical(part), args,
 		withOpts(b.child, append([]pulumi.ResourceOption{pulumi.DependsOn(waits)}, extra...)...)...)
@@ -208,7 +204,7 @@ func (b *dispatchBuild) newAssetCopy() error {
 		}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	copyTask, err := b.fargateDefinition("asset-copy-task", s.physical("asset-copy"), "256", "512", execution, task,
-		definitions, []string{volume}, "-assets", []pulumi.Resource{attachment, write})
+		definitions, scratchVolumes(volume), "-assets", []pulumi.Resource{attachment, write})
 	if err != nil {
 		return err
 	}
@@ -299,7 +295,7 @@ func (b *dispatchBuild) newBackup() error {
 	}).(pulumi.StringOutput)
 	b.backupLogs = logs
 	b.backupTask, err = b.fargateDefinition("backup-task", s.physical("backup"), "256", "1024", b.roles.backup, task,
-		definitions, []string{volume}, "-backup", []pulumi.Resource{attachment, read, write})
+		definitions, scratchVolumes(volume), "-backup", []pulumi.Resource{attachment, read, write})
 	if err != nil {
 		return err
 	}
@@ -319,7 +315,7 @@ func (b *dispatchBuild) newBackup() error {
 	if s.scheduleBoundary {
 		policy, err := iam.NewPolicy(b.ctx, s.logical("backup-schedule-boundary"), &iam.PolicyArgs{
 			Path:        pulumi.String(s.iamPath),
-			Description: pulumi.String("Dedicated boundary for the Dispatch backup schedule role (RunTask + PassRole only); rationale in components/dispatch/backup.py."),
+			Description: pulumi.String(s.scheduleBoundaryDescription),
 			Policy:      document,
 			Tags:        b.tags("-backup"),
 		}, b.child...)
@@ -386,3 +382,12 @@ func (b *dispatchBuild) newBackup() error {
 // environment is the Environment dimension of the backup's metric and the upload's DISPATCH_ENV:
 // the input of that name, or <namePrefix><name>.
 func (s dispatchSettings) environment(args *DispatchArgs) string { return or(args.Environment, s.base) }
+
+// scratchVolumes are task volumes of names on the task's own storage.
+func scratchVolumes(names ...string) ecs.TaskDefinitionVolumeArray {
+	volumes := ecs.TaskDefinitionVolumeArray{}
+	for _, name := range names {
+		volumes = append(volumes, ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(name)})
+	}
+	return volumes
+}

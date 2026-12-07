@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -46,6 +47,8 @@ type oracleRegistration struct {
 	ReplaceOnChanges    []string           `json:"replaceOnChanges"`
 	CustomTimeouts      map[string]*string `json:"customTimeouts"`
 	DependsOn           []string           `json:"dependsOn"`
+	// secrets are the paths of the inputs the oracle wrote as secrets.
+	secrets []string
 }
 
 // readOracle reads a registrations file under testdata.
@@ -56,8 +59,44 @@ func readOracle(t *testing.T, path string) map[string]oracleRegistration {
 	var out map[string]oracleRegistration
 	require.NoError(t, json.Unmarshal(data, &out))
 	for name, r := range out {
+		r.secrets = oracleSecretPaths("inputs", r.Inputs, nil)
 		r.Inputs = unwrapOracleSecrets(r.Inputs).(map[string]any)
 		out[name] = r
+	}
+	return out
+}
+
+// oracleSecretPaths appends the path of each value under path the oracle wrote as a secret.
+func oracleSecretPaths(path string, v any, out []string) []string {
+	switch v := v.(type) {
+	case map[string]any:
+		if _, ok := v[secretSig]; ok {
+			return append(out, path)
+		}
+		for k, e := range v {
+			out = oracleSecretPaths(path+"."+k, e, out)
+		}
+	case []any:
+		for i, e := range v {
+			out = oracleSecretPaths(fmt.Sprintf("%s[%d]", path, i), e, out)
+		}
+	}
+	return out
+}
+
+// secretPaths appends the path of each value under path the component registered as a secret.
+func secretPaths(path string, v resource.PropertyValue, out []string) []string {
+	switch {
+	case v.IsSecret():
+		return append(out, path)
+	case v.IsArray():
+		for i, e := range v.ArrayValue() {
+			out = secretPaths(fmt.Sprintf("%s[%d]", path, i), e, out)
+		}
+	case v.IsObject():
+		for k, e := range v.ObjectValue() {
+			out = secretPaths(path+"."+string(k), e, out)
+		}
 	}
 	return out
 }
@@ -251,8 +290,9 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 			EksClusterEndpoint: pulumi.String(v.str(t, "refs.get.platform_eks_cluster_endpoint")),
 			EksClusterCaData:   pulumi.String(v.str(t, "refs.get.platform_eks_cluster_ca_data")),
 		},
-		AlarmTopicArn:    pulumi.String(v.str(t, "refs.get_stack_output.eng_alerts_topic_arn")),
-		CensusReportOnly: v.str(t, "config.censusReportOnly") == "true",
+		AlarmTopicArn:                     pulumi.String(v.str(t, "refs.get_stack_output.eng_alerts_topic_arn")),
+		CensusReportOnly:                  v.str(t, "config.censusReportOnly") == "true",
+		BackupScheduleBoundaryDescription: v.str(t, "literals.dispatch.backupScheduleBoundaryDescription"),
 	}
 	priority := 0
 	_, err := fmt.Sscan(v.str(t, "config.albRulePriority"), &priority)
@@ -478,7 +518,8 @@ func firstDifference(path string, got, want any) string {
 		}
 		return path
 	}
-	if fmt.Sprint(got) != fmt.Sprint(want) {
+	// A scalar: the same JSON type (bool, number or null) and the same value.
+	if reflect.TypeOf(got) != reflect.TypeOf(want) || got != want {
 		return path
 	}
 	return ""
@@ -508,6 +549,7 @@ func requireRegistrationsEqual(t *testing.T, want map[string]oracleRegistration,
 			t.Errorf("%s differs at %s\n got: %s\nwant: %s", name, d, gotJSON, wantJSON)
 			continue
 		}
+		require.ElementsMatch(t, w.secrets, secretPaths("inputs", resource.NewObjectProperty(g.Inputs), nil), "%s's secret inputs", name)
 		rpc := g.RPC
 		require.Equal(t, w.Protect != nil && *w.Protect, rpc.GetProtect(), "%s's protect", name)
 		require.Equal(t, w.RetainOnDelete, rpc.GetRetainOnDelete(), "%s's retainOnDelete", name)

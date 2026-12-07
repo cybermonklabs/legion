@@ -136,13 +136,26 @@ func (b *dispatchBuild) build() error {
 	if err := b.newService(); err != nil {
 		return err
 	}
+	if !b.s.startService {
+		return nil
+	}
 	return b.newBackup()
 }
 
-// newTaskGroup registers <name>-task-sg, the task's group; its egress to HTTPS anywhere
-// (<name>-task-egress-https), which the image pulls, the secrets and the AWS APIs need; the rules
-// each peer needs; and, behind a listener, the rules between the task and the load balancer.
+// newTaskGroup registers <name>-task-sg, the task's group. In the component's own VPC it may reach
+// any address (<name>-task-sg-egress). In the operator's VPC its egress is HTTPS anywhere
+// (<name>-task-egress-https), which the image pulls, the secrets and the AWS APIs need, plus the
+// rules each peer needs and, behind a listener, the rules between the task and the load balancer.
 func (b *dispatchBuild) newTaskGroup() error {
+	if b.network.made != nil {
+		// The component's own VPC holds nothing but Dispatch, and Envoy is reached across the
+		// internet or the tailnet on whatever ports its URLs name: the task may reach any address,
+		// as every task group the components make may (newTaskSecurityGroup), and nothing reaches it.
+		var err error
+		b.taskGroup, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), "Native Dispatch Fargate task",
+			b.vpcId, b.network.cidrOf(b.ctx, b.invoke), nil, b.tags(""), b.child)
+		return err
+	}
 	group, err := ec2.NewSecurityGroup(b.ctx, b.s.logical("task-sg"), &ec2.SecurityGroupArgs{
 		VpcId: b.vpcId, Description: pulumi.String("Native Dispatch Fargate task"), Tags: b.tags(""),
 	}, b.child...)
