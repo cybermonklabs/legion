@@ -473,11 +473,10 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // way back does is in its migration's header.
 //
 // Two exceptions stand, each of a migration that exists. The chain runs no way back of
-// 20261204085751_cap_prompt, which this test has not run since that migration landed: the walk
-// queues no cap_prompt row, so that way back would delete only the kind's row of outbox_kinds and
-// its own version row. And it runs each way back once and for no project: one that names
-// <PROJECT> runs in each project's session, so the chain refuses it by name rather than run it
-// for none.
+// 20261204085751_cap_prompt: the walk queues no cap_prompt row, so that way back would delete only
+// the kind's row of outbox_kinds and its own version row. And it runs each way back once and for
+// no project: one that names <PROJECT> runs in each project's session, so the chain refuses it by
+// name rather than run it for none.
 func (r *stepRecordsRig) rollBackAboveTheStepKey() {
 	r.t.Helper()
 	stepKey, capPrompt := r.migrationEnding(phaseStepKeyMigration), r.migrationEnding("_cap_prompt.up.sql")

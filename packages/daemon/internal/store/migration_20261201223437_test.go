@@ -91,9 +91,8 @@ func (w *wayBackConn) run(t *testing.T, block, project string) ([]string, error)
 // fails the test by its version and its file.
 //
 // Two exceptions stand, each of a migration that exists. The chain runs no way back of
-// 20261204085751_cap_prompt (capPromptVersion), which no test that walked the ways back above an
-// older migration on a store of every migration has run since it landed: no such test queues a
-// cap_prompt row, so that way back would delete only the kind's row of outbox_kinds and its own
+// 20261204085751_cap_prompt (capPromptVersion): no store this chain runs on queues a cap_prompt
+// row, so that way back would delete only the kind's row of outbox_kinds and its own
 // version row. And it runs each way back once and for no project: one that names <PROJECT> runs
 // in each project's session, so the chain refuses it by name rather than run it for none.
 func runTheWaysBackAbove(t *testing.T, conn *wayBackConn, version int) {

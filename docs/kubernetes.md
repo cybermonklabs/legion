@@ -2255,7 +2255,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
 
 **How to run them.**
 
-1. Take the steps that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
+1. Read the header of each migration the command printed, and take the steps that the paragraphs above its way back ask for before it, such as a list to save from a read, and those that the section of each release the rollback goes past asks for before its ways back, such as a read that has to come back empty, or a project to resume while that release still runs.
 
 2. Stop every project's daemon on that database, and keep each stopped until the last step.
 
@@ -2269,7 +2269,7 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    A part that an inner comment marks runs only where that comment says.
    Where a statement fails, `ON_ERROR_STOP` stops `psql` there: fix what the error names, as the paragraphs above that way back say, and run that way back again before the next one.
 
-6. Take the steps of each such release that no migration holds and that come after its ways back, which its section gives, such as a key to take out of `legion.yaml`.
+6. Take the steps that come after the ways back: those that the paragraphs above each printed way back ask for after it, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
 
 7. Pin the earlier image only then, and start the daemons.
 
