@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // Documents at a cut. The document routes run their present statements under the cut, and the
@@ -28,34 +29,14 @@ const versionAtTheCutStatement = `
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1`
 
-// blockIndexAtTheCutStatement reads what the block index recorded of the blocks of document $1's
-// newest version at the cut, N, which the artifact_versions shadow gives: each block id with the
-// text of the latest row of document_block_texts at or before N, the text recorded at the version
-// in which the text of the block last changed at N. A version writes a row where it changes the
-// text of a block, and a row with no text where it deletes the block (refs.PlanBlocks): such a
-// block is not read. The statement reads the rows only where document_indexed_versions holds N: no
-// record holds the blocks of a version that no block-aware build indexed (migration 0121). The
-// read of the results at a cut takes no check's version or digest from it (checkBlocksAtTheCut).
-const blockIndexAtTheCutStatement = `
-		select t.block_id, t.text
-		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
-		cross join lateral (
-			select distinct on (b.block_id) b.block_id, b.text
-			from document_block_texts b
-			where b.artifact_id = $1 and b.version <= n.number
-			order by b.block_id, b.version desc
-		) t
-		where t.text is not null
-		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
-
 // versionAtTheCut reads document artifactID's newest version at the cut ctx carries: its markdown
 // ("" for a document with no version then) and the document token stored with it (nil for none).
 // Where that version's row has null markdown, content and sha256, it holds no text, not even an
 // empty one, and the read answers as its error the refusal GET …/versions/{number} answers for
 // that version (bytelessVersionRefusal), which the routes that read a document at a cut publish as
 // asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
-// version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
-// sends the statements; each caller names the batch's error.
+// version's blocks: the text of each block, by block id (refs.BlockIndexAtTheCutStatement). One
+// batch sends the statements; each caller names the batch's error.
 func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (string, *string, map[string]string, error) {
 	var number int
 	var markdown string
@@ -71,7 +52,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 	})
 	if blocks {
 		texts = map[string]string{}
-		batch.Queue(blockIndexAtTheCutStatement, artifactID).Query(func(rows pgx.Rows) error {
+		batch.Queue(refs.BlockIndexAtTheCutStatement, artifactID).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var id, text string
 				if err := rows.Scan(&id, &text); err != nil {

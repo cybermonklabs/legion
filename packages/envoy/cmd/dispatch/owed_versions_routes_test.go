@@ -25,14 +25,13 @@ const (
 	// that says so names the bound it applied (owedRoutesDeferral's bound=), which the case reads,
 	// so it runs at this bound and no lowered one.
 	owedRoutesBound = 2_000
-	// The server's lines the case reads: a version's deferral (docs' IndexDocumentReferences), a
-	// version write's payment of an earlier version's owed index and the failure of one that could
-	// not pay it (docs' payOwedVersion), and the pool's refusal of a second connection to a caller
-	// that holds one (store's logRefusal, store.ErrNestedAcquire).
+	// The server's lines the case reads: a version's deferral (docs' IndexDocumentReferences), and
+	// a version write's payment of an earlier version's owed index and the failure of one that
+	// could not pay it (docs' payOwedVersion). The pool's refusal of a second connection to a
+	// caller that holds one is read by its error attribute (owedRoutesNested).
 	owedRoutesDeferral = "dispatch: a document version left its blocks to the block-index reconciliation"
 	owedRoutesPaid     = "dispatch: a version write paid the block index an earlier version owed"
 	owedRoutesUnpaid   = "dispatch: a version write could not pay the block index an earlier version owes"
-	owedRoutesNested   = "dispatch: second pooled connection requested while one is held"
 	// owedRoutesProject and owedRoutesName are the project of the case's issues and the name of the
 	// document each of its issues holds.
 	owedRoutesProject = "OWED"
@@ -101,12 +100,11 @@ func (o *owedRoutesOutcome) observe(t *testing.T, holds bool, format string, arg
 	o.findings = append(o.findings, observed)
 }
 
-// The routes pay the block index an earlier version owes before they write the next version. This
-// is the check c-owed-versions-routes: c-owed-versions proves the rule in package docs, and this
-// proves it through the routes that call it, since each route takes the document owner's lock
-// before it calls docs, and the pool refuses a second transaction that would wait for that lock
-// (store.ErrNestedAcquire): a payment the route made inside its own transaction would never be
-// made.
+// The routes pay the block index an earlier version owes before they write the next version.
+// Package docs proves the rule on its own write path; this proves it through the routes that call
+// it, since each route takes the document owner's lock before it calls docs, and the pool refuses
+// a second transaction that would wait for that lock (store.ErrNestedAcquire): a payment the
+// route made inside its own transaction would never be made.
 //
 // Each arm starts this build against a Postgres database of its own, with the pool's transaction
 // tracking on, as every route's request context carries it (api's routeContext), the deployed
@@ -118,12 +116,12 @@ func (o *owedRoutesOutcome) observe(t *testing.T, holds bool, format string, arg
 // between: each route must pay n's debt through its own entry point
 // (docs.Service.WriteAfterPayingOwedBlockIndex), which logs the payment while the route's request
 // runs, before n+1 is written, so the block_refs rows of n's mention carry created_version n,
-// document_indexed_versions holds n, and n+1 stands. The edit indexes n+1 in its own request and
-// the upload leaves it to the reconciliation, as each does on main. On the third, the test hook
-// failed-payment fails the pass that pays, and the upload route must answer the retryable 409
+// document_indexed_versions holds n, and n+1 stands. The edit indexes n+1 in its own request, and
+// the upload leaves n+1 to the reconciliation. On the third, the test hook failed-payment fails
+// the pass that pays, and the upload route must answer the retryable 409
 // EARLIER_VERSION_INDEX_OWED, with Retry-After: 1, leaving no version n+1, no row and no event of
-// the write. No request of the arm may meet the pool's refusal. The test records the head, each
-// route's answer and each assertion.
+// the write. No request of the arm may meet the pool's refusal. The test logs the head, each
+// route's answer, its status, code and Retry-After, and each assertion, one line each.
 //
 // Two arms are the check's negative controls, each the same case with one more fault armed through
 // the test-hook route, which must fail it by name: an edit route that calls its write without its
@@ -205,13 +203,19 @@ func runOwedRoutesArm(t *testing.T, control owedRoutesControl) owedRoutesOutcome
 
 	requireOwedRoutesRefused(t, &outcome, process, database, failed)
 
-	nested := process.logLines(owedRoutesNested)
+	nested := process.logLines(owedRoutesNested())
 	first := ""
 	if len(nested) > 0 {
 		first, _, _ = strings.Cut(nested[0], " stack=")
 	}
 	outcome.observe(t, len(nested) == 0, "%s: the server logged %d such refusals, want none (first: %q)", owedRoutesNestedFinding, len(nested), first)
 	return outcome
+}
+
+// owedRoutesNested is what the pool's line of its refusal of a second connection to a caller that
+// holds one holds (store's logRefusal): its error attribute, store.ErrNestedAcquire.
+func owedRoutesNested() string {
+	return "error=" + strconv.Quote(store.ErrNestedAcquire.Error())
 }
 
 // writeOwedRoutesVersionN uploads, under an issue of its own, version 1 of a document, which its
@@ -347,7 +351,7 @@ func owedRoutesSend(t *testing.T, process *dispatchProcess, route, path, body st
 		logged := len(process.logLines(served...))
 		return logged, logged > before
 	})
-	t.Logf("%s: POST %s answered %s, Retry-After %q", route, path, answer, answer.header.Get("Retry-After"))
+	t.Logf("%s: POST %s answered status %d, code %q, Retry-After %q", route, path, answer.status, answer.code(), answer.header.Get("Retry-After"))
 	return answer, sent
 }
 

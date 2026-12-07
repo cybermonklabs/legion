@@ -6,9 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"os"
 	"slices"
@@ -29,12 +26,46 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// owedVersionsControlEnv names the negative control of
-// TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten to arm on the build under test: unset
-// or empty arms none, `unpaid` the write path before the payment (OwedVersionUnpaid) and
-// `paid-after` the payment moved behind the write's commit (OwedVersionPaidAfter). Under either
-// control the test must fail on its data assertions.
+// owedVersionsControlEnv names the negative control (owedControl) that
+// TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten runs on the build under test: unset or
+// empty runs none.
 const owedVersionsControlEnv = "DISPATCH_TEST_OWED_VERSIONS_CONTROL"
+
+// owedControl is a negative control of TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten:
+// a mutant of the version write that the test builds from its own try of the write's transaction
+// (owedVersionsRig.write), never a mode of the write path it tests.
+type owedControl string
+
+const (
+	// owedControlNone runs each write as the routes run it, through the payment
+	// (WriteAfterPayingOwedBlockIndex).
+	owedControlNone owedControl = ""
+	// owedControlUnpaid runs the try once with check false and makes no payment, so n+1 is indexed
+	// against the rows the index holds and its revision fence clears n's debt, or n+1 is left owed
+	// and the reconciliation indexes it alone.
+	owedControlUnpaid owedControl = "unpaid"
+	// owedControlPaidAfter runs the try once with check false and no payment first, then, where
+	// the document owed an index before the write, pays it once the write has committed
+	// (payOwedBlockIndex), when n+1 is the document's latest version: the pass pays n+1 or nothing,
+	// and nothing of n.
+	owedControlPaidAfter owedControl = "paid-after"
+	// owedControlGoneOn arms FaultGoneOn on the document whose payment fails, so its write goes on
+	// over the failed payment.
+	owedControlGoneOn owedControl = "gone-on"
+	// owedControlUnchecked runs each try with check false after its payment, so it never reads the
+	// debt under its owner lock, and a version another write lands between the payment and that
+	// lock is written over.
+	owedControlUnchecked owedControl = "unchecked"
+)
+
+// owedControlFailures is, for each negative control, the words each of which a failure of the
+// test must open with where that control runs.
+var owedControlFailures = map[owedControl][]string{
+	owedControlUnpaid:    {"n's rows:", "n's indexed version:", "n's blocks at the cut:", "n's history:", "n+1's rows:"},
+	owedControlPaidAfter: {"n's rows:", "n's history:", "n+1's rows:"},
+	owedControlGoneOn:    {"a failed payment: the write answered"},
+	owedControlUnchecked: {"a write between the payment and the lock:"},
+}
 
 // The documents of TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten. The target holds
 // the requirement the owed version's check serves, indexed by its own write before any document
@@ -67,7 +98,7 @@ func owedVersionMarkdown() string {
 // A version that still owes its block index keeps that index when the next version is written:
 // the write of version n+1 pays n's debt first, in a transaction of its own under the document
 // owner's lock, through the block-index reconciliation's own pass (WriteAfterPayingOwedBlockIndex,
-// indexOwedDocument), and only then indexes or defers n+1. This is the check c-owed-versions.
+// indexOwedDocument), and only then indexes or defers n+1.
 //
 // Each variant writes a fresh document through the calls the routes make (owedVersionsRig's
 // editVersion and uploadVersion), on a service with the deployed bound of 2,000 blocks and no
@@ -81,20 +112,21 @@ func owedVersionMarkdown() string {
 //
 // Each observation is its own read: n's block-level block_refs rows carry created_version n;
 // document_indexed_versions holds n; the document block routes' read at a cut taken right after n
-// committed (api/document_as_of.go's blockIndexAtTheCutStatement) answers each of n's blocks with
-// its text; refs.BlockTextAt at n answers each block n added with n's text, and dates the removal
-// of each block n+1 drops to n+1; each block n added that n+1 keeps names n as the version that
-// changed it; the document owes nothing; and its rows equal the paid-first document's.
+// committed (refs.BlockIndexAtTheCutStatement) answers each of n's blocks with its text;
+// refs.BlockTextAt at n answers each block n added with n's text, and dates the removal of each
+// block n+1 drops to n+1; each block n added that n+1 keeps names n as the version that changed
+// it; the document owes nothing; and its rows equal the paid-first document's. Each variant logs
+// the blocks of each version and how long the payment's pass held the document owner's lock.
 //
-// The negative controls are armed from owedVersionsControlEnv on the same build, and each fails on
-// a data assertion, never on a refusal alone: unpaid, the write path before the payment, fails on
-// n's rows, n's indexed version, n's blocks at the cut, n's history - for the variant that drops
-// n's list, no text of it recorded at n and no removal dated - and n+1's rows; paid-after, the
-// payment moved behind the write, finds n no longer the document's latest version, so the
-// reconciliation's pass pays nothing of n, and fails on n's rows, n's history and n+1's rows;
-// gone-on, a write that goes on over a failed payment, fails at "a failed payment"; and unchecked,
-// a write that skips the read under its owner lock, fails at "a write between the payment and the
-// lock".
+// The negative controls run from owedVersionsControlEnv on the same build (owedControl), each a
+// mutant the test builds of its own write, and each fails on a data assertion, never on a refusal
+// alone (owedControlFailures): unpaid, a write that pays nothing, fails on n's rows, n's indexed
+// version, n's blocks at the cut, n's history - for the variant that drops n's list, no text of
+// it recorded at n and no removal dated - and n+1's rows; paid-after, a payment made once n+1 has
+// committed, finds n no longer the document's latest version, so the reconciliation's pass pays
+// nothing of n, and fails on n's rows, n's history and n+1's rows; gone-on, a write that goes on
+// over a failed payment, fails at "a failed payment"; and unchecked, a write that skips the read
+// under its owner lock, fails at "a write between the payment and the lock".
 //
 // Four more cases, each on a fresh document, hold the payment's rules (owedVersionRules): a
 // payment that fails refuses the write, which writes nothing; a version another write lands
@@ -108,13 +140,12 @@ func owedVersionMarkdown() string {
 func TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten(t *testing.T) {
 	t.Parallel()
 	control := owedVersionsControl(t)
-	statement := blockIndexAtTheCutStatementOfTheRoutes(t)
 	for _, variant := range owedVersionVariants {
 		t.Run(variant.name, func(t *testing.T) {
 			rig := newOwedVersionsRig(t, control)
 			run := rig.writeOwedVersions(t, variant, variant.slug, false)
 			paidFirst := rig.writeOwedVersions(t, variant, variant.slug+"-paid-first", true)
-			requireTheOwedVersionKeptItsIndex(t, rig, statement, variant, run, paidFirst)
+			requireTheOwedVersionKeptItsIndex(t, rig, variant, run, paidFirst)
 		})
 	}
 	for _, rule := range owedVersionRules {
@@ -122,27 +153,21 @@ func TestAnOwedVersionKeepsItsIndexWhenTheNextVersionIsWritten(t *testing.T) {
 	}
 }
 
-// owedVersionsControl is the control owedVersionsControlEnv names, OwedVersionPaidBefore where it
-// names none.
-func owedVersionsControl(t *testing.T) OwedVersionControl {
+// owedVersionsControl is the control owedVersionsControlEnv names, owedControlNone where it names
+// none.
+func owedVersionsControl(t *testing.T) owedControl {
 	t.Helper()
-	control := OwedVersionControl(os.Getenv(owedVersionsControlEnv))
-	failing := map[OwedVersionControl]string{
-		OwedVersionUnpaid:    "n's rows, n's indexed version, n's blocks at the cut, n's history and n+1's rows",
-		OwedVersionPaidAfter: "n's rows, n's history and n+1's rows",
-		OwedVersionGoneOn:    `"a failed payment"`,
-		OwedVersionUnchecked: `"a write between the payment and the lock"`,
-	}
-	if control == OwedVersionPaidBefore {
-		t.Logf("no negative control is armed (%s is empty): the write pays n's debt before its transaction opens and reads it again under its lock", owedVersionsControlEnv)
+	control := owedControl(os.Getenv(owedVersionsControlEnv))
+	if control == owedControlNone {
+		t.Logf("no negative control runs (%s is empty): the write pays n's debt before its transaction opens and reads it again under its lock", owedVersionsControlEnv)
 		return control
 	}
-	names, known := failing[control]
+	failures, known := owedControlFailures[control]
 	if !known {
 		t.Fatalf("%s=%q names no control: want empty, %q, %q, %q or %q", owedVersionsControlEnv, control,
-			OwedVersionUnpaid, OwedVersionPaidAfter, OwedVersionGoneOn, OwedVersionUnchecked)
+			owedControlUnpaid, owedControlPaidAfter, owedControlGoneOn, owedControlUnchecked)
 	}
-	t.Logf("negative control %s=%s is armed: this run must fail on %s", owedVersionsControlEnv, control, names)
+	t.Logf("negative control %s=%s runs: this run must fail at each of %q", owedVersionsControlEnv, control, failures)
 	return control
 }
 
@@ -197,17 +222,19 @@ func withoutTheOwedList(t *testing.T, markdown string) string {
 // owedVersionsRig is one variant's database, holding project CORE and its issues CORE-1, where
 // the documents live, and CORE-2, which version n mentions, and the target document; and its
 // document service, with the test hooks on, the deployed block bound, a settle delay of an hour,
-// so no timer settles a document, and no reconciliation loop. passes is every pass over an owed
-// document's index the service committed (AfterOwedIndexPassForTest).
+// so no timer settles a document, and no reconciliation loop. control is the negative control its
+// writes run (owedControl). passes is every pass over an owed document's index the service
+// committed (AfterOwedIndexPassForTest).
 type owedVersionsRig struct {
 	database *store.Store
 	service  *Service
+	control  owedControl
 	mu       sync.Mutex
 	passes   []OwedIndexPass
 	logs     *storetest.LockedLog
 }
 
-func newOwedVersionsRig(t *testing.T, control OwedVersionControl) *owedVersionsRig {
+func newOwedVersionsRig(t *testing.T, control owedControl) *owedVersionsRig {
 	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -229,12 +256,9 @@ func newOwedVersionsRig(t *testing.T, control OwedVersionControl) *owedVersionsR
 	if service.blockIndexBound != 2000 {
 		t.Fatalf("the service's block bound is %d, want the deployed bound of 2,000 (deferBlockIndexBlocks %d): this test proves nothing", service.blockIndexBound, deferBlockIndexBlocks)
 	}
-	rig := &owedVersionsRig{database: database, service: service, logs: logs}
+	rig := &owedVersionsRig{database: database, service: service, control: control, logs: logs}
 	if err := service.AfterOwedIndexPassForTest(rig.recordPass); err != nil {
 		t.Fatalf("set the hook of the owed index's passes: %v", err)
-	}
-	if err := service.ArmOwedVersionControlForTest(control); err != nil {
-		t.Fatalf("arm the control %q: %v", control, err)
 	}
 	target := writeDocumentThroughTheRequestPath(t, service, database, owedTargetSlug, owedTarget)
 	if stands := blockIndexAt(t, database, target); stands == nil || *stands != 1 {
@@ -278,19 +302,47 @@ func (rig *owedVersionsRig) owesUnderTheLock(t *testing.T, ctx context.Context, 
 	return owes
 }
 
+// write runs try, one try of a version write of document from its begin to its commit, which
+// answers raced where it found the debt under its owner lock and rolled back, as the routes run
+// it: through the payment (WriteAfterPayingOwedBlockIndex). Under a negative control it runs the
+// control's mutant of that instead (owedControl). It answers the payment's refusal.
+func (rig *owedVersionsRig) write(t *testing.T, ctx context.Context, document string, try func(check bool) (raced bool)) error {
+	t.Helper()
+	switch rig.control {
+	case owedControlUnpaid:
+		try(false)
+		return nil
+	case owedControlPaidAfter:
+		_, owed, err := rig.service.owedVersion(ctx, document)
+		if err != nil {
+			t.Fatalf("read whether %s owes its block index before the write: %v", document, err)
+		}
+		try(false)
+		if owed {
+			if _, err := rig.service.payOwedBlockIndex(ctx, document); err != nil {
+				t.Logf("the payment of the block index %s owed, made once the write committed, failed: %v", document, err)
+			}
+		}
+		return nil
+	case owedControlUnchecked:
+		return rig.service.WriteAfterPayingOwedBlockIndex(ctx, document, func(bool) bool { return try(false) })
+	}
+	return rig.service.WriteAfterPayingOwedBlockIndex(ctx, document, try)
+}
+
 // editVersion writes the document's next version as api's edit route does (applyEdits): its
-// transaction through the payment (WriteAfterPayingOwedBlockIndex), and in each try the owner's
-// lock (requireOpenOwnerStatus, which takes the lock lockArtifactOwner takes for an issue's
-// document), the read under it where the try is asked to check, the join, ops (ApplyOps), the
-// version (SnapshotVersion), the version's event, appended at once where the route queues it, and
-// what the version's index stated under that event, then the commit. It answers the version's
-// number and the passes the payments committed.
+// transaction through the payment (write), and in each try the owner's lock
+// (requireOpenOwnerStatus, which takes the lock lockArtifactOwner takes for an issue's document),
+// the read under it where the try is asked to check, the join, ops (ApplyOps), the version
+// (SnapshotVersion), the version's event, appended at once where the route queues it, and what the
+// version's index stated under that event, then the commit. It answers the version's number and
+// the passes the payments committed.
 func (rig *owedVersionsRig) editVersion(t *testing.T, document, name string, ops []model.EditOp) (int, []OwedIndexPass) {
 	t.Helper()
 	before := rig.passCount()
 	ctx := context.Background()
 	number := 0
-	if err := rig.service.WriteAfterPayingOwedBlockIndex(ctx, document, func(check bool) bool {
+	if err := rig.write(t, ctx, document, func(check bool) bool {
 		tx, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the edit of %s: %v", document, err)
@@ -329,10 +381,10 @@ func (rig *owedVersionsRig) editVersion(t *testing.T, document, name string, ops
 	return number, rig.passesSince(before)
 }
 
-// uploadVersion is uploadVersionErr for a write that must succeed.
+// uploadVersion is uploadVersionErr for a write that must succeed, with nothing landing before it.
 func (rig *owedVersionsRig) uploadVersion(t *testing.T, document, name, markdown string) (int, []OwedIndexPass) {
 	t.Helper()
-	number, paid, err := rig.uploadVersionErr(t, document, name, markdown)
+	number, paid, err := rig.uploadVersionErr(t, document, name, markdown, nil)
 	if err != nil {
 		t.Fatalf("upload a version of %s: %v", document, err)
 	}
@@ -340,21 +392,27 @@ func (rig *owedVersionsRig) uploadVersion(t *testing.T, document, name, markdown
 }
 
 // uploadVersionErr writes markdown as the document's next version as api's upload route does
-// (storeArtifact) for a document that exists: its transaction through the payment
-// (WriteAfterPayingOwedBlockIndex), and in each try the join, the owner's lock, the read under it
-// where the try is asked to check, the text under the token of the version it replaces, queued as
-// the next version and indexed (WriteDocumentText), the version's event, appended at once where
-// the route queues it, and what the index stated under that event, then the commit. It leaves out
-// the route's writes that touch no block index: the approval request's move and carry and the
-// diff. It answers the version's number, 0 where it wrote none, the passes the payments committed,
-// and the payment's refusal or the write's own.
-func (rig *owedVersionsRig) uploadVersionErr(t *testing.T, document, name, markdown string) (int, []OwedIndexPass, error) {
+// (storeArtifact) for a document that exists: its transaction through the payment (write), and in
+// each try the join, the owner's lock, the read under it where the try is asked to check, the text
+// under the token of the version it replaces, queued as the next version and indexed
+// (WriteDocumentText), the version's event, appended at once where the route queues it, and what
+// the index stated under that event, then the commit. It leaves out the route's writes that touch
+// no block index: the approval request's move and carry and the diff. landing, where it is not
+// nil, runs at the start of the first try, before its transaction opens: a write that lands
+// between the payment and the try's owner lock. It answers the version's number, 0 where it wrote
+// none, the passes the payments committed, and the payment's refusal or the write's own.
+func (rig *owedVersionsRig) uploadVersionErr(t *testing.T, document, name, markdown string, landing func()) (int, []OwedIndexPass, error) {
 	t.Helper()
 	before := rig.passCount()
 	ctx := context.Background()
 	number := 0
 	var refused error
-	err := rig.service.WriteAfterPayingOwedBlockIndex(ctx, document, func(check bool) bool {
+	err := rig.write(t, ctx, document, func(check bool) bool {
+		if landing != nil {
+			land := landing
+			landing = nil
+			land()
+		}
 		tx, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the upload to %s: %v", document, err)
@@ -561,18 +619,19 @@ func (run *owedVersionRun) blockName(block string) string {
 
 // requireTheOwedVersionKeptItsIndex holds run, a document whose version n owed its index when
 // n+1 was written, to each observation of the check, each by its own read, and paidFirst, the same
-// writes with n's debt paid before n+1, to n+1's rows. It logs each observation and how long the
-// payment held the owner's lock.
-func requireTheOwedVersionKeptItsIndex(t *testing.T, rig *owedVersionsRig, statement string, variant owedVersionVariant, run, paidFirst *owedVersionRun) {
+// writes with n's debt paid before n+1, to n+1's rows. It logs each observation, and in one line
+// how long the payment's pass held the document owner's lock (`<variant>: the payment held the
+// owner lock <seconds>s`).
+func requireTheOwedVersionKeptItsIndex(t *testing.T, rig *owedVersionsRig, variant owedVersionVariant, run, paidFirst *owedVersionRun) {
 	t.Helper()
 	ctx := context.Background()
 	database := rig.database
 	payment := slices.IndexFunc(run.paid, func(pass OwedIndexPass) bool { return pass.Version == run.n })
 	if payment < 0 {
-		t.Logf("the payment: no pass over version %d's owed index committed before version %d was written (passes %v)", run.n, run.next, run.paid)
+		t.Logf("%s: no payment: no pass over version %d's owed index committed before version %d was written (passes %v)", variant.name, run.n, run.next, run.paid)
 	} else {
-		t.Logf("the payment: version %d's owed index, %d blocks, was paid before version %d was written, holding the document owner's lock for %v",
-			run.n, len(run.nBlocks), run.next, run.paid[payment].HeldOwnerLock)
+		t.Logf("%s: the payment held the owner lock %.6fs, paying version %d's owed index of %d blocks before version %d was written",
+			variant.name, run.paid[payment].HeldOwnerLock.Seconds(), run.n, len(run.nBlocks), run.next)
 	}
 
 	// n's rows: the block-level block_refs rows of the block holding n's mention and of n's check.
@@ -609,7 +668,7 @@ func requireTheOwedVersionKeptItsIndex(t *testing.T, rig *owedVersionsRig, state
 	// n's blocks at the cut taken right after n committed, read by the document block routes' own
 	// statement.
 	texts := run.nTexts()
-	read := owedBlocksAtTheCut(t, database, statement, run.document, run.cut)
+	read := owedBlocksAtTheCut(t, database, run.document, run.cut)
 	missing, wrong := 0, 0
 	example := ""
 	for block, text := range texts {
@@ -754,53 +813,12 @@ func owedChangedVersions(t *testing.T, database *store.Store, document string) m
 	return changed
 }
 
-// blockIndexAtTheCutStatementOfTheRoutes is api/document_as_of.go's blockIndexAtTheCutStatement,
-// the statement the document block routes read a version's blocks with at a cut, read out of that
-// file's source: package api imports this one, so the test runs that statement's own text and no
-// copy of it.
-func blockIndexAtTheCutStatementOfTheRoutes(t *testing.T) string {
+// owedBlocksAtTheCut runs the document block routes' read at a cut
+// (refs.BlockIndexAtTheCutStatement) for document under a context bound to cut (asof.WithCut), as
+// the routes run it, and answers each block it reads with its text.
+func owedBlocksAtTheCut(t *testing.T, database *store.Store, document string, cut asof.Cut) map[string]string {
 	t.Helper()
-	const path = "../api/document_as_of.go"
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	for _, declaration := range file.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok || general.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for index, name := range value.Names {
-				if name.Name != "blockIndexAtTheCutStatement" || index >= len(value.Values) {
-					continue
-				}
-				literal, ok := value.Values[index].(*ast.BasicLit)
-				if !ok || literal.Kind != token.STRING {
-					t.Fatalf("%s's blockIndexAtTheCutStatement is no string literal", path)
-				}
-				statement, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					t.Fatalf("read %s's blockIndexAtTheCutStatement: %v", path, err)
-				}
-				return statement
-			}
-		}
-	}
-	t.Fatalf("%s declares no blockIndexAtTheCutStatement", path)
-	return ""
-}
-
-// owedBlocksAtTheCut runs statement, the block routes' read at a cut, for document under a context
-// bound to cut (asof.WithCut), as the routes run it, and answers each block it reads with its
-// text.
-func owedBlocksAtTheCut(t *testing.T, database *store.Store, statement, document string, cut asof.Cut) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(asof.WithCut(context.Background(), cut), statement, document)
+	rows, err := database.Pool.Query(asof.WithCut(context.Background(), cut), refs.BlockIndexAtTheCutStatement, document)
 	if err != nil {
 		t.Fatalf("read the blocks of %s at %s: %v", document, cut, err)
 	}
@@ -927,13 +945,20 @@ func owedNextMarkdown(run *owedVersionRun) string {
 // A payment that fails refuses the write, writing no new version: the pass that pays fails in its
 // own transaction (FaultFailedPayment), and the upload of n+1 answers ErrBlockIndexOwed, which
 // api answers 409 EARLIER_VERSION_INDEX_OWED with Retry-After, with version n still the latest and
-// still owed.
+// still owed. Under the negative control gone-on the document's writes go on over the failed
+// payment (FaultGoneOn).
 func requireAFailedPaymentRefusesTheWrite(t *testing.T, rig *owedVersionsRig) {
 	run := rig.writeOwedVersionN(t, "ov1-failed-payment")
-	if err := rig.service.ArmOwedVersionFaultForTest(run.document, FaultFailedPayment); err != nil {
-		t.Fatalf("arm %s on %s: %v", FaultFailedPayment, run.document, err)
+	faults := []OwedVersionFault{FaultFailedPayment}
+	if rig.control == owedControlGoneOn {
+		faults = append(faults, FaultGoneOn)
 	}
-	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run))
+	for _, fault := range faults {
+		if err := rig.service.ArmOwedVersionFaultForTest(run.document, fault); err != nil {
+			t.Fatalf("arm %s on %s: %v", fault, run.document, err)
+		}
+	}
+	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), nil)
 	latest := latestVersionNumber(t, rig.service, run.document)
 	stands := blockIndexAt(t, rig.database, run.document)
 	if !errors.Is(err, ErrBlockIndexOwed) || !errors.Is(err, errOwedIndexPassFault) || next != 0 || latest != run.n || stands != nil {
@@ -946,26 +971,16 @@ func requireAFailedPaymentRefusesTheWrite(t *testing.T, rig *owedVersionsRig) {
 }
 
 // A version another write lands between the payment and the write's transaction is paid at its
-// own number: the hook between the payment and the try (AfterOwedIndexPaymentForTest) uploads a
-// version of more than the bound's blocks, which owes its index, and the write that follows reads
-// that debt under its owner lock, rolls back, pays it and tries again. Refused after
-// OwedIndexAttempts tries is the other outcome the rule allows.
+// own number: at the start of the write's first try, after its payment and before its owner lock,
+// another upload writes a version of more than the bound's blocks, which owes its index, and the
+// write's try reads that debt under its owner lock, rolls back, pays it and tries again. Refused
+// after OwedIndexAttempts tries is the other outcome the rule allows.
 func requireAWriteBetweenThePaymentAndTheLockIsPaid(t *testing.T, rig *owedVersionsRig) {
 	run := rig.writeOwedVersionN(t, "ov1-landed-write")
 	landed := 0
-	if err := rig.service.AfterOwedIndexPaymentForTest(func(artifactID string) {
-		if artifactID != run.document || landed != 0 {
-			return
-		}
-		landed = -1
+	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), func() {
 		landed, _ = rig.uploadVersion(t, run.document, run.name, run.nMarkdown+"\nA paragraph the write between the payment and the lock adds.\n")
-	}); err != nil {
-		t.Fatalf("set the hook between the payment and the write: %v", err)
-	}
-	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run))
-	if err := rig.service.AfterOwedIndexPaymentForTest(nil); err != nil {
-		t.Fatalf("clear the hook between the payment and the write: %v", err)
-	}
+	})
 	if errors.Is(err, ErrBlockIndexOwed) {
 		t.Logf("a write between the payment and the lock: the write was refused after %d tries (%v), which the rule allows", OwedIndexAttempts, err)
 		return
@@ -1013,18 +1028,19 @@ func requireLiveTextAheadLetsTheWriteGoOn(t *testing.T, rig *owedVersionsRig) {
 	requireTheWriteWentOn(t, rig, "live text ahead of version n", run, next, "the document's live text is ahead of that version")
 }
 
-// An element this build cannot read skips the payment and keeps main's own refusal: the pass that
-// pays cannot read the document (ErrDocNewerContent), which no pass of this build can pay, so the
-// payment is skipped with a log line naming the document, version n and the reason, and the write
-// meets the refusal every write of such a document meets (applyLiveOperation), not the debt's, so
-// the document and its versions stay as they were: version n the latest, and still owed.
+// An element this build cannot read skips the payment, and the write meets the refusal every
+// write of such a document meets (ErrDocNewerContent): the pass that pays cannot read the
+// document, which no pass of this build can pay, so the payment is skipped with a log line naming
+// the document, version n and the reason, and the write is refused by its own rules
+// (applyLiveOperation), not for the debt, so the document and its versions stay as they were:
+// version n the latest, and still owed.
 func requireNewerContentLetsTheWriteGoOn(t *testing.T, rig *owedVersionsRig) {
 	const what = "an element this build cannot read"
 	run := rig.writeOwedVersionN(t, "ov1-newer-content")
 	if err := rig.service.InjectUnknownElementForTest(context.Background(), run.document); err != nil {
 		t.Fatalf("write an element this build cannot read into %s: %v", run.document, err)
 	}
-	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run))
+	next, _, err := rig.uploadVersionErr(t, run.document, run.name, owedNextMarkdown(run), nil)
 	latest := latestVersionNumber(t, rig.service, run.document)
 	stands := blockIndexAt(t, rig.database, run.document)
 	if errors.Is(err, ErrBlockIndexOwed) || !errors.Is(err, ErrDocNewerContent) || next != 0 || latest != run.n || stands != nil {
@@ -1055,4 +1071,41 @@ func requireTheWriteWentOn(t *testing.T, rig *owedVersionsRig, what string, run 
 		return
 	}
 	t.Logf("%s: the write went on, and the log says: %s", what, strings.TrimSpace(lines))
+}
+
+// A failed first read of whether the document owes an index is a failed payment. It refuses the
+// write with ErrBlockIndexOwed, retains its cause, and names no version it could not read.
+// A context that ended instead answers its own error and never calls the write.
+func TestAFailedOwedVersionReadRefusesTheWrite(t *testing.T) {
+	t.Parallel()
+	rig := newOwedVersionsRig(t, owedControlNone)
+	const invalidID = "not-a-document-uuid"
+	wrote := false
+	err := rig.service.WriteAfterPayingOwedBlockIndex(context.Background(), invalidID, func(bool) bool {
+		wrote = true
+		return false
+	})
+	var refused *BlockIndexOwedError
+	if !errors.Is(err, ErrBlockIndexOwed) || !errors.As(err, &refused) {
+		t.Fatalf("a failed first read answered %v, want BlockIndexOwedError", err)
+	}
+	if wrote || refused.ArtifactID != invalidID || refused.Version != 0 || refused.Cause == nil {
+		t.Errorf("a failed first read called the write %t and answered %+v, want no write and the document's cause with no known version", wrote, refused)
+	}
+	if strings.Contains(refused.Error(), "version 0") {
+		t.Errorf("a failed first read named an unknown version: %s", refused)
+	}
+	if !errors.Is(err, refused.Cause) {
+		t.Errorf("a failed first read lost its cause: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = rig.service.WriteAfterPayingOwedBlockIndex(ctx, invalidID, func(bool) bool {
+		wrote = true
+		return false
+	})
+	if wrote || err != context.Canceled {
+		t.Errorf("an ended context called the write %t and answered %v, want no write and context.Canceled", wrote, err)
+	}
 }

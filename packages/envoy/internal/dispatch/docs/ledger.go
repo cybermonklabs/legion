@@ -1125,10 +1125,6 @@ func (l *Ledger) Commit(ctx context.Context) error {
 // askReadBack). A read that fails ends the transaction as a failed statement of the write phase
 // does, and CommitReading returns its error unchanged. A nil read is Commit.
 func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	// The versions this transaction wrote, taken before storeVersionTrees empties the list, for the
-	// seam of a test's control that pays an earlier version's owed index behind the write rather
-	// than before it (payOwedBlockIndexesAfterCommit), which does nothing without the test hooks.
-	written := l.versionTexts
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
@@ -1138,7 +1134,6 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)
 	}
-	l.service.payOwedBlockIndexesAfterCommit(ctx, written)
 	return nil
 }
 

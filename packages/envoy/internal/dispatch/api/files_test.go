@@ -424,13 +424,13 @@ func (p uploadLockProbe) String() string {
 // the two go out in one batch (store.LockOwnerAndRead), the server runs the lock first and the
 // read after it, and pg_stat_activity shows a backend at the last statement it ran, so a
 // transaction parked under that lock shows the read. Matching the lock's own statement could
-// never fire. The read is the first statement an upload's transaction makes
-// (storeArtifactInTransaction's issue branch, through requireOpenOwnerStatus), so an upload that
-// opened its transaction before writing its object would sit on it for the whole of Put, and it is
-// no statement of this test's other writer: the settlement of the spec document fileIssue wrote
-// shows one of the document's own reads or its write phase's. An upload that ran further
-// statements between that read and Put would show one of those instead and be retried until the
-// shared wait gives up, whose failure names what it read rather than timing out mutely.
+// never fire. The read is the first statement an upload's transaction makes (storeArtifact's
+// issue branch, through requireOpenOwnerStatus), so an upload that opened its transaction before
+// writing its object would sit on it for the whole of Put, and it is no statement of this test's
+// other writer: the settlement of the spec document fileIssue wrote shows one of the document's
+// own reads or its write phase's. An upload that ran further statements between that read and
+// Put would show one of those instead and be retried until the shared wait gives up, whose
+// failure names what it read rather than timing out mutely.
 func (p uploadLockProbe) uploadHoldsTheLock() string {
 	if p.holder == nil || !strings.Contains(p.holder.query, issueStatusRead) {
 		return ""
