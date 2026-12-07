@@ -43,11 +43,12 @@ const (
 // (1318f38f78d7ed4f0a46b498fe85d6faa083bd1b), 976cd88e15921d426577d38402f347fe4b63d36b
 // (85da26db6ab322e64c11dc69938acfa6b2eababd), 8a5d2298094cc21c97cdf2264b1cd8ca73971246
 // (a8fc8e813d4f65155532569eb65b4794c3619ef3), 3704c669ca48d55d9c440d48c657eb5989aa0c0f
-// (823c44075eb0e4ab915b4df99c5bd1e4ef57f948) and e1406d7c2db599fec9c590e69fcacfdd88fc0b37
-// (37b99957d18b33e3a154dccc3bd2f1e7ac6be619) counted 18,045 distinct texts sent by the server's
+// (823c44075eb0e4ab915b4df99c5bd1e4ef57f948), e1406d7c2db599fec9c590e69fcacfdd88fc0b37
+// (37b99957d18b33e3a154dccc3bd2f1e7ac6be619) and 53bafcde49d8104dbb07ea99b719f63d23e1293e
+// (668ff97025e1a800b828329614f664effd83f831) counted 18,046 distinct texts sent by the server's
 // tests (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*18045)
+const classCacheBound = max(4096, 2*18046)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 
