@@ -91,8 +91,11 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
         - internal/redact
   ```
 
-  In every target, a key whose path passes through another module's directory or module path (the one its `go.mod` names), as whole segments, is that module's text and is left alone, the longest such directory or module path counting; the root's `.` never counts as a directory.
-  So a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`.
+  In every target, the module that owns a match decides whether the key is rewritten.
+  Of the module directories and module paths (the path each `go.mod` names) that the path before the key passes through as whole segments, the longest one owns the match, and the sources' own module is one of them.
+  The key is rewritten where the sources' module owns the match and left alone where another module owns it, and a key whose path passes through none stays in scope; the root's `.` never counts as a directory.
+  So a scoped envoy map leaves `internal/redact` alone in `'packages/daemon/internal/redact/**'`, in `packages/daemon/cmd/internal/redact` and in `github.com/sjawhar/legion/daemon/internal/redact`, and rewrites it in `packages/envoy/cmd/tools/internal/redact`, where `packages/envoy` is longer than `tools`, the `tools` module's directory.
+  With a root module, the root's module path also counts, so a root module path earlier in a URL is longer than a module directory nearer the key and wins over it: with a root `go.mod` that names `github.com/org/repo`, a root-module map rewrites the key in `https://github.com/org/repo/blob/main/packages/daemon/internal/redact`.
   A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root or its `go.mod`, since the map would move that `go.mod`.
   A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
   A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).
