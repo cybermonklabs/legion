@@ -284,13 +284,11 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
  * Dispatch refuses its body the same way every time. A conflict's line, and the line of a write
  * whose composer did not survive a reload, draw the reader's own text the write carried as
- * written, to copy, beside Discard (`writeDraft`). The line of a write Dispatch refused, or that
- * failed otherwise, is an `alert`. The line of one that ended without Dispatch's verdict
- * (`SendStoppedError`: stopped, interrupted, or its key spent) is none: the stop is the reader's
- * own act, and the surface drawn for that write, which shows it too and acts on the same write,
- * says so in the one alert (`useKeyedWrite`). A refusal a surface claims stays with that surface
- * and is shown here again when it hands the refusal back (`Writes.unclaim`). A write still within
- * its deadline is only counted, since there is nothing to do about it yet.
+ * written, to copy, beside Discard (`writeDraft`). No line of a refused write is an `alert`,
+ * whether Dispatch refused it, it failed otherwise, or it ended without Dispatch's verdict
+ * (`SendStoppedError`: stopped, interrupted, or its key spent). A refusal a surface claims stays
+ * with that surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A
+ * write still within its deadline is only counted, since there is nothing to do about it yet.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -351,10 +349,7 @@ export function PendingWritesIndicator(): ReactNode {
               >
                 {row.status === "refused" ? (
                   <>
-                    <span
-                      className={`min-w-0 flex-1 ${dangerText}`}
-                      role={row.refusal instanceof SendStoppedError ? undefined : "alert"}
-                    >
+                    <span className={`min-w-0 flex-1 ${dangerText}`}>
                       {checking !== undefined
                         ? notHeld
                           ? KEPT_EDIT_WORDS.notHeldInPending

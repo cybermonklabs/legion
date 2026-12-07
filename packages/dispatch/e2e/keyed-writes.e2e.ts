@@ -4,7 +4,7 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 import { type DispatchEvent, IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
 
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
-import { expiredRetryNote } from "../web/src/features/writes/write-words";
+import { expiredRetryNote, SEND_KIND_WORDS } from "../web/src/features/writes/write-words";
 import {
   baseUrl,
   createAsk,
@@ -261,7 +261,7 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
 
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    await expect(composer).toContainText(expiredRetryNote("delivered"));
+    await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
     // Nothing more went out under either key, and nothing of either write was made. Running the

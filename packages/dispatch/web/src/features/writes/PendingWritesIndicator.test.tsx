@@ -984,9 +984,10 @@ test("a Stop trying pressed by keyboard whose row stays keeps the focus, with no
   }
 });
 
-// A write Dispatch refused says so in its own words, as an `alert`, and its Retry asks again -
-// under a key of its own, since Dispatch replays the refusal it stored under the first.
-test("a refused write names Dispatch's reason in an alert, and Retry sends it again", async () => {
+// A write Dispatch refused says so in its own words, in a line that is no `alert`, and its Retry
+// asks again - under a key of its own, since Dispatch replays the refusal it stored under the
+// first.
+test("a refused write names Dispatch's reason in a line that is no alert, and Retry sends it again", async () => {
   const user = userEvent.setup();
   const tab = keptTab();
   const patchIssue = spyOn(api, "patchIssue").mockRejectedValueOnce(verdict);
@@ -1000,9 +1001,10 @@ test("a refused write names Dispatch's reason in an alert, and Retry sends it ag
     await settle();
 
     const indicator = await screen.findByTestId("pending-writes");
-    expect(within(indicator).getByRole("alert").textContent).toBe(
-      "Not saved: CORE-1 set to done — the key names another write"
-    );
+    expect(
+      within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
 
     patchIssue.mockResolvedValueOnce({ key: "CORE-1" } as never);
@@ -1339,9 +1341,9 @@ test("a new priority whose id is taken reads why, with its title to copy and no 
   }
 });
 
-// Any other refusal of a write carrying the reader's text reads as every refusal does, in an
-// `alert`, with Retry and Discard: a 500 says nothing of what the write goes over.
-test("a 500 refusal still reads Not saved with its reason in an alert, Retry and Discard", async () => {
+// Any other refusal of a write carrying the reader's text reads as every refusal does, in a line
+// that is no `alert`, with Retry and Discard: a 500 says nothing of what the write goes over.
+test("a 500 refusal still reads Not saved with its reason in a line that is no alert, Retry and Discard", async () => {
   const { client, unmount } = mountIndicator();
   const writes = writesOf(client);
   try {
@@ -1352,9 +1354,10 @@ test("a 500 refusal still reads Not saved with its reason in an alert, Retry and
     );
     await settle();
     const indicator = await screen.findByTestId("pending-writes");
-    expect(within(indicator).getByRole("alert").textContent).toBe(
-      "Not saved: Rename the priority “P1” — the server failed"
-    );
+    expect(
+      within(indicator).getByText("Not saved: Rename the priority “P1” — the server failed")
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(indicator).getByRole("button", { name: "Discard" })).toBeTruthy();
     expect(within(indicator).queryByRole("button", { name: "Copy your text" })).toBeNull();

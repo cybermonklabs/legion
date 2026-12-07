@@ -1244,7 +1244,8 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
       const corner = screen.getByTestId("pending-writes");
       await user.click(within(corner).getByRole("button", { name: "Retry" }));
       const refusal = "Not saved: Change One tree, five presets — the comment cannot be posted";
-      expect((await within(corner).findByRole("alert")).textContent).toBe(refusal);
+      expect(await within(corner).findByText(refusal)).toBeInTheDocument();
+      expect(within(corner).queryByRole("alert")).toBeNull();
       expect(posted.mock.calls[1]?.[2].key).toBe(key);
 
       await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
@@ -1255,9 +1256,10 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
       const shown = screen.getByTestId("pending-writes");
       expect(within(shown).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(shown).getByRole("alert").textContent,
+        within(shown).queryByText(refusal),
         "the kept Change's Send dropped the refusal of the reader's Retry unread"
-      ).toBe(refusal);
+      ).toBeInTheDocument();
+      expect(within(shown).queryByRole("alert")).toBeNull();
     } finally {
       second.unmount();
       writes.clear();
