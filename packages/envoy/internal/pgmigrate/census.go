@@ -32,9 +32,10 @@ import (
 // that touches it is a bounded write of it (boundedWrites): an insert of at most BoundedWriteRows
 // literal rows, or an update of at most that many rows by their primary key, which costs the same
 // whatever the table holds and fires no event trigger, on a table whose every enabled trigger is
-// one a person has reviewed (reviewedTriggers); an earlier pending migration that can create or
-// alter an event trigger unseen voids it too, since such a statement can also change the table
-// the census read. Sizes and lock holders are still reported, holders still refuse, and
+// one a person has reviewed (reviewedTriggers) or one that, by its events and its WHEN clause, no
+// statement of the migration can run (triggerRuledOut); an earlier pending migration that can
+// create or alter an event trigger unseen voids it too, since such a statement can also change
+// the table the census read. Sizes and lock holders are still reported, holders still refuse, and
 // no table above the limit is counted: an exact count that large during a deploy is load for
 // nothing.
 const CensusTableLimit int64 = 1 << 30
@@ -141,10 +142,12 @@ type TableCensus struct {
 	// BoundedWrites is, for a table above the limit that the migration names, how many of the
 	// migration's statements touch it where every one of them is a bounded write of it, which
 	// admits the table (boundedWrites); 0 otherwise. Triggers are then the table's enabled
-	// triggers, which run for each row those writes write, each of them on reviewedTriggers since
-	// the census does not read their bodies, and the report names them.
+	// triggers on reviewedTriggers, which run for each row those writes write, and RuledOut each of
+	// its other enabled triggers, which none of those writes can run, as "<trigger> (<why>)"
+	// (triggerRuledOut); the census reads no trigger's body, and the report names both.
 	BoundedWrites int
 	Triggers      []string
+	RuledOut      []string
 }
 
 // MigrationCensus is the census of one pending migration.
@@ -268,9 +271,10 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 // is sent through the extended protocol, so it cannot end that transaction with a statement of
 // its own (readCensus). What the report holds is counts, sizes, versions, file names, session
 // metadata, lock modes and SQLSTATEs, the names of the enabled triggers of a table admitted for
-// bounded writes, a refusing holder's query text only with its literals, numbers and comments
-// taken out (redactedQuery), and Postgres's own message only where it points into the census's
-// own text (censusCount).
+// bounded writes and the census's own words for why it ruled out each one off the reviewed list,
+// a refusing holder's query text only with its literals, numbers and comments taken out
+// (redactedQuery), and Postgres's own message only where it points into the census's own text
+// (censusCount).
 func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, versionTable string, options CensusOptions) (*Report, error) {
 	if err := l.timeoutRefusal(); err != nil {
 		return nil, fmt.Errorf("census: %w", err)
@@ -886,7 +890,7 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 		return fmt.Errorf("census: read the writes of %s: %w", name, err)
 	}
 	if verdict.statements > 0 {
-		table.BoundedWrites, table.Triggers = verdict.statements, verdict.triggers
+		table.BoundedWrites, table.Triggers, table.RuledOut = verdict.statements, verdict.triggers, verdict.ruledOut
 		return nil
 	}
 	size, limit := sizesAbove(table.Bytes, options.TableLimit)
@@ -1368,8 +1372,9 @@ func Thousands(n int64) string {
 // Write prints the report, one census: line per fact, every refusal under its migration, ending
 // with census: ok or census: REFUSED (<n> reason(s)); a fresh database's is one line and the
 // verdict. Counts, sizes, versions, file names, session metadata, lock modes and SQLSTATEs, the
-// names of the enabled triggers of a table admitted for bounded writes, and a refusing holder's
-// query text only as redactedQuery leaves it.
+// names of the enabled triggers of a table admitted for bounded writes, with the census's own
+// words for why it ruled out each one off the reviewed list, and a refusing holder's query text
+// only as redactedQuery leaves it.
 func (r *Report) Write(w io.Writer) {
 	if r.Fresh {
 		fmt.Fprintln(w, "census: fresh database, nothing to check")
@@ -1419,6 +1424,9 @@ func (r *Report) Write(w io.Writer) {
 				triggers := "none"
 				if len(table.Triggers) > 0 {
 					triggers = strings.Join(table.Triggers, ", ")
+				}
+				if len(table.RuledOut) > 0 {
+					triggers += "; enabled triggers off the reviewed list, which none of those writes can run: " + strings.Join(table.RuledOut, ", ")
 				}
 				fmt.Fprintf(w, "census: %s touches %s: %s, above the %s limit, admitted for bounded writes: %s, each an insert of at most %s literal rows or an update of at most %s rows by their primary key, so its rows were not counted; enabled triggers, which run for each row those writes write: %s; locks held by other sessions: %s\n",
 					name, touches, size, limit, statements, Thousands(BoundedWriteRows), Thousands(BoundedWriteRows), triggers, holders)

@@ -20,9 +20,12 @@ var boundedWritesRule = fmt.Sprintf("a migration that writes rows of such a tabl
 // that the migration names for bounded writes (boundedWrites).
 type writeReading struct {
 	// c reads the catalog: in the census's transaction (c.census), by the oid the census found the
-	// table by, for the table's keys, rules, row-level security, child tables and triggers
-	// (Catalog read 8), and in the migration's catalog (c.catalog), nil where Census gives the
-	// migration none, for the type a value casts to and the function it calls (defaultPartsOf).
+	// table by, for the table's keys, rules, row-level security, child tables and enabled
+	// triggers, with each trigger's events and definition, the table's text columns of a
+	// deterministic collation, and whether an = of two texts or a type named text is defined
+	// outside pg_catalog, which triggerClause reads a WHEN clause by (Catalog read 8), and in the
+	// migration's catalog (c.catalog), nil where Census gives the migration none, for the type a
+	// value casts to and the function it calls (defaultPartsOf).
 	c *classifier
 	// statements are the migration's statements as Postgres's parser reads them, nil where it does
 	// not parse, and touched the tables each one touches, read the first time a table asks.
@@ -42,11 +45,13 @@ type writeReading struct {
 }
 
 // boundedVerdict is what boundedWrites answers for one table: where it admits the table, the
-// number of the migration's statements that touch it, each a bounded write, and the table's
-// enabled triggers; where it does not, why, in words that follow "and".
+// number of the migration's statements that touch it, each a bounded write, its enabled triggers
+// on the reviewed list, and each other one, "<trigger> (<why>)", which none of those statements
+// can run (triggerRuledOut); where it does not, why, in words that follow "and".
 type boundedVerdict struct {
 	statements int
 	triggers   []string
+	ruledOut   []string
 	why        string
 }
 
@@ -101,12 +106,20 @@ type boundedVerdict struct {
 //     reference, each by columns of its primary key (referencedByItsPrimaryKey): like a
 //     concurrent index build, neither changes what the verdict reads of the table
 //     (boundedTableQuery: the primary key and its types, the columns foreign keys reference,
-//     rules, row-level security, child tables and enabled triggers) in a way that moves it.
+//     rules, row-level security, child tables, the enabled triggers with each one's events and
+//     definition, the text columns of a deterministic collation, and whether an = of two texts
+//     or a type named text is defined outside pg_catalog) in a way that moves it. Nor does
+//     either change which triggers the census rules out (triggerRuledOut): a plain column adds
+//     no trigger, and no WHEN clause of an existing trigger can name it, since the column did
+//     not exist when Postgres stored the clause; a migration that touches the table only by
+//     references creates no trigger of it, and the triggers Postgres makes for a foreign key are
+//     internal ones, which Catalog read 8 leaves out of the table's triggers.
 //
 // An enabled trigger of the table runs for each row the writes write, and it can read any table,
 // while the census does not read its body, as it reads no function's. So the table is admitted
-// only where each of its enabled triggers is on reviewedTriggers, whose entry says why the
-// trigger's body is bounded, and the report names each one beside the admission (Report.Write).
+// only where each of its enabled triggers is on reviewedTriggers, whose entry says why its body is
+// bounded, or is one no statement of the migration that touches the table can run, by its events
+// and WHEN clause (triggerRuledOut); the report names each one beside the admission (Report.Write).
 // A foreign key of the table checks each written row against the table it references, by that
 // table's key, and the census reads that table as one the key reaches. A statement that only reads
 // the table, a select of it or an insert into another table from it, is no touch (TouchedTables),
@@ -151,7 +164,8 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 		return boundedVerdict{why: fmt.Sprintf("the earlier pending migration %s touches %s with more than bounded writes, while the census reads the table's keys, rules and triggers as they stand before any pending migration applies", w.changedBy[table], table)}, nil
 	}
 	var facts boundedTable
-	found, err := w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.children, &facts.triggers)
+	found, err := w.c.read(w.c.census, boundedTableQuery, oid, &facts.primaryKey, &facts.keyTypes, &facts.referenced, &facts.ruled, &facts.rowSecurity, &facts.children,
+		&facts.triggers, &facts.events, &facts.definitions, &facts.textColumns, &facts.textEquality)
 	if err != nil {
 		return boundedVerdict{}, err
 	}
@@ -178,10 +192,21 @@ func (w *writeReading) boundedWrites(ctx context.Context, table string, oid uint
 	case facts.rowSecurity:
 		return boundedVerdict{why: table + " has row-level security, whose policies can read any table for each row a write meets"}, nil
 	}
-	if why := unreviewedTriggers(table, facts.triggers, w.reviewed); why != "" {
+	verdict := boundedVerdict{statements: len(touching)}
+	var running, whys []string
+	for i, trigger := range facts.triggers {
+		if slices.ContainsFunc(w.reviewed, func(entry reviewedTrigger) bool { return entry.table == table && entry.trigger == trigger }) {
+			verdict.triggers = append(verdict.triggers, trigger)
+		} else if ruledOut, runs := facts.triggerRuledOut(i, touching); runs != "" {
+			running, whys = append(running, trigger), append(whys, trigger+" "+runs)
+		} else {
+			verdict.ruledOut = append(verdict.ruledOut, trigger+" ("+ruledOut+")")
+		}
+	}
+	if why := unreviewedTriggers(table, running, whys); why != "" {
 		return boundedVerdict{why: why}, nil
 	}
-	return boundedVerdict{statements: len(touching), triggers: facts.triggers}, nil
+	return verdict, nil
 }
 
 // reviewedTrigger is one enabled trigger boundedWrites admits a table above the limit beside: the
@@ -195,10 +220,12 @@ type reviewedTrigger struct {
 // A trigger runs for each row a write writes and can read any table, and the census does not read
 // its body, so a trigger is admitted only once a person has read that body and written here why
 // it is bounded: what it reads, by which key, and what it writes, for each row. A table with an
-// enabled trigger that is not here is refused, and its trigger is reviewed and added before the
-// migration can pass. An entry names a trigger as the table holds it when the entry is written:
-// a later migration that replaces the trigger's function changes the body the entry reviewed, so
-// that migration reads the entry again.
+// enabled trigger that is not here is refused, unless no statement of the migration that touches
+// the table can run the trigger, as the census reads its events and its WHEN clause
+// (triggerRuledOut); otherwise its trigger is reviewed and added before the migration can pass.
+// An entry names a trigger as the table holds it when the entry is written: a later migration
+// that replaces the trigger's function changes the body the entry reviewed, so that migration
+// reads the entry again.
 //
 // graph_nodes' two are Dispatch's: the first type migration written after the store's backfill
 // (20261123080000_graph_supertags_plan_task_steps) writes graph_nodes by bounded writes alone, and
@@ -210,6 +237,10 @@ type reviewedTrigger struct {
 // question-map poll answers 304 from. Each runs only for a node reserved for its author (or made
 // so, or no longer so) whose kind is artifact, ask, comment or message, so a bounded write of
 // supertag, attribute or any other node runs none of them.
+//
+// graph_tuples' three triggers of that migration are not here: graph_tuples_question_revisions
+// reads document_blocks through the non-unique document_blocks_node_address, so no key bounds it.
+// A type migration's literal graph_tuples rows can run none of them (triggerRuledOut).
 var reviewedTriggers = []reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
@@ -237,25 +268,19 @@ func ReviewedTriggerNames(table string) []string {
 	return names
 }
 
-// unreviewedTriggers says why table, whose enabled triggers are triggers, is refused for the
-// triggers that are not on reviewed, the census's list (CensusOptions.reviewedTriggers), in words
-// that follow "and"; "" where every one is.
-func unreviewedTriggers(table string, triggers []string, reviewed []reviewedTrigger) string {
-	var unreviewed []string
-	for _, trigger := range triggers {
-		if !slices.ContainsFunc(reviewed, func(entry reviewedTrigger) bool {
-			return entry.table == table && entry.trigger == trigger
-		}) {
-			unreviewed = append(unreviewed, trigger)
-		}
-	}
-	switch len(unreviewed) {
-	case 0:
+// unreviewedTriggers says why table is refused for triggers, its enabled triggers that are not on
+// the census's reviewed list and that the census cannot rule out, each named in whys beside the
+// reason (triggerRuledOut), in words that follow "and"; "" where there is none.
+func unreviewedTriggers(table string, triggers, whys []string) string {
+	if len(triggers) == 0 {
 		return ""
-	case 1:
-		return fmt.Sprintf("%s has the enabled trigger %s, which is not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not read its body", table, unreviewed[0])
 	}
-	return fmt.Sprintf("%s has the enabled triggers %s, which are not on the census's reviewed list (reviewedTriggers): a trigger runs for each row a write writes and can read any table, and the census does not read its body", table, strings.Join(unreviewed, ", "))
+	has, which, them := "the enabled trigger", "which is", "it"
+	if len(triggers) > 1 {
+		has, which, them = "the enabled triggers", "which are", "them"
+	}
+	return fmt.Sprintf("%s has %s %s, %s not on the census's reviewed list (reviewedTriggers), and the census cannot rule out that the migration's writes run %s, since %s: a trigger runs for each row a write writes and can read any table, and the census does not read its body",
+		table, has, strings.Join(triggers, ", "), which, them, strings.Join(whys, "; "))
 }
 
 // statementKinds name, for a refusal, the kinds of statement that touch a table and are no bounded
@@ -297,12 +322,20 @@ type boundedTable struct {
 	referenced []string
 	// ruled, rowSecurity and children say whether it has a rule, row-level security and a child
 	// table; triggers names its enabled triggers, sorted, without those a foreign key makes
-	// (tgisinternal), whose checks CensusTables reads as the tables the key reaches.
+	// (tgisinternal), whose checks CensusTables reads as the tables the key reaches, and events and
+	// definitions hold each one's pg_trigger.tgtype and pg_get_triggerdef, in the same order.
 	ruled, rowSecurity, children bool
-	triggers                     []string
+	triggers, definitions        []string
+	events                       []int32
+	// textColumns names its text columns of a deterministic collation; textEquality says no = of
+	// two texts and no type named text is outside pg_catalog. triggerClause reads by both.
+	textColumns  []string
+	textEquality bool
 }
 
-// boundedTableQuery, Catalog read 8, reads a table's boundedTable by its oid. It resolves no name.
+// boundedTableQuery, Catalog read 8, reads a table's boundedTable by its oid. It resolves no name
+// but two of pg_catalog, each qualified by its schema ('pg_catalog.text'::regtype and
+// 'pg_catalog'::regnamespace), which no search_path changes.
 const boundedTableQuery = `with key as (
 		select a.attname::text as name, a.atttypid as type, k.ord
 		from pg_constraint p
@@ -310,6 +343,9 @@ const boundedTableQuery = `with key as (
 		cross join lateral unnest(p.conkey) with ordinality k(attnum, ord)
 		join pg_attribute a on a.attrelid = p.conrelid and a.attnum = k.attnum
 		where p.conrelid = $1::oid and p.contype = 'p'
+	), enabled as (
+		select t.tgname, t.tgtype::int as events, pg_get_triggerdef(t.oid) as definition from pg_trigger t
+		where t.tgrelid = $1::oid and not t.tgisinternal and t.tgenabled <> 'D'
 	)
 	select coalesce((select array_agg(name order by ord) from key), '{}'),
 		coalesce((select array_agg(type order by ord) from key), '{}'),
@@ -320,8 +356,15 @@ const boundedTableQuery = `with key as (
 		exists (select from pg_rewrite w where w.ev_class = r.oid),
 		r.relrowsecurity,
 		exists (select from pg_inherits h where h.inhparent = r.oid),
-		coalesce((select array_agg(t.tgname::text order by t.tgname) from pg_trigger t
-			where t.tgrelid = r.oid and not t.tgisinternal and t.tgenabled <> 'D'), '{}')
+		coalesce((select array_agg(tgname::text order by tgname) from enabled), '{}'),
+		coalesce((select array_agg(events order by tgname) from enabled), '{}'),
+		coalesce((select array_agg(definition order by tgname) from enabled), '{}'),
+		coalesce((select array_agg(a.attname::text) from pg_attribute a left join pg_collation c on c.oid = a.attcollation
+			where a.attrelid = r.oid and a.attnum > 0 and not a.attisdropped and a.atttypid = 'pg_catalog.text'::regtype
+				and coalesce(c.collisdeterministic, true)), '{}'),
+		not exists (select from pg_operator o where o.oprname = '=' and o.oprleft = 'pg_catalog.text'::regtype
+				and o.oprright = o.oprleft and o.oprnamespace <> 'pg_catalog'::regnamespace)
+			and not exists (select from pg_type y where y.typname = 'text' and y.typnamespace <> 'pg_catalog'::regnamespace)
 	from pg_class r where r.oid = $1::oid`
 
 // primaryKeyQuery, Catalog read 9, names the columns of the primary key of the table the name $1

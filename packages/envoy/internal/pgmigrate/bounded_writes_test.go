@@ -344,3 +344,221 @@ func TestCensusRefusesATableAboveTheLimitForEveryWriteThatIsNotBounded(t *testin
 		})
 	}
 }
+
+// boundedTriggersFixtureSQL is the database the census tests of enabled triggers off the reviewed
+// list judge their rows against. No trigger of it is on reviewedTriggers, and each table holds
+// rows, so it is above the one-byte limit the tests run the census under (censusOf). graph_tuples
+// holds the store's columns and the three triggers 20261203165018_question_map_revisions creates
+// on it, as that migration writes them, each running a function that returns null. kept has an
+// update and a delete trigger with no WHEN clause; matched an insert trigger whose clause compares
+// by IS NOT DISTINCT FROM; either and called an insert trigger whose clause the census does not
+// read, an OR and a function call.
+const boundedTriggersFixtureSQL = `
+create table schema_migrations (version bigint primary key);
+insert into schema_migrations (version) values (1);
+create function noop() returns trigger language plpgsql as $$ begin return null; end $$;
+create table graph_tuples (
+  seq bigserial primary key,
+  from_kind text not null,
+  from_id text not null,
+  kind text not null,
+  to_kind text not null,
+  to_id text not null,
+  at timestamptz not null,
+  who jsonb not null,
+  source_event bigint not null,
+  legacy_source_seq bigint,
+  asserted boolean not null default true
+);
+create trigger graph_tuples_question_revisions_inserted after insert on graph_tuples
+  for each row when (new.kind = 'copied_from' and new.to_kind = 'ask')
+  execute function noop();
+create trigger graph_tuples_question_revisions_changed after update on graph_tuples
+  for each row when ((old.kind = 'copied_from' and old.to_kind = 'ask') or (new.kind = 'copied_from' and new.to_kind = 'ask'))
+  execute function noop();
+create trigger graph_tuples_question_revisions_deleted after delete on graph_tuples
+  for each row when (old.kind = 'copied_from' and old.to_kind = 'ask')
+  execute function noop();
+create table kept (id int primary key, kind text not null);
+create trigger kept_changed after update on kept for each row execute function noop();
+create trigger kept_removed after delete on kept for each row execute function noop();
+create table matched (id int primary key, kind text not null);
+create trigger matched_copied after insert on matched for each row when (new.kind is not distinct from 'copied_from') execute function noop();
+create table either (id int primary key, kind text not null);
+create trigger either_copied after insert on either for each row when (new.kind = 'copied_from' or new.kind = 'moved_from') execute function noop();
+create table called (id int primary key, kind text not null);
+create trigger called_copied after insert on called for each row when (lower(new.kind) = 'copied_from') execute function noop();
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+  select 'issue', 'n' || g, 'part_of', 'issue', 'm' || g, now(), '{}', g from generate_series(1, 100) g;
+insert into kept select g, 'x' from generate_series(1, 10) g;
+insert into matched select g, 'x' from generate_series(1, 10) g;
+insert into either select g, 'x' from generate_series(1, 10) g;
+insert into called select g, 'x' from generate_series(1, 10) g;
+`
+
+// boundedTriggersDatabase connects to a database of the test's own, loaded with
+// boundedTriggersFixtureSQL (fixtureDatabase).
+func boundedTriggersDatabase(t *testing.T, ctx context.Context) *pgx.Conn {
+	t.Helper()
+	return fixtureDatabase(t, ctx, "pgmigrate_triggers", "bounded-write trigger tests", boundedTriggersFixtureSQL)
+}
+
+// graphTupleColumns are the columns of the fixture's graph_tuples an insert of the trigger tests
+// gives, as a type migration's insert gives them, the rest taking their defaults.
+const graphTupleColumns = "insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values "
+
+// A table above the limit is admitted for bounded writes beside enabled triggers off the reviewed
+// list where no statement of the migration that touches it can run one, as the census reads each
+// trigger's events and WHEN clause: the question map's three graph_tuples triggers beside an insert
+// of rows as a type migration writes them (20261207001559_graph_supertags_check_branches), none of
+// which copies an ask (the last copies a document: its kind meets the insert trigger's clause and
+// its to_kind does not); an update and a delete trigger beside an insert; and an insert trigger
+// whose clause compares by IS NOT DISTINCT FROM beside a row it does not match. The census admits
+// each table with no refusal, names no trigger as one that runs, and names exactly the triggers it
+// ruled out, each with a reason that names the one event the trigger fires on or the WHEN clause
+// that rules it out, and the report's admission of the table names each of them with its reason.
+// Each migration then runs on the fixture, in a transaction the test rolls back, so no shape
+// admitted here is one Postgres refuses.
+func TestCensusAdmitsABoundedWriteBesideTriggersNoneOfItsRowsCanRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := boundedTriggersDatabase(t, ctx)
+	for _, row := range []struct {
+		name, sql, table string
+		// ruledOut is each trigger the census must rule out, in its order, and a word its reason
+		// must hold: the one event the trigger fires on, which no statement of the migration is,
+		// or WHEN, where its clause rules it out.
+		ruledOut [][2]string
+	}{
+		{"the question map's graph_tuples triggers beside rows that copy no ask", graphTupleColumns +
+			`('attribute', 'check/branches', 'state', 'value', 'live', now(), '{"kind": "system", "id": "census-test"}'::jsonb, 0),
+			('supertag', 'check', 'version', 'value', '16', now(), '{"kind": "system", "id": "census-test"}'::jsonb, 0),
+			('ask', 'a1', 'copied_from', 'document', 'd1', now(), '{}', 0)`, "graph_tuples", [][2]string{
+			{"graph_tuples_question_revisions_changed", "update"},
+			{"graph_tuples_question_revisions_deleted", "delete"},
+			{"graph_tuples_question_revisions_inserted", "WHEN"},
+		}},
+		{"an update and a delete trigger beside an insert", "insert into kept (id, kind) values (11, 'copied_from'), (12, 'x')", "kept", [][2]string{
+			{"kept_changed", "update"},
+			{"kept_removed", "delete"},
+		}},
+		{"an insert trigger that compares by is not distinct from beside a row it does not match", "insert into matched (id, kind) values (11, 'moved_from')", "matched", [][2]string{
+			{"matched_copied", "WHEN"},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
+			table, ok := tableNamed(entry, row.table)
+			if !ok || !table.Exists || table.Bytes <= 1 {
+				t.Fatalf("the census read %s as %+v (found %v); want it in the database and above the one-byte limit", row.table, table, ok)
+			}
+			if entry.TableSizeExemption != "" || entry.ConcurrentIndex || len(entry.Refusals) != 0 || table.BoundedWrites != 1 {
+				t.Fatalf("exemption %q, concurrent index %v, refusals %q, bounded writes %d; want no other exemption, no refusal and %s admitted for 1 bounded write",
+					entry.TableSizeExemption, entry.ConcurrentIndex, entry.Refusals, table.BoundedWrites, row.table)
+			}
+			if len(table.Triggers) != 0 {
+				t.Errorf("triggers that run %q, want none: no trigger of %s is on the reviewed list", table.Triggers, row.table)
+			}
+			var out strings.Builder
+			(&Report{VersionTable: "schema_migrations", SchemaVersion: 1, TableLimit: 1, LongTransaction: CensusLongTransaction, Pending: []MigrationCensus{entry}}).Write(&out)
+			var admission string
+			for _, line := range strings.Split(out.String(), "\n") {
+				if strings.Contains(line, "touches "+row.table+": ") && strings.Contains(line, "admitted for bounded writes") {
+					admission = line
+				}
+			}
+			if admission == "" {
+				t.Errorf("the report admits no bounded write of %s:\n%s", row.table, out.String())
+			}
+			t.Log(admission)
+			if len(table.RuledOut) != len(row.ruledOut) {
+				t.Fatalf("ruled out %q; want the %d triggers %q", table.RuledOut, len(row.ruledOut), row.ruledOut)
+			}
+			for i, want := range row.ruledOut {
+				if !strings.HasPrefix(table.RuledOut[i], want[0]+" (") || !strings.Contains(table.RuledOut[i], want[1]) {
+					t.Errorf("ruled out %q, want %s ruled out with a reason that names %s", table.RuledOut[i], want[0], want[1])
+				}
+				if !strings.Contains(admission, table.RuledOut[i]) {
+					t.Errorf("the report's admission of %s does not name %q: %s", row.table, table.RuledOut[i], admission)
+				}
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, row.sql); err != nil {
+				t.Fatalf("the admitted migration failed on the fixture: %v", err)
+			}
+		})
+	}
+}
+
+// A table above the limit stays refused for bounded writes beside an enabled trigger off the
+// reviewed list that a statement of the migration can run, or whose WHEN clause the census does
+// not read: a graph_tuples row that copies an ask (kind copied_from, to_kind ask), which meets the
+// clause of the question map's insert trigger; an update of graph_tuples by its key, which the
+// question map's update trigger fires on whatever its clause; and an insert beside a trigger whose
+// clause holds an OR, and beside one whose clause calls a function, though the row meets neither.
+// Each refusal says the size and the rule, as any refusal of a bounded write does, and the table
+// is not admitted. The refusal names the trigger the census cannot rule out and none of the
+// table's other triggers, which it rules out, and the reason that follows the trigger's name names
+// the event the trigger fires on, its WHEN clause where that is what the census cannot rule out,
+// and the number of the row that meets the clause.
+func TestCensusRefusesABoundedWriteBesideATriggerItCannotRuleOut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := boundedTriggersDatabase(t, ctx)
+	for _, row := range []struct {
+		name, sql, table string
+		// runs is the trigger the refusal must name, others the table's other enabled triggers,
+		// which it must not, and markers the words its reason must hold.
+		runs    string
+		others  []string
+		markers []string
+	}{
+		{"a row that copies an ask beside the question map's insert trigger", graphTupleColumns +
+			`('attribute', 'check/branches', 'state', 'value', 'live', now(), '{}', 0),
+			('ask', 'a1', 'copied_from', 'ask', 'q1', now(), '{}', 0)`, "graph_tuples",
+			"graph_tuples_question_revisions_inserted", []string{"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted"}, []string{"insert", "WHEN", "row 2"}},
+		{"an update by its key beside the question map's update trigger", "update graph_tuples set asserted = false where seq = 1", "graph_tuples",
+			"graph_tuples_question_revisions_changed", []string{"graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"}, []string{"update"}},
+		{"an insert beside a trigger whose clause holds an or", "insert into either (id, kind) values (11, 'x')", "either",
+			"either_copied", nil, []string{"insert", "WHEN"}},
+		{"an insert beside a trigger whose clause calls a function", "insert into called (id, kind) values (11, 'x')", "called",
+			"called_copied", nil, []string{"insert", "WHEN"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
+			table, ok := tableNamed(entry, row.table)
+			if !ok || !table.Exists || table.Bytes <= 1 {
+				t.Fatalf("the census read %s as %+v (found %v); want it in the database and above the one-byte limit", row.table, table, ok)
+			}
+			var refusal string
+			for _, candidate := range entry.Refusals {
+				if strings.Contains(candidate, row.table+" is ") && strings.Contains(candidate, aboveTheLimit) && strings.Contains(candidate, boundedWritesRule) {
+					refusal = candidate
+				}
+			}
+			if entry.TableSizeExemption != "" || table.BoundedWrites != 0 || refusal == "" {
+				t.Fatalf("exemption %q, bounded writes %d, refusals %q; want %s refused on its size and the bounded-write rule", entry.TableSizeExemption, table.BoundedWrites, entry.Refusals, row.table)
+			}
+			t.Logf("%s: %q", entry.Migration.Name, refusal)
+			at := strings.LastIndex(refusal, row.runs)
+			if at < 0 {
+				t.Fatalf("the refusal does not name %s, which the migration can run", row.runs)
+			}
+			reason := refusal[at+len(row.runs):]
+			for _, marker := range row.markers {
+				if !strings.Contains(reason, marker) {
+					t.Errorf("the reason that follows %s, %q, does not name %s", row.runs, reason, marker)
+				}
+			}
+			for _, other := range row.others {
+				if strings.Contains(refusal, other) {
+					t.Errorf("the refusal names %s, which no statement of the migration can run", other)
+				}
+			}
+		})
+	}
+}

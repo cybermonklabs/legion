@@ -418,11 +418,11 @@ func TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour(t *testing.T)
 // graph - and which deployed program it reads), are read from manifest version 6, N, and created
 // from version 7, N+1, so a build at N reads a check carrying either, and writes one only into a
 // document that already holds that mark, so no write of it puts one into a document that holds
-// none; a build at N-1, the release before, declares the check block but neither mark, so it
-// creates none and reads a stored check carrying one as an element it does not know
-// (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT; requireReadFromAndWrittenFrom). Each
-// build is the embedded manifest as of its version (manifestAsOf), so each assertion holds whether
-// this build is N or N+1.
+// none; a build at N+1 writes one into a document that holds none; a build at N-1, the release
+// before, declares the check block but neither mark, so it creates none and reads a stored check
+// carrying one as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT;
+// requireReadFromAndWrittenFrom). Each build is the embedded manifest as of its version
+// (manifestAsOf), so each assertion holds whether this build is N or N+1.
 func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	const n = 6
 	const withoutIt = ":::check{#b-c1}\nBody.\n:::\n"
@@ -488,16 +488,6 @@ func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		t.Fatalf("the plan_role block's body = %v, want a heading, a paragraph and a list", body)
 	}
 
-	restoreNext, err := UseManifestForTest(manifestAsOf(t, creates))
-	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", creates, err)
-	}
-	t.Cleanup(restoreNext)
-	if _, err := ParseForWrite(markdown, nil); err != nil {
-		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", creates, element, err)
-	}
-	restoreNext()
-
 	before := n - 1
 	restore, err := UseManifestForTest(manifestAsOf(t, before))
 	if err != nil {
@@ -513,10 +503,11 @@ func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 // manifest version 7, N, and created from version 8, N+1, as the check marks are one version
 // earlier. A build at N reads a stored plan task carrying one and edits a document that already
 // holds one, and it refuses a write that puts one into a document that holds none, saying it
-// cannot write it yet. A build at N-1, the release before, does not declare the attribute, and
-// reads a stored plan task carrying one as an element it does not know (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
-// (manifestAsOf), so each assertion holds whether this build is N or N+1.
+// cannot write it yet. A build at N+1 writes one into a document that holds none. A build at N-1,
+// the release before, does not declare the attribute, and reads a stored plan task carrying one
+// as an element it does not know (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each build
+// is the embedded manifest as of its version (manifestAsOf), so each assertion holds whether this
+// build is N or N+1.
 func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "parent"}, 7, 8,
 		":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n",
@@ -539,16 +530,6 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	if owner, _ := embedded.types["plan_task"].Attributes.Lookup("owner"); owner.Kind != BlockAttributeString {
 		t.Fatalf("attribute owner of plan_task is of kind %q, want %q: it names a role", owner.Kind, BlockAttributeString)
 	}
-
-	restoreNext, err := UseManifestForTest(manifestAsOf(t, n+1))
-	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", n+1, err)
-	}
-	t.Cleanup(restoreNext)
-	if _, err := ParseForWrite(markdown, nil); err != nil {
-		t.Errorf("a build at version %d writing a plan task carrying owner into no document = %v, want it taken", n+1, err)
-	}
-	restoreNext()
 }
 
 // The check block's branches attribute (the branches whose pull requests a before_merge check
@@ -567,16 +548,6 @@ func TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
 	requireReadFromAndWrittenFrom(t, element, n, n+1, markdown,
 		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
-
-	restoreNext, err := UseManifestForTest(manifestAsOf(t, n+1))
-	if err != nil {
-		t.Fatalf("install the manifest as of version %d: %v", n+1, err)
-	}
-	t.Cleanup(restoreNext)
-	if _, err := ParseForWrite(markdown, nil); err != nil {
-		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", n+1, element, err)
-	}
-	restoreNext()
 }
 
 func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
@@ -590,10 +561,11 @@ func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
 // markdown is a document that holds element, and more is what a write adds beside it. A build at
 // each version from since to creatable-1 reads markdown, refuses to write it into no document,
 // saying it reads element but cannot write it yet, and writes more beside it into the document
-// markdown is. A build at since-1 does not declare element, refuses markdown as an element it
-// does not know, naming it, and reads the stored document markdown is as one (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
-// (manifestAsOf). It puts back the manifest it found.
+// markdown is. A build at creatable writes markdown into no document. A build at since-1 does not
+// declare element, refuses markdown as an element it does not know, naming it, and reads the
+// stored document markdown is as one (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each
+// build is the embedded manifest as of its version (manifestAsOf). It puts back the manifest it
+// found.
 func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatable int, markdown, more string) *Node {
 	t.Helper()
 	if versions, declared := element.Versions(); !declared || versions.Since != since || versions.CreatableSince != creatable {
@@ -621,6 +593,16 @@ func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatab
 		restoreVersion()
 		stored = read
 	}
+
+	restoreCreatable, err := UseManifestForTest(manifestAsOf(t, creatable))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", creatable, err)
+	}
+	t.Cleanup(restoreCreatable)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Errorf("a build at version %d writing %s into a document that holds none = %v, want it taken", creatable, element, err)
+	}
+	restoreCreatable()
 
 	before := since - 1
 	restore, err := UseManifestForTest(manifestAsOf(t, before))

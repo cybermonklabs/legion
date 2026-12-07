@@ -15,10 +15,10 @@ import (
 // (reviewedGraphNodesFunctions), that function as pg_proc holds it (reviewedFunctions), and each
 // function it calls whose reads and writes the entry's bound counts (reviewedCallees), as pg_proc
 // holds that one too. The census admits a bounded write of graph_nodes above its table limit
-// beside these triggers by name alone, and reads no trigger's body (pgmigrate's
-// unreviewedTriggers), so a migration that changes a trigger, its function or a function it calls
-// changes what was reviewed, and this test fails until a person reads the new text and writes it
-// here and on that list.
+// beside these triggers by name alone, and reads no trigger's body (pgmigrate's boundedWrites, by
+// its list reviewedTriggers), so a migration that changes a trigger, its function or a function
+// it calls changes what was reviewed, and this test fails until a person reads the new text and
+// writes it here and on that list.
 var reviewedGraphNodesTriggers = map[string]string{
 	"graph_nodes_block_schema_written":        "CREATE TRIGGER graph_nodes_block_schema_written AFTER INSERT OR UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((new.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
 	"graph_nodes_block_schema_removed":        "CREATE TRIGGER graph_nodes_block_schema_removed AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN ((old.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
