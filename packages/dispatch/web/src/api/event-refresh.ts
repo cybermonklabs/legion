@@ -70,9 +70,11 @@ const pinnedKey = ["issues", "pinned"] as const;
  *  no branch routes. */
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
-/** The Inbox and the reader's ask counts, pushed together, in this order, by the rules whose
- *  event can move an ask the Inbox lists: an ask that leaves or joins the Inbox, or whose turn or
- *  snooze moves, moves the counts too. */
+/** The Inbox and the reader's ask counts, pushed together, in this order, for document events
+ *  that move Inbox rows, a project-default move that moves the viewer's threads, the viewer's
+ *  snooze, a decision block's repair or invalidation, a reply in an ask's issue thread, and an
+ *  issue event no branch routes. The ask and review rules push `ASK_COUNTS` beside their own
+ *  Inbox target (`inboxRowsOf(key)` or `{ queryKey: inboxKey }`), not this pair. */
 const INBOX_AND_ASK_COUNTS: readonly RefreshTarget[] = [{ queryKey: inboxKey }, ASK_COUNTS];
 
 /** An id as Dispatch stores it and every read of it writes it, a post's or a document's: a uuid,
