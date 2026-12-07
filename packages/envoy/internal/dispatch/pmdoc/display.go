@@ -403,7 +403,7 @@ func displayLiteral(text string) []*Node {
 	children := make([]*Node, 0, room)
 	for index, line := range lines {
 		if index > 0 {
-			children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}})
+			children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 		}
 		if line != "" {
 			children = append(children, &Node{Type: "text", Text: line})
@@ -617,15 +617,15 @@ func drawDisplayHTML(parent ast.Node, block *ast.HTMLBlock, source []byte, mode 
 func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 	typ, known := typedBlock(directive.Name)
 	if !known {
-		return nil, false
+		return Attrs{}, false
 	}
 	if err := undeclaredAttributes(directive.Name, directive.Attrs, typ.Attributes); err != nil {
-		return nil, false
+		return Attrs{}, false
 	}
-	values := defaultAttributes(typ)
+	values := Attrs{Block: defaultAttributes(typ)}
 	for name, raw := range directive.Attrs {
 		if name == BlockIDAttr {
-			values[name] = raw
+			values.BlockID = Some(raw.(string))
 			continue
 		}
 		definition := typ.Attributes.Get(name)
@@ -634,9 +634,9 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 		}
 		value, err := parseTypedAttributeValue(name, definition, raw)
 		if err != nil {
-			return nil, false
+			return Attrs{}, false
 		}
-		values[name] = value
+		values.Block[name] = value
 	}
 	return values, true
 }
@@ -765,7 +765,7 @@ func displayRefusals(root ast.Node, source []byte) error {
 // parse holds no block for, so it is read and dropped. Attributes that do not read, or a label
 // that does not close, leave the line no directive, as they do there: that tokenizer puts the
 // `{` or the `[` back and then finds the line does not end.
-func parseDisplayDirectiveOpen(line string) (string, Attrs, bool) {
+func parseDisplayDirectiveOpen(line string) (string, BlockValues, bool) {
 	colons := colonRun([]byte(line))
 	if colons < 3 {
 		return "", nil, false
@@ -779,7 +779,7 @@ func parseDisplayDirectiveOpen(line string) (string, Attrs, bool) {
 			return "", nil, false
 		}
 	}
-	attrs := Attrs{}
+	attrs := BlockValues{}
 	if strings.HasPrefix(rest, "{") {
 		inner, after, closed := displayDirectiveAttributes(rest)
 		if !closed {
