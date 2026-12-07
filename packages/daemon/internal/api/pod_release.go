@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -139,9 +140,9 @@ func PodReleaseRecordsViewOf(records store.WorkspaceReleaseRecords) PodReleaseRe
 	}
 	for _, c := range records.Confirmations {
 		view.Confirmations = append(view.Confirmations, PodReleaseConfirmationView{ID: c.ID, PodUID: c.PodUID,
-			Caller:      PauseActorView{Kind: string(c.Caller), Session: c.CallerSession},
+			Caller:      pauseActorViewOf(c.By),
 			ConfirmedBy: c.ConfirmedBy, Source: c.Source, Reason: c.Reason, ConfirmedAt: c.ConfirmedAt.UTC(),
-			StartedRow: c.StartedRow, TurnStart: utcOrNone(c.TurnStart), UsedAt: utcOrNone(c.UsedAt), UsedAct: string(c.UsedAct)})
+			StartedRow: c.StartedRow, TurnStart: record.KnownTime(c.TurnStart), UsedAt: record.KnownTime(c.UsedAt), UsedAct: string(c.UsedAct)})
 	}
 	return view
 }
@@ -149,16 +150,7 @@ func PodReleaseRecordsViewOf(records store.WorkspaceReleaseRecords) PodReleaseRe
 // noReaderNoticeViewOf is the record of one notice on the wire.
 func noReaderNoticeViewOf(d store.NoReaderDelivery) NoReaderNoticeView {
 	return NoReaderNoticeView{OutboxID: d.OutboxID, Queued: d.Queued, Attempts: d.Attempts, LastError: d.LastError,
-		NextAt: utcOrNone(d.NextAt), Outcome: d.Outcome, DeliveredAt: utcOrNone(d.DeliveredAt)}
-}
-
-// utcOrNone is at in UTC, or nil for the zero time, which the records hold for a moment that is not.
-func utcOrNone(at time.Time) *time.Time {
-	if at.IsZero() {
-		return nil
-	}
-	at = at.UTC()
-	return &at
+		NextAt: record.KnownTime(d.NextAt), Outcome: d.Outcome, DeliveredAt: record.KnownTime(d.DeliveredAt)}
 }
 
 // The codes of the confirmation routes' own refusals. Each records nothing.
@@ -202,12 +194,8 @@ func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Requ
 			"issue", req.Issue, "pod", req.PodUID)
 		return
 	}
-	caller := store.PodReleaseByController
-	if by.Kind == store.PauseByOperator {
-		caller = store.PodReleaseByOperator
-	}
 	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		Caller: caller, CallerSession: by.Session, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
 }
 
 // operatorIssuePodReleaseConfirmation is `legion issue confirm-pod-release <issue> --pod-uid <uid>
@@ -223,7 +211,7 @@ func (s *server) operatorIssuePodReleaseConfirmation(w http.ResponseWriter, r *h
 		return
 	}
 	s.confirmPodRelease(w, r, answerUnparsed, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		Caller: store.PodReleaseByOperator, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
 }
 
 // podReleaseFields refuses the first blank field 400 MISSING_FIELD (requireFailureFields), and
@@ -255,10 +243,10 @@ func (s *server) podReleaseFields(w http.ResponseWriter, r *http.Request, issue,
 func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answer AnswerID, request store.PodReleaseRequest) {
 	refuse := func(status int, code, message string, args ...any) {
 		s.log.Info("api: refused a confirmation of the release of an issue pod", append([]any{"issue", request.Issue,
-			"pod", request.PodUID, "caller", string(request.Caller), "caller_session", request.CallerSession, "code", code}, args...)...)
+			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session, "code", code}, args...)...)
 		s.writeFailure(w, r, status, code, message+podReleaseNothing)
 	}
-	if !s.podReleaseIssue(w, r, request.Issue, refuse) {
+	if !s.podReleaseIssue(request.Issue, refuse) {
 		return
 	}
 	if s.podReleases == nil || s.pool == nil {
@@ -316,14 +304,14 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 			request.PodUID, request.Issue), "error", err)
 	case err != nil:
 		s.logRequestFailure(r, err, "api: record a confirmation of the release of an issue pod", "issue", request.Issue,
-			"pod", request.PodUID, "caller", string(request.Caller), "caller_session", request.CallerSession)
+			"pod", request.PodUID, "caller", string(request.By.Kind), "caller_session", request.By.Session)
 		s.writeFailure(w, r, http.StatusInternalServerError, podReleaseFailed, fmt.Sprintf(
 			"The daemon did not record the confirmation of %s's pod %s: %v.", request.Issue, request.PodUID, err)+podReleaseNothing)
 	default:
 		s.log.Info("api: recorded a person's confirmation that the workspace of an issue pod may go", "issue", request.Issue,
-			"pod", confirmed.PodUID, "confirmation", confirmed.ID, "caller", string(confirmed.Caller),
-			"caller_session", confirmed.CallerSession, "confirmed_by", confirmed.ConfirmedBy, "source", confirmed.Source,
-			"confirmed_at", confirmed.ConfirmedAt.UTC(), "requested_by", string(request.Caller), "requested_session", request.CallerSession)
+			"pod", confirmed.PodUID, "confirmation", confirmed.ID, "caller", string(confirmed.By.Kind),
+			"caller_session", confirmed.By.Session, "confirmed_by", confirmed.ConfirmedBy, "source", confirmed.Source,
+			"confirmed_at", confirmed.ConfirmedAt.UTC(), "requested_by", string(request.By.Kind), "requested_session", request.By.Session)
 		s.writeAnswer(w, r, answer, http.StatusOK, PodReleaseRecordsViewOf(records))
 	}
 }
@@ -331,7 +319,7 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 // podReleaseIssue refuses, through refuse, an issue key the daemon cannot read (400 INVALID_ISSUE)
 // and an issue of another Dispatch project than the daemon's (403 ISSUE_OF_ANOTHER_PROJECT), and
 // answers whether the issue is the daemon's to answer for.
-func (s *server) podReleaseIssue(w http.ResponseWriter, r *http.Request, issue string, refuse func(status int, code, message string, args ...any)) bool {
+func (s *server) podReleaseIssue(issue string, refuse func(status int, code, message string, args ...any)) bool {
 	if !claim.IsIssueKey(issue) {
 		refuse(http.StatusBadRequest, "INVALID_ISSUE", fmt.Sprintf("%q is not a Dispatch issue key.", issue))
 		return false
@@ -357,7 +345,7 @@ func (s *server) podReleaseIssue(w http.ResponseWriter, r *http.Request, issue s
 func (s *server) podReleaseRecords(w http.ResponseWriter, r *http.Request) {
 	issue := r.URL.Query().Get("issue")
 	refuse := func(status int, code, message string, _ ...any) { s.writeFailure(w, r, status, code, message) }
-	if !s.requireFailureFields(w, r, field{"issue", issue}) || !s.podReleaseIssue(w, r, issue, refuse) {
+	if !s.requireFailureFields(w, r, field{"issue", issue}) || !s.podReleaseIssue(issue, refuse) {
 		return
 	}
 	if s.pool == nil {

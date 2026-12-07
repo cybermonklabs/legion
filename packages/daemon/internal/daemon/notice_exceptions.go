@@ -293,13 +293,9 @@ func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, 
 	if notice.Kind != record.WorkspaceNoReaderNotice {
 		return nil
 	}
-	now := time.Now
-	if r.now != nil {
-		now = r.now
-	}
 	var recorded bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, recipient, cmp.Or(notice.ResendOf, row.ID), outcome, now().UTC())
+		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, recipient, cmp.Or(notice.ResendOf, row.ID), outcome, r.now().UTC())
 		return err
 	}); err != nil {
 		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, row.ID, row.Issue, err)

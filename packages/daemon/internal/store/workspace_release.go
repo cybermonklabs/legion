@@ -103,9 +103,8 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 // the serializer, so two declines of one pod cannot both find none; the primary key refuses a
 // second row of one pod all the same, which rolls the writer back rather than tell twice.
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
-	var observed bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from workspace_no_reader_observations
-		where project = $1 and issue = $2 and pod_uid = $3)`, project, issue, decline.PodUID).Scan(&observed); err != nil {
+	observed, err := podObserved(ctx, tx, project, issue, decline.PodUID)
+	if err != nil {
 		return false, fmt.Errorf("read whether the pod %s of %s was observed before: %w", decline.PodUID, issue, err)
 	}
 	if observed {
@@ -131,6 +130,14 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 		return false, fmt.Errorf("record the read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 	}
 	return true, nil
+}
+
+// podObserved is whether an observation of issue's pod pod stands, as tx reads it.
+func podObserved(ctx context.Context, tx pgx.Tx, project, issue, pod string) (bool, error) {
+	var observed bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from workspace_no_reader_observations
+		where project = $1 and issue = $2 and pod_uid = $3)`, project, issue, pod).Scan(&observed)
+	return observed, err
 }
 
 // NoReaderRecipient is one of the two recipients of a notice of a pod no path can read.
@@ -185,16 +192,6 @@ func EndNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, recipient NoReaderRecip
 	return tag.RowsAffected() == 1, nil
 }
 
-// PodReleaseCaller is who asks the daemon to record a confirmation (ConfirmPodRelease): the
-// operator, through the operator's route or the CLI, or the project's controller, through its tool.
-type PodReleaseCaller string
-
-// The two callers, as workspace_release_confirmations.caller_kind spells them.
-const (
-	PodReleaseByOperator   PodReleaseCaller = "operator"
-	PodReleaseByController PodReleaseCaller = "controller"
-)
-
 // The refusals of a confirmation (ConfirmPodRelease), each a sentinel the daemon's routes map to a
 // code of their own. Each is wrapped with what the request named.
 var (
@@ -215,18 +212,17 @@ var (
 )
 
 // PodReleaseRequest is a request to record that a person confirmed that the workspace of Issue's
-// pod PodUID may go. Caller is who asks, and CallerSession the controller's session ("" for the
-// operator). ConfirmedBy is the person; the operator may name none, which records `operator`, and
+// pod PodUID may go. By is who asks: the controller with the session it acts from, or the operator
+// with none. ConfirmedBy is the person; the operator may name none, which records `operator`, and
 // the controller must name one. Source is the reference to the person's word, such as the answered
 // Dispatch ask, which the controller must give. Reason says why; every caller gives one.
 type PodReleaseRequest struct {
-	Issue         string
-	PodUID        string
-	Caller        PodReleaseCaller
-	CallerSession string
-	ConfirmedBy   string
-	Source        string
-	Reason        string
+	Issue       string
+	PodUID      string
+	By          PauseActor
+	ConfirmedBy string
+	Source      string
+	Reason      string
 }
 
 // PodReleaseConfirmation is one confirmation on record (workspace_release_confirmations): what the
@@ -235,20 +231,19 @@ type PodReleaseRequest struct {
 // newest turn start (TurnStart, zero where no claim had a turn). UsedAt and UsedAct are the last act
 // that went on under it, zero and "" where none did.
 type PodReleaseConfirmation struct {
-	ID            int64
-	Project       string
-	Issue         string
-	PodUID        string
-	Caller        PodReleaseCaller
-	CallerSession string
-	ConfirmedBy   string
-	Source        string
-	Reason        string
-	ConfirmedAt   time.Time
-	StartedRow    int64
-	TurnStart     time.Time
-	UsedAt        time.Time
-	UsedAct       PodReleaseAct
+	ID          int64
+	Project     string
+	Issue       string
+	PodUID      string
+	By          PauseActor
+	ConfirmedBy string
+	Source      string
+	Reason      string
+	ConfirmedAt time.Time
+	StartedRow  int64
+	TurnStart   time.Time
+	UsedAt      time.Time
+	UsedAct     PodReleaseAct
 }
 
 // Fence is the confirmation as the idle rules read it (pods.IdleDecline.Confirmation), whose Holds
@@ -263,20 +258,20 @@ func (c PodReleaseConfirmation) Fence() pods.ReleaseConfirmation {
 func (r PodReleaseRequest) checked() (PodReleaseRequest, error) {
 	r.PodUID, r.ConfirmedBy, r.Source, r.Reason = strings.TrimSpace(r.PodUID), strings.TrimSpace(r.ConfirmedBy),
 		strings.TrimSpace(r.Source), strings.TrimSpace(r.Reason)
-	r.CallerSession = strings.TrimSpace(r.CallerSession)
-	switch r.Caller {
-	case PodReleaseByOperator:
-		r.CallerSession = ""
+	r.By.Session = strings.TrimSpace(r.By.Session)
+	switch r.By.Kind {
+	case PauseByOperator:
+		r.By.Session = ""
 		if r.ConfirmedBy == "" {
-			r.ConfirmedBy = string(PodReleaseByOperator)
+			r.ConfirmedBy = string(PauseByOperator)
 		}
-	case PodReleaseByController:
+	case PauseByController:
 		if r.ConfirmedBy == "" || r.Source == "" {
 			return r, fmt.Errorf("%w: the controller's confirmation of %s's pod %q names the person %q and the reference %q",
 				ErrPodReleaseConsentMissing, r.Issue, r.PodUID, r.ConfirmedBy, r.Source)
 		}
 	default:
-		return r, fmt.Errorf("%w: the confirmation of %s's pod names no caller the records know (%q)", ErrPodReleaseConsentMissing, r.Issue, r.Caller)
+		return r, fmt.Errorf("%w: the confirmation of %s's pod names no caller the records know (%q)", ErrPodReleaseConsentMissing, r.Issue, r.By.Kind)
 	}
 	if r.PodUID == "" || r.Reason == "" {
 		return r, fmt.Errorf("%w: the confirmation of %s names the pod %q and the reason %q", ErrPodReleaseConsentMissing, r.Issue, r.PodUID, r.Reason)
@@ -293,11 +288,11 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 	var c PodReleaseConfirmation
 	var caller, act string
 	var turn, used *time.Time
-	if err := row.Scan(&c.ID, &c.Project, &c.Issue, &c.PodUID, &caller, &c.CallerSession, &c.ConfirmedBy, &c.Source, &c.Reason,
+	if err := row.Scan(&c.ID, &c.Project, &c.Issue, &c.PodUID, &caller, &c.By.Session, &c.ConfirmedBy, &c.Source, &c.Reason,
 		&c.ConfirmedAt, &c.StartedRow, &turn, &used, &act); err != nil {
 		return PodReleaseConfirmation{}, err
 	}
-	c.Caller, c.UsedAct = PodReleaseCaller(caller), PodReleaseAct(act)
+	c.By.Kind, c.UsedAct = PauseActorKind(caller), PodReleaseAct(act)
 	c.TurnStart, c.UsedAt = orZero(turn), orZero(used)
 	return c, nil
 }
@@ -334,16 +329,15 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		var observed bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from workspace_no_reader_observations
-			where project = $1 and issue = $2 and pod_uid = $3)`, project, request.Issue, request.PodUID).Scan(&observed); err != nil {
+		observed, err := podObserved(ctx, tx, project, request.Issue, request.PodUID)
+		if err != nil {
 			return err
 		}
 		if !observed {
 			return fmt.Errorf("%w: no read of %s's pod %s found that no path can read its workspace", ErrPodReleaseNotNoReader, request.Issue, request.PodUID)
 		}
 		var reason, pod string
-		err := tx.QueryRow(ctx, `select reason, pod_uid from idle_release_declines where project = $1 and issue = $2`,
+		err = tx.QueryRow(ctx, `select reason, pod_uid from idle_release_declines where project = $1 and issue = $2`,
 			project, request.Issue).Scan(&reason, &pod)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -365,7 +359,7 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10)
 			on conflict (project, issue, pod_uid, started_row, (coalesce(turn_start, '-infinity'::timestamptz))) do nothing`,
-			project, request.Issue, request.PodUID, string(request.Caller), request.CallerSession, request.ConfirmedBy,
+			project, request.Issue, request.PodUID, string(request.By.Kind), request.By.Session, request.ConfirmedBy,
 			request.Source, request.Reason, started, turn); err != nil {
 			return err
 		}
@@ -517,7 +511,7 @@ func (s *Store) WorkspaceReleaseRecords(ctx context.Context, project, issue stri
 // route can take them in the transaction it records a confirmation in. It takes no serializer: it
 // decides nothing.
 func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue string) (WorkspaceReleaseRecords, error) {
-	byIssue, err := readWorkspaceReleaseRecords(ctx, tx, issue, ` and w.issue = $2`, ` and issue = $2`, project, issue)
+	byIssue, err := readWorkspaceReleaseRecords(ctx, tx, project, issue)
 	if err != nil {
 		return WorkspaceReleaseRecords{}, err
 	}
@@ -530,14 +524,19 @@ func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue st
 // whole project rather than two for each issue. It takes no serializer: it decides nothing, and a
 // read of the state must not wait behind the facts the daemon applies.
 func WorkspaceReleaseRecordsOfProjectTx(ctx context.Context, tx pgx.Tx, project string) (map[string]WorkspaceReleaseRecords, error) {
-	return readWorkspaceReleaseRecords(ctx, tx, "project "+project, "", "", project)
+	return readWorkspaceReleaseRecords(ctx, tx, project, "")
 }
 
 // readWorkspaceReleaseRecords is the records of project's issues, by issue, each issue's
-// observations and confirmations newest first, as tx reads them: of every issue, or of the issues
-// the two clauses narrow the observations (`w`) and the confirmations to, each with its own
-// arguments after project. of names what is read, for the errors.
-func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, of, observed, confirmed string, args ...any) (map[string]WorkspaceReleaseRecords, error) {
+// observations and confirmations newest first, as tx reads them: of issue alone, or of every issue
+// where issue is "".
+func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]WorkspaceReleaseRecords, error) {
+	// of names what is read, for the errors; observed and confirmed narrow the observations (`w`)
+	// and the confirmations to issue.
+	of, observed, confirmed, args := "project "+project, "", "", []any{project}
+	if issue != "" {
+		of, observed, confirmed, args = issue, ` and w.issue = $2`, ` and issue = $2`, append(args, issue)
+	}
 	byIssue := map[string]WorkspaceReleaseRecords{}
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,

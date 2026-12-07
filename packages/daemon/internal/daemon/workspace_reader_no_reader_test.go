@@ -8,14 +8,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -389,5 +393,48 @@ func TestAnOrdinaryFailedReadIsStillRetriedHourly(t *testing.T) {
 			pass()
 			wantUnread("after the retry", 2)
 		})
+	}
+}
+
+// The evidence of a read that found no reader carries a shim's words from the pod, and the record
+// of that read (store.WorkspaceNoReader) keeps each line as the store keeps a far side's text
+// (storetext.FarSideErrorEnds), the bound under which the notices quote it (quotedEvidence): a
+// line longer than the bound keeps its start and its end, a URL's credentials do not stay, and a
+// short line stays whole. So neither the observation's row nor a read of the records carries more
+// of the pod's words than the notices do. The runtime's error keeps its own lines.
+func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
+	t.Parallel()
+	long := "the shim of the planner refused: " + strings.Repeat("x", 3*storetext.FarSideErrorRunes) + " the end"
+	// The userinfo is built here, as the URL tests of cmd/legion build theirs, so no URL with a
+	// credential stands in the source the push's leak check reads.
+	userinfo := "user:" + "hunter2" + "@"
+	credential := "the shim of the tester fetched https://" + userinfo + "example.com/repo and was refused"
+	noReader := &runtime.NoWorkspaceReaderError{Issue: "LEGION-208", PodUID: readerPod, Evidence: []string{long, credential, "a short line"}}
+	given := slices.Clone(noReader.Evidence)
+	decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseIdleRelease, time.Now(), noReader)
+	if err != nil {
+		t.Fatalf("the decline of a pod no path can read: %v", err)
+	}
+	recorded := decline.NoReader.Evidence
+	if len(recorded) != len(given) {
+		t.Fatalf("the record keeps %d lines of evidence, want %d", len(recorded), len(given))
+	}
+	for i, line := range given {
+		if want := storetext.FarSideErrorEnds(line); recorded[i] != want {
+			t.Fatalf("the record keeps line %d as %q, want %q", i, recorded[i], want)
+		}
+	}
+	if n := utf8.RuneCountInString(recorded[0]); n > storetext.FarSideErrorRunes || !strings.HasSuffix(recorded[0], " the end") {
+		t.Fatalf("the record keeps the long line as %d runes ending %q, want at most %d that keep its end",
+			n, recorded[0][len(recorded[0])-20:], storetext.FarSideErrorRunes)
+	}
+	if strings.Contains(recorded[1], "hunter2") {
+		t.Fatalf("the record keeps %q, which holds a URL's credentials", recorded[1])
+	}
+	if recorded[2] != "a short line" {
+		t.Fatalf("the record keeps the short line as %q, want it whole", recorded[2])
+	}
+	if !slices.Equal(noReader.Evidence, given) {
+		t.Fatalf("the decline changed the runtime's evidence to %q, want %q", noReader.Evidence, given)
 	}
 }

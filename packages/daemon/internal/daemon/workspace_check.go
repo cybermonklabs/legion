@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -234,7 +233,7 @@ func (r *outbox) useReleaseConfirmation(ctx context.Context, issue, pod string, 
 }
 
 // confirmationAttrs is what a line of an act a person's confirmation authorized names of it.
-func confirmationAttrs(confirmed store.PodReleaseConfirmation) []any {
+func confirmationAttrs(confirmed heldConfirmation) []any {
 	return []any{"confirmation", confirmed.ID, "confirmedBy", confirmed.ConfirmedBy, "source", confirmed.Source,
 		"confirmedAt", confirmed.ConfirmedAt}
 }
@@ -381,7 +380,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 				if byConfirmation {
 					r.log.Info("outbox: no path of the pod can read the workspace of an issue that left the workflow, and a person confirmed that the workspace can go; the close goes on, authorized by that confirmation",
 						append([]any{"issue", row.Issue, "pod", noReader.PodUID, "role", payload.Role, "launcher", payload.Launcher, "closing", closed},
-							confirmationAttrs(confirmed)...)...)
+							confirmationAttrs(heldConfirmationOf(confirmed))...)...)
 					return
 				}
 				r.log.Info("outbox: the close of the pod of an issue that left the workflow read its workspace and found nothing that no branch or tag on origin holds",
@@ -484,15 +483,15 @@ func noReaderReason(noReader *runtime.NoWorkspaceReaderError) string {
 
 // quotedEvidence is the evidence of a read that found no reader (runtime.NoWorkspaceReaderError's
 // Evidence), one sentence for each reader the runtime could not use, each kept as a failed read's
-// error is kept (readError's bound and quotes): the sentences carry a shim's words from the pod,
-// and a notice carries them to the controller, which publishes its reason.
+// error is kept (farSideQuoted): the sentences carry a shim's words from the pod, and a notice
+// carries them to the controller, which publishes its reason.
 func quotedEvidence(evidence []string) string {
 	if len(evidence) == 0 {
 		return "the runtime named no reader"
 	}
 	quoted := make([]string, len(evidence))
 	for i, line := range evidence {
-		quoted[i] = strconv.Quote(storetext.FarSideErrorEnds(line))
+		quoted[i] = farSideQuoted(line)
 	}
 	return strings.Join(quoted, ", ")
 }
@@ -502,9 +501,12 @@ func quotedEvidence(evidence []string) string {
 // pod the error names, no work and no message of its own, and the record of that read with its two
 // notices (store.WorkspaceNoReader), one to the issue's owning architect and one to the project's
 // controller, both of kind record.WorkspaceNoReaderNotice and both in noReaderNotice's words, with
-// facts said before what ends the keep. The store writes the record and queues the two notices
-// once for each pod (store's recordNoReader), so a second read of the same pod tells nobody. role
-// is the role the decline row names: the role read through, else the issue's architect.
+// facts said before what ends the keep. The record keeps each line of the evidence as the store
+// keeps a far side's text (storetext.FarSideErrorEnds), the bound the notices quote it under
+// (quotedEvidence), so neither the observation nor a read of the records carries more of the pod's
+// words than that. The store writes the record and queues the two notices once for each pod
+// (store's recordNoReader), so a second read of the same pod tells nobody. role is the role the
+// decline row names: the role read through, else the issue's architect.
 func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, readAt time.Time, noReader *runtime.NoWorkspaceReaderError,
 	facts ...string) (store.IdleReleaseDecline, error) {
 	reason := noReaderNotice(issue, noReader.PodUID, act, noReader.Evidence, facts...)
@@ -516,8 +518,12 @@ func noReaderDecline(issue string, role claim.Role, act store.PodReleaseAct, rea
 	if err != nil {
 		return store.IdleReleaseDecline{}, fmt.Errorf("encode the controller's notice of %s's pod that no path can read: %w", issue, err)
 	}
+	evidence := make([]string, len(noReader.Evidence))
+	for i, line := range noReader.Evidence {
+		evidence[i] = storetext.FarSideErrorEnds(line)
+	}
 	return store.IdleReleaseDecline{At: readAt, Role: role, Reason: pods.DeclineWorkspaceNoReader, PodUID: noReader.PodUID,
-		NoReader: &store.WorkspaceNoReader{Operation: act, Evidence: slices.Clone(noReader.Evidence),
+		NoReader: &store.WorkspaceNoReader{Operation: act, Evidence: evidence,
 			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
 			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}, nil
 }
@@ -580,16 +586,21 @@ func unreadReason(failed error) string {
 }
 
 // readError is a failed workspace read's error as the daemon keeps it, in a notice, a hold record
-// and a log line: the far side's text, bounded keeping both its ends (storetext.FarSideErrorEnds),
-// since the process that made the read cut its middle out and kept its end for its note on a git
-// lock (shimwire.CutAnswerError, the Legion reviewer's point 6 on R6's review fixes), and quoted
-// (strconv.Quote). The text is the pod's: jj's words about files a role writes, or a path a role
-// wrote that the guard refusing the read names (workspace's sharedRepository). A notice carries it
-// to the issue's architect and, in its place, to the controller, whom the wakes reference tells to
-// publish the notice's reason, so it goes as one quoted string, which no line of it can leave
-// (the Legion reviewer's point 14).
+// and a log line (farSideQuoted). The text is the pod's: jj's words about files a role writes, or a
+// path a role wrote that the guard refusing the read names (workspace's sharedRepository). A notice
+// carries it to the issue's architect and, in its place, to the controller, whom the wakes
+// reference tells to publish the notice's reason, so it goes as one quoted string, which no line of
+// it can leave (the Legion reviewer's point 14).
 func readError(failed error) string {
-	return strconv.Quote(storetext.FarSideErrorEnds(failed.Error()))
+	return farSideQuoted(failed.Error())
+}
+
+// farSideQuoted is text, a far side's text, as a notice, a hold record and a log line carry it:
+// bounded keeping both its ends (storetext.FarSideErrorEnds), since the process that made a read
+// cut its middle out and kept its end for its note on a git lock (shimwire.CutAnswerError, the
+// Legion reviewer's point 6 on R6's review fixes), and quoted (strconv.Quote).
+func farSideQuoted(text string) string {
+	return strconv.Quote(storetext.FarSideErrorEnds(text))
 }
 
 // roleDecline is the decline of a check read through a live role's shim. Its pod is the one the
@@ -706,7 +717,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 				store.OnCommit(ctx, func() {
 					r.log.Info("outbox: no path of the pod can read the issue's workspace, and a person confirmed that the workspace can go; the release goes on, authorized by that confirmation",
 						append([]any{"issue", issue, "pod", decline.PodUID, "role", payload.Role, "launcher", payload.Launcher},
-							confirmationAttrs(confirmed)...)...)
+							confirmationAttrs(heldConfirmationOf(confirmed))...)...)
 				})
 				return nil
 			}

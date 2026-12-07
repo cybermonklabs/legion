@@ -36,7 +36,7 @@ const (
 func confirmRelease(t *testing.T, st *store.Store, issue, pod string) store.PodReleaseConfirmation {
 	t.Helper()
 	confirmed, err := st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: issue, PodUID: pod,
-		Caller: store.PodReleaseByOperator, ConfirmedBy: confirmedBy, Source: confirmedSource,
+		By: store.PauseActor{Kind: store.PauseByOperator}, ConfirmedBy: confirmedBy, Source: confirmedSource,
 		Reason: "The person read the pod and lets its workspace go."})
 	if err != nil {
 		t.Fatalf("confirm the release of %s's pod %s: %v", issue, pod, err)
@@ -187,7 +187,7 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 				t.Fatalf("the decline reads %q, want %s: a read that finds work keeps the pod whatever a person confirmed", out.reason, pods.DeclineUnpushedWork)
 			}
 			if _, err := rig.st.ConfirmPodRelease(context.Background(), "legion", store.PodReleaseRequest{Issue: rig.issue.Key, PodUID: readerPod,
-				Caller: store.PodReleaseByOperator, Reason: "again"}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
+				By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "again"}); !errors.Is(err, store.ErrPodReleaseNotNoReader) {
 				t.Fatalf("a confirmation over the read that found work = %v, want %v", err, store.ErrPodReleaseNotNoReader)
 			}
 		}},

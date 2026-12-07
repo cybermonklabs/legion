@@ -216,7 +216,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	}
 	claimMoved(3, turn)
 	operator := func(pod string) PodReleaseRequest {
-		return PodReleaseRequest{Issue: rootIssue, PodUID: pod, Caller: PodReleaseByOperator,
+		return PodReleaseRequest{Issue: rootIssue, PodUID: pod, By: PauseActor{Kind: PauseByOperator},
 			Reason: "The person read the reader evidence and lets the workspace go."}
 	}
 	refused := func(name string, request PodReleaseRequest, want error) {
@@ -242,7 +242,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	refused("the decline on record is a read that found work", operator("pod-a"), ErrPodReleaseNotNoReader)
 	decline("the read of pod-b that no path can read", noReaderDecline(t, "pod-b", at.Add(3*time.Minute), PodReleaseIdleRelease))
 	refused("the decline names another pod", operator("pod-a"), ErrPodReleasePodMismatch)
-	controller := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", Caller: PodReleaseByController, CallerSession: "ses_controller",
+	controller := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByController, Session: "ses_controller"},
 		ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7", Reason: "The person answered the ask and lets the workspace go."}
 	noPerson := controller
 	noPerson.ConfirmedBy = ""
@@ -255,7 +255,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	refused("the request gives no reason", noReason, ErrPodReleaseConsentMissing)
 	refused("the request names no pod", operator(""), ErrPodReleaseConsentMissing)
 	noCaller := operator("pod-b")
-	noCaller.Caller = ""
+	noCaller.By = PauseActor{}
 	refused("the request names no caller", noCaller, ErrPodReleaseConsentMissing)
 	otherProject := operator("pod-b")
 	otherProject.Issue = "OTHER-1"
@@ -269,14 +269,14 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the operator's confirmation of pod-b: %v", err)
 	}
-	if first.ID == 0 || first.PodUID != "pod-b" || first.Caller != PodReleaseByOperator || first.ConfirmedBy != "operator" ||
-		first.CallerSession != "" || first.ConfirmedAt.IsZero() || first.StartedRow != 3 || !first.TurnStart.Equal(turn) ||
+	if first.ID == 0 || first.PodUID != "pod-b" || first.By != (PauseActor{Kind: PauseByOperator}) || first.ConfirmedBy != "operator" ||
+		first.ConfirmedAt.IsZero() || first.StartedRow != 3 || !first.TurnStart.Equal(turn) ||
 		!first.UsedAt.IsZero() || first.UsedAct != "" {
 		t.Fatalf("the operator's confirmation = %+v, want pod-b, recorded as the operator's at start row 3 and turn %s, unused", first, turn)
 	}
 	for name, request := range map[string]PodReleaseRequest{"the same request again": operator("pod-b"), "the controller's at the same fence": controller} {
 		again, err := st.ConfirmPodRelease(ctx, "legion", request)
-		if err != nil || again.ID != first.ID || again.ConfirmedBy != "operator" || !again.ConfirmedAt.Equal(first.ConfirmedAt) || again.Caller != first.Caller {
+		if err != nil || again.ID != first.ID || again.ConfirmedBy != "operator" || !again.ConfirmedAt.Equal(first.ConfirmedAt) || again.By != first.By {
 			t.Fatalf("%s = %+v, %v; want the first record unchanged: %+v", name, again, err, first)
 		}
 	}
@@ -311,7 +311,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 
 	second, err := st.ConfirmPodRelease(ctx, "legion", controller)
 	if err != nil || second.ID == first.ID || second.ConfirmedBy != "a person" || second.Source != controller.Source ||
-		second.CallerSession != "ses_controller" || second.Caller != PodReleaseByController || !second.TurnStart.Equal(at.Add(time.Minute)) {
+		second.By != (PauseActor{Kind: PauseByController, Session: "ses_controller"}) || !second.TurnStart.Equal(at.Add(time.Minute)) {
 		t.Fatalf("the controller's confirmation after the turn = %+v, %v; want a new record at the new fence", second, err)
 	}
 	usedAt := at.Add(2 * time.Hour)
@@ -355,7 +355,7 @@ func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 			t.Fatalf("the read of %s's %s: %v", read.issue, read.pod, err)
 		}
 	}
-	confirmed, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", Caller: PodReleaseByOperator,
+	confirmed, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByOperator},
 		Reason: "The person read the reader evidence and lets the workspace go."})
 	if err != nil {
 		t.Fatalf("confirm pod-b: %v", err)

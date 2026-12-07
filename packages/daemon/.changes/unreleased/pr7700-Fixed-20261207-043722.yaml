@@ -3,7 +3,8 @@ body: |-
   An issue pod whose role shims are older than the daemon's `workspace-work` read no longer stays for ever.
   Before, an idle release, the close of a left pod and an update round over a drift that does not break the pod each read the workspace through such a shim, failed with `Unknown command: workspace-work`, kept the pod under `workspace_unread` and read it again each hour, so the pod kept its old image and its old size with no end.
   The daemon now knows such a shim by the `response` frame in which Oh My Pi refuses the read, never by the words in it, and it sends that connection no second `workspace-work` frame.
-  It then reads through the pod's launcher where the launcher's hello says `readsWorkspace`, or through the shim of another role in the pod: a clean read lets the act go on, and a read that finds work keeps the pod, as before.
+  It then reads through the pod's launcher where the launcher's hello says `readsWorkspace`: a clean read lets the act go on, and a read that finds work keeps the pod, as before.
+  All roles of a pod run one image, so after such a refusal the daemon asks the shim of no other role of the pod.
   A refusal inside a `workspace-work-result` frame, a read that runs out of time and a pod with no ready launcher stay ordinary failed reads: the pod keeps `workspace_unread` and is read again after an hour.
   Where no reader of the pod can read it, the daemon keeps the pod under `workspace_no_reader` (`unowned_workspace_no_reader` where no role of the issue runs), tells the issue's architect and the project's controller once, makes no hourly read, and keeps the pod until a person confirms that its workspace may go.
   A round over a drift that breaks the pod keeps its own rule.

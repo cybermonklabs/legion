@@ -130,7 +130,7 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 
 	first := d.succeed(confirm("pod-a")...)
 	held := records().Confirmations
-	if len(held) != 1 || held[0].Caller != store.PodReleaseByOperator || held[0].ConfirmedBy != "a person" ||
+	if len(held) != 1 || held[0].By.Kind != store.PauseByOperator || held[0].ConfirmedBy != "a person" ||
 		held[0].Source != "dispatch://ACME-1115/ask/7" || held[0].Reason != reason {
 		t.Fatalf("the confirmations after the command = %+v, want the one of the operator, with the person, the reference and the reason", held)
 	}

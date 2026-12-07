@@ -12214,10 +12214,10 @@ The daemon knows by the type of that frame, and never by its words, that the shi
 It sends that connection no second `workspace-work` frame, at a later act or an hour later.
 A new connection of the role, after a relaunch, is asked once.
 A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words.
-After a shim's refusal in a `response` frame, the daemon reads through another reader of the same pod, sent the same merged heads as the shim (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`):
-the pod's launcher, where its hello says `readsWorkspace`, or the shim of another role whose process runs in the pod.
+After a shim's refusal in a `response` frame, the daemon reads through the pod's launcher, where its hello says `readsWorkspace`, sent the same merged heads as the shim (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`).
+All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod, and the daemon asks the shim of no other role.
+A read through the reviewer, whose shim reads only its own clone, goes to that launcher, or else to the shim of another role whose process runs in the pod.
 A clean read through that reader lets the act go on, and a read that finds work keeps the pod, as a read through the role's own shim does.
-All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod.
 A pod has no reader where a shim of it refused in a `response` frame, or no other role's process runs in it, and each of its connected, ready launchers says nothing of reading a workspace (`runtime.ErrNoWorkspaceReader`).
 Every other failure is a read that failed: a read that runs out of time, a refusal inside `workspace-work-result`, a launcher that refuses, and a pod with no connected, ready launcher, of which the daemon cannot tell yet whether it has a reader.
 Such a read keeps the hold `workspace_unread`, and the pod is read again after an hour (`pods.DeclineUnreadRetry`), as above.
@@ -12407,16 +12407,7 @@ A bundle the earlier daemon saves after the rollback is dropped by that roll for
 A pod this release started still runs a launcher with no restore: the earlier daemon's `launcher_bundle` slices close that launcher's connection, its start fails once, and the retry starts the role with the workspace the pod has, since the earlier daemon spent the bundle's one attempt on the first send.
 An earlier daemon's `bundle-workspace` frame reaches this release's shim as an unknown command and is refused, so that daemon cancels the release and keeps the pod.
 
-#### Rolling back the release that asks a person before it takes a pod no path can read
-
-Migration `20261207034849_workspace_no_reader.up.sql` adds the decline reason `workspace_no_reader`, the record of each read of a pod that had no reader and the record of each confirmation ([A pod no reader can read](#a-pod-no-reader-can-read)).
-Its rollback section is in its rollback file, [Rolling back the release that keeps a pod no path can read until a person confirms](rollbacks/20261207034849_workspace_no_reader.md#rolling-back-the-release-that-keeps-a-pod-no-path-can-read-until-a-person-confirms).
-The way back drops the two tables of that record, and they are the only record of who confirmed the release of a pod, and when.
-So first copy `workspace_no_reader_observations` and `workspace_release_confirmations` out with the `\copy` commands of that section, with every project's daemon on that database stopped, and keep the two files with the record of the rollback.
-Then run the way back that section gives, before the block of [Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace), which drops `idle_release_declines`.
-It deletes each unsent `workspace-no-reader` notice and controller notice, which the release before does not decode.
-It writes each `workspace_no_reader` decline as `workspace_unread`, which the release before reads as a read that failed and reads again after an hour.
-The release before then reads such a pod each hour through a shim that cannot answer, and keeps it, as it did before this release.
+A rollback past `20261207034849_workspace_no_reader` runs the way back in its rollback file, [Rolling back the release that keeps a pod no path can read until a person confirms](rollbacks/20261207034849_workspace_no_reader.md#rolling-back-the-release-that-keeps-a-pod-no-path-can-read-until-a-person-confirms), before the block above, which drops `idle_release_declines`.
 
 ### Pausing a project
 

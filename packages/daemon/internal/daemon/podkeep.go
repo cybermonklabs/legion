@@ -181,13 +181,7 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 	}
 	if read.allHeads {
 		decline := silentKeptDecline(pod, at, read.work, read.err)
-		var waiting []supervise.Claim
-		for _, c := range group {
-			if awaitsRoundPod(c, round) {
-				waiting = append(waiting, c)
-			}
-		}
-		if len(waiting) > 0 {
+		if waiting := roundPodWaiters(group, round); len(waiting) > 0 {
 			message, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.UpdateStalledNotice,
 				Reason: waitingLaunchKept(issue, pod, waiting, read.work, read.err),
 				Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}, at)
@@ -253,17 +247,23 @@ func roundNoReaderFacts(round, reasons string, read workspaceRead, group []super
 		stays = "The pod and its disk stay. A project's pause held the pod, so the round read every head of its disk."
 	}
 	facts := []string{keptEnded(stays, reasons)}
+	if waiting := roundPodWaiters(group, round); len(waiting) > 0 {
+		facts = append(facts, fmt.Sprintf("The launch of %s waits for this pod's update round, and it cannot start until a round replaces the pod.",
+			strings.Join(namesOf(waiting), ", ")))
+	}
+	return facts
+}
+
+// roundPodWaiters is each claim of group whose launch waits on round over its pod (awaitsRoundPod),
+// which only the round's replacement lets go into a pod (recordPodKept, roundNoReaderFacts).
+func roundPodWaiters(group []supervise.Claim, round string) []supervise.Claim {
 	var waiting []supervise.Claim
 	for _, c := range group {
 		if awaitsRoundPod(c, round) {
 			waiting = append(waiting, c)
 		}
 	}
-	if len(waiting) > 0 {
-		facts = append(facts, fmt.Sprintf("The launch of %s waits for this pod's update round, and it cannot start until a round replaces the pod.",
-			strings.Join(namesOf(waiting), ", ")))
-	}
-	return facts
+	return waiting
 }
 
 // keptMoment is the moment a round's keep records (recordPodKept): the read's own, readAt, or,
@@ -361,14 +361,15 @@ func keptEnded(stays, reasons string) string {
 }
 
 // workspaceTakenMessage is the issue's architect's workspace-taken notice for a replacement round
-// made of pod although the read of its workspace before it found work that no branch or tag on
-// origin holds (work, failed nil), or failed (failed): why the round replaced the pod, the roles of
-// named with their states, what the read found, and whether the work is gone or on a kept volume
-// (kept, read once the replacement is made; a kept volume the replacement found failed and marked
-// for a reset is not kept, the Legion reviewer's point 9). A round over a drift its roles can keep
-// working under replaces the pod only over its own clean read (roundKeeps), whatever the disk, so
-// where such a round's notice tells of work or of a failed read, that read is another act's on the
-// same pod, which the round's finish took with its own (tellingRecord), and the notice says so.
+// made of pod although the read of its workspace before it, told, found work that no branch or tag
+// on origin holds (told.work, told.err nil), or failed (told.err): why the round replaced the pod,
+// the roles of named with their states, what the read found, and whether the work is gone or on a
+// kept volume (kept, read once the replacement is made; a kept volume the replacement found failed
+// and marked for a reset is not kept, the Legion reviewer's point 9). A round over a drift its
+// roles can keep working under replaces the pod only over its own clean read (roundKeeps), whatever
+// the disk, so where such a round's notice tells of work or of a failed read, that read is another
+// act's on the same pod, which the round's finish took with its own (tellingRecord), and the notice
+// says so.
 //
 // moved is the repository the round's pod was built from against the one the issue's record holds
 // when the notice is queued (roundMove). Where it is a move, or the record could not be read
@@ -381,21 +382,20 @@ func keptEnded(stays, reasons string) string {
 // (pushedWorkMessage), as the message on a gone pod does (podWentMessage). No move leaves every
 // sentence as it reads for an issue that never moved.
 //
-// confirmed is the person's confirmation the replacement went on by where the read found no path
-// of the pod that can read the workspace (heldRead.Confirmed, roundConfirmed), nil for every other
-// read: the notice then says that the round replaced the pod by that confirmation, not over a
+// told.confirmed is the person's confirmation the replacement went on by where the read found no
+// path of the pod that can read the workspace (heldRead.Confirmed, roundConfirmed), nil for every
+// other read: the notice then says that the round replaced the pod by that confirmation, not over a
 // clean read, and names the person, the reference to their word and when the daemon took it
 // (confirmedWords).
 //
 // The architect reads it in its session and people read it in its history, so it follows
 // ASD-STE100. The read's error is the far side's text as the daemon keeps it (readError).
-func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, work runtime.WorkspaceWork, failed error,
-	confirmed *heldConfirmation, kept bool, moved repositoryMove) string {
+func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, told recordedRead, kept bool, moved repositoryMove) string {
 	unpushed := "Work that is not on a branch " + podOrigin(moved)
 	why := "The round was over a drift that breaks the pod, so no role could keep working in the pod."
 	switch {
 	case runtime.Breaks(reasons):
-	case confirmed != nil:
+	case told.confirmed != nil:
 		why = "The round was over a drift that the roles can keep working under. No path in the pod could read the workspace, and a person confirmed that the workspace can go, so the round replaced the pod."
 	default:
 		why = "The round was over a drift that the roles can keep working under. The read that the round made found nothing that is not on a branch " +
@@ -410,9 +410,9 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 	if len(named) > 0 {
 		parts = append(parts, "These roles had not answered the round, and no process of these roles ran in the pod: "+roleStates(named)+".")
 	}
-	parts = append(parts, readFound(work, failed, podOrigin(moved)))
-	if confirmed != nil {
-		parts = append(parts, confirmedWords(*confirmed))
+	parts = append(parts, readFound(told.work, told.err, podOrigin(moved)))
+	if told.confirmed != nil {
+		parts = append(parts, confirmedWords(*told.confirmed))
 	}
 	parts = append(parts, lost, pushedWorkMessage(moved)+" You are told this once for this replacement.")
 	return strings.Join(parts, " ")

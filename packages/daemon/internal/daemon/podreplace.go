@@ -87,6 +87,12 @@ type heldConfirmation struct {
 	ConfirmedAt time.Time `json:"confirmedAt"`
 }
 
+// heldConfirmationOf is confirmed as a round's replacement keeps it, and as the line of an act it
+// authorized names it (confirmationAttrs).
+func heldConfirmationOf(confirmed store.PodReleaseConfirmation) heldConfirmation {
+	return heldConfirmation{ID: confirmed.ID, ConfirmedBy: confirmed.ConfirmedBy, Source: confirmed.Source, ConfirmedAt: confirmed.ConfirmedAt}
+}
+
 // heldReadOf keeps the work, the error and the repository the read concerns together.
 func heldReadOf(work runtime.WorkspaceWork, err error, repo string) heldRead {
 	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo}

@@ -878,8 +878,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	// again (openPodUpdateUnderLimits). Its post carries the repository this tick read the pod
 	// built from (podDrift.repository). A new opening's line names each of its reasons by kind.
 	// The sweep opens none over a held pod whose waiting launch a read since the pause kept
-	// (podHolds.keptForWaitingLaunch).
-	if clock.holds.keptForWaitingLaunch(declineView(issue, pod, group), clock.now) {
+	// (podHolds.keptForWaitingLaunch). A pod no hold stands on needs no view of its claims.
+	if len(clock.holds) > 0 && clock.holds.keptForWaitingLaunch(declineView(issue, pod, group), clock.now) {
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
@@ -2018,7 +2018,7 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 	// retry of a refused finish, by a later sweep or after a restart, reads the record again.
 	moved := s.roundMove(ctx, issue, read.origin)
 	message := func(told recordedRead) string {
-		return workspaceTakenMessage(issue, round, pod, reasons, lost, told.work, told.err, told.confirmed, kept, moved)
+		return workspaceTakenMessage(issue, round, pod, reasons, lost, told, kept, moved)
 	}
 	// The bound's line comes before the finish: the replacement is made, and a retry of a refused
 	// finish (finishReplacements) carries no reading of the bound, so this is the line's one chance.
@@ -2199,8 +2199,7 @@ func (r workspaceRead) attrs() []any {
 	}
 	var confirmed []any
 	if r.confirmed != nil {
-		confirmed = []any{"confirmation", r.confirmed.ID, "confirmedBy", r.confirmed.ConfirmedBy, "source", r.confirmed.Source,
-			"confirmedAt", r.confirmed.ConfirmedAt}
+		confirmed = confirmationAttrs(*r.confirmed)
 	}
 	if r.err != nil {
 		return append([]any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadError", r.err.Error()}, confirmed...)
@@ -2557,7 +2556,8 @@ func (s *supervision) roundConfirmed(ctx context.Context, issue, pod string, rea
 	if !holds {
 		return false
 	}
-	read.confirmed = &heldConfirmation{ID: confirmed.ID, ConfirmedBy: confirmed.ConfirmedBy, Source: confirmed.Source, ConfirmedAt: confirmed.ConfirmedAt}
+	held := heldConfirmationOf(confirmed)
+	read.confirmed = &held
 	return true
 }
 

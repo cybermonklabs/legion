@@ -708,11 +708,13 @@ type IssueVolumeReader interface {
 // processes share no workspace implements nothing here.
 //
 // A role's shim that cannot read the workspace (ErrShimCannotReadWorkspace) does not end the read:
-// the runtime reads through another reader of the same pod, the pod's launcher where its hello said
-// it reads a workspace, or the shim of another role whose process runs in that pod, with the same
-// mergedHeads. The answer names the pod it was read in (WorkspaceWork.PodUID). Where the runtime
-// knows that no reader of the pod can read it, the error is a *NoWorkspaceReaderError. Every other
-// error is a read that could not be made, and the caller asks again later.
+// the runtime reads through the pod's launcher where its hello said it reads a workspace, with the
+// same mergedHeads. All roles of a pod run one image, so after that refusal no shim of another role
+// is asked. A read through the reviewer, which asks no shim of its own, also asks the shim of
+// another role whose process runs in that pod, with the same mergedHeads. The answer names the pod
+// it was read in (WorkspaceWork.PodUID). Where the runtime knows that no reader of the pod can read
+// it, the error is a *NoWorkspaceReaderError. Every other error is a read that could not be made,
+// and the caller asks again later.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (WorkspaceWork, error)
 }

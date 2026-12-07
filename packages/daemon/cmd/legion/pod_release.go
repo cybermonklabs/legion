@@ -48,23 +48,11 @@ func newIssueConfirmPodReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	reason := c.flags.String("reason", "", "why the workspace may go: the record keeps it (required)")
 	person := c.flags.String("confirmed-by", "", "the person who confirmed that the workspace may go (default: the record names operator)")
 	source := c.flags.String("source", "", "the reference to that person's word, such as the answered Dispatch ask")
-	asJSON := c.flags.Bool("json", false, "print the daemon's answer as it served it")
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
-		if code, ok := c.check("operator-token-file", "pod-uid", "reason"); !ok {
-			return code
+	cmd.RunE = podReleaseRun(c, func(issue string) (string, string, any) {
+		return http.MethodPost, podReleaseConfirmationRoute, api.OperatorPodReleaseConfirmationRequest{
+			Issue: issue, PodUID: *pod, Reason: *reason, ConfirmedBy: *person, Source: *source,
 		}
-		op, ok := c.connect()
-		if !ok {
-			return 1
-		}
-		print := podReleaseRecordsPrinter(args[0])
-		if *asJSON {
-			print = writeAnswer
-		}
-		return c.send(ctx, op, http.MethodPost, podReleaseConfirmationRoute, api.OperatorPodReleaseConfirmationRequest{
-			Issue: args[0], PodUID: *pod, Reason: *reason, ConfirmedBy: *person, Source: *source,
-		}, print)
-	})
+	}, "operator-token-file", "pod-uid", "reason")
 	return cmd
 }
 
@@ -79,9 +67,20 @@ func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 		Args:  exactWords(1, "the issue"),
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names (required)", stdout, stderr)
+	cmd.RunE = podReleaseRun(c, func(issue string) (string, string, any) {
+		return http.MethodGet, podReleaseRecordsRoute + "?issue=" + url.QueryEscape(issue), nil
+	}, "operator-token-file")
+	return cmd
+}
+
+// podReleaseRun is the body of both commands: their --json, which prints the daemon's answer as it
+// served it in place of podReleaseRecordsPrinter's lines; the refusal of each flag of required
+// left blank (operatorCall.check); and the call of the daemon, which sends request's method, path
+// and body for the issue the command names.
+func podReleaseRun(c *operatorCall, request func(issue string) (method, path string, body any), required ...string) func(*cobra.Command, []string) error {
 	asJSON := c.flags.Bool("json", false, "print the daemon's answer as it served it")
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
-		if code, ok := c.check("operator-token-file"); !ok {
+	return runs(func(ctx context.Context, args []string) int {
+		if code, ok := c.check(required...); !ok {
 			return code
 		}
 		op, ok := c.connect()
@@ -92,9 +91,9 @@ func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 		if *asJSON {
 			print = writeAnswer
 		}
-		return c.send(ctx, op, http.MethodGet, podReleaseRecordsRoute+"?issue="+url.QueryEscape(args[0]), nil, print)
+		method, path, body := request(args[0])
+		return c.send(ctx, op, method, path, body, print)
 	})
-	return cmd
 }
 
 // podReleaseRecordsPrinter prints the records issue's answer carries (api.PodReleaseRecordsView):

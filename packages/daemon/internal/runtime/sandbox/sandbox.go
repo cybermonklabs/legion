@@ -1341,18 +1341,18 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // reader of the same pod (podWorkspaceWork), with the same mergedHeads. Every other error of the
 // role's shim is the answer, and the caller asks again later.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	conn, loc, err := r.runningRoleConn(ctx, issue, role)
+	conn, loc, claims, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	pod := loc.Sandbox.PodUID
 	if role == claim.RoleReviewer {
-		return r.podWorkspaceWork(ctx, issue, pod, role, mergedHeads, nil)
+		return r.podWorkspaceWork(ctx, issue, pod, role, claims, mergedHeads, nil)
 	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	switch {
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, role, mergedHeads, []string{shimCannotRead(loc.Claim, err)})
+		return r.podWorkspaceWork(ctx, issue, pod, role, claims, mergedHeads, []string{shimCannotRead(loc.Claim, err)})
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, loc.Claim, err)
 	}
@@ -1361,49 +1361,54 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 }
 
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim of
-// role asked records, through a reader other than the shim of asked. Each reader is sent
-// mergedHeads, the heads the read through asked was sent, so each leaves out the same merged heads.
-// shims is the evidence of each shim that refused the read by its frame so far. The readers are
-// asked in this order, and the first that answers decides:
+// role asked records, through a reader other than the shim of asked. claims is the store's claims
+// as WorkspaceWork read them (runningRoleConn). Each reader is sent mergedHeads, the heads the read
+// through asked was sent, so each leaves out the same merged heads. shims is the evidence of each
+// shim that refused the read by its frame so far. The pod's launchers are read once
+// (launchers.podLaunchers), and the readers are asked in this order; the first that answers
+// decides:
 //
-//   - a launcher of pod whose hello said it reads a workspace (launchers.workspaceReader), with
-//     the ordinary scope;
-//   - the shim of each other role whose claim records a process in pod (podRoleConns), in the
-//     order of the claims' tokens. A shim that reads, or whose read fails in any other way, is the
-//     answer. A shim that cannot read (runtime.ErrShimCannotReadWorkspace) adds a sentence to
-//     shims, and the next one is asked;
-//   - launcherRead's answer for a pod with no launcher that reads a workspace, given shims and the
-//     claims whose shim podRoleConns could not ask: a *runtime.NoWorkspaceReaderError where it
-//     knows the pod has no reader, or an ordinary error where the runtime cannot tell yet. So a
-//     read through the reviewer, where no shim refused, is no proof of a pod with no reader while
-//     another role's process in pod has a shim the runtime cannot ask, for example one that has
-//     not connected again yet.
+//   - the launcher of pod whose hello said it reads a workspace, with the ordinary scope
+//     (launcherRead);
+//   - where no shim refused yet, as in a read through the reviewer, the shim of each other role
+//     whose claim records a process in pod (podRoleConns), in the order of the claims' tokens. A
+//     shim that reads, or whose read fails in any other way, is the answer. A shim that cannot
+//     read (runtime.ErrShimCannotReadWorkspace) adds a sentence to shims, and no other shim is
+//     asked. Every role of a pod runs one image, so after one shim refused the read by its frame,
+//     every other shim of the pod refuses it too, and each ask can wait up to the slow-command
+//     budget;
+//   - noLauncherRead's answer for a pod with no launcher that reads a workspace, given the pod's
+//     silent launchers, shims and the claims whose shim podRoleConns could not ask: a
+//     *runtime.NoWorkspaceReaderError where it knows the pod has no reader, or an ordinary error
+//     where the runtime cannot tell yet. So a read through the reviewer, where no shim refused, is
+//     no proof of a pod with no reader while another role's process in pod has a shim the runtime
+//     cannot ask, for example one that has not connected again yet.
 //
 // Every answer, an error's included, names pod. No reader of another pod is asked or counted.
-func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Role, mergedHeads, shims []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Role, claims []supervise.Claim, mergedHeads, shims []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
+	session, silent := r.launchers.podLaunchers(issue, pod)
+	if session != nil {
+		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+	}
 	var unasked []claim.Token
-	if r.launchers.workspaceReader(issue, pod) == nil {
+	if len(shims) == 0 {
 		var conns []podRoleConn
-		var err error
-		conns, unasked, err = r.podRoleConns(ctx, issue, pod, asked)
-		if err != nil {
-			return none, err
-		}
+		conns, unasked = r.podRoleConns(claims, issue, pod, asked)
 		for _, other := range conns {
 			work, err := other.conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
-			switch {
-			case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
+			if errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
 				shims = append(shims, shimCannotRead(other.token, err))
-				continue
-			case err != nil:
+				break
+			}
+			if err != nil {
 				return none, fmt.Errorf("read %s's workspace over %s in pod %s: %w", issue, other.token, pod, err)
 			}
 			work.PodUID = pod
 			return work, nil
 		}
 	}
-	return r.launcherRead(ctx, issue, pod, false, mergedHeads, shims, unasked)
+	return none, noLauncherRead(issue, pod, silent, shims, unasked)
 }
 
 // shimCannotRead is the sentence of evidence of token's shim, whose read failed with err, an error
@@ -1419,16 +1424,11 @@ type podRoleConn struct {
 }
 
 // podRoleConns is the connection of the shim of each role of issue, but the reviewer and except,
-// whose claim records a process in pod that runs there by the one rule (runningProcessConn), in
-// the order of the claims' tokens. A claim whose locator records a process in pod and which the
-// rule refuses, a shim with no connection or a process not in the running pod, is left out of
-// conns: its shim cannot be asked, and its token is in unasked, in token order. A store that
-// cannot answer is an error that names pod.
-func (r *Runtime) podRoleConns(ctx context.Context, issue, pod string, except claim.Role) (conns []podRoleConn, unasked []claim.Token, err error) {
-	claims, err := r.store.Claims(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read %s's workspace in pod %s: %w", issue, pod, err)
-	}
+// whose claim among claims records a process in pod that runs there by the one rule
+// (runningProcessConn), in the order of the claims' tokens. A claim whose locator records a process
+// in pod and which the rule refuses, a shim with no connection or a process not in the running pod,
+// is left out of conns: its shim cannot be asked, and its token is in unasked, in token order.
+func (r *Runtime) podRoleConns(claims []supervise.Claim, issue, pod string, except claim.Role) (conns []podRoleConn, unasked []claim.Token) {
 	for _, c := range claims {
 		if c.Role == claim.RoleReviewer || c.Role == except || c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != pod {
 			continue
@@ -1445,34 +1445,35 @@ func (r *Runtime) podRoleConns(ctx context.Context, issue, pod string, except cl
 	}
 	slices.SortFunc(conns, func(a, b podRoleConn) int { return strings.Compare(string(a.token), string(b.token)) })
 	slices.Sort(unasked)
-	return conns, unasked, nil
+	return conns, unasked
 }
 
 // runningRoleConn finds role's process for the workspace read its shim answers in the issue's
 // workspace (WorkspaceWork), and makes the one rule for such a request (runningProcessConn) of it.
-// It answers the connection to that role's shim and the process the role's claim records, read
-// from the store. A claim with no locator is a refusal, and so is each refusal of the rule. Every
+// It answers the connection to that role's shim, the process the role's claim records, and the
+// claims it read from the store, which a read that goes on to another reader of the pod takes
+// (podRoleConns). A claim with no locator is a refusal, and so is each refusal of the rule. Every
 // refusal opens with "read <issue>'s workspace: ", and a claim with no locator holds "no role
 // process to read it".
-func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, runtime.Locator, error) {
+func (r *Runtime) runningRoleConn(ctx context.Context, issue string, role claim.Role) (runtime.Conn, runtime.Locator, []supervise.Claim, error) {
 	token, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, runtime.Locator{}, nil, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
 	claims, err := r.store.Claims(ctx)
 	if err != nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, runtime.Locator{}, nil, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
 	index := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
 	if index < 0 || claims[index].Locator == nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
+		return nil, runtime.Locator{}, nil, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
 	}
 	loc := *claims[index].Locator
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
-		return nil, runtime.Locator{}, fmt.Errorf("read %s's workspace: %w", issue, err)
+		return nil, runtime.Locator{}, nil, fmt.Errorf("read %s's workspace: %w", issue, err)
 	}
-	return conn, loc, nil
+	return conn, loc, claims, nil
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace

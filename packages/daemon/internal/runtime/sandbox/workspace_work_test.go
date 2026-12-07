@@ -200,8 +200,9 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 // A pod whose role shims cannot read and whose connected launchers all said nothing of reading a
 // workspace has no reader: the read is a *runtime.NoWorkspaceReaderError, also through the wrap of
 // a caller, that names the issue, the pod and each reader the runtime could not use. The tester's
-// shim refuses by its frame, and so does the shim of the implementer, the other role in the pod,
-// which the runtime asks next. Each shim is asked once, and no launcher is sent a read.
+// shim refuses by its frame. Every role of a pod runs one image, so the shim of the implementer,
+// the other role in the pod, refuses too, and the runtime does not ask it. The tester's shim is
+// asked once, the implementer's not at all, and no launcher is sent a read.
 func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -229,15 +230,18 @@ func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 		if !errors.As(got, &noReader) || !errors.Is(got, runtime.ErrNoWorkspaceReader) {
 			t.Fatalf("%s = %v, want a NoWorkspaceReaderError", name, got)
 		}
-		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 4 {
-			t.Fatalf("%s = %+v, want issue %s, pod %s and four readers as evidence", name, noReader, testTree, pod)
+		if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 3 {
+			t.Fatalf("%s = %+v, want issue %s, pod %s and three readers as evidence", name, noReader, testTree, pod)
 		}
 		evidence := strings.Join(noReader.Evidence, "\n")
-		for _, says := range []string{"shim of " + string(workerToken), "shim of " + string(implementerToken), unknownCommand,
+		for _, says := range []string{"shim of " + string(workerToken), unknownCommand,
 			"launcher " + string(workerToken), "launcher " + string(implementerToken)} {
 			if !strings.Contains(evidence, says) {
 				t.Fatalf("%s's evidence %q does not say %q", name, noReader.Evidence, says)
 			}
+		}
+		if strings.Contains(evidence, "shim of "+string(implementerToken)) {
+			t.Fatalf("%s's evidence %q names the implementer's shim, which the runtime does not ask", name, noReader.Evidence)
 		}
 		for _, says := range []string{testTree, pod} {
 			if !strings.Contains(got.Error(), says) {
@@ -246,8 +250,12 @@ func TestAPodWithNoReaderIsANoWorkspaceReaderError(t *testing.T) {
 		}
 	}
 	for token, conn := range shims {
-		if reads := conn.WorkspaceWorkReads(); len(reads) != 1 {
-			t.Fatalf("the shim of %s was asked %+v, want one read", token, reads)
+		want := 0
+		if token == workerToken {
+			want = 1
+		}
+		if reads := conn.WorkspaceWorkReads(); len(reads) != want {
+			t.Fatalf("the shim of %s was asked %+v, want %d reads", token, reads, want)
 		}
 		if reads := launcherReads(g, token); len(reads) != 0 {
 			t.Fatalf("the launcher of %s, which reads no workspace, was sent %+v", token, reads)

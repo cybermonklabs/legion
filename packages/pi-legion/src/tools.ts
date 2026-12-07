@@ -1160,6 +1160,8 @@ export function createLegionTool(deps: {
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
         "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
         "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
+        "Where no path of the pod can read its disk, you get a workspace-no-reader notice in place of update-stalled, " +
+        "and no timer reads the pod again. " +
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
