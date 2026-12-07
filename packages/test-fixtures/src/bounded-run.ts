@@ -493,7 +493,7 @@ function* killSteps(
 /** Kills one bounded child and every process it started.
  *
  *  What it reaches: the child while it runs, every process below it by parent pid, and, under
- *  `/proc`, every process whose environment carries the child's token, wherever it now stands in
+ *  `/proc`, every process whose environment carries the child's token, wherever it stands in
  *  the tree. The token is what reaches a process whose parent ended and left it re-parented: a
  *  Postgres that `pg_ctl` started, or a grandchild that still holds a pipe after the child itself
  *  exited. Each read of the table is followed by SIGKILL to every process it found. The table is
@@ -508,11 +508,10 @@ function* killSteps(
  *  `setsid` or `sleep`. In a gVisor pod of 3 CPUs under nine busy loops, a kill that
  *  stopped at its first read missed that sleep in 2 of 500 runs of its row and in 5 of
  *  2 000 runs of the same child in one loop, and at each of those 5 the sleep's process read
- *  empty, in state `R`, at that read; the row failed the same way in CI, in job 133098513525. A
- *  read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
- *  with those reads missed nothing (`execPause`). An unknown process that started before the
- *  child cannot carry its token, and one this kill signalled is exiting, not exec'ing, so
- *  neither keeps the reads going.
+ *  empty, in state `R`, at that read. A read made for unknown processes alone waits `execPause`
+ *  first, and 500 and 2 000 such runs with those reads missed nothing (`execPause`). An unknown
+ *  process that started before the child cannot carry its token, and one this kill signalled is
+ *  exiting, not exec'ing, so neither keeps the reads going.
  *
  *  The rows of `bounded-run.test.ts` that drive this loop over a scripted table, through
  *  the second argument below, hold each condition of it and of `treeOf` with no clock and no real
@@ -969,7 +968,7 @@ export async function runBounded(options: BoundedOptions): Promise<BoundedRun> {
     stderr: "pipe",
     stdout: "pipe",
   });
-  // Read now, while the child is listed: the kill waits only on unknown processes that started
+  // Read here, while the child is listed: the kill waits only on unknown processes that started
   // at or after it. A child the runtime reaped already reads as gone, and gets 0.
   const stat = procfs ? procText("/proc", child.pid, "stat") : undefined;
   const start = stat === undefined ? 0 : Number(statFields(stat)[19] ?? 0);

@@ -35,11 +35,12 @@ export interface Fake<Entry> {
  *
  *  A host serves one fake, never the fakes of other rows, because Bun's test runner, once a row
  *  passes its timeout, kills every process a row of the file started that is still running (it
- *  prints `killed N dangling processes`), whichever row started it. A host shared by the rows of a
- *  file died with the first row that timed out, and every row after it failed: in a run of
- *  `outside-edge-refusals.test.ts` at a load of 690 to 930, one row's script ran 129 s past its
- *  90 s limit, and the 76 rows after it each read `the stand-in edge host did not answer`. Each
- *  row now stops its own host, so a timeout kills only the hosts of the rows still running. */
+ *  prints `killed N dangling processes`), whichever row started it. So a host shared by the rows
+ *  of a file dies with the first row that times out, and every row after it fails: in a run of
+ *  `outside-edge-refusals.test.ts` with one shared host, at a load of 690 to 930, one row's
+ *  script ran 129 s past its 90 s limit, and the 76 rows after it each read
+ *  `the stand-in edge host did not answer`. Each row stops its own host, so a timeout kills only
+ *  the hosts of the rows still running. */
 export function fakeHost<Config, Entry>(
   program: string,
   what: string

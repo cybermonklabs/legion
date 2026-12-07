@@ -106,7 +106,7 @@ func TestAMentionThatSettlesBeforeItsCommentsBatchIsRecordedOnce(t *testing.T) {
 
 // TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn is the case of a session that
 // claimed a role, which carries no page of its own, the role's page being its page; a session
-// that claimed no role carries its own page and no part_of tuple. An earlier batch resolved the
+// that claimed no role carries its own page and no part_of tuple. A batch before it resolved the
 // role to the session - a message on another issue routed to the role - so the batch that
 // records the mention's receipt resolves no role itself, and what it knows of the claim is what
 // the store holds (sessionsInARole). The mention settles sent after its comment's batch, as in

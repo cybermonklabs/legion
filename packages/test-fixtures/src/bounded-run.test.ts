@@ -648,7 +648,7 @@ test("a kill with its own signal and pause sends SIGKILL through process.kill an
   const realKill = process.kill;
   const realSleepSync = Bun.sleepSync;
   const realSleep = Bun.sleep;
-  // The kill that runs now records into its own `did`.
+  // The kill that is running records into its own `did`.
   let current = once.did;
   try {
     Object.assign(process, {
@@ -683,9 +683,9 @@ test("a kill with its own signal and pause sends SIGKILL through process.kill an
   });
 });
 
-/** Every process `/proc` lists now, by pid, with its start time (`listedOf`, field 22 of its
- *  stat), each read in one synchronous call. A process that ended between the directory read and
- *  the read of its stat is not listed. */
+/** Every process `/proc` lists at the call, by pid, with its start time (`listedOf`, field 22 of
+ *  its stat), each read in one synchronous call. A process that ended between the directory read
+ *  and the read of its stat is not listed. */
 function procStarts(): Map<number, number> {
   const starts = new Map<number, number>();
   for (const entry of readdirSync("/proc")) {

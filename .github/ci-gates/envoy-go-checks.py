@@ -1,5 +1,5 @@
-# Envoy's script tests, the merge-queue half of the old envoy-go-checks job
-# (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only),
+# Envoy's script tests
+# (.github/ci-notes/ci.md#envoy-go-checks-envoys-script-tests-in-the-merge-queue-only)
 # and the Dispatch acceptance tests. Neither suite starts a go command.
 ACCEPTANCE_TYPECHECK = at(
     "envoy-go-checks",
