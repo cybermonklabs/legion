@@ -157,17 +157,11 @@ func setHeartbeat(t *testing.T, database *store.Store, instance, heartbeat strin
 	}
 }
 
-// deleteProcessRow deregisters instance as Registration.Deregister does: its server_processes row
-// first, then its row in server_process_room_editors, where it has one, in one statement.
+// deleteProcessRow deregisters instance, as an earlier build's Registration.Deregister does.
 func deleteProcessRow(t *testing.T, database *store.Store, instance string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		with removed as (
-			delete from server_processes where instance = $1
-			returning instance
-		)
-		delete from server_process_room_editors r using removed where r.instance = removed.instance
-	`, instance); err != nil {
+	if _, err := database.Pool.Exec(context.Background(),
+		`delete from server_processes where instance = $1`, instance); err != nil {
 		t.Fatalf("deregister process %s: %v", instance, err)
 	}
 }

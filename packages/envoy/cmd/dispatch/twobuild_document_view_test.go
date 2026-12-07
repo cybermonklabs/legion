@@ -17,8 +17,10 @@ package main
 // a build that reports its editors, 201 with the mark on the quoted block, a follower admitted
 // readonly and not counted, a document_start with a number, and a number throughout.
 //
-// The rows reach the server through the wire and the harness main already has, so the file
-// compiles in a tree of main. In the pod they skip, as every row of this suite does without
+// The rows reach the server through the wire and the harness main already has, and through two
+// functions of twobuild_harness_test.go that main lacks: registeredProcessReportsEditors, and
+// registeredProcessColumn, through which it reads the registry. With those two, the file compiles
+// in a tree of main. In the pod the rows skip, as every row of this suite does without
 // DISPATCH_PREVIOUS_BUILD (openBuild).
 
 import (

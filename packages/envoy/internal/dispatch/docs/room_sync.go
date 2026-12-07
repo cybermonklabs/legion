@@ -182,10 +182,6 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 // reread (api's documentViewReread).
 const documentEditorsChannel = "dispatch_document_editors"
 
-// everyDocument is the key wake takes to wake the watches of every document, as each LISTEN of the
-// process's listener stands (wakeEveryWatch).
-const everyDocument = "*"
-
 // WatchDocument is a watch of artifactID's document for a reader of its text and its editors:
 // wake receives, coalesced into one token, after each notice that either may have moved, or that
 // the document is gone - documentHeadChannel, documentChangedChannel and documentRemovedChannel
@@ -234,30 +230,36 @@ func (w *documentWatches) remove(artifactID string, watch *documentWatch) {
 	}
 }
 
-// wake wakes every watch of artifactID, or of every document for everyDocument.
+// wake wakes every watch of artifactID.
 func (w *documentWatches) wake(artifactID string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	wakeEach := func(watches map[*documentWatch]struct{}) {
-		for watch := range watches {
-			select {
-			case watch.wake <- struct{}{}:
-			default:
-			}
-		}
-	}
-	if artifactID != everyDocument {
-		wakeEach(w.watches[artifactID])
-		return
-	}
+	wakeEach(w.watches[artifactID])
+}
+
+// wakeAll wakes every watch of every document.
+func (w *documentWatches) wakeAll() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for _, watches := range w.watches {
 		wakeEach(watches)
 	}
 }
 
+// wakeEach leaves a token in each watch of watches that holds none already. Its caller holds the
+// lock of the documentWatches the set belongs to.
+func wakeEach(watches map[*documentWatch]struct{}) {
+	for watch := range watches {
+		select {
+		case watch.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // watchedNotice runs next, the handler of a notice of room's document, and then wakes that
-// document's watches (WatchDocument), or every watch where room is everyDocument. A notice of a
-// document whose notices a test drops (DropDocumentNotices) reaches neither.
+// document's watches (WatchDocument). A notice of a document whose notices a test drops
+// (DropDocumentNotices) reaches neither.
 func (s *Service) watchedNotice(ctx context.Context, room string, next func(ctx context.Context, room string)) {
 	if s.hooks.dropDocumentNotice(room) {
 		return
@@ -291,7 +293,7 @@ func (s *Service) documentEditorsChanged(ctx context.Context, payload string) {
 // wakeEveryWatch wakes every watch after a LISTEN of the process's listener stands: a notice sent
 // while it had no connection reached nobody and is never sent again.
 func (s *Service) wakeEveryWatch(context.Context) {
-	s.watches.wake(everyDocument)
+	s.watches.wakeAll()
 }
 
 // handlers is every channel room sync LISTENs on and what runs each one's notifications: the one

@@ -425,20 +425,26 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	}
 }
 
-// Deregister deletes the row and stops the heartbeat, so the process is neither live nor written
-// again.
+// Deregister deletes the row, with its row in server_process_room_editors, and stops the
+// heartbeat, so the process is neither live nor written again.
 func TestDeregisterDeletesTheRow(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
+	if !reportsEditors(t, database, registration.ID) {
+		t.Fatal("the registered process has no row in server_process_room_editors")
+	}
 	if err := registration.Deregister(context.Background()); err != nil {
 		t.Fatalf("deregister: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if rowExists(t, database, registration.ID) {
 		t.Error("the deregistered process's row is still in the registry")
+	}
+	if reportsEditors(t, database, registration.ID) {
+		t.Error("the deregistered process's row in server_process_room_editors is still there")
 	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after the only process deregistered, want none", got)
@@ -447,7 +453,8 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
 // each with its process's row in server_process_room_editors, and keeps every newer one, live or
-// not, with its own.
+// not, with its own. It deletes too a row in server_process_room_editors with no server_processes
+// row, which a process of this build leaves where an earlier build's prune deleted its row.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	// Not parallel: it writes the package variables HeartbeatInterval and PruneInterval
 	// (setInterval), which every registration's heartbeat and every prune loop read.
@@ -460,6 +467,12 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	live := mustRegister(t, database, "c1", "K0")
 	ageHeartbeat(t, database, old.ID, 10*time.Minute+time.Second)
 	ageHeartbeat(t, database, recent.ID, 9*time.Minute)
+	var orphan string
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into server_process_room_editors (instance) values (gen_random_uuid())
+		returning instance::text`).Scan(&orphan); err != nil {
+		t.Fatalf("add a row in server_process_room_editors with no server_processes row: %v", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -489,6 +502,9 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	}
 	if !reportsEditors(t, database, recent.ID) || !reportsEditors(t, database, live.ID) {
 		t.Error("the prune loop deleted the row in server_process_room_editors of a process whose row it kept")
+	}
+	if reportsEditors(t, database, orphan) {
+		t.Error("the prune loop left a row in server_process_room_editors whose process has no server_processes row")
 	}
 }
 
@@ -1255,7 +1271,7 @@ func TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild(t *testing.T) 
 // The statement that admits a process (admit) writes, beside its server_processes row, its row in
 // server_process_room_editors: that it reports its document editors. A trigger the test adds on
 // each table records the statement each insert ran in (current_query()), so the row is the
-// admission's own, not a later write's. Deregister deletes both rows.
+// admission's own, not a later write's.
 func TestRegisterStatesThatItReportsItsEditors(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1292,15 +1308,5 @@ func TestRegisterStatesThatItReportsItsEditors(t *testing.T) {
 	}
 	if *editorsInsert != *processInsert {
 		t.Errorf("the row in server_process_room_editors was inserted by\n%s\nwant the statement that admitted the process:\n%s", *editorsInsert, *processInsert)
-	}
-
-	if err := registration.Deregister(ctx); err != nil {
-		t.Fatalf("deregister: %v", err)
-	}
-	if rowExists(t, database, registration.ID) {
-		t.Error("the deregistered process's server_processes row is still in the registry")
-	}
-	if reportsEditors(t, database, registration.ID) {
-		t.Error("the deregistered process's row in server_process_room_editors is still there")
 	}
 }

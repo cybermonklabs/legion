@@ -84,7 +84,8 @@ const heartbeatTimeout = 2 * time.Second
 // registryLock is the transaction advisory lock Register takes before it reads the live rows, so
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
-// meanwhile are serialised the same way (Registration.renew).
+// meanwhile are serialised the same way (Registration.renew), and so does each prune pass, so a
+// pass reads no registry an admission has written but not yet committed (prune).
 // It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
 // three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
@@ -754,7 +755,8 @@ const deregisterStatement = `
 	delete from server_process_room_editors e using removed where e.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, each with its process's row in server_process_room_editors
+// PruneAge by the database's clock, each with its process's row in server_process_room_editors,
+// and every row in server_process_room_editors whose process has no server_processes row
 // (pruneStatement): what processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
@@ -772,22 +774,50 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now() first, then each pruned process's row in
-// server_process_room_editors through the returning CTE, in one statement and so one transaction
-// (deregisterStatement's order), and answers how many processes it pruned.
+// older than $1 seconds of the database's now(), then each row in server_process_room_editors whose
+// process it pruned or whose process has no server_processes row, in one statement and so one
+// transaction (deregisterStatement's order), and answers how many processes it pruned.
+//
+// A row of the second kind is one no other statement deletes. A process of an earlier build holds
+// the same pruneLease during a mixed fleet or after a rollback, and its prune deletes
+// server_processes rows only, so a process of this build that died without deregistering leaves
+// its row in server_process_room_editors behind with no server_processes row. The not exists arm
+// alone would miss the rows of the processes this statement prunes: its subquery reads the
+// statement's snapshot, which still holds the server_processes rows pruned deletes, so the rows of
+// pruned processes are named by their own arm.
 const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
 		returning instance
 	), registrations as (
-		delete from server_process_room_editors e using pruned where e.instance = pruned.instance
+		delete from server_process_room_editors e
+		where e.instance in (select instance from pruned)
+			or not exists (select from server_processes p where p.instance = e.instance)
 	)
 	select count(*) from pruned`
 
-// prune is one pass of RunPrune (pruneStatement).
+// prune is one pass of RunPrune: pruneStatement, in a transaction that takes registryLock first,
+// as tryRegister and renew do, and then commits. Without the lock, a pass whose snapshot was taken
+// before a rejoining process's admit committed would find that process with no server_processes
+// row and delete the row in server_process_room_editors it left behind, the row admit's
+// on conflict (instance) do nothing keeps rather than writes again: the process would count as an
+// earlier build's, and the editor count stay unknown, until it deregistered. Under the lock, the
+// statement's snapshot is taken once every admission before it has committed.
 func prune(ctx context.Context, pool *store.Pool) (int64, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	// A no-op once the transaction has committed.
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return 0, err
+	}
 	var pruned int64
-	if err := pool.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
+	if err := tx.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return 0, err
 	}
 	return pruned, nil

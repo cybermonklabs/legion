@@ -3542,6 +3542,7 @@ Migration `20261204154738_document_room_editors` creates `document_room_editors`
 Its statement-level insert and delete triggers call `notify_document_room_editors`, notifying `dispatch_document_editors` once per touched document; heartbeat updates of `seen_at` notify nothing.
 It also creates `server_process_room_editors`, a key-only table whose one column, `instance uuid primary key`, is where a process states that it reports its editors.
 The statement that admits a process (`processes.admit`) writes its row beside the process's `server_processes` row, and deregistration and the registry's prune delete both, `server_processes` first.
+The prune also deletes, under the registry's lock, each row of the table whose process has no `server_processes` row: a process of an earlier build holds the same prune lease and deletes `server_processes` rows alone, so a process of this build that died without deregistering can leave its row in the table behind.
 A live `server_processes` row with no row in the table is a process of an earlier build, which leaves its editors out, so the count is `null` while one is live.
 The table has no foreign key to `server_processes`, since adding one would take `SHARE ROW EXCLUSIVE` on the registry, which every page reads and every heartbeat writes, and no statement of the migration names `server_processes`, so it takes no lock there.
 Both tables are new and empty when the editor table's index and foreign key are created.
@@ -7381,7 +7382,7 @@ Each item below names a path with its method and identity, then its purpose.
     Document and editor notices and a listener reconnect wake it; it also reads every 5 s, coalescing wakes for 50 ms.
     The timed reread renders only if the stored stamp or this process's resident room changed.
     A slow socket gets the newest state the watch has read, not a queue of old counts; a wake makes an unsent state stale until the next read.
-    Changes reach a healthy deployment's subscriber within 2 s; a lost notice waits up to 5 s plus one read, and a killed process's editors leave the view within 20 s.
+    Changes reach a healthy deployment's subscriber within 2 s; a lost notice, and an earlier build's process joining or leaving the registry, which no notice announces, wait up to 5 s plus one read, and a killed process's editors leave the view within 20 s.
     A reconnect subscribes again for a new start rather than resuming.
 
   - The document view checks access as the text read does (`textDocument`) and asks for no additional scope.

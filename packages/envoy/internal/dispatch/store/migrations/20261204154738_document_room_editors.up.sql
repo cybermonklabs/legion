@@ -7,10 +7,10 @@
 -- (processes.admit), and the process's deregistration and the registry's prune delete both,
 -- server_processes first. A process of an earlier build writes none, so a reader counts a live
 -- server_processes row with no row here as a process of an earlier build that leaves its editors
--- out: the editor count is null while one is live (docs.EditorCount). The table has no foreign key
--- to server_processes, since adding one would take SHARE ROW EXCLUSIVE on server_processes, which
--- every page reads and every process heartbeats into. No statement here names server_processes, so
--- the migration takes no lock on it.
+-- out: the editor count is null while one is live (docs.Service.EditorCount). The table has no
+-- foreign key to server_processes, since adding one would take SHARE ROW EXCLUSIVE on
+-- server_processes, which every page reads and every process heartbeats into. No statement here
+-- names server_processes, so the migration takes no lock on it.
 
 -- The document's deletion removes its editor rows. The process id belongs to the document
 -- service, not the server_processes registry.
