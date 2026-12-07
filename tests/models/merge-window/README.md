@@ -23,6 +23,7 @@ A model comment `plan-window:N` cites line N of the window plan at version 6, th
 - `merge_window_fast.qnt`: the fast check's temporal instances ("The fast check at `ci`"), two modules, each on the requests and heads its scenarios need, with a deterministic environment: `merge_window_fast_holder` (requests 2 and 4, the `failed-holder` scenario) and `merge_window_fast_top` (requests 2 to 4, the three deadlock scenarios). Every depth checks the temporal properties and their faults on them. Each module's `init` assigns its start as a literal of `merge_window_fast_starts.qnt` ("Literal starts").
 - `merge_window_fast_starts.qnt`: the four starts of the fast instances, each the value of `W::startState(<facts>, List())` for a fast scenario's facts, written as data. `generate_fast_starts.py` writes it; it is never edited by hand ("Literal starts").
 - `merge_window_fast_test.qnt`: four declared `quint test` cases, one for each literal start, each asserting that the literal equals the start it stands for ("Literal starts").
+- `merge_window_deep_test.qnt`: `quint test` cases for the two candidate inductive invariants of `merge_window_deep`, on concrete states of the deep instance: reachable states each candidate must keep and unreachable states that broke a proof, which it must refuse ("Induction predicate and finite carriers"). They prove nothing about induction.
 - `generate_fast_starts.py`: writes `merge_window_fast_starts.qnt` from `merge_window.qnt` and `merge_window_fast.qnt` with the pinned Quint ("Literal starts").
 - `merge_window_test.qnt`: `quint test` cases covering rank (board rank alone, priority ignored, the `blocked_by` rule) and the Go replays' rank control, readiness (a required check running or missing, checks read only at an older head, base conflicts and conflict-resolving merges included), unread and stale facts, shared heads, native stacks, entries already in the queue, queue reads, the queue cap and its tail removal, and the read gap. A case count is not a result: each revision needs its own run.
 - `race_bounds.qnt`: bounds **all** transitions of the full model, for the race's minimality and a bounded exhaustive check of the safety properties. Its terminal state stutters.
@@ -236,8 +237,18 @@ A present post keeps its full copy of the facts. `current` compares them with th
 
 ### Induction predicate and finite carriers
 
-`typedState`, and therefore `strengthened` and `inductiveInvariant`, excludes both sticky violation flags: `badEntry` and `badWindowExit`.
-The separate `holdersSound` invariant and `holdersInit` do not call `typedState`; they leave `badEntry` free.
+Two candidate inductive invariants share their typing lemmas: both copies of the facts are typed (`factsTyped`) with equal read ages (`readAgesAgree`), the queue is consistent (`queueConsistent`), and the bookkeeping is typed (`bookkeepingTyped`).
+`strengthened`, the primary candidate (`inductiveInvariant`), calls them through `typedState`, which also excludes both sticky violation flags, `badEntry` and `badWindowExit`; it adds the posts of one evaluator pass (`postsOfOnePass`) and the first transitions (`earlyPrefix`).
+`holdersSound` (`holdersInvariant`) calls them without `typedState`: it excludes `badWindowExit`, leaves `badEntry` free, and keeps each present post's verdict sound against the facts it was computed from (`verdictSound`).
+Each Apalache start admits exactly the states of its candidate: `inductiveInit` builds the posts with `postAll` and enforces `typedState` and `earlyPrefix`, and `holdersInit` enforces `holdersSound`.
+
+Three corrections (dispatch://INFRA-6540/comment/15b48336-6c85-416c-b4c2-71c699becf73) take out states that no execution reaches and that broke a proof. They change no action, bound or property, and keep every reachable state:
+
+- `readAgesAgree`: the actual and the recorded read age are equal. The start sets both to 0, `readGap` adds one to each, the reconcile's complete read sets both to 0, and every other step, a lost event included, leaves both as they were. Before, both candidates admitted actual age 0 with recorded age 2, and `readGap`, whose guard reads the actual age alone, took the recorded age to 3, outside `READ_AGES`.
+- `REASONS`, the unread facts that `verdictSound` lets a verdict name, now holds `reviews` and `checks`, which a request's own readiness names (`ownUnread`). Before, `verdictSound` refused the post the evaluator makes after a failed read of a request's reviews or checks, so `holdersInit` left out reachable posts and an evaluator step to such a post broke `holdersSound`.
+- `earlyPrefix`: counter 0 is the start itself (`START`), and no state before counter 2 has raced. It holds at the start. One step from the start races no request: every post of the start is current, so an entry its posts admit passes on the facts too. Every step raises the counter, which stays at 3 once there, so no later state is at counter 0 or 1. A race at counter 2 or 3 stays admitted. Before, `strengthened` admitted `raceEntry` at counter 0, so it implied neither `noRaceInOneTransition` nor `noRaceInOneTransitionDeep`.
+
+`merge_window_deep_test.qnt` has a case for each correction ("Results at this revision"). The cases evaluate the predicates on concrete states and prove nothing: no start, step or implication row has passed for the corrected candidates.
 The 201 s initialization and 1,096 s implication measurements below are historical, not passes of the current predicate.
 
 The cap representation keeps the existing finite carrier and every closure round.
@@ -450,11 +461,11 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
 
 The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
 
-- **Properties.** 176 Quint properties and 4 Go properties.
+- **Properties.** 180 Quint properties and 4 Go properties.
   - The 21 non-temporal properties (12 holds, 2 violates and 7 witnesses) name `depths: ["deep"]` and no stage: at `deep` the simulator checks each on `merge_window_full` and TLC on `merge_window_deep`, at that depth's bounds.
   - Their 21 `<p>AtCi` aliases in `merge_window_checks` name `stage: simulate` and `depths: ["ci"]`: the fast check's simulator decides each on the fifteen fixtures, and so its planted faults. TLC never runs them, so no exhaustive baseline can leave a simulated fault without a result.
   - The 9 temporal ones name `stage: exhaustive` and a selector on a module of `merge_window_fast.qnt`, so every depth checks them on one small instance ("The fast check at `ci`"). The `deep` depth checks the same bodies on the full environment, on the fixtures and on the scenarios through the aliases below.
-  - 125 properties run at `deep` alone with their own selectors ("Every original check and where it runs"). Each names `depths: ["deep"]`.
+  - 129 properties run at `deep` alone with their own selectors ("Every original check and where it runs"). Each names `depths: ["deep"]`.
 - **Faults.** 65 planted fault registrations ("Planted faults"):
   - the 13 original faults and the three of the queue cap and the read gap (`no-cap`, `cap-lowest-first`, `early-give-way`), each on the property it names. The 12 of a non-temporal property run at `deep` on the original property, simulated on `merge_window_full` and by TLC on `merge_window_deep`, with the observation matrix `24137c8d` gave three of them (`unread-as-none`, `ignore-conflicts`, `no-queue-hold`), in which `ignore-conflicts` now permits a co-violation of `entryRespectsCurrent` ("Planted faults"), and one permitted co-violation of `entryRespectsCurrent` for each of the three new ones; `approval-only` and `window-dequeues` run at `ci` on `holdersReadyAtCi` and `windowNeverDequeuesAtCi`, as they did there. The four of a temporal property run at both depths on the fast instances;
   - 10, `<fault>-at-ci`, that plant the patch of each other fault of a non-temporal property on its `<p>AtCi` alias, so the fast check runs every fault of a model property;
@@ -469,7 +480,7 @@ The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has 
   - Four legs: `simulate` runs `typecheck` and `simulate`, and so every fault the simulator catches; `exhaustive` runs `typecheck` and `exhaustive`, and so every TLC check and the faults of the temporal properties; `tests` runs `typecheck` and `test`; `go` runs only `go-tests`, including the five code faults.
   - `simulate` samples `merge_window_checks`, the fifteen fixtures: seed 6540, 2,000 samples of 15 steps.
   - `exhaustive` runs TLC only on the temporal instances of `merge_window_fast.qnt`, with 1 worker and a 3 GiB heap, so a 4-core runner runs four checks at once. Each run and transpile has 240 seconds. The stage's own entry (`merge_window_fast_holder`) checks no property without a selector, since every property without one is `deep` alone.
-  - The `test` stage runs `merge_window_test.qnt` and `merge_window_fast_test.qnt`, the guard of the fast instances' literal starts ("Literal starts"), at the depth's 2,000 samples.
+  - The `test` stage runs `merge_window_test.qnt`, `merge_window_fast_test.qnt`, the guard of the fast instances' literal starts ("Literal starts"), and `merge_window_deep_test.qnt`, the regressions of the inductive invariants ("Induction predicate and finite carriers"), at the depth's 2,000 samples.
 - **`deep` depth, the scheduled run on `main`.** It checks every row of "Every original check and where it runs" with the bound, fairness and selectors that row was registered with.
   - `simulate` samples `merge_window_full` with 50,000 samples of 30 steps and a new seed for each run. Each simulation has 6,300 seconds: twice the 3,135 s that 50,000 samples take at the rate measured in a development pod on 2026-12-06 (2,000 samples of 30 steps of the twelve holds in 132 s, 16 samples a second), since the runner's default of 600 s is below the need. The three new holds add to each sample's cost, which no run has measured at 50,000 samples.
   - `exhaustive` runs TLC on `merge_window_deep`, the full environment, and Apalache for the Apalache rows, with 8 workers and a 16 GiB heap. The rows with selectors run on their own entries, and each Apalache row names the heap of its archived run ("Per-row bounds").
@@ -493,7 +504,7 @@ It is no proof: every original row runs at `deep` with its registered bound ("Ev
 | --- | --- | --- |
 | `simulate` | `typecheck`, `simulate` | The 21 `<p>AtCi` aliases (12 holds, 2 violates, 7 witnesses) on the fifteen fixtures by the simulator alone, and the 14 faults of model properties that the simulator catches |
 | `exhaustive` | `typecheck`, `exhaustive` | The 9 temporal properties on their instances by TLC, and the 4 faults of temporal properties |
-| `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt` and of `merge_window_fast_test.qnt`, the guard of the four literal starts ("Literal starts"), at 2,000 samples, seed 6540 |
+| `tests` | `typecheck`, `test` | The `quint test` cases of `merge_window_test.qnt`, of `merge_window_fast_test.qnt`, the guard of the four literal starts ("Literal starts"), and of `merge_window_deep_test.qnt`, the regressions of the inductive invariants, at 2,000 samples, seed 6540 |
 | `go` | `go-tests` | The four Go replays, two requiring PostgreSQL, then five code faults, each its replay run again on a patched tree after a passing baseline |
 
 The other three legs typecheck the same model entries, so the Go-only leg does not repeat that work.
@@ -702,11 +713,16 @@ The fast check reaches these properties through their `<p>AtCi` aliases instead 
 - `race_bounds`' `depthThree` group takes `<p>InDepthThree` of the three new holds.
 - The step's seventh part, the tail removal: `inductiveInvariantStepRemoveTail` (16,200 s, 200 GiB) and `holdersInvariantStepRemoveTail` (13,680 s, 200 GiB), the bounds and heaps of the other parts, none of their own.
 - The inductive invariants carry the new fields in their typing lemmas (`factsTyped`, `bookkeepingTyped`, `verdictSound`), and their starts choose them; `postsOfOnePass` compares the posts with `postAll`, which applies the cap and the give-way.
+- The primary candidate's implications of the queue cap's and the read gap's holds and the race's minimality: `capRespectedFromInductiveStart`, `capByRankFromInductiveStart`, `giveWayOnlyPastReadGapFromInductiveStart` and `noRaceInOneTransitionFromInductiveStart` (deep, `inductiveInit`, Apalache, 0 steps; 2,200 s and 60 GiB each, the bound and heap of the other `<p>FromInductiveStart` rows). Each aliases its property and adds no lemma for it.
+
+  With them, each of the twelve non-temporal holds of the three-request instance has three induction rows: `inductiveInvariantAtInit`, `inductiveInvariantStep` with its seven parts, and its own `<p>FromInductiveStart`. The race's row covers both `noRaceInOneTransition` and `noRaceInOneTransitionDeep`, which TLC checks on this instance with one definition. The four-request `race_bounds` rows and the fixtures' `noRaceInOneTransitionOnFixtures` and `noRaceInOneTransitionOnStacks` check other instances and stay as registered.
+
+  None of these rows has passed. The full environment's TLC hold group (`holds:merge_window_deep.qnt:merge_window_deep`) stays registered with every fault on it: the runner decides a fault only after its unpatched property passes in the same stage (`quintFault`, `tools/models/internal/runner/fault.go`), and an induction row is not yet such a baseline.
 
 The two start controls of the Apalache rows are registered too:
 
 - **Induction start nonvacuity**: `noRaceFromInductiveStart`, a `violate` of `noRace` from `inductiveInit` (deep, Apalache, 0 steps, 150 s).
-  It must find a counterexample to show that `inductiveInit` admits a state and an implication from that start is not vacuous.
+  It must find a counterexample to show that `inductiveInit` admits a state and an implication from that start is not vacuous. With `earlyPrefix`, such a counterexample has counter 2 or 3.
   Historical result: violated as required, in 72 s with a 12 GiB heap (dispatch://INFRA-6540/artifact/induction-start-nonvacuity-md); this is not a new run of the repaired predicate.
 
 - **Holders start nonvacuity**: `holdersStartIsEmpty`, a `violate` from `holdersInit` (deep, Apalache, 0 steps, 13,680 s) of a predicate that every state violates.
@@ -753,7 +769,7 @@ No bound was lowered to fit a budget, and no sample count, step count or fairnes
 | `shared-head-per-member-within-three` | 26,040 s | Caught at 4,006 s with 90 workers | 2 × 4,006 × 13/4 [Inference: the record names 7 to 13 busy cores for K = 1 and 2 only] |
 | `shared-head-per-member-within-four` | 46,800 s | No result at 7,200 s with 90 workers | 2 × 7,200 × 13/4, a lower bound |
 | `inductiveInvariantAtInit` | 410 s | Historically held in 201 s; not a pass of the current predicate | 2 × 201 |
-| `<p>FromInductiveStart` | 2,200 s each | Historically the six safety properties together held in 1,096 s; not a pass of the current predicate; N2 have no run of their own | 2 × 1,096: each row checks one invariant after the same start |
+| `<p>FromInductiveStart` | 2,200 s each | Historically the six safety properties together held in 1,096 s; not a pass of the current predicate; N2 and the four rows of the queue cap, the read gap and the race's minimality have no run of their own | 2 × 1,096: each row checks one invariant after the same start |
 | `noRaceFromInductiveStart` | 150 s | Violated in 72 s | 2 × 72 |
 | `inductiveInvariantStep` | 28,800 s | No result at 4 h | 2 × 14,400, a lower bound |
 | `inductiveInvariantStep<part>` | 16,200 s each | No result at 2 h 15 min | 2 × 8,100, a lower bound |
@@ -893,6 +909,26 @@ For the queue cap and the read gap, the context lines of `merge-limit-three` (th
 At version 37 two controls ran again on 2026-12-06 through `quint test` (all cases, 10 samples, seed 6540) on a copied model directory. `cross-project-rank` was inverted to make two projects' issues of one priority equal, matching c-rule's negative control: "The quint tests of the model fail when rank compares two projects' issues of one priority as equal". Version 41 keeps that mutation in the single board-order comparator. `failed-conflict-never-asked-again` still changes the expression moved from `evaluateWith` to `evaluationFacts`. Those historical runs do not measure the version 41 controls.
 
 ## Results at this revision
+
+### Corrections of the inductive invariants
+
+The regressions of `merge_window_deep_test.qnt` used Quint 0.35.0, Rust evaluator 0.8.0 and seed 6540 (`0x198c`), in a development pod (2 CPUs) on 2026-12-07:
+
+```sh
+quint test merge_window_deep_test.qnt --main=merge_window_deep_test --backend=rust --seed=6540 --max-samples=2000 --verbosity=3
+```
+
+Against the candidates of `5eee445a`, before the corrections, the command exited 1 with six `Error [QNT508]: Assertion failed`, one in each case that a correction must change.
+`strengthenedRefusesReadAgesApartTest` and `holdersSoundRefusesReadAgesApartTest` failed: both candidates admitted actual read age 0 with recorded age 2.
+`unreadReviewsPostIsSoundTest` and `unreadChecksPostIsSoundTest` failed at `verdictSound`, after their assertions that head 2's post is current and names the unread fact had passed.
+`strengthenedRefusesAnEarlyRaceTest` failed on a race at counter 0, and `strengthenedRefusesAnotherStateAtCounterZeroTest` on a state after a read gap at counter 0.
+The three controls passed: a read gap from those ages leaves `READ_AGES`; both candidates keep the start, two read gaps and the reconcile after them; and `strengthened` keeps a race at counters 2 and 3.
+After the corrections the same command exited 0, all nine cases passing.
+
+Both changed Quint files typechecked, `validate` passed, `reads` printed the committed `../reads.txt`, and every fault and control patch passed `git apply --check`.
+`go -C tools run ./models/cmd/models run merge-window --depth ci --leg tests --jobs 1` passed the three test files at 2,000 samples, seed 6540, in 206.9 s; `merge_window_deep_test.qnt` took 15.3 s of it.
+Two literal-start generator runs wrote the committed file byte for byte.
+These results evaluate the predicates on concrete states. No Apalache start, step or implication row ran for this change, so no induction result is claimed.
 
 ### Holder properties for a member that keeps its own verdict (R8)
 

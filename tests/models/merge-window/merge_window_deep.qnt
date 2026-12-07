@@ -121,7 +121,7 @@ module merge_window_deep {
   temporal topWithoutMerger = and { W::fairEvaluate, W::fairReconcile, fairQueue } implies W::topEnters
 
   // The candidate inductive invariant for the safety properties, for Apalache: the checks ask whether it holds
-  // initially, every step keeps it, and it implies each property, whatever a typed state's distance from init.
+  // initially, every step keeps it, and it implies each property.
   pure val STATUSES = Set("open", "closed", "landed")
   pure val RANK_UNREAD = Set("", "rank", "issue", "blocked-by")
   pure val ISSUE_KEYS = Set("", "A", "B", "ACME-1", "ACME-2", "ACME-3", "EXAMPLE-1")
@@ -178,13 +178,29 @@ module merge_window_deep {
     s.landed.subseteq(W::PRS), s.lastExit.members.subseteq(W::PRS), CAUSES.contains(s.lastExit.cause),
     ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
   }
+  // Lemma: the actual and the recorded read age are equal. The start sets both to 0, `readGap` adds one to each, the
+  // reconcile's complete read sets both to 0, and every other step leaves both as they were, a lost event included.
+  // A typed state whose recorded age is ahead of the actual one is unreachable, and `readGap`, whose guard reads the
+  // actual age alone, would take it outside READ_AGES. Both candidates and both starts read this one predicate.
+  pure def readAgesAgree(s: W::State): bool = s.facts.readAge == s.recorded.readAge
   // Every lemma but the posts', which `inductiveInit` makes true by building the posts with `postAll`.
   // Exclude both sticky violations: unsafe entry and a window-caused queue exit.
   pure def typedState(s: W::State, t: int): bool = and {
-    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t),
+    factsTyped(s.facts), factsTyped(s.recorded), readAgesAgree(s), queueConsistent(s), bookkeepingTyped(s, t),
     not(s.badEntry), not(s.badWindowExit),
   }
-  pure def strengthened(s: W::State, t: int): bool = and { typedState(s, t), postsOfOnePass(s.posted) }
+  // Lemma: the first transitions. Counter 0 is the start itself; every step raises the counter, which stays at 3 once
+  // there, so no step reaches 0 again. One transition from the start races no request: every post of the start is
+  // current, so an entry its posts admit passes on the facts too (`enter`'s `truth`), and no other action sets
+  // `raceEntry`. So no state before counter 2 has raced. A race at counter 2 or 3 stays admitted.
+  pure val START: W::State = W::startState(W::initialFacts, List())
+  pure def earlyPrefix(s: W::State, t: int): bool = and {
+    t == 0 implies s == START,
+    t < 2 implies not(s.raceEntry),
+  }
+  pure def strengthened(s: W::State, t: int): bool = and {
+    typedState(s, t), postsOfOnePass(s.posted), earlyPrefix(s, t),
+  }
   val inductiveInvariant = strengthened(W::state, transitions)
   // A second inductive invariant, for the holder properties, queuedConflictNeverFree and windowNeverDequeues, that
   // never recomputes a verdict: each present post's verdict meets those properties against the facts it was
@@ -212,7 +228,7 @@ module merge_window_deep {
     } else posted.get(h) == absentPost(h)),
   }
   pure def holdersSound(s: W::State, t: int): bool = and {
-    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t),
+    factsTyped(s.facts), factsTyped(s.recorded), readAgesAgree(s), queueConsistent(s), bookkeepingTyped(s, t),
     not(s.badWindowExit), postsSound(s.posted),
   }
   val holdersInvariant = holdersSound(W::state, transitions)
@@ -311,14 +327,17 @@ module merge_window_deep {
       lastExit: { members: exitMembers, cause: cause, actor: actor }, tailPending: tailPending,
     }
     // postAll of typed facts satisfies postsOfOnePass, and every posts map that satisfies it is postAll of some
-    // typed facts, so this start is exactly the states of the inductive invariant.
-    all { typedState(s, t), factsTyped(f2), W::state' = s, transitions' = t }
+    // typed facts, so with the same `typedState` and `earlyPrefix` this start is exactly the states of the inductive
+    // invariant.
+    all { typedState(s, t), factsTyped(f2), earlyPrefix(s, t), W::state' = s, transitions' = t }
   }
 
   // Apalache's start for the holders invariant: any typed state with posts whose verdicts are chosen freely and
   // kept only when sound against their own facts (copy h + 1 of the facts for head h).
   pure val KINDS = Set("free", "held", "not-judged", "queued", "waits-for-cap", "waits-for-layer", "gives-way")
-  pure val REASONS = Set("", "rank", "issue", "blocked-by", "state", "conflict", "stack", "repository")
+  // Every unread fact a verdict names: a delivery rank's ("rank", "issue", "blocked-by", or "" where a rank not read
+  // names no reason), a readiness fact ("state", "reviews", "checks"), a conflict answer, a stack, or the repository.
+  pure val REASONS = Set("", "rank", "issue", "blocked-by", "state", "reviews", "checks", "conflict", "stack", "repository")
   // The waits a verdict can name: the queue's length and how many wait above, each at most the instance's requests,
   // and a cap of the instance, or none.
   pure val WAITS = tuples(0.to(W::PRS.size()), W::CAPS.union(Set(0)), 0.to(W::PRS.size()))
@@ -466,6 +485,12 @@ module merge_window_deep {
   val windowNeverDequeuesFromInductiveStart = windowNeverDequeues
   val stackNeverHoldsItselfFromInductiveStart = stackNeverHoldsItself
   val queuedConflictNeverFreeFromInductiveStart = queuedConflictNeverFree
+  // The queue cap's two holds and the read gap's hold (R26, R8), and the race's minimality, from the same start. The
+  // race's row stands for `noRaceInOneTransition` and `noRaceInOneTransitionDeep`, one definition on this instance.
+  val capRespectedFromInductiveStart = capRespected
+  val capByRankFromInductiveStart = capByRank
+  val giveWayOnlyPastReadGapFromInductiveStart = giveWayOnlyPastReadGap
+  val noRaceInOneTransitionFromInductiveStart = noRaceInOneTransition
   val noRaceFromInductiveStart = noRace
   // Apalache, `holdersInvariant`: its start, its implication of the properties from `holdersInit`, and each of
   // the step's seven parts.
