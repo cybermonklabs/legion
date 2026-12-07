@@ -314,7 +314,7 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if err := store.locking.Exec(ctx, tx, migration, store.Pool.Config().BeforeConnect); err != nil {
 		t.Fatalf("run %s's statements: %v", migration.Name, err)
 	}
