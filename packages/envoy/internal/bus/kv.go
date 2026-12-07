@@ -743,15 +743,17 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 // close answer of a handle on a connection the client has replaced stays nats.go's
 // (ErrRequestLostWithConnection).
 //
-// request runs on a goroutine of its own, handed a context that ends at the loss, and the loss is
-// answered as soon as the watch sees it: a request handed a context waits for nats.go's connection
+// request runs on a goroutine of its own, handed a context that ends with ctx and at the loss.
+// RequestOnConnection answers the loss as soon as the watch sees it, or ctx's own error, not the
+// loss, when ctx ends first. An answer already waiting in the result channel wins over either end.
+// It does not wait for request then: a request handed a context waits for nats.go's connection
 // lock once that context ends, to take its reply wait out of nats.go's request map
-// (nats.go@v1.55.0 context.go:75-79), and nats.go holds that lock through the reconnect's dial and
-// handshake that follows the drop. The request then returns on its own once nats.go lets the lock
-// go, and its answer is dropped. A ctx that ends first is answered by request, as its own context
-// ends with ctx. It takes no deadline of its own: a deadline ctx carries is request's bound, and a
-// request on a context without one waits the JetStream context's MaxWait, as it does without
-// this. A client with no connection hands request ctx itself, on the caller's goroutine.
+// (nats.go@v1.55.0 context.go:75-79). nats.go holds that lock through a reconnect's dial and
+// handshake, and through a write to a socket whose peer has stopped reading. The request then
+// returns on its own once nats.go lets the lock go, and its answer is dropped. It takes no deadline
+// of its own: a deadline ctx carries is request's bound, and a request on a context without one
+// waits the JetStream context's MaxWait, as it does without this. A client with no connection hands
+// request ctx itself, on the caller's goroutine.
 //
 // request is made only once client's connection can take it: a request made while nats.go
 // reconnects that connection, or while the client replaces a closed one, waits for the connection
@@ -820,16 +822,18 @@ func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request
 		return answered(got)
 	case <-requestCtx.Done():
 	}
-	if ctx.Err() != nil {
-		return answered(<-answers)
-	}
-	// The loss: an answer that came with it wins, as one ready at the loss does in boundedBeside.
+	// An answer that came with the end wins over it, as one ready at ctx's end or at the loss does
+	// in boundedBeside: a select chooses at random among the cases ready.
 	select {
 	case got := <-answers:
 		return answered(got)
 	default:
-		return zero, jetStreamCallLost(client, nil)
 	}
+	// ctx wins over a loss seen at the same moment.
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	return zero, jetStreamCallLost(client, nil)
 }
 
 // jetStreamCallLost is the answer of a JetStream call waited for by boundedBeside or
