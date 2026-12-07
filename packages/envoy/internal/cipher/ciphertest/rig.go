@@ -453,7 +453,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The policy's metrics as main wires them: the store-read counter before the first load,
 	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
 	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
-	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
+	// whether that project is private, as main's does (policy.Configuration.ProjectChecks).
 	// Its profiles are WithProfiles's file, or none.
 	registry := metrics.New()
 	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
@@ -462,7 +462,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
-	loader.ProjectChecks = config.projectAccess != nil
+	loader.Configuration.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}

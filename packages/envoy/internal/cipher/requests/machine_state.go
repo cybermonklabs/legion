@@ -490,7 +490,7 @@ type Machine struct {
 	// member's session is denied every secret; a project is read only for a request, release,
 	// decision or airlock connection holding a project-tagged secret (projectFacts). Both are read
 	// before any transaction. nil on a broker with no such client, which asks nothing and serves
-	// no tagged secret (policy.Loader.ProjectChecks).
+	// no tagged secret (policy.Configuration.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
 	// entry maps a pod's or a machine's account to (exchange.Set.MappedProjects), which is the
@@ -506,15 +506,23 @@ type Machine struct {
 	// GitHubAppFieldOff is BROKER_GITHUB_APP_FIELD=off: the github_app field of an earlier
 	// agent-secrets is refused (ErrGitHubAppFieldRefused) rather than answered (github_app.go).
 	GitHubAppFieldOff bool
-	// GitHubAppFieldRequesters is BROKER_GITHUB_APP_FIELD_REQUESTERS: the services and people the
-	// github_app field is answered for, beside a person asking for their own App
-	// (gitHubAppFieldServes). Empty answers no service at all: only that person is answered, so a
-	// deployment's own value is what turns the answer on for its pods.
-	GitHubAppFieldRequesters string
-	// GitHubAppFieldSecrets is BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets
-	// whose release the field hands over outside the airlock (gitHubAppFieldSecret). Empty names
-	// none, so the field is answered for no secret at all.
-	GitHubAppFieldSecrets string
+	// GitHubAppFieldRequesters is BROKER_GITHUB_APP_FIELD_REQUESTERS as the policy configuration
+	// holds it (policy.Configuration.GitHubAppFieldRequesters): the services and people the
+	// github_app field is answered for, each a registered service's name or a person's lowercase
+	// email, beside a person asking for their own App (gitHubAppFieldServes). Empty answers no
+	// service at all: only that person is answered, so a deployment's own value is what turns the
+	// answer on for its pods. Every other requester is refused, whatever the profiles file would
+	// grant it: a profile with no requesters list is granted to every agent-tier caller, and the
+	// old body hands over a real token outside the airlock, which such a caller's own --target
+	// request never gets.
+	GitHubAppFieldRequesters []string
+	// GitHubAppFieldSecrets is BROKER_GITHUB_APP_FIELD_SECRETS as the policy configuration holds it
+	// (policy.Configuration.GitHubAppFieldSecrets): the stored github-app secrets whose release
+	// the field hands over outside the airlock (gitHubAppFieldSecret), each an agent-secret name.
+	// Empty names none, so the field is answered for no secret at all. The field's answer removes
+	// the profile's proxy block, so this list, and not the requester list, is what says which App
+	// may leave the airlock at all.
+	GitHubAppFieldSecrets []string
 	// Groups is the broker's group reader (groups.Reader), the one the policy's sets carry
 	// (policy.Loader.Groups): who is a member of a group approver, for a decision
 	// (ApplyDecision), a revoke (RevokeByApprover) and the lists of a member's pending records

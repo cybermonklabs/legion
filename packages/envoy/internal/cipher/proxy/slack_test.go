@@ -481,7 +481,7 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
 	local := memory.New(token)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file)
 	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)

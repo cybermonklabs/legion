@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -441,5 +443,32 @@ func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 	const wantIdentity = `{"configuration_digest":"sha256:cc","descriptor_version":1,"identity_version":1,"profile_file_digest":"bb","profile_generation":"9223372036854775807","revision":"42","snapshot_digest":"sha256:aa","validated_at":null,"validated_revision":null}`
 	if string(got) != wantIdentity {
 		t.Fatalf("the head identity serializes to\n%s\nwant the RFC 8785 bytes\n%s", got, wantIdentity)
+	}
+}
+
+// TestADescriptorFileReadsItsVersionAsTheHeadIdentityDoes: a descriptor file's descriptor_version
+// is held to the rule policy-head's identity holds the same member to (policy.VersionMember), an
+// integer from 1 that an int32 holds, as the head's column does. One past the int32 range is no
+// version at all, where a reader of any integer from 1 would call it newer than this binary reads
+// and name an image that cannot exist to run the check with; a version above this binary's within
+// the range is newer; and zero, a sign, a fraction, an exponent and a string are no version.
+func TestADescriptorFileReadsItsVersionAsTheHeadIdentityDoes(t *testing.T) {
+	t.Parallel()
+	const notAVersion = "descriptor_version is not a version"
+	for _, row := range []struct{ version, says string }{
+		{"2147483648", notAVersion},
+		{"9223372036854775808", notAVersion},
+		{"0", notAVersion},
+		{"-1", notAVersion},
+		{"1.0", notAVersion},
+		{"1e0", notAVersion},
+		{`"1"`, notAVersion},
+		{strconv.Itoa(policy.DescriptorVersion + 1), fmt.Sprintf("descriptor_version %d is newer than", policy.DescriptorVersion+1)},
+		{"2147483647", "descriptor_version 2147483647 is newer than"},
+	} {
+		path := writeTempFile(t, "descriptor.json", []byte(`{"defaulted":[],"descriptor_version":`+row.version+`,"digest":"sha256:00","inputs":{}}`))
+		if _, err := readDescriptorFile(path); err == nil || !strings.Contains(err.Error(), row.says) {
+			t.Errorf("a descriptor file of descriptor_version %s = %v; want an error saying %q", row.version, err, row.says)
+		}
 	}
 }

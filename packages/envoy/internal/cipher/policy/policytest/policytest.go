@@ -221,9 +221,10 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Loader is the policy.Loader over store, with services registered.
+// Loader is the policy.Loader over store, its configuration the namespace under Prefix with
+// services registered.
 func Loader(store secretstore.Store, services ...string) policy.Loader {
-	return policy.Loader{Store: store, Prefix: Prefix, Services: services}
+	return policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: Prefix, RegisteredServices: services}}
 }
 
 // Current loads store's policy, as the broker does at boot; Refresh rereads it after store

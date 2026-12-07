@@ -132,7 +132,7 @@ const (
 	// (SlugToName): it is neither an uppercase name's slug, lowercase letters, digits and single
 	// hyphens starting with a letter, nor a dotted name's labels joined by underscores. Or the
 	// name is uppercase, a stored secret's or a profile's of the profiles file, in a deployment
-	// that has turned the uppercase names off (Loader.UppercaseNamesOff).
+	// that has turned the uppercase names off (Configuration.UppercaseNamesOff).
 	ReasonNameMalformed = "name-malformed"
 	// ReasonOwnerTagMissing: the secret has no owner tag.
 	ReasonOwnerTagMissing = "owner-tag-missing"
@@ -240,7 +240,7 @@ const (
 	// than to every session as an untagged one would.
 	ReasonProjectMalformed = "project-malformed"
 	// ReasonProjectUnchecked: the secret carries a dispatch-project tag and the broker holds no
-	// client of Dispatch's project access (Loader.ProjectChecks is false), so it cannot tell
+	// client of Dispatch's project access (Configuration.ProjectChecks is false), so it cannot tell
 	// whether the project is private. It is refused rather than served by owner and tier alone,
 	// which would release a private project's secret to every session.
 	ReasonProjectUnchecked = "project-unchecked"
@@ -360,14 +360,35 @@ func ValidGroupOwner(owner string) bool {
 	return ok && emailPattern.MatchString(address)
 }
 
-// Loader reads the policy from the secret store: every secret whose name starts with Prefix, with
-// its owner and tier tags, whether it is on the agent-secrets key, and whether it has a current
-// value.
+// Loader reads the policy from the secret store: every secret whose name starts with the
+// configuration's prefix, with its owner and tier tags, whether it is on the agent-secrets key, and
+// whether it has a current value.
 type Loader struct {
 	// Revisions binds publication to the database head before the first load: the broker's
 	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
 	Revisions Revisions
-	// Configuration is the boot's shared resolved descriptor.
+	// Configuration is the policy configuration the loader runs with, and the one whose digest
+	// the head certifies (Configuration.Descriptor, which NewCurrentOn hashes); the loader holds
+	// no other copy of it. It reads five of its members:
+	//
+	//   - Prefix, the namespace every agent secret's name starts with: a Secrets Manager name
+	//     prefix ending in "/", or a Secret Manager one, projects/<number>/secrets/<id prefix>-.
+	//   - RegisteredServices, the services a secret's owner tag, and a requesters tag's service
+	//     entry, may name; an owner tag naming any other service is refused as malformed.
+	//   - ServiceAccounts, each google-service-account and anthropic-federation secret's Name to
+	//     the one account email the deployment binds to it, read for one rule alone — a secret
+	//     bound to a dev-<name> account, which is one person's own, may list no service among its
+	//     requesters (TagRules) — while the minter is what refuses a mint for any account but the
+	//     bound one, so a stored value rewritten to name another account releases no token. An
+	//     empty or nil map binds nothing, and every such secret then stands on its tags alone.
+	//   - ProjectChecks, true on a broker that holds a client of Dispatch's project access
+	//     (BROKER_PROJECT_ACCESS_URL), which resolves whether a tagged secret's project is private
+	//     before Evaluate reads it; false refuses every secret carrying a dispatch-project tag
+	//     (ReasonProjectUnchecked) and serves every other secret as before.
+	//   - UppercaseNamesOff: Load and LoadOne refuse each stored secret of an uppercase name, and
+	//     Current each profile of the profiles file of one (Profiles.apply), ReasonNameMalformed,
+	//     so the broker serves dotted names alone; unset, both forms are served, as a deployment
+	//     serves them while its names move.
 	Configuration Configuration
 	// Store lists, describes and reads the secrets: the store the registry opened for
 	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its
@@ -376,20 +397,6 @@ type Loader struct {
 	// without a maximum convergence time, so the driver's chosen window establishes no order
 	// between provider writes.
 	Store secretstore.Store
-	// Prefix is the namespace every agent secret's name starts with: a Secrets Manager name
-	// prefix ending in "/", or a Secret Manager one, projects/<number>/secrets/<id prefix>-.
-	Prefix string
-	// Services are the registered services a secret's owner tag may name: the broker's
-	// BROKER_SERVICES. An owner tag naming any other service is refused as malformed.
-	Services []string
-	// ServiceAccounts is the deployment's BROKER_SERVICE_ACCOUNT_SECRETS: each google-service-account
-	// and anthropic-federation secret's Name to the one account email the deployment binds to it.
-	// The loader reads it for one rule alone — a secret bound to a dev-<name> account, which is
-	// one person's own, may list no service among its requesters (TagRules) — and the minter is
-	// what refuses a mint for any account but the bound one, so a stored value rewritten to name
-	// another account releases no token. An empty or nil map binds nothing, and every such secret
-	// then stands on its tags alone.
-	ServiceAccounts map[string]string
 	// Profiles is the deployment's profiles file (BROKER_PROFILES_FILE), the zero Profiles for a
 	// deployment with none. Load and LoadOne read the store alone, and Current applies the
 	// profiles to every set it makes live (withhold): each is served by its name as its source
@@ -407,16 +414,6 @@ type Loader struct {
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.
 	Groups record.Directory
-	// ProjectChecks is true when the broker holds a client of Dispatch's project access
-	// (BROKER_PROJECT_ACCESS_URL), which resolves whether a tagged secret's project is private
-	// before Evaluate reads it. A loader without one refuses every secret carrying a
-	// dispatch-project tag (ReasonProjectUnchecked) and serves every other secret as before.
-	ProjectChecks bool
-	// UppercaseNamesOff is the deployment's BROKER_UPPERCASE_NAMES=off: Load and LoadOne refuse
-	// each stored secret of an uppercase name, and Current each profile of the profiles file of
-	// one (Profiles.apply), ReasonNameMalformed, so the broker serves dotted names alone. A Loader
-	// that sets nothing serves both forms, as a deployment does while its names move.
-	UppercaseNamesOff bool
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -441,7 +438,7 @@ func (l Loader) clock() time.Time {
 func (l Loader) Load(ctx context.Context) (*Set, error) {
 	now := l.clock()
 	l.StoreReads.Inc(readList)
-	listings, err := l.Store.List(ctx, l.Prefix, secretstore.ReadOptions{})
+	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -450,7 +447,7 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 	for _, ls := range listings {
 		// The namespace is the prefix as written: a name outside it is skipped, whatever the
 		// lister answered.
-		slug, ok := strings.CutPrefix(ls.ID, l.Prefix)
+		slug, ok := strings.CutPrefix(ls.ID, l.Configuration.Prefix)
 		if !ok {
 			continue
 		}
@@ -546,7 +543,7 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	id = l.Prefix + slug
+	id = l.Configuration.Prefix + slug
 	if err := l.Store.ValidName(id); err != nil {
 		return "", "", fmt.Errorf("%w: %v", ErrNameInvalid, err)
 	}
@@ -568,7 +565,7 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 // loadID also reads a malformed source id returned by List: its raw metadata and refusal must
 // be re-described when they differ from the head, even though no request can name that source.
 func (l Loader) loadID(ctx context.Context, id string) (Lookup, error) {
-	slug := strings.TrimPrefix(id, l.Prefix)
+	slug := strings.TrimPrefix(id, l.Configuration.Prefix)
 	l.StoreReads.Inc(readDescribe)
 	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
 	switch {
@@ -779,10 +776,10 @@ func kindMaxGrant(kind proxyrules.Kind, maxGrant time.Duration) string {
 }
 
 // ownershipOf is the kind of owner the owner tag owner names: shared, a group (ValidGroupOwner), a
-// person (ValidPersonOwner), and else a service. The load registers its services (Loader.Services)
-// and refuses an owner of no form that none of them is (ReasonOwnerTagMalformed), so the one it
-// leaves a service is a registered one; SecretOfTags lists none, so for the check an owner of no
-// other form is a service, which is no person.
+// person (ValidPersonOwner), and else a service. The load registers its services
+// (Configuration.RegisteredServices) and refuses an owner of no form that none of them is
+// (ReasonOwnerTagMalformed), so the one it leaves a service is a registered one; SecretOfTags
+// lists none, so for the check an owner of no other form is a service, which is no person.
 func ownershipOf(owner string) ownerKind {
 	switch {
 	case owner == OwnerShared:
@@ -798,14 +795,14 @@ func ownershipOf(owner string) ownerKind {
 // storedSecret is secret up to its proxy tags and its value: the secret's name and every tag but
 // proxy and proxy-narrowed, answering the reason it is refused when it is, and the detail for a
 // refusal of the word-name or namespace rule. Its name is the one its slug gives back
-// (SlugToName), of either form; a slug that gives back none, and an uppercase name in a
-// deployment whose uppercase names are off (Loader.UppercaseNamesOff), is ReasonNameMalformed; a
+// (SlugToName), of either form; a slug that gives back none, and an uppercase name in a deployment
+// whose uppercase names are off (Configuration.UppercaseNamesOff), is ReasonNameMalformed; a
 // dotted name of a GitHub access word's shape (wordNameFault) is ReasonNameIsAccessWord, whatever
 // else the store holds. Its owner is then held to its name's namespace (namespaceFault), before
 // any other tag, since which owner may hold a name is the name's own rule.
 func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Listing) (Secret, string, string, error) {
 	name, named := NameOfSlug(slug)
-	if !named || l.UppercaseNamesOff && !isDotted(name) {
+	if !named || l.Configuration.UppercaseNamesOff && !isDotted(name) {
 		return Secret{}, ReasonNameMalformed, "", nil
 	}
 	if fault := wordNameFault(name); fault.Reason != "" {
@@ -816,7 +813,7 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if s.Owner, ok = ls.Tags[TagOwner]; !ok {
 		return Secret{}, ReasonOwnerTagMissing, "", nil
 	}
-	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Services, s.Owner) {
+	if s.ownership = ownershipOf(s.Owner); s.ownership == ownerService && !slices.Contains(l.Configuration.RegisteredServices, s.Owner) {
 		return Secret{}, ReasonOwnerTagMalformed, "", nil
 	}
 	if reason, detail := namespaceFault(name, s.Owner, s.ownership, l.Profiles.namespaces); reason != "" {
@@ -860,7 +857,7 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	// only guards is no list.
 	if raw, tagged := ls.Tags[TagRequesters]; tagged {
 		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
-			if s.Requesters, err = ParseRequesters(rest, l.Services); err != nil {
+			if s.Requesters, err = ParseRequesters(rest, l.Configuration.RegisteredServices); err != nil {
 				return Secret{}, ReasonRequestersMalformed, "", nil
 			}
 		}
@@ -891,7 +888,7 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		Admin:        s.Admin,
 		MaxGrant:     s.MaxGrant,
 		Guidance:     s.Guidance,
-		BoundAccount: l.ServiceAccounts[s.Name],
+		BoundAccount: l.Configuration.ServiceAccounts[s.Name],
 	}); reason != "" {
 		return Secret{}, reason, "", nil
 	}
@@ -905,7 +902,7 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 		if s.Project, err = ParseProject(raw); err != nil {
 			return Secret{}, ReasonProjectMalformed, "", nil
 		}
-		if !l.ProjectChecks {
+		if !l.Configuration.ProjectChecks {
 			return Secret{}, ReasonProjectUnchecked, "", nil
 		}
 	}

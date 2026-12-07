@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
@@ -182,10 +181,11 @@ var descriptorMembers = []string{"defaulted", "descriptor_version", "digest", "i
 
 // readDescriptorFile reads a descriptor file, the line policy-config descriptor printed, and
 // holds it to what that command prints: one JSON object of the four members, a descriptor_version
-// this binary reads (1 through policy.DescriptorVersion; a newer one is refused, naming the image
-// to run the check with), inputs that are that version's canonical inputs, each member present
-// with its type, and a digest that is the one its descriptor_version and inputs give
-// (policy.Configuration.Descriptor). defaulted is read for its type and compared by nothing.
+// this binary reads (a version member, policy.VersionMember, from 1 through
+// policy.DescriptorVersion; a newer one is refused, naming the image to run the check with),
+// inputs that are that version's canonical inputs, each member present with its type, and a
+// digest that is the one its descriptor_version and inputs give (policy.Configuration.Descriptor).
+// defaulted is read for its type and compared by nothing.
 func readDescriptorFile(path string) (configDescriptor, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -205,9 +205,8 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 			return configDescriptor{}, fmt.Errorf("%s has no %s: it is not the line %s prints", path, name, policyDescriptorName)
 		}
 	}
-	text := string(object["descriptor_version"])
-	version, err := strconv.Atoi(text)
-	if err != nil || version < 1 || strings.IndexFunc(text, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+	version, ok := policy.VersionMember(object["descriptor_version"])
+	if !ok {
 		return configDescriptor{}, fmt.Errorf("%s: descriptor_version is not a version, an integer from 1", path)
 	}
 	if version > policy.DescriptorVersion {

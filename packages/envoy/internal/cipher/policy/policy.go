@@ -172,7 +172,7 @@ const (
 	// and is decided by owner and tier alone, as before the tag existed. It is not "project",
 	// which AWS accounts commonly use as a cost-allocation tag and which the loader would then
 	// refuse as malformed. Only a broker that can ask Dispatch whether a project is private
-	// serves a tagged secret (Loader.ProjectChecks, ReasonProjectUnchecked).
+	// serves a tagged secret (Configuration.ProjectChecks, ReasonProjectUnchecked).
 	TagProject = "dispatch-project"
 	// TagProjectChannels marks a secret whose use a private project's owner limits to the places
 	// they named. Its one value is ProjectChannelsSlack: the Legion Slack bot token, which a

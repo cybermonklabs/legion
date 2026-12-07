@@ -97,7 +97,7 @@ func TestTheCreatedRowOfARequestNamesItsTargetAndNarrowing(t *testing.T) {
 			name: "a target and a narrowing, granted at once",
 			create: func(t *testing.T) (*Machine, *logtest.Recorder, Request) {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
-				m.GitHubAppFieldSecrets = "APP_KEY"
+				m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 				capture := captureRecords(m)
 				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
 				if err != nil {

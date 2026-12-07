@@ -793,7 +793,7 @@ func TestThePolicyWritesAChangeOfASecretsStateNotEachLoad(t *testing.T) {
 			policytest.Secret("GOING_KEY", owner, "admin", "v"),
 			noOwner,
 		)}
-		loader := policy.Loader{Store: store, Prefix: policytest.Prefix}
+		loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 		logged := policytest.CaptureLog(t)
 		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
@@ -943,7 +943,7 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &failingSecrets{Store: memory.New(policytest.Secret("DEEL_API_KEY", owner, policy.TierAgent, "v"))}
 		registry := metrics.New()
-		loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+		loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 		logged := policytest.CaptureLog(t)
 		if _, err := policy.NewCurrent(t.Context(), loader, time.Minute); err != nil {
 			t.Fatal(err)

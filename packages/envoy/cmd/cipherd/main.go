@@ -353,7 +353,7 @@ func main() {
 	// Who a person signs in to the approval page as, logged once at boot, or that nobody does
 	// (BROKER_SIGNIN=off), so an operator reads from the log which of the two brokers this is.
 	// The client's secret is never logged.
-	if cfg.SignInOff {
+	if cfg.PolicyConfiguration.SignInOff {
 		slog.Info("approval sign-in off", "detail", "BROKER_SIGNIN=off: no approval page is served, and a request a person would approve is denied at once")
 	} else {
 		slog.Info("approval sign-in on", "issuer", redact.URL(cfg.SignIn.Issuer), "client_id", cfg.SignIn.ClientID, "domain", cfg.SignIn.Domain)
@@ -380,6 +380,17 @@ func main() {
 	// it that carries an owner and a tier tag (Secret Manager: annotation) and is encrypted with
 	// the agent-secrets key, and rereads them every five minutes.
 
+	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
+	// or capitalized one included. On, the broker serves the uppercase names, such as
+	// TYPESAFE_API_KEY, beside the dotted ones, such as typesafe.acme, as a deployment does while
+	// its names move. Off, each policy load refuses, name-malformed, each stored secret of an
+	// uppercase name and each profile of the profiles file of one, so the broker serves dotted
+	// names alone; each one left counts in broker_unservable_secrets, so turn it off once the
+	// store and the file hold no uppercase name. The settings that name a secret
+	// (BROKER_AZURE_LOGIN_SECRET, BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_GITHUB_APP_FIELD_SECRETS)
+	// take a name of either form whatever this says: one that names a refused secret names a
+	// secret the broker serves to nobody.
+
 	// The secret store, opened by its registry entry and logged with how it signs in, so an
 	// operator reads it from the log: the AWS SDK's credential chain, Application Default
 	// Credentials, or the memory secrets file.
@@ -404,16 +415,17 @@ func main() {
 	// Both present the broker's own projected ServiceAccount token for Dispatch's audience through
 	// one reader, read at call time, so a rotation needs no restart and the broker has one Dispatch
 	// address and one account there (projectAccessClients). config.Load holds the two settings to
-	// both or neither. Built before the loader, which serves a tagged secret, and each profile of
-	// one, only when this broker can ask whether its project is private
-	// (policy.Loader.ProjectChecks). Each call of either names the broker's build in its User-Agent
-	// (buildRelease). projectAccess is projectClient, for the hold
-	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
-	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
-	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
-	// member is served as one and everyone else is refused 503 MEMBER_KIND_UNCHECKABLE, as before,
-	// and its hold in person_standing, which the hold gate answers from; and it keeps each project
-	// answer in project_standing for the request machine's person rule (projectaccess.Client.Keep).
+	// both or neither, and BROKER_PROJECT_ACCESS_URL, which builds them, is what turns on the
+	// configuration's project check (policy.Configuration.ProjectChecks), so the loader serves a
+	// tagged secret, and each profile of one, only on a broker that holds these clients. Each call
+	// of either names the broker's build in its User-Agent (buildRelease). projectAccess is
+	// projectClient, for the hold gate below, which reads its person answers (hold.Config.Access)
+	// from the cache the token exchange fills. The client keeps each person answer it fetches in
+	// one write: its member kind in person_member_kind, so that while Dispatch cannot be asked a
+	// person last answered a full member is served as one and everyone else is refused 503
+	// MEMBER_KIND_UNCHECKABLE, as before, and its hold in person_standing, which the hold gate
+	// answers from; and it keeps each project answer in project_standing for the request
+	// machine's person rule (projectaccess.Client.Keep).
 	projectClient, projectRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
@@ -426,10 +438,7 @@ func main() {
 	// each once an hour (Start, below, at the first load) with the reader account's token
 	// (BROKER_DIRECTORY_ACCOUNT), minted with this pod's own credential.
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
-	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader)
-	loader.ProjectChecks = projectAccess != nil
-	loader.Revisions = st
-	loader.Configuration = cfg.PolicyConfiguration
+	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader)
 	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
 	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
 	// verifiers, the API's and the NATS auth service's caller verifiers, the RFC 8693 exchange's
@@ -691,7 +700,7 @@ func main() {
 	// builds none, so api.Register mounts no route of it and every one is a 404, and the
 	// request machine denies at once what the page would have put to a person.
 	var page *approval.Page
-	if !cfg.SignInOff {
+	if !cfg.PolicyConfiguration.SignInOff {
 		page, err = approval.New(approval.Config{
 			SignIn: cfg.SignIn, PublicURL: cfg.PublicURL, MachineLoginURL: cfg.MachineLoginURL,
 			Store: st, Machine: reqMachine, Hold: holdGate,
@@ -1611,22 +1620,57 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 			githubApp,
 			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
+			// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
+			// agent secret mints an access token for, and each anthropic-federation agent secret mints
+			// the identity token of for Anthropic's token exchange, whitespace-separated
+			// <SECRET NAME>=<account email> entries, such as
+			// GCP_ADMIN=gcp-admin@example-project.iam.gserviceaccount.com. The name is the stored secret's
+			// agent-secret name, uppercase or dotted (DEV_PERSON, GCP_ADMIN), never a profile's: a profile
+			// of a bound secret mints under its source's binding, whatever its own name. It is not that
+			// secret's store id or its slug, and each secret is named at most once; the account is a
+			// user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in
+			// lowercase, held to secrets.ValidServiceAccountEmail, the minter's own rule, so no binding
+			// can ever name an address the minter would refuse. A Google-managed service agent is
+			// refused here as it is in BROKER_VM_SERVICES: Google's own services run as those accounts
+			// and the broker must not be able to impersonate one. One account may be bound to two
+			// secrets, since only the secret's name is the key.
+			//
+			// This setting, and not a secret's stored value, is what chooses the account a
+			// google-service-account or anthropic-federation secret mints for
+			// (secrets.GoogleServiceAccount.Accounts and secrets.AnthropicFederation.Accounts, which the
+			// broker fills from it): the broker holds roles/iam.serviceAccountTokenCreator on every
+			// account bound here, so a stored value alone choosing the account would let whoever may
+			// create an agent secret store another person's service account in a secret of their own,
+			// list themselves among its requesters and mint that person's token. A mint happens only
+			// where this binding and the stored value name the same account; either missing or the two
+			// disagreeing is refused before any call reaches Google.
+			//
+			// Unset, no secret is bound and every google-service-account and anthropic-federation mint is
+			// refused with secrets.ErrMintNotBound, logged class=binding. That is the window a deployment is in
+			// between this build and the apply that writes its bindings, and it is deliberately the
+			// safe side of the change: a broker that went on minting on the stored value alone until
+			// the setting arrived is the very thing the setting exists to stop. Nothing else needs it:
+			// a broker with no binding still boots and still serves every other type. The policy loader
+			// reads it as well (policy.Configuration.ServiceAccounts), for one rule — a secret bound to a
+			// dev-<name> account is one person's own, so it may list no registered service among its
+			// requesters.
+
 			// The google-service-account minter takes the deployment's binding of each such
-			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
-			// broker holds Token Creator on every bound account, so the binding and not the
-			// secret's stored value is what chooses the account, and a secret the deployment
-			// binds to none mints nothing. It still impersonates with the broker pod's own
-			// Workload Identity credentials, which it finds on its first mint and keeps, and
-			// asks Google's own IAM endpoint. It is passed by pointer because that is where it
-			// keeps those credentials.
-			&secrets.GoogleServiceAccount{Accounts: cfg.ServiceAccountSecrets, Retry: retry},
+			// secret to the one account it may mint for, the policy configuration's (the
+			// descriptor's service_accounts): the broker holds Token Creator on every bound
+			// account, so the binding and not the secret's stored value is what chooses the
+			// account, and a secret the deployment binds to none mints nothing. It still
+			// impersonates with the broker pod's own Workload Identity credentials, which it finds
+			// on its first mint and keeps, and asks Google's own IAM endpoint. It is passed by
+			// pointer because that is where it keeps those credentials.
+			&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
 			// The anthropic-federation minter takes the same binding: the broker may mint the
 			// identity token of every bound account, so the binding chooses the account. Each
 			// exchange presents an identity token read for it alone (no cache), which it sends
 			// once, and counts that one attempt on the same Retry. The local stack names its
 			// stand-ins of the exchange and of IAM's generateIdToken; empty, each is the real one.
 			&secrets.AnthropicFederation{
-				Accounts:      cfg.ServiceAccountSecrets,
+				Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 				IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,
 				TokenURL:      cfg.AirlockTestAnthropicTokenURL,
 				Retry:         retry,
@@ -1638,22 +1682,43 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: githubApp.GiveBack},
 		AirlockProxyURL: cfg.AirlockProxyURL,
 		ProxyRoots:      ca.ReleaseRoots,
-		// BROKER_SIGNIN=off: nobody signs in to approve, so a name that would wait for a
-		// person is denied at once.
-		SignInOff: cfg.SignInOff,
-		// BROKER_GITHUB_APP_FIELD=off: the github_app field an agent-secrets of a release before
-		// --target sends is refused 400 GITHUB_APP_FIELD_REMOVED rather than answered. Unset, it
-		// is answered for the requesters and the secrets below, and for nothing else.
-		GitHubAppFieldOff: cfg.GitHubAppFieldOff,
+		// BROKER_SIGNIN: unset, or exactly off, which turns the broker's person sign-in off. Unset,
+		// the broker signs people in to its approval page through BROKER_SIGNIN_ISSUER,
+		// BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE and BROKER_SIGNIN_DOMAIN, as it
+		// always has. off is a broker that signs nobody in, for a deployment whose way of signing
+		// people in is not settled yet: it needs none of those settings and serves no
+		// approval page (every route under /approve and /signin/ is a 404), and a request naming a
+		// secret whose answer would be a person's approval — a human-tier secret, another person's
+		// agent-tier secret, one the session's operator withheld from it — is denied at once, its
+		// detail naming this setting, rather than left pending for a person who cannot come. Of the
+		// requests a broker with sign-in on left or leaves pending, the next sweep expires the
+		// overdue ones first, then denies the rest whose signed record verifies for this broker. What
+		// the policy grants at once (a person's own or a shared agent-tier secret for their sessions,
+		// a service's own secret for its pods) is granted as with sign-in on, and a machine login,
+		// which a person decides on Dispatch's page, is unchanged. off refuses to start beside any
+		// BROKER_SIGNIN_* setting, naming the ones set, and beside the model judge, which decides
+		// only a request that waits for a person; any other value refuses naming it.
+		SignInOff: cfg.PolicyConfiguration.SignInOff,
+		// BROKER_GITHUB_APP_FIELD: off turns off the answer to the github_app field that an
+		// agent-secrets of a release before --target sends with --github-owner, --github-repo,
+		// --github-read-only and --github-token (requests.Machine.GitHubAppFieldOff): the field is
+		// then refused 400 GITHUB_APP_FIELD_REMOVED, as it was before this setting. Unset (or empty),
+		// the broker answers it: for the stored github-app secret the old body names, it serves the
+		// profile of that secret the profiles file grants the caller at once, narrowed to the body's
+		// account and repositories, minted in the released installations form and handed over outside
+		// the airlock, as legion-envoy-v33.7.0 did. Set it to off once no released client sends the
+		// field (the broker logs each answer, requests.GitHubAppFieldAnsweredMessage). Any other value
+		// refuses the start, naming the setting and the value.
+		GitHubAppFieldOff: cfg.PolicyConfiguration.GitHubAppFieldOff,
 		// BROKER_GITHUB_APP_FIELD_REQUESTERS: the registered services and people that field is
 		// answered for, separated by commas or spaces. Unset, the broker answers no service at
 		// all, and a person asking for their own App is answered whatever it names, so a
 		// deployment's own value is what turns the answer on for its pods.
-		GitHubAppFieldRequesters: cfg.GitHubAppFieldRequesters,
+		GitHubAppFieldRequesters: cfg.PolicyConfiguration.GitHubAppFieldRequesters,
 		// BROKER_GITHUB_APP_FIELD_SECRETS: the stored github-app secrets that field hands over
 		// outside the airlock, separated by commas or spaces. Unset, the broker names none, so
 		// it answers the field for no secret at all.
-		GitHubAppFieldSecrets: cfg.GitHubAppFieldSecrets,
+		GitHubAppFieldSecrets: cfg.PolicyConfiguration.GitHubAppFieldSecrets,
 		Groups:                groupReader,
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
@@ -1722,18 +1787,20 @@ func newGroupReader(cfg config.Config, iamURL string, own oauth2.TokenSource) *g
 	}
 }
 
-// policyLoader is the loader of the broker's policy: the namespace secretStore holds under
-// BROKER_SECRETS_PREFIX, the registered services, the service-account bindings, the profiles file,
-// the store-read counter on registry, groupReader, which the loader's Current stamps on every set
-// it makes live and names each full load's groups to, and whether the uppercase names are off
-// (BROKER_UPPERCASE_NAMES).
-func policyLoader(cfg config.Config, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory) policy.Loader {
+// policyLoader is the loader of the broker's policy, built from cfg.PolicyConfiguration, which it
+// runs with and which its digest certifies (policy.Loader.Configuration): the namespace
+// secretStore holds under BROKER_SECRETS_PREFIX, the registered services, the service-account
+// bindings, the project check and whether the uppercase names are off; beside it, revisions, the
+// policy head every load commits to, the profiles file, the store-read counter on registry, and
+// groupReader, which the loader's Current stamps on every set it makes live and names each full
+// load's groups to.
+func policyLoader(cfg config.Config, revisions policy.Revisions, secretStore secretstore.Store, profiles policy.Profiles, registry *metrics.Registry, groupReader record.Directory) policy.Loader {
 	// The policy serves each profile by its name, checked against its source at every publish,
 	// and folds each profile's digest into its version, so an edit of a profile's entry ends that
 	// name's grants. With no profiles file it serves no profile and refuses every github-app
 	// secret, whose tokens a profile alone scopes.
-	return policy.Loader{Store: secretStore, Prefix: cfg.Secrets.Prefix(), Services: serviceNames(cfg), ServiceAccounts: cfg.ServiceAccountSecrets, Profiles: profiles,
-		StoreReads: policy.NewStoreReads(registry), Groups: groupReader, UppercaseNamesOff: cfg.UppercaseNamesOff}
+	return policy.Loader{Revisions: revisions, Configuration: cfg.PolicyConfiguration, Store: secretStore, Profiles: profiles,
+		StoreReads: policy.NewStoreReads(registry), Groups: groupReader}
 }
 
 // firstGroupReadsWait bounds how long the first policy load waits for the group reads it started
@@ -1820,7 +1887,7 @@ func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, disp
 		// config.Load refuses a judge beside BROKER_SIGNIN=off, so an off broker always lands here,
 		// and its line says what such a broker does with a request a person would decide.
 		detail := "none of " + strings.Join(config.JudgeSettings, ", ") + " is set, so every human-tier request waits for the person who decides it today"
-		if cfg.SignInOff {
+		if cfg.PolicyConfiguration.SignInOff {
 			detail = "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide"
 		}
 		slog.Info("model judge", "state", "off", "detail", detail)

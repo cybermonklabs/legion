@@ -28,7 +28,7 @@ const owner = "sami@example.com"
 
 // awsLoader is the policy.Loader over the AWS store over local, on the agent-secrets key.
 func awsLoader(local *awstest.Local) policy.Loader {
-	return policy.Loader{Store: aws.Store{Client: local, KMS: local, KeyARN: awstest.KeyARN}, Prefix: policytest.Prefix}
+	return policy.Loader{Store: aws.Store{Client: local, KMS: local, KeyARN: awstest.KeyARN}, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 }
 
 // TestLoadServesEveryWellTaggedSecretOnTheKey pins what the loader reads from Secrets Manager: a
@@ -124,7 +124,7 @@ func TestARefusalForANameOrTagCostsNoAliasLookup(t *testing.T) {
 		deleting,
 	)
 	aliases := &failingAliases{}
-	loader := policy.Loader{Store: aws.Store{Client: store, KMS: aliases, KeyARN: awstest.KeyARN}, Prefix: policytest.Prefix}
+	loader := policy.Loader{Store: aws.Store{Client: store, KMS: aliases, KeyARN: awstest.KeyARN}, Configuration: policy.Configuration{Prefix: policytest.Prefix}}
 	ctx := context.Background()
 	if _, err := loader.Load(ctx); err != nil || aliases.calls != 0 {
 		t.Fatalf("Load = %v after %d ListAliases calls; want the refusals alone, with no lookup", err, aliases.calls)
@@ -152,7 +152,7 @@ type pagedSecrets struct {
 // pagedLoader is the Loader over a pagedSecrets listing entries, with no alias to resolve.
 func pagedLoader(t *testing.T, entries ...smtypes.SecretListEntry) (policy.Loader, *pagedSecrets) {
 	sm := &pagedSecrets{Local: awstest.NewLocal(), entries: entries}
-	return policy.Loader{Store: aws.Store{Client: sm, KMS: noAliases{t}, KeyARN: awstest.KeyARN}, Prefix: policytest.Prefix}, sm
+	return policy.Loader{Store: aws.Store{Client: sm, KMS: noAliases{t}, KeyARN: awstest.KeyARN}, Configuration: policy.Configuration{Prefix: policytest.Prefix}}, sm
 }
 
 func (p *pagedSecrets) ListSecrets(_ context.Context, in *secretsmanager.ListSecretsInput, _ ...func(*secretsmanager.Options)) (*secretsmanager.ListSecretsOutput, error) {

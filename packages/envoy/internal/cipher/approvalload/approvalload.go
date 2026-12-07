@@ -18,9 +18,11 @@
 // and the GitHub narrowing, and to which the later lines of its request are joined by request id:
 // a later line that names another enrollment (a moved session's) still counts under the key its
 // request was created with. A complete key is the enrollment, the names sorted, the target
-// normalized and the GitHub narrowing canonical, a request with no target keyed by "" and one with
-// no narrowing by null. A legacy line, one the broker wrote before it recorded the two, lacks one
-// or both members: its request is keyed by enrollment and names alone, and a legacy key and a
+// normalized and the GitHub narrowing as its RFC 8785 form (policy.CanonicalJSON), so two
+// narrowings that say the same thing are one key, a request with no target keyed by "" and one
+// with no narrowing by null. A narrowing that names a member twice, which no line the broker
+// writes does, is refused. A legacy line, one the broker wrote before it recorded the two, lacks
+// one or both members: its request is keyed by enrollment and names alone, and a legacy key and a
 // complete key are never one key. The class of a legacy wait is scope-unverified: it describes the
 // lifetime coverage observed and does not say that a grant passed the target, narrowing or
 // approval-chain checks. The count says how many waits had no recorded scope.
@@ -381,11 +383,11 @@ func created(l line) (*request, string, error) {
 		if err := json.Unmarshal(target, &text); err != nil {
 			return nil, "", fmt.Errorf("request %s: target is no string: %w", ev.RequestID, err)
 		}
-		canonical, err := canonicalJSON(narrowing)
+		canonical, err := policy.CanonicalJSON(narrowing)
 		if err != nil {
 			return nil, "", fmt.Errorf("request %s: github_narrowing: %w", ev.RequestID, err)
 		}
-		key = append(key, normalTarget(text), canonical)
+		key = append(key, normalTarget(text), string(canonical))
 	}
 	if deadline, ok := l.raw["pending_expires_at"]; ok {
 		var at time.Time
@@ -413,17 +415,6 @@ func normalTarget(target string) string {
 	}
 	slices.Sort(entries)
 	return strings.Join(slices.Compact(entries), ", ")
-}
-
-// canonicalJSON is value, a JSON value, encoded again with each object's keys in order and no
-// space, so two narrowings that say the same thing are one key; null stays null.
-func canonicalJSON(value json.RawMessage) (string, error) {
-	var decoded any
-	if err := json.Unmarshal(value, &decoded); err != nil {
-		return "", err
-	}
-	encoded, err := json.Marshal(decoded)
-	return string(encoded), err
 }
 
 // entry is one log entry as gcloud logging read --format=json writes it, as much of it as the

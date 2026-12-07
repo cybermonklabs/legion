@@ -36,7 +36,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	app.Tags[policy.TagProject] = privateAppProject
 	local := memory.New(app)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
 		`{"name": "PRIV_APP_READ", "source": "PRIV_APP_KEY", "github": {"accounts": ["`+otherOwner+`"], "permissions": {"contents": "read", "metadata": "read"}}}`))
 	loader = policytest.Bind(loader, st)

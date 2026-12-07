@@ -278,7 +278,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		// touches no secret, where the name its slug folds onto would take that name's served
 		// secret out of the set.
 		describe := func(id string) {
-			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
+			name, ok := NameOfSlug(strings.TrimPrefix(id, c.loader.Configuration.Prefix))
 			if !ok {
 				name = ""
 			}
@@ -328,7 +328,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
+		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames())
 	}
 	return reads, first, nil
 }
@@ -775,7 +775,7 @@ func (c *Current) CheckName(name string) error {
 
 // storeID is the whole name in the store of the secret a session asks for as name, a name
 // CheckName passed: the key its refusal has in Set.Refused.
-func (c *Current) storeID(name string) string { return c.loader.Prefix + slugOf(name) }
+func (c *Current) storeID(name string) string { return c.loader.Configuration.Prefix + slugOf(name) }
 
 // PendingValue reports whether set holds the secret a session asks for as name waiting for its
 // first value (Set.Pending, ReasonPendingValue), not served, and still waiting by c's clock
@@ -1042,7 +1042,7 @@ func (c *Current) withhold() *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
+	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next
@@ -1163,7 +1163,7 @@ func (c *Current) serves(set *Set, id string) bool {
 		_, served := set.Secrets[name]
 		return served
 	}
-	slug, ok := strings.CutPrefix(id, c.loader.Prefix)
+	slug, ok := strings.CutPrefix(id, c.loader.Configuration.Prefix)
 	if !ok {
 		return false
 	}

@@ -253,7 +253,7 @@ func narrowedFixture(t *testing.T) (*behindScene, string, *GitHubAppNarrowing, f
 	t.Helper()
 	m, enr, key, _ := newAppFixture(t, "APP_KEY")
 	retag(t, m, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	m.GitHubAppFieldSecrets = "APP_KEY"
+	m.GitHubAppFieldSecrets = []string{"APP_KEY"}
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
 		t.Fatalf("start the GitHub stand-in: %v", err)

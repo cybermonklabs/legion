@@ -17,14 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Bind configures a loader before its first load. The descriptor covers the fixture's memory
-// store and all of this loader's construction options. A test of other authorization options
-// supplies its own Configuration after Bind, as a real boot takes config.Load's descriptor.
+// Bind configures a loader before its first load: its revisions are st's, and a configuration
+// that names no store is the fixture's memory store, under the configuration's prefix. A test of
+// another store or other options sets them in the loader's Configuration, which the loader runs
+// with and the descriptor covers, as a real boot takes config.Load's.
 func Bind(loader policy.Loader, st *store.Store) policy.Loader {
 	loader.Revisions = st
 	if loader.Configuration.StoreProvider == "" {
-		loader.Configuration = policy.Configuration{StoreProvider: memory.Name, Prefix: loader.Prefix, SourcePrefix: "memory:" + loader.Prefix,
-			RegisteredServices: loader.Services, ServiceAccounts: loader.ServiceAccounts, ProjectChecks: loader.ProjectChecks, UppercaseNamesOff: loader.UppercaseNamesOff}
+		loader.Configuration.StoreProvider = memory.Name
+		loader.Configuration.SourcePrefix = "memory:" + loader.Configuration.Prefix
 	}
 	return loader
 }
