@@ -19,6 +19,14 @@ on:
         required: false
   workflow_dispatch:
     inputs:
+      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+      audit:
+        description: >-
+          Run every build, test and lint command in the daily audit mode (--config=audit), as the
+          scheduled run does: every action runs again and no result is read from a cache.
+        type: boolean
+        default: false
+
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
         description: >-
@@ -27,6 +35,7 @@ on:
           the base is that ref's merge base with main.
         type: string
         required: false
+
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build
       two-builds-previous:
         description: >-
@@ -35,13 +44,6 @@ on:
           before each one it tags.
         type: string
         required: false
-      # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      audit:
-        description: >-
-          Run every build, test and lint command in the daily audit mode (--config=audit), as the
-          scheduled run does: every action runs again and no result is read from a cache.
-        type: boolean
-        default: false
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   schedule:
     - cron: "37 16 * * *"
