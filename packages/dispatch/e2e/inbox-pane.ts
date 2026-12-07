@@ -72,6 +72,12 @@ export function selectedRow(page: Page): Locator {
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
   if (hasReadingPane(page)) {
+    // From the column's width the page selects a row by itself once its list settles, and only
+    // then draws the column, which narrows the list. A click made before that can land where the
+    // column is about to be drawn, so the age is clicked once the column and that first selection
+    // are both there.
+    await expect(inboxPane(page)).toBeVisible();
+    await expect(selectedRow(page)).toHaveCount(1);
     await row.locator("time").first().click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
