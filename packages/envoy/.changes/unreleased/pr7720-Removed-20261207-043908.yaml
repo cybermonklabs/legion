@@ -9,8 +9,9 @@ body: |-
   relay receipts under `notifications.envoy.relayreply.<machine id>.`
   (`natsgrant.EdgeRelayReplyPrefix`, `bus.RelayReplyPrefix`); its reads of a bucket by stream
   message gets (`bus.WithStreamMessageReads`); its read of the stream in place of the start's
-  reconcile; its hold of each session's consumer to 16 frames in flight
-  (`bus.SessionConsumers.SetMaxAckPending`); `bus.ListenerSpelling` and `natsgrant.SessionToken`;
+  reconcile; its hold of every consumer it made to 16 frames in flight
+  (`bus.SessionConsumers.SetMaxAckPending(n)`, which now takes a window for each session);
+  `bus.ListenerSpelling` and `natsgrant.SessionToken`;
   and every rule a listener kept under that grant: it opened no role lane, published no wake report
   and no Legion hand-off, kept no role message for a role's next holder, ran no task relay, and
   counted each delivery exception it did not publish in `envoy_edge_exceptions_withheld_total`,
@@ -19,7 +20,9 @@ body: |-
   `reason="edge_listener"`, where it answered `natsgrant.Edge` for the entry's projects; the entry
   still parses, so a broker starts under a setting that lists one.
   `answer.CallerEdgeListener`, `config.NATSCallout.EdgeListeners`, `config.NATSService.Projects`
-  and the `edge_listeners` count of the boot line `NATS auth service` are gone.
+  and the `edge_listeners` count of the boot line `NATS auth service` are gone, and so is
+  `config.NATSService.User` (`NATSService.Asks` and `config.NATSServiceFor` answer which entry a
+  CONNECT user asks for).
 
   The edge's hold of GitHub events to its projects' repositories is gone, since no session at the
   edge follows a GitHub topic: the broker's `GET /v1/project-repositories`, with its credential
@@ -32,8 +35,12 @@ body: |-
   30 seconds, and the renewal of a session's entry by a heartbeat refused for want of its answer
   (`session.SessionRegistry.RenewWithin`); the refusal reasons `token_not_admitted`,
   `repository_not_in_project` and `repositories_unknown`; the metric
-  `envoy_edge_github_withheld_total`; and the withholding of a GitHub event for want of a fresh
-  repository answer, with the gap mark `Envoy-Gap-Reason: repository_withheld` it wrote.
+  `envoy_edge_github_withheld_total`; the withholding of a GitHub event for want of a fresh
+  repository answer; and the repository gap mark it wrote, which no listener writes now: the frame
+  header `Envoy-Gap-Reason`, a session record's `repository_gap`
+  (`session.SessionEntry.RepositoryGap`, `SetRepositoryGap`, `ClearRepositoryGap`), whose key a
+  record an earlier build wrote keeps as one no listener reads, and the clear of it by a claim
+  refresh (`session.SessionRegistry.PutClearingGap`, which is `PutClaimRefresh`).
 
   The relay socket admits no DPoP broker token: the session that token named, which had to be the
   path's, the socket's check at the token's expiry, and its closes `4401 credential_expired`,

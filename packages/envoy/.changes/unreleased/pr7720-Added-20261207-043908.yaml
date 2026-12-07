@@ -12,7 +12,8 @@ body: |-
   NATS auth service each admit an agent token through it.
 
   `BROKER_NATS_SERVICES` takes the new kind `edge-session/<machine id>/*=<account>`, whose `*` means
-  that the entry names no project (any other scope refuses the start), and which needs
+  that the entry names no project (any other scope refuses the start), whose account no other entry
+  may name but an `edge-listener` one (the start is refused, naming both), and which needs
   `BROKER_PROJECT_ACCESS_URL`. Under it the NATS auth service admits each connection an edge
   listener opens for one session (CONNECT user `edge-session/<session id>`, the edge's platform
   token as the password and the caller's agent token as the token; `natscred.EdgeSession`): it asks

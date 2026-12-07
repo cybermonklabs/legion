@@ -94,16 +94,15 @@ stepped past, the consumer loses its old-form message.
 internal/cipher/natscallout has one too: that testnats.HubImage (2.15.3) lets a user with an empty publish allow list
 publish anywhere, the fail-open its guard refuses, so the guard is shown able to fail
 on the server production runs.
-natsgrant and cmd/listener have the edge listener's: the
-server refuses the edge's user a Dispatch event, and the edge listener starts, relays a
-send and is reached by a role message through a shared listener under its rendered grant,
-with no violation, and ends its start, naming its inbox prefix, under a grant without it;
-natsgrant's rows of the `$JS.API.` reaches run on nats-server 2.15.1 (testnats.VMHubImage),
-which has them, and on 2.15.3, which refuses them; a role message of the edge reaches
-no holder of another project's role; and the relay socket's rows, most of the step's
-time, run two edge listeners and the real broker with 30 s tokens, and carry frames and
-receipts, refuse other sessions' subjects, and close the socket at a token's expiry,
-a revoke, a Reset, a person's removal, a changed answer and an unreachable broker.
+natsgrant has its expiry-notice rows: only users on the listener's grant write or read
+a session's expiry notice, and Dispatch reads back what a listener's user stores.
+cmd/listener has the edge listener's rows (`TestEdge…`): an edge listener, shared
+listeners and the in-process NATS auth service run against a stand-in Dispatch, and the
+rows carry a client's sends and frames through the edge with only an agent token, refuse
+every other credential, hold each session to the token that registered it and to the
+projects Dispatch answers, a private project in its private form included, and stop a
+lost project's delivery within R2's 60 s bound, watched in real time; they run beside
+each other, about a minute and a half in all, most of the step's time.
 Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
