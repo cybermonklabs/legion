@@ -130,6 +130,7 @@
   - TestANamedBrokerTokenLimitsWritesToItsProject  # 1.7 s
   - TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns  # 0.8 s
   - TestANarrowedPopulationComputesWhatAFreshReadReturns  # 1.1 s
+  - TestANearCopyIsRefusedWhileTheWorkAfterTheCommitIsStopped  # not timed
   - TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec  # 2.0 s
   - TestANewAskBlocksEventNamesTheAskOfTheSameEdit  # 0.9 s
   - TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument  # 1.4 s
@@ -758,7 +759,7 @@
   - TestRelatedRouteKeywordsOnlySkipsMeaning  # 0.8 s
   - TestRelatedTermsCapAt25  # 4.2 s
   - TestRelatedTermsDropAWordInMoreThanATenthOfTheProject  # 13.7 s
-  - TestRelatedTermsProbeLexemesWrittenSinceTheRefresh  # 1.1 s
+  - TestRelatedTermsProbeLexemesTheStatisticsDoNotCount  # not timed
   - TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes  # 0.2 s
   - TestRelatedTermsSurfacesComeFromTheTitleAlone  # 0.9 s
   - TestReopenOrphanedSuggestionSucceeds  # 1.5 s
@@ -1051,6 +1052,7 @@
   - TestAKeyReusedForAnotherRequestIsRefused  # 0.9 s
   - TestAKeyThatLeftIsNull  # 0.0 s
   - TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound  # 1.9 s
+  - TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers  # not timed
   - TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost  # 1.1 s
   - TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim  # 0.7 s
   - TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted  # 1.1 s
@@ -1086,6 +1088,7 @@
   - TestANewArtifactNamePastTheBoundIsRefused  # 5.9 s
   - TestANewAsksQuestionReferenceResolvesAgainstItsIssuesSpec  # 1.1 s
   - TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists  # 1.1 s
+  - TestAOneWordCommentMadeAuthorOnlyChangesNoneOfTheReadersResults  # not timed
   - TestAPRChecksRunMarksOnlyPipelineViews  # 1.1 s
   - TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows  # 1.7 s
   - TestAPagedListingResolvesItsPageAlone  # 2.8 s
@@ -1174,6 +1177,8 @@
   - TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases  # 0.8 s
   - TestASavedBlockPointerIsALinkNamedByItsAttribute  # 0.4 s
   - TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject  # 0.3 s
+  - TestASearchAcrossProjectsNamesNoRowOfAPrivateProjectTheReaderDoesNotSee  # not timed
+  - TestASearchFindsAReadableIssuePastMorePrivateIssuesThanTheMeaningArmTakes  # not timed
   - TestASearchReturnsEveryIndexedKindWithinSixtySeconds  # 1.1 s
   - TestASecondReadOfEachListIsAnsweredFromTheKeptBytes  # 1.0 s
   - TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive  # 0.3 s
@@ -1673,7 +1678,6 @@
   - TestReferencesToABlockListOnlyLinksNamingIt  # 0.8 s
   - TestRefreshCountsAProjectCreatedSinceTheLastPass  # 0.4 s
   - TestRefreshCountsAWriterThatCommitsAfterAPass  # 0.4 s
-  - TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges  # 0.6 s
   - TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit  # 0.6 s
   - TestRejectedConditionalEditWritesNothingDurable  # 1.0 s
   - TestRejectionLogOmitsTheTokensUnverifiedClaims  # 0.1 s
@@ -1693,7 +1697,7 @@
   - TestRelatedTermsDropNumbersAndHexRuns  # 0.6 s
   - TestRelatedTermsHoldToTheMatchBudget  # 0.2 s
   - TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds  # 0.9 s
-  - TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh  # 0.6 s
+  - TestRelatedTermsProbeAProjectWithNoStatisticsAndLeaveTheirBuildToTheWorker  # not timed
   - TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords  # 0.8 s
   - TestRelatedTermsSayATextHoldsNoLexeme  # 0.3 s
   - TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing  # 2.3 s
@@ -1715,6 +1719,7 @@
   - TestRouteStatusIsUnknownWhenTheListenerDoesNotAnswer  # 0.7 s
   - TestRouteStatusIsUnknownWithoutAConfiguredListener  # 0.7 s
   - TestRoutesTableAuthCellsMatchHandlers  # 2.1 s
+  - TestRowsAReaderMayNotReadChangeNoneOfItsResults  # not timed
   - TestSavingAPathologicalBodyIsBounded  # 19.3 s
   - TestSearchAndWritesRideOutAnAzureOutage  # 0.9 s
   - TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped  # 0.7 s
@@ -1850,6 +1855,7 @@
   - TestTheReadOfAProjectNamesEachIssuesVariant  # 1.4 s
   - TestTheReferenceTargetsETagAnswers304UntilAMemberChanges  # 1.0 s
   - TestTheReferenceTargetsETagCoversABlocksWholeText  # 1.0 s
+  - TestTheRelatedCheckOffersNoAuthorOnlyAnsweredQuestionOfAnotherProject  # not timed
   - TestTheRelaysFirstStartDoesNotReadTheWholeEventLog  # 6.9 s
   - TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen  # 5.2 s
   - TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered  # 1.6 s
@@ -1860,6 +1866,7 @@
   - TestTheSweepLeavesAQueuedAttemptAlone  # 0.5 s
   - TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses  # 0.8 s
   - TestTheSwitchRuleCaseByCase  # 11.4 s
+  - TestTheTermStatisticsCountNoAuthorOnlyItem  # not timed
   - TestTheThreadReadsAreUnchangedByTheAnswersColumn  # 0.8 s
   - TestTheTreesCostOfACommentList  # 1.3 s
   - TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession  # 0.9 s
@@ -2047,6 +2054,9 @@
   - TestAParentIsDoneOnlyWhenEachChildIsDone  # 0.8 s
   - TestAParentWriteTakesTheParentsProjectLock  # 0.4 s
   - TestAParkedLaneHoldsNoGoroutineAndKeepsTheLanesBounds  # 0.0 s
+  - TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel  # not timed
+  - TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut  # not timed
+  - TestAPastTimeSearchFindsNoPostDeletedAfterTheCut  # not timed
   - TestAPersonPageAnswersOnlyWhereThePersonHoldsANodeTheReaderMaySee  # 0.6 s
   - TestAPersonPageMarksAnEditedCommentAndADeletedOne  # 0.7 s
   - TestAPersonTokenWithProjectsLimitsNoWriteYet  # 1.6 s
@@ -2750,6 +2760,7 @@
   - TestSearchAskStateRidesAMeaningMatch  # 0.9 s
   - TestSearchAuthentication  # 0.3 s
   - TestSearchCarriesTheEditTimeOfAnEditedPost  # 0.8 s
+  - TestSearchCountsItsMatchesUpToTenThousand  # not timed
   - TestSearchFiltersNarrowEachLegRatherThanThePage  # 3.3 s
   - TestSearchFindsAMeaningOnlyMatch  # 0.6 s
   - TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury  # 1.8 s
