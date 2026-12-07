@@ -24,6 +24,7 @@ import (
 // at all, or answers that the cluster is not available, and no answer before or after is taken as
 // a list.
 func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	config := func() *nats.KeyValueConfig {
@@ -63,7 +64,7 @@ func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t 
 		t.Fatalf("open the bucket through member %s: %v", cluster.Name(member), err)
 	}
 
-	keys, err := memberKV.StoredKeys(context.Background(), barrier)
+	keys, err := memberKV.StoredKeys(context.Background(), ">", barrier)
 	slices.Sort(keys)
 	if err != nil || !slices.Equal(keys, []string{"a", "b"}) {
 		t.Fatalf("StoredKeys through member %s with %s leading = %v, %v; want [a b], the leader's list", cluster.Name(member), cluster.Name(leader), keys, err)
@@ -78,7 +79,7 @@ func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t 
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		keys, err := memberKV.StoredKeys(ctx, barrier)
+		keys, err := memberKV.StoredKeys(ctx, ">", barrier)
 		cancel()
 		if err == nil {
 			t.Fatalf("StoredKeys through member %s, the one left of three, took the list %v; want no list from a member with no leader (answers before it: %q)", cluster.Name(member), keys, answers)

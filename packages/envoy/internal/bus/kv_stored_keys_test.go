@@ -80,6 +80,7 @@ func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 // is left out. A list asked through a sequence the stream has not stored is refused, since the copy
 // that answered could lack a key that held a record there.
 func TestStoredKeysLeavesOutTheReadBarrierKey(t *testing.T) {
+	t.Parallel()
 	const bucket = "kv_stored_keys"
 	_, kv := leaderReadBucket(t, bucket)
 	_, legacy := testnats.LegacyKeys(bucket, "u")
@@ -194,6 +195,8 @@ func TestStoredKeysListsAKeyWrittenAgainDuringTheList(t *testing.T) {
 // later subject back by one and would carry a page asked at the count of subjects taken so far
 // one subject past the boundary.
 func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
+	// Not parallel: each 2,000 stores must be acknowledged within 30 s (time.After) and the list
+	// must end within its 2-minute context, on the real clock, over 100,050 keys.
 	const bucket = "kv_stored_keys_pages"
 	const count = 100_050
 	_, kv := leaderReadBucket(t, bucket)
@@ -939,6 +942,7 @@ func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *t
 // server pages 100,000, and is changed before the ask a row names. The rows that read the answers'
 // leader, sequence or size are scripted answers, as the server's JSON.
 func TestStoredKeysLeavesOutTheReadBarrierKeyWhateverChangesBetweenItsPages(t *testing.T) {
+	t.Parallel()
 	const prefix = "$KV.b."
 	for _, row := range []struct {
 		name string

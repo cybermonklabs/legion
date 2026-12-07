@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -326,6 +327,7 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 // It answers a deleted key as not found, as GetFromLeader does, and refuses the read barrier's key,
 // which no record of a bucket is stored under but the barrier.
 func TestHeldFromLeaderReadsEveryKeyTheStreamHolds(t *testing.T) {
+	t.Parallel()
 	const bucket = "kv_held_from_leader"
 	_, kv := leaderReadBucket(t, bucket)
 	_, legacy := testnats.LegacyKeys(bucket, "u")

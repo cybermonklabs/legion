@@ -386,7 +386,10 @@ func TestReadsOfARestoredSnapshotRemoveARowTheSnapshotLacks(t *testing.T) {
 	if _, err := kv.Put(inSnapshot, []byte("1")); err != nil {
 		t.Fatalf("put %s: %v", inSnapshot, err)
 	}
-	snap := snapshotStream(t, conn, stream)
+	snap, err := testnats.SnapshotStream(testContext(t), conn, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := kv.Put(afterSnapshot, []byte("1")); err != nil {
 		t.Fatalf("put %s: %v", afterSnapshot, err)
 	}
@@ -403,7 +406,9 @@ func TestReadsOfARestoredSnapshotRemoveARowTheSnapshotLacks(t *testing.T) {
 	if err := js.DeleteKeyValue(testBucketName); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
-	restoreStream(t, conn, stream, snap)
+	if err := testnats.RestoreStream(testContext(t), conn, stream, snap); err != nil {
+		t.Fatal(err)
+	}
 	restored, err := handle.ReadStreamState(context.Background())
 	if err != nil || !restored.Created.Equal(original.Created) || restored.LastSeq >= 2 {
 		t.Fatalf("the restored stream reads %+v, %v; want the original creation time %v and a last sequence below the copy's row at 2",
@@ -440,11 +445,11 @@ func TestACompleteReadReclaimsTheFencesOfDeletesOfAbsentKeys(t *testing.T) {
 	eventually(t, "the first read's completion", func() bool { return len(into.completions()) == 1 })
 
 	for _, key := range absent {
-		revision, err := kv.DeleteAtRead(context.Background(), key, nil)
-		if err != nil || revision != 0 {
-			t.Fatalf("delete absent %s: revision %d, %v; want 0 and no error", key, revision, err)
+		deleted, err := kv.DeleteAtRead(context.Background(), key)
+		if err != nil || deleted.Revision != 0 {
+			t.Fatalf("delete absent %s: revision %d, %v; want 0 and no error", key, deleted.Revision, err)
 		}
-		if outcome := into.evictAt(w, w.Epoch(), key, revision+1); outcome != kvwatch.Applied {
+		if outcome := into.evictAt(w, w.Epoch(), key, deleted.Revision+1); outcome != kvwatch.Applied {
 			t.Fatalf("the delete of %s came to outcome %d in the copy, want Applied (%d)", key, outcome, kvwatch.Applied)
 		}
 		if fence := into.fenceOf(w, key); fence != 1 {

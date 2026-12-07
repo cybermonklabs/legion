@@ -25,6 +25,8 @@ import (
 // read and the error. Within the bound the listener is still healthy, since its copy is still
 // served (kvwatch.Watcher.Servable) and a blip of the bucket repairs itself.
 func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *testing.T) {
+	// Not parallel: the registry's and the session cache's first reads must complete within 5 s
+	// (readyCtx) on the real clock.
 	const consumer = "listener-healthz-unverified-read"
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -50,7 +52,7 @@ func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *
 	// The session cache's reads cannot read past a barrier: a watcher on a bucket whose barriers
 	// are never written, on a clock the test moves.
 	clock := &listenerClock{now: time.Now()}
-	waits := &heldWaits{}
+	waits := &heldRereads{}
 	unverified := unverifiedReadWatcher(t, client.Conn, clock.Now, waits)
 	caches := listenerCaches(registry, sessions, nil)
 	for i := range caches {
@@ -71,7 +73,7 @@ func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *
 	}
 
 	unverified.Start()
-	waitFor(t, 10*time.Second, "the first read that could not read past a barrier", func() bool { return waits.armed() > 0 })
+	waitFor(t, "the first read that could not read past a barrier", func() bool { return waits.armed() > 0 })
 	if code, body := get("after the first failed read"); code != http.StatusOK || body["status"] != "healthy" {
 		t.Fatalf("/healthz within the stale bound = %d %v, want 200 healthy", code, body)
 	}
@@ -98,6 +100,8 @@ func TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound(t *
 // production. The bucket is made first with a maximum age of 2 s, which the store keeps, so the
 // stale bound is 1 s and the answer comes on the first read that fails.
 func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier(t *testing.T) {
+	// Not parallel: the registry's and the session cache's first reads must complete within 10 s
+	// (readyCtx) on the real clock.
 	const consumer = "listener-healthz-known-read"
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
@@ -154,7 +158,7 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier(t
 		caches: listenerCaches(registry, sessions, nil), consumer: consumer})
 	var code int
 	var body map[string]any
-	waitFor(t, 60*time.Second, "/healthz to report the known-session store's reads", func() bool {
+	waitFor(t, "/healthz to report the known-session store's reads", func() bool {
 		recorder := httptest.NewRecorder()
 		healthzHandler(&state, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		code, body = recorder.Code, nil
@@ -183,7 +187,7 @@ func (c unverifiedReads) ReadErr() error { return c.watcher.ReadErr() }
 // unverifiedReadWatcher is a watcher, not yet started, over a bucket of its own on conn whose read
 // barriers (bus.KeyValue.WriteBarrier) fail as a closed connection's publishes do, so every read
 // fails, over a copy that keeps nothing. It measures on now and arms its waits through waits.
-func unverifiedReadWatcher(t *testing.T, conn *natsgo.Conn, now func() time.Time, waits *heldWaits) *kvwatch.Watcher {
+func unverifiedReadWatcher(t *testing.T, conn *natsgo.Conn, now func() time.Time, waits *heldRereads) *kvwatch.Watcher {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err != nil {
@@ -211,30 +215,30 @@ func (failedBarriers) PublishMsg(context.Context, *natsgo.Msg, ...jetstream.Publ
 	return nil, natsgo.ErrConnectionClosed
 }
 
-// heldWaits is a kvwatch.AfterFunc that keeps every wait and fires none: the watcher's re-reads
+// heldRereads is a kvwatch.AfterFunc that keeps every wait and fires none: the watcher's re-reads
 // wait for the test, which reads only how many re-reads of a failed read were armed (the 5 s wait
 // the first of a run of failed reads arms).
-type heldWaits struct {
+type heldRereads struct {
 	mu      sync.Mutex
 	rereads int
 }
 
-func (h *heldWaits) after(d time.Duration, _ func()) kvwatch.Timer {
+func (h *heldRereads) after(d time.Duration, _ func()) kvwatch.Timer {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if d == 5*time.Second {
 		h.rereads++
 	}
-	return heldWait{}
+	return heldReread{}
 }
 
-func (h *heldWaits) armed() int {
+func (h *heldRereads) armed() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.rereads
 }
 
-// heldWait is a wait heldWaits keeps, which never fires.
-type heldWait struct{}
+// heldReread is a wait heldRereads keeps, which never fires.
+type heldReread struct{}
 
-func (heldWait) Stop() bool { return true }
+func (heldReread) Stop() bool { return true }

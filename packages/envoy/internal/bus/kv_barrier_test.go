@@ -15,6 +15,7 @@ import (
 // WriteBarrier writes a delete marker to the barrier key and answers the sequence it was committed
 // at: a read of the key finds no value, and a second barrier is committed past the first.
 func TestWriteBarrierCommitsADeleteMarker(t *testing.T) {
+	t.Parallel()
 	_, kv := leaderReadBucket(t, "write-barrier")
 	written, err := kv.Put("live", []byte("1"))
 	if err != nil {
@@ -39,6 +40,7 @@ func TestWriteBarrierCommitsADeleteMarker(t *testing.T) {
 // On a three-copy bucket whose other two members have stopped, the member left cannot commit a
 // barrier, so WriteBarrier fails rather than answer a sequence.
 func TestWriteBarrierFailsOnAMemberCutOffFromTheOthers(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitReady(t)
 	client, err := Connect(cluster.URLs())
@@ -74,6 +76,7 @@ func TestWriteBarrierFailsOnAMemberCutOffFromTheOthers(t *testing.T) {
 // (ErrReservedKey, an ErrRefused): no store writes, deletes or reads a record under it, so no
 // record a store keeps can be the barrier, and none can be removed by it.
 func TestEveryKeyValueCallRefusesTheBarrierKey(t *testing.T) {
+	t.Parallel()
 	_, kv := leaderReadBucket(t, "write-barrier-reserved")
 	refusals := map[string]error{
 		"Get":         second(kv.Get(BarrierKey)),
@@ -85,7 +88,7 @@ func TestEveryKeyValueCallRefusesTheBarrierKey(t *testing.T) {
 		"Update":      second(kv.Update(BarrierKey, []byte("1"), 1)),
 		"Delete":      kv.Delete(BarrierKey),
 		"DeleteAtRead": func() error {
-			_, err := kv.DeleteAtRead(context.Background(), BarrierKey, nil)
+			_, err := kv.DeleteAtRead(context.Background(), BarrierKey)
 			return err
 		}(),
 		"DeleteAt": func() error {
@@ -123,6 +126,8 @@ func TestEveryKeyValueCallRefusesTheBarrierKey(t *testing.T) {
 // subjects, so the barrier is refused; once it is open, the grant also drops the STREAM.INFO of the
 // bucket's stream that the open needed, so the list's page is refused too.
 func TestABarrierAndAKeyListTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
+	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED), and each refusal must end within
+	// refusalAnswerBound (3 s) on the real clock.
 	const bucket = "envoy_denied_barrier"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
@@ -147,7 +152,7 @@ func TestABarrierAndAKeyListTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.
 		call    func() error
 	}{
 		{"barrier", "$KV." + bucket + "." + BarrierKey, func() error { _, err := kv.WriteBarrier(t.Context()); return err }},
-		{"key list", openSubject(bucket), func() error { _, err := kv.StoredKeys(t.Context(), 0); return err }},
+		{"key list", openSubject(bucket), func() error { _, err := kv.StoredKeys(t.Context(), ">", 0); return err }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			started := time.Now()
@@ -165,6 +170,12 @@ func TestABarrierAndAKeyListTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.
 		})
 	}
 }
+
+// refusalAnswerBound is how long a request the server refuses may take to end with that refusal.
+// The refusal is one round trip, which takes milliseconds; a request that read the refusal only
+// once its own wait ran out took RequestTimeout, ten seconds, so a bound of three seconds tells
+// the two apart on a loaded machine.
+const refusalAnswerBound = 3 * time.Second
 
 func second[T any](_ T, err error) error { return err }
 
