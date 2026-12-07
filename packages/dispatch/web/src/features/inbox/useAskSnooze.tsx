@@ -15,7 +15,7 @@ import type { KeptNote } from "../writes/KeptWriteNotice";
 import { refusedByDispatch, SendStoppedError } from "../writes/keyed-write";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
 import { plainWrite, useWrites } from "../writes/write-store";
-import { useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
+import { type AskRetryRefusals, useAskWrites, useInboxSubject, useInboxWrites } from "./ask-writes";
 
 export interface AskSnoozeWrite {
   /** The server's reason after a refused save, or what one the reader stopped may have done and
@@ -119,6 +119,9 @@ export interface AskSnoozeWrites {
   readonly of: (askId: string) => AskSnoozeShown;
   /** Whether the write pressed under `key` is a snooze of this Inbox's (`AskWrites.owns`). */
   readonly owns: (key: string) => boolean;
+  /** Dispatch's refusals of a control's own Retry of a kept snooze, held by ask
+   *  (`AskWrites.retries`). */
+  readonly retries: AskRetryRefusals;
 }
 
 /**
@@ -140,7 +143,8 @@ export function AskSnoozeWritesProvider({ children }: { children: ReactNode }): 
  * The snooze write of `askId` in the Inbox around the control (`AskSnoozeContext`), with what the
  * control reads of the ask's snoozes beside it (`snooze:<ask id>`, `useInboxSubject`): a save a
  * reload ended without Dispatch's verdict, which it says - not sent, not confirmed, or Dispatch's
- * refusal of the control's own Retry of it - with Retry and Discard (`kept`), beside its row in
+ * refusal of a control's own Retry of it, which the Inbox holds with the ask, so a control drawn
+ * after the one that pressed says it too - with Retry and Discard (`kept`), beside its row in
  * Pending changes; and one no control of the Inbox pressed that is out - a reload's resume,
  * Pending changes' Retry, the control's own Retry of a kept one - which holds the control as its
  * own does, with its direction read from its request.
@@ -151,6 +155,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
   const writes = useInboxWrites(AskSnoozeContext);
   const { kept, keptPending, keptPendingRequest } = useInboxSubject(
     writes,
+    askId,
     { drawnFor: snoozeSubject(askId) },
     false
   );
@@ -276,6 +281,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       },
       out: writes.out,
       owns: writes.owns,
+      retries: writes.retries,
     }),
     [writes]
   );

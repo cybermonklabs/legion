@@ -13,7 +13,13 @@ import {
   stoppedNote,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import { type AskPress, pressAsk, useAskWrites, useInboxSubject } from "./ask-writes";
+import {
+  type AskPress,
+  type AskRetryRefusals,
+  pressAsk,
+  useAskWrites,
+  useInboxSubject,
+} from "./ask-writes";
 import { invalidateOwnerReads } from "./owner-reads";
 
 export interface AskHandOnWrite {
@@ -24,8 +30,8 @@ export interface AskHandOnWrite {
   failed: boolean;
   /** A hand-on of this ask a reload ended without Dispatch's verdict, which the control drawn
    *  for the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`):
-   *  what it says - not sent, or not confirmed - and its Retry, under its own key, and Discard;
-   *  `undefined` while none is kept. */
+   *  what it says - not sent, not confirmed, or Dispatch's refusal of a control's own Retry of it
+   *  - and its Retry and Discard; `undefined` while none is kept. */
   kept: KeptNote | undefined;
   /** True while a hand-on of this ask is out: the card's own, or one it did not press
    *  (`KeyedWriteResult.keptPending`). */
@@ -199,6 +205,9 @@ export interface AskHandOnWrites {
   readonly of: (ask: Ask) => AskHandOnShown;
   /** Whether the write pressed under `key` is a hand-on of this Inbox's (`AskWrites.owns`). */
   readonly owns: (key: string) => boolean;
+  /** Dispatch's refusals of a card's own Retry of a kept hand-on, held by ask
+   *  (`AskWrites.retries`). */
+  readonly retries: AskRetryRefusals;
 }
 
 /**
@@ -234,6 +243,7 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       },
       out: writes.out,
       owns: writes.owns,
+      retries: writes.retries,
     }),
     [writes]
   );
@@ -242,12 +252,13 @@ export function useAskHandOnWrites(): AskHandOnWrites {
 /**
  * The Inbox's hand-on of `ask` (`writes`) as a card drawn for the ask shows it, with what the card
  * reads of the ask's hand-ons beside it (`useInboxSubject`): one a reload kept, which it says
- * with Retry and Discard, and one it did not press that is out, which holds it as its own does.
- * No hand-on control draws a late state (the shell's Pending changes says a late hand-on), so no
- * card takes the Inbox's hand-on as its own live one.
+ * with Retry and Discard, with Dispatch's refusal of a card's own Retry of it where the Inbox
+ * holds one for the ask (`AskRetryRefusals`), and one it did not press that is out, which holds
+ * it as its own does. No hand-on control draws a late state (the shell's Pending changes says a
+ * late hand-on), so no card takes the Inbox's hand-on as its own live one.
  */
 export function useInboxAskHandOn(writes: AskHandOnWrites, ask: Ask): AskHandOnWrite {
-  const subject = useInboxSubject(writes, { drawnFor: handOnSubject(ask.id) }, false);
+  const subject = useInboxSubject(writes, ask.id, { drawnFor: handOnSubject(ask.id) }, false);
   const write = writes.of(ask);
   return {
     ...write,

@@ -29,6 +29,7 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -46,7 +47,16 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
-import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
+import {
+  ApiError,
+  answerAskRequest,
+  api,
+  askHandOnRequest,
+  askSnoozeRequest,
+  NetworkError,
+  RequestTimeoutError,
+  type WriteRequest,
+} from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { dismissedThreadsQuery, inboxThreadsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -72,6 +82,10 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { plainWrite, writesOf } from "../writes/write-store";
+import { answerAskInput } from "./answer-ask";
+import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { Inbox } from "./Inbox";
 import {
@@ -11067,6 +11081,352 @@ test("a reply from a thread's column keeps Reply focused while it sends, keeps i
     getIssue.mockRestore();
   }
 });
+
+// ----------------------------------------------------------------------------------------
+// A refused own Retry in the Inbox (b-c-inbox-refused-retry). A reload has left a kept write of
+// ask A that is not confirmed or stopped; the reader selects A and presses Retry on its head's or
+// card's own kept note, and Dispatch refuses that Retry with an error answer that is no stop and
+// no lost connection. The Inbox holds that refusal with its ask, as it holds a refused press of
+// the same kind, so it outlives the head or card the reader moves away from. It is announced
+// once: by the head or card where Retry was pressed, where that is still drawn when the refusal
+// arrives, else by A's row. Every later display of it is plain text, and Pending changes' row of
+// the write never has an alert role. Each surface runs in two orders: the refusal after the move
+// to ask B (order 1), and before it (order 2).
+// ----------------------------------------------------------------------------------------
+
+/** What a row reads and sets of the mock that answers the kept write's route (`answerRoute`). */
+interface KeptRetryRoute {
+  readonly mock: { readonly calls: readonly unknown[] };
+  readonly mockImplementation: (answer: () => Promise<never>) => unknown;
+  readonly mockRestore: () => void;
+}
+
+/** One of the six surfaces whose press's refusal the Inbox holds with its ask, as a row of
+ *  `b-c-inbox-refused-retry` drives it. */
+interface InboxRetrySurface {
+  /** What the row's title names the surface. */
+  readonly name: string;
+  /** The row ids of ask A, whose kept write the row retries, and of ask B, which it selects. */
+  readonly a: string;
+  readonly b: string;
+  /** The address the Inbox opens on: A selected. */
+  readonly route: string;
+  /** The kept write: the request its surface makes, the subject it is of, and what Pending
+   *  changes names it. */
+  readonly kept: {
+    readonly label: string;
+    readonly request: WriteRequest;
+    readonly subject: string;
+  };
+  /** Dispatch's refusal of the Retry: its code and its words. */
+  readonly code: string;
+  readonly words: string;
+  /** Answers the kept write's route. */
+  readonly answered: () => KeptRetryRoute;
+  /** Every read the Inbox and its column make, and the restore that puts them back. */
+  readonly reads: () => () => void;
+}
+
+/** `rows` as the Inbox reads them, with their threads and their issues. */
+function questionColumnReads(rows: readonly InboxRow[]): () => () => void {
+  return () => {
+    const reads = [
+      spyOn(api, "getInbox").mockResolvedValue([...rows]),
+      mockAskReads(rows),
+      mockIssueReads(),
+    ];
+    return () => {
+      for (const read of reads) read.mockRestore();
+    };
+  };
+}
+
+/** Ask A of the answer, the question back, the hand-on and the snooze, and ask B beside it. */
+const RETRY_QUESTION = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+  options: [{ label: "Ship" }, { label: "Hold" }],
+});
+const RETRY_OTHER = inboxIssue("ask-b", "CORE-2", "Which format?");
+const RETRY_QUESTIONS: readonly InboxRow[] = [RETRY_QUESTION, RETRY_OTHER];
+
+/** The Reply row's settled ask, and its thread as the Inbox's threads read lists it. */
+const RETRY_SETTLED = issueAsk({
+  answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "Ship it.", user: "bob" },
+  id: "ask-done",
+  issue: { assignee: "bob", key: "CORE-3", title: "Bob's issue" },
+  issue_key: "CORE-3",
+  question: "Which approach?",
+  state: "answered",
+});
+const RETRY_THREAD = replyRow("ask-done", {
+  issue: { key: "CORE-3", title: "Bob's issue" },
+  kind: "ask",
+  ref: "/issues/CORE-3/asks/ask-done",
+  subject: "Which approach?",
+});
+
+/** The approval request A of the Inbox's Approve, and ask B beside it. */
+const RETRY_APPROVAL = approvalRow("ask-c", "CORE-3");
+const RETRY_APPROVAL_ROWS: readonly InboxRow[] = [RETRY_APPROVAL, RETRY_OTHER];
+
+const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
+  {
+    a: "ask-a",
+    answered: answerAskAnswers,
+    b: "ask-b",
+    code: "CAP_EXCEEDED",
+    kept: {
+      label: "Answer to “Which approach?”",
+      request: answerAskRequest("ask-a", answerAskInput(RETRY_QUESTION, ["Ship"], "")),
+      subject: "answer:ask-a",
+    },
+    name: "the answer card",
+    reads: questionColumnReads(RETRY_QUESTIONS),
+    route: "/?item=ask-a",
+    words: "the answer's document would be too large to load",
+  },
+  {
+    a: "ask-a",
+    answered: answerIssueComments,
+    b: "ask-b",
+    code: "COMMENT_INVALID",
+    kept: {
+      label: "Question back on “Which approach?”",
+      request: askCommentRequest(RETRY_QUESTION, "Ship what, exactly?"),
+      subject: "clarification:ask-a",
+    },
+    name: "the question back",
+    reads: questionColumnReads(RETRY_QUESTIONS),
+    route: "/?item=ask-a",
+    words: "this ask takes no question back now",
+  },
+  {
+    a: "reply:ask-done",
+    answered: answerIssueComments,
+    b: "ask-b",
+    code: "COMMENT_INVALID",
+    kept: {
+      label: "Reply on “Which approach?”",
+      request: askCommentRequest(RETRY_SETTLED, "Thanks, shipping it."),
+      subject: "reply:ask-done",
+    },
+    name: "the reply",
+    reads: () => {
+      const reads = [
+        spyOn(api, "getInbox").mockResolvedValue([RETRY_OTHER]),
+        mockAskReads([RETRY_OTHER, RETRY_SETTLED]),
+        mockIssueReads(),
+        spyOn(api, "listMyReplies").mockResolvedValue({
+          as_of: "2026-10-12T00:00:00Z",
+          limit: 200,
+          offset: 0,
+          rows: [RETRY_THREAD],
+          total: 1,
+        }),
+      ];
+      return () => {
+        for (const read of reads) read.mockRestore();
+      };
+    },
+    route: "/?item=reply:ask-done",
+    words: "this thread takes no reply now",
+  },
+  {
+    a: "ask-a",
+    answered: answerAskHandOns,
+    b: "ask-b",
+    code: "ASK_NOT_OPEN",
+    kept: {
+      label: "Ask handed to bob",
+      request: askHandOnRequest("ask-a", "bob"),
+      subject: "hand-on:ask-a",
+    },
+    name: "the hand-on",
+    reads: questionColumnReads(RETRY_QUESTIONS),
+    route: "/?item=ask-a",
+    words: "only open asks may be handed to another person",
+  },
+  {
+    a: "ask-a",
+    answered: answerAskSnoozes,
+    b: "ask-b",
+    code: "SNOOZE_INVALID",
+    kept: {
+      label: "Ask snoozed",
+      request: askSnoozeRequest("ask-a", "2026-11-20T09:00:00Z"),
+      subject: "snooze:ask-a",
+    },
+    name: "the snooze",
+    reads: questionColumnReads(RETRY_QUESTIONS),
+    route: "/?item=ask-a",
+    words: "this ask cannot be snoozed",
+  },
+  {
+    a: "ask-c",
+    answered: answerAskAnswers,
+    b: "ask-b",
+    code: "CAP_EXCEEDED",
+    kept: {
+      label: "Approval of spec.md",
+      request: answerAskRequest("ask-c", answerAskInput(RETRY_APPROVAL, ["Approve"], "")),
+      subject: "approval:ask-c",
+    },
+    name: "the Inbox's Approve (scope request-approval)",
+    reads: () => {
+      const reads = [
+        spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]),
+        mockAskReads(RETRY_APPROVAL_ROWS),
+        mockIssueReads(),
+        spyOn(api, "getArtifact").mockResolvedValue(REVIEWED_DOCUMENT),
+        spyOn(api, "getArtifactVersion").mockReturnValue(new Promise<never>(() => {})),
+      ];
+      return () => {
+        for (const read of reads) read.mockRestore();
+      };
+    },
+    route: "/?group=none&item=ask-c",
+    words: "the request's documents would be too large to load",
+  },
+];
+
+/** Page 1 of the reload: `kept`'s write made in a page of its own until its request went out,
+ *  which its route never answers, and what the tab keeps of it then. */
+async function keptBeforeReload(
+  kept: InboxRetrySurface["kept"]
+): Promise<{ readonly key: string; readonly record: Record<string, unknown> }> {
+  const writes = writesOf(signedInClient());
+  try {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: kept.label,
+        made: "saved",
+        presentation: "indicator",
+        request: kept.request,
+        subject: kept.subject,
+      })
+      .catch(() => {});
+    await waitFor(() => expect(writes.rows()[0]?.sent).toBe(true));
+    const key = writes.rows()[0]?.key ?? "";
+    return { key, record: keptWriteOf(key) };
+  } finally {
+    writes.clear();
+  }
+}
+
+/** Every element of the render with role alert that says `words`. */
+function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
+}
+
+/** (c): the row of the write in Pending changes, where Pending changes shows one, has no alert
+ *  role. */
+function expectPendingChangesQuiet(): void {
+  const corner = screen.queryByTestId("pending-writes");
+  if (corner !== null) expect(within(corner).queryByRole("alert")).toBeNull();
+}
+
+/** Selects the row `id` and waits for the column to show it. */
+async function selectRow(user: UserEvent, id: string): Promise<void> {
+  await user.click(shortRow(id));
+  await waitFor(() => expect(selectedIds()).toEqual([id]));
+}
+
+/** (b), (f): the head or card drawn for A again shows Dispatch's words, with Retry where the
+ *  surface offers it - each of these offers it on its kept note - and the render holds no
+ *  element with role alert for the refusal. */
+async function expectShownAgainAsText(words: string): Promise<void> {
+  const said = await within(screen.getByTestId("inbox-pane")).findByText(words);
+  expect(
+    within(said.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+  ).toBeInTheDocument();
+  expect(alertsSaying(words)).toHaveLength(0);
+}
+
+for (const surface of INBOX_RETRY_SURFACES) {
+  for (const order of [1, 2] as const) {
+    const when =
+      order === 1
+        ? "order 1, refused after the move: A's row says it as its one alert, and the card drawn again says it as text"
+        : "order 2, refused before the move: the card where Retry was pressed says it as its one alert, and A's row and the card drawn again say it as text";
+    test(`refused own Retry in the Inbox: ${surface.name}, ${when}, and Pending changes has no alert`, async () => {
+      const user = userEvent.setup();
+      const narrow = widenToReadingPane();
+      const restoreReads = surface.reads();
+      const sent = surface.answered();
+      sent.mockImplementation(() => new Promise<never>(() => {}));
+      const { key, record } = await keptBeforeReload(surface.kept);
+      const { client, writes } = reloadWith(key, record);
+      const { unmount } = renderInbox(surface.route, {
+        beside: <PendingWritesIndicator />,
+        client,
+      });
+      try {
+        await waitFor(() => expect(selectedIds()).toEqual([surface.a]));
+        const pane = screen.getByTestId("inbox-pane");
+        const discard = await within(pane).findByRole("button", { name: "Discard" });
+        const note = discard.parentElement as HTMLElement;
+        expect(screen.queryByRole("alert")).toBeNull();
+        const refused = Promise.withResolvers<never>();
+        sent.mockImplementation(() => refused.promise);
+        await user.click(within(note).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(sent.mock.calls).toHaveLength(2));
+        const refuse = async () => {
+          await act(async () => {
+            refused.reject(new ApiError(422, { code: surface.code, error: surface.words }));
+            await refused.promise.catch(() => undefined);
+          });
+        };
+
+        if (order === 1) {
+          await selectRow(user, surface.b);
+          await refuse();
+          // (a): while B is selected, A's row says Dispatch's words as it says a refused press
+          // of the same kind, and the one alert for the refusal is inside A's row.
+          await waitFor(() => expect(alertsSaying(surface.words)).toHaveLength(1));
+          expect(shortRow(surface.a)).toContainElement(alertsSaying(surface.words)[0] ?? null);
+          expect(within(shortRow(surface.a)).getByText(surface.words)).toBeInTheDocument();
+          // (c)
+          expectPendingChangesQuiet();
+          // (b): A selected again: its head or card says the words as text, with Retry.
+          await selectRow(user, surface.a);
+          await expectShownAgainAsText(surface.words);
+          // (c)
+          expectPendingChangesQuiet();
+          return;
+        }
+
+        await refuse();
+        // (d): at the refusal the one alert for it is inside the head or card where Retry was
+        // pressed.
+        await waitFor(() => expect(alertsSaying(surface.words)).toHaveLength(1));
+        expect(screen.getByTestId("inbox-pane")).toContainElement(
+          alertsSaying(surface.words)[0] ?? null
+        );
+        // (c)
+        expectPendingChangesQuiet();
+        // (e): while B is selected, A's row says Dispatch's words, and no alert says them.
+        await selectRow(user, surface.b);
+        expect(await within(shortRow(surface.a)).findByText(surface.words)).toBeInTheDocument();
+        expect(alertsSaying(surface.words)).toHaveLength(0);
+        // (c)
+        expectPendingChangesQuiet();
+        // (f): A selected again: its head or card says the words as text, with Retry.
+        await selectRow(user, surface.a);
+        await expectShownAgainAsText(surface.words);
+        // (c)
+        expectPendingChangesQuiet();
+      } finally {
+        unmount();
+        narrow();
+        writes.clear();
+        sent.mockRestore();
+        restoreReads();
+      }
+    });
+  }
+}
 
 test("a row the reader defers hands the selection to the next one, and the last leaves no ?item=", async () => {
   const user = userEvent.setup();

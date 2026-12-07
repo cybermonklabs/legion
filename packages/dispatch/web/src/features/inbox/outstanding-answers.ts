@@ -18,7 +18,13 @@ import { askWritten } from "../../api/write-events";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedWriteOptions, type SubjectWrites, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { Write } from "../writes/write-store";
-import { type AskPress, pressAsk, useAskWrites, useInboxSubject } from "./ask-writes";
+import {
+  type AskPress,
+  type AskRetryRefusals,
+  pressAsk,
+  useAskWrites,
+  useInboxSubject,
+} from "./ask-writes";
 
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
  *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
@@ -52,8 +58,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
   /** Called when a kept write this hook retried via `kept.retry()` is refused by Dispatch
-   *  (`KeyedWriteOptions.onKeptError`). */
-  readonly onKeptError?: (error: Error, write: Write) => void;
+   *  (`KeyedWriteOptions.onKeptError`): `true` where the surface keeps that refusal in a store of
+   *  its own that outlives it, which the Inbox then holds nothing of. */
+  readonly onKeptError?: (error: Error, write: Write) => boolean | void;
   /** Called when a kept write of `drawnFor` that this hook instance did not press lands, with the
    *  body of the request `kept.retry()` made again (`KeyedWriteOptions.onKeptSuccess`). */
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
@@ -171,6 +178,10 @@ export interface OutstandingAnswerWrites {
   readonly out: ReadonlySet<string>;
   /** Whether the write pressed under `key` is a press of these writes (`AskWrites.owns`). */
   readonly owns: (key: string) => boolean;
+  /** Dispatch's refusals of a surface's own Retry of a kept write of this kind, held by ask
+   *  (`AskWrites.retries`), which each ask's row says the newest of while the reading column
+   *  shows another row (`AskShortRow`, `ThreadShortRow`). */
+  readonly retries: AskRetryRefusals;
   /** Whether `surface` made, or last retried, the newest press of `askId`: the one surface drawn
    *  for the ask whose late state of that press is its own (`useInboxSubject`). */
   readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
@@ -271,6 +282,7 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
         made.set(press, surface);
         writes.press(press);
       },
+      retries: writes.retries,
       retry: (askId: string, surface: PressSurface) => {
         const entry = writes.newest.get(askId);
         if (
@@ -340,7 +352,9 @@ const NO_INBOX = { owns: () => false } as const;
  * draws the row; and a card drawn for the ask after the reader moved away shows the write's
  * `…ing`, or its refusal and its Retry. Beside it the surface reads the writes of the subject it
  * is drawn for (`drawnFor`) that no press of the Inbox's made: one a reload kept, with its Retry
- * and Discard, or one out that holds the surface (`useInboxSubject`).
+ * and Discard, and with Dispatch's refusal of a surface's own Retry of it where the Inbox holds
+ * one for the subject (`AskRetryRefusals`), or one out that holds the surface
+ * (`useInboxSubject`).
  */
 export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
   inbox: OutstandingAnswerWrites | undefined,
@@ -360,6 +374,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
   // the late state of the ask's write is this surface's own only where this surface pressed it.
   const subject = useInboxSubject<TData>(
     inbox ?? NO_INBOX,
+    askId,
     {
       drawnFor: inbox === undefined ? undefined : options.drawnFor,
       onKeptError: options.onKeptError,

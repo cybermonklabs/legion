@@ -222,7 +222,13 @@ function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: 
  *
  * Past `SEND_DEADLINE_MS` the column says Dispatch has not confirmed the approval yet with Stop
  * trying; once stopped, or after a reload that interrupted a kept approval, it offers Retry under
- * the write's own key (and Discard for a kept one).
+ * the write's own key (and Discard for a kept one). Dispatch's refusal of that Retry of a kept
+ * approval is the column's one alert where the column is still drawn for the request when it
+ * comes (`keptRefusal`). Inside an Inbox the Inbox holds it with the request, under the
+ * Approve's own subject (`approval:<ask id>`, scope `request-approval`), apart from the answer
+ * card's (`AskRetryRefusals`): the request's row says it while the column shows another row, as
+ * its one alert where the column was gone when it came, and the column drawn again says it in
+ * its kept note, as plain text, with Retry and Discard.
  */
 export function ApprovalRequestReview({
   artifact,
@@ -264,15 +270,18 @@ export function ApprovalRequestReview({
         invalidateRequestDocuments(queryClient, press.ask.approval);
       }
     },
+    // A refusal for the form of The Spec is kept for the request, which outlives the column
+    // (`setFormRefusal`), so it answers `true`: an Inbox holds nothing of it a second time.
     onKeptError: (error) => {
       if (isSpecFormRefusal(error)) {
         setFormRefusal(formRefusalKey, { error, press: pressOn(refusalSurface, versions) });
-        return;
+        return true;
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         invalidateRequestDocuments(queryClient, ask.approval);
       }
       setKeptRefusal({ askId: ask.id, error });
+      return false;
     },
     onKeptSuccess: () => {
       setKeptRefusal(null);

@@ -417,14 +417,16 @@ export function useAskAnswerForm({
   // the card answers the same way. `targetAsk` is the ask the answer was to, `at` the press a
   // refusal of the form gives its focus back to, `isCurrent` whether the form is drawn for that
   // ask now, and `fromKept` whether no press of this form made it, so the card keeps the refusal
-  // to say (`keptRefusal`): it is no error of the form's own write.
+  // to say (`keptRefusal`): it is no error of the form's own write. It answers whether the
+  // refusal is kept for the request, which outlives the card (`setFormRefusal`), so an Inbox
+  // holds nothing of a kept answer's refusal of the form a second time (`onKeptError`).
   const handleAnswerRefusal = (
     error: Error,
     targetAsk: Ask,
     at: FormRefusalPress,
     isCurrent: boolean,
     fromKept: boolean
-  ) => {
+  ): boolean => {
     if (error instanceof ApiError && error.code === "ASK_EDITED") {
       if (isCurrent) {
         setAskChanged(true);
@@ -457,9 +459,10 @@ export function useAskAnswerForm({
       const reason = error.changesReason ?? "";
       setAnswerTextOf(targetAsk.id, (note) => withRefusalReason(reason, note));
       setFormRefusal(requestRefusalKey(targetAsk.id), { error, press: at });
-    } else if (fromKept) {
-      setKeptRefusal({ askId: targetAsk.id, error });
+      return true;
     }
+    if (fromKept) setKeptRefusal({ askId: targetAsk.id, error });
+    return false;
   };
   // The card says why an answer was refused, in the ask's own words, beside the draft it holds;
   // the shell's indicator shows the answer only while it is out. The row's removal from the
@@ -477,15 +480,14 @@ export function useAskAnswerForm({
     made: ASK_FORM_WORDS.stopped.answer_done,
     // A kept answer the card made again is refused as a press of the card is, for the ask and
     // the versions the card draws now.
-    onKeptError: (error) => {
+    onKeptError: (error) =>
       handleAnswerRefusal(
         error,
         ask,
         pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
         true,
         true
-      );
-    },
+      ),
     onKeptSuccess: (updatedAsk, _write, body) => {
       setKeptRefusal(null);
       setFormRefusal(requestRefusalKey(ask.id), undefined);
