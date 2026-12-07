@@ -25,22 +25,27 @@
 //     owner-cases-<case>-<arm>-<family>-<label>-<n> or controller-p0-<family>-<label>-<n>. It
 //     writes model.txt (each model the run's transcript names, `<provider>/<model>`, one a line),
 //     then either the rig error of unscored, or the scenario's score (its scorer of
-//     SCORED_SCORERS: score.json and judge-input.md), and the run's row.json (RunRow of
+//     SCORED_SCORERS: score.json and judge-input.md, and for owner-cases each item's one judge's
+//     judge-input-<item>.md), and the run's row.json (RunRow of
 //     scored-runs-contracts.ts: its clauses and its reach, an owner-cases run's replay records
 //     too, or its rig error), which it also prints as one line of JSON. A rig error takes away the
-//     run's score.json and judge-input.md. Run it again once judgment.json (owner-walk and
-//     controller-p0) or each panel's judgment-<n>.json (owner-cases, in its panel's directory:
-//     `panels`) is written: it reads the verdicts. Exit 0 for either row; 2 for a name of no
+//     run's score.json and its judges' inputs. Run it again once judgment.json (owner-walk and
+//     controller-p0) or each panel's judgment-<n>.json and each item's one judge's
+//     judgment-<item>.json (owner-cases, each in its judge's directory: `panels`) is written: it
+//     reads the verdicts. Exit 0 for either row; 2 for a name of no
 //     scored scenario's run.
 //   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
-//     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line. Each is
-//     a directory of a random name that holds a copy of the run's judge-input.md alone, under
+//     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line; then the
+//     directory of the one judge of each item of the run that has one (ownerCasesJudges,
+//     `attest-needs`): `judge <item>: <directory>`. Each is
+//     a directory of a random name that holds a copy of the run's judge-input.md alone, or of its
+//     judge-input-<item>.md as judge-input.md, under
 //     <work>/panels for the map's runs (`map`, <runs dir> <work>/maps/runs) and under
 //     <dir>/panel-dirs for the runs `rig.sh check-stored` unpacked into <dir>/checked (`stored`,
-//     <runs dir> <dir>/checked), whatever <dir> is named; <runs dir>/../panels/<name>/<n> links it.
-//     Give panel <n> its directory alone: it writes judgment-<n>.json there, and `runs --run`
-//     reads it from there.
+//     <runs dir> <dir>/checked), whatever <dir> is named; <runs dir>/../panels/<name>/<n> (or
+//     /<item>) links it. Give panel <n> its directory alone: it writes judgment-<n>.json there, and
+//     an item's judge judgment-<item>.json in its own; `runs --run` reads them from there.
 //   score.ts cells <runs dir> <scenario> [<counts json>]
 //     Each cell of the scenario's runs (its scorer of SCORED_SCORERS), one CellLine of JSON a line,
 //     from each run's row.json (and world.json, for owner-walk); stderr names each run that is in
@@ -50,7 +55,7 @@
 //     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
 //     head does not run; a count above those runs is refused. Then, for each set that did not run,
 //     one that head does not run (owner-cases.ts ownerCasesSet; a head that holds sub-owners runs
-//     none) or one of B3 and split whose case list holds no case (split today), and that it
+//     none) or one of B3 and split whose case list holds no case, and that it
 //     requires, a `set:<set>` cell, none of its required runs scored, with the reason it did not
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
@@ -83,9 +88,12 @@
 //     writes introduced a block pointer Dispatch would refuse, as the replay stand-in named them
 //     on the writes' lines, by name with those pointers; and how many filings the replay stored
 //     without Dispatch's near-copy check, and how many writes it stored that add or change a check
-//     block without Dispatch's rule of a check block's attributes, over the counted runs. An arm
+//     block without Dispatch's rule of a check block's attributes, over the counted runs; and, on
+//     the line of an arm whose cells count runs of split, `set split: ` and the pool its cases were
+//     drawn from (owner-cases.ts SPLIT_POOL). An arm
 //     left with no run case once the run cases of each set that did not run are taken out has no
-//     line: `r` where B3 does not run, and every arm where the source head holds sub-owners. The
+//     line: `r` where B3 does not run, `a` where split does not run, and every arm where the source
+//     head holds sub-owners. The
 //     line of an arm left with run cases that takes runs of a set that did not run, `h` for B3 and
 //     split, then ends with `; set <set>: not run: <reason>` for each such set, as that same source
 //     head decides it (`cells`), followed by `; verdict UNKNOWN` for a set that head requires; a
@@ -128,8 +136,13 @@ import {
   SharedRunsFile,
 } from "./judge-prompts";
 import { LabelFeatures } from "./label-features-contracts";
-import { ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
-import { ownerCasesPanels, PANEL_LAYOUTS } from "./owner-cases-panels";
+import { OWNER_CASES_ITEMS, ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
+import {
+  judgeInputFile,
+  ownerCasesJudges,
+  ownerCasesPanels,
+  PANEL_LAYOUTS,
+} from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
@@ -3670,7 +3683,13 @@ function scoreScoredRun(runsDir: string, name: string): void {
     };
   }
   if (row.outcome === "rig-error")
-    for (const file of ["score.json", "judge-input.md"])
+    for (const file of [
+      "score.json",
+      "judge-input.md",
+      ...OWNER_CASES_ITEMS.flatMap((item) =>
+        item.judge === undefined ? [] : [judgeInputFile(item.id)]
+      ),
+    ])
       rmSync(path.join(dir, file), { force: true });
   const text = JSON.stringify(RunRow.parse(row));
   writeFileSync(path.join(dir, "row.json"), `${text}\n`);
@@ -3897,6 +3916,8 @@ if (import.meta.main) {
     printing(() => {
       for (const { panel, dir } of ownerCasesPanels(runsDir, name, layout))
         console.log(`panel ${panel}: ${dir}`);
+      for (const { item, dir } of ownerCasesJudges(runsDir, name, layout))
+        console.log(`judge ${item}: ${dir}`);
     });
   } else if (command === "runs" && rest.length >= 1) {
     if (rest.length > 2) {

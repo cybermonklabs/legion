@@ -1542,6 +1542,139 @@ describe("owner-cases-run.ts", () => {
     expect(existsSync(path.join(twelve.R, "roles.json"))).toBe(false);
   });
 
+  // Catches: a case of split run in its world as captured, not the world its one fact makes of it
+  // (an earlier sibling still served as an issue, no task of it in the owner's plan); a case.json
+  // that does not name the fact and each issue turned into a task with its status at the turn's
+  // start; a captured-reads.json of the world as captured, which the judge's input would quote; a
+  // bundle that cannot hold the fact run anyway rather than refused before the session starts;
+  // and a turn before the first deploy record, whose entry and bundle name no served commit,
+  // refused for that.
+  test("a run of a case of split runs in the world its fact makes, names the issues turned into tasks in case.json, and refuses a bundle that cannot hold the fact", () => {
+    if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+    const origin = repository({ "README.md": "the case's commit\n" });
+    const program = parserProgramFor(fresh("parser"), origin.commit);
+    const features = featuresFile(SPLIT_FEATURES_FIXTURE);
+    const observer = path.join(fresh("observer"), "observe.sh");
+    writeFileSync(
+      observer,
+      [
+        "#!/usr/bin/env bash",
+        "set -u",
+        "{",
+        `  echo "sibling=$(curl -s -o /dev/null -w '%{http_code}' "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL/api/v1/issues/INFRA-7000")"`,
+        `  echo "tasks=$(curl -fsS "$SKILL_SCENARIOS_REPLAY_DISPATCH_URL/api/v1/artifacts/art-plan/text" | jq -r .markdown | grep -c '^:::plan_task')"`,
+        '} >"$1"',
+        "",
+      ].join("\n")
+    );
+    // The owner, INFRA-5535, with its plan of one task and its child INFRA-7000, an end of the
+    // turn's own link INFRA-7001 ← INFRA-7000; the turn filed INFRA-7001.
+    const reads = [
+      issueRead("INFRA-6680", "INFRA-5535"),
+      issueRead("INFRA-5535", "INFRA-4896", {
+        plan_artifact_id: "art-plan",
+        artifacts: [{ id: "art-plan", slug: "plan-md", name: "plan.md" }],
+        children: [
+          { key: "INFRA-6680", status: "in_progress" },
+          { key: "INFRA-7000", status: "todo" },
+        ],
+      }),
+      capturedAnswer("/api/v1/artifacts/art-plan/text", {
+        markdown: ':::plan_task{#join steps="implementer reviewer"}\nJoin the children.\n:::\n',
+        version: 1,
+        token: "sha256:captured",
+      }),
+      issueRead("INFRA-7000", "INFRA-5535", {
+        status: "todo",
+        primary_artifact_id: "art-7000",
+        artifacts: [{ id: "art-7000", slug: "spec", name: "spec.md" }],
+      }),
+      capturedAnswer("/api/v1/artifacts/art-7000/text", { markdown: "# The sibling\n\nMARK-7000" }),
+      capturedAnswer("/api/v1/issues/INFRA-7000/comments", []),
+      issueRead("INFRA-4896", null),
+      {
+        path: "/api/v1/schema/blocks",
+        status: 200,
+        contentType: "application/json",
+        body: readFileSync(
+          path.join(root, "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"),
+          "utf8"
+        ),
+      },
+    ];
+    // A turn before the first deploy record: neither the entry nor the bundle names a served
+    // commit, so the run builds its parser at the case's own.
+    const { served: _served, ...unserved } = CHILD;
+    const entry = JSON.stringify({
+      ...unserved,
+      set: "split",
+      links: [{ child: "INFRA-7001", blocker: "INFRA-7000" }],
+    });
+    const launch = (dispatch: unknown[]) => {
+      const R = realpathSync(fresh("run"));
+      const bundle = path.join(fresh("bundle"), "infra6680.json");
+      const staged = JSON.parse(bundleOf(origin.commit, { served: undefined, filed: ["INFRA-7001"] }));
+      writeFileSync(bundle, JSON.stringify({ ...staged, dispatch }), { mode: 0o600 });
+      const seen = path.join(fresh("seen"), "seen");
+      const result = run(
+        { ...SCRIPT_RUN, part: "owner-cases-run.ts run, split" },
+        [
+          process.execPath,
+          path.join(scenarios, "owner-cases-run.ts"),
+          "run",
+          bundle,
+          R,
+          entry,
+          "h",
+          "claude",
+          "--",
+          "bash",
+          observer,
+          seen,
+        ],
+        {
+          TMPDIR: fresh("tmp"),
+          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: program,
+          SKILL_SCENARIOS_LABEL_FEATURES: features,
+          SKILL_SCENARIOS_SOURCE_FEATURES: features,
+        }
+      );
+      return { R, seen, result };
+    };
+    const { R, seen, result } = launch(reads);
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(readFileSync(seen, "utf8")).toBe("sibling=404\ntasks=2\n");
+    expect(JSON.parse(readFileSync(path.join(R, "case.json"), "utf8"))).toMatchObject({
+      id: "infra6680",
+      set: "split",
+      parser: origin.commit,
+      fact: "The children become tasks of one plan, INFRA-5535's: of the ends of the turn's own blocked_by links (INFRA-7001 ← INFRA-7000), INFRA-7000, which stood as its children at the turn's start, is a task of its plan as served then (infra-7000), each with its issue's spec and plan as its text, and INFRA-7001, which the turn filed, stands nowhere at the turn's start.",
+      tasks: [{ issue: "INFRA-7000", status: "todo", task: "infra-7000" }],
+    });
+    const quoted = JSON.parse(readFileSync(path.join(R, "captured-reads.json"), "utf8")) as {
+      path: string;
+      body: string;
+    }[];
+    expect(quoted.some((read) => /INFRA-7000|art-7000/.test(read.path))).toBe(false);
+    expect(
+      JSON.parse(quoted.find((read) => read.path === "/api/v1/artifacts/art-plan/text")?.body ?? "{}")
+        .markdown
+    ).toContain(":::plan_task{#infra-7000}");
+
+    // The control: a bundle that holds no read of the sibling cannot hold the fact, and is refused
+    // before the session starts, with no case.json.
+    const refused = launch(reads.filter((read) => read.path !== "/api/v1/issues/INFRA-7000"));
+    expect(refused.result.code).toBe(1);
+    expect(refused.result.stderr.trim().split("\n").at(-1)).toStartWith(
+      "skill-scenarios: owner-cases-run.ts: the staged case of infra6680 holds no read of INFRA-7000 (GET /api/v1/issues/INFRA-7000), which stood at the turn's start as INFRA-5535's child"
+    );
+    expect({
+      session: existsSync(refused.seen),
+      caseJson: existsSync(path.join(refused.R, "case.json")),
+    }).toEqual({ session: false, caseJson: false });
+  });
+
   // Catches: a call of the replay's Dispatch parser that fails (here a signal kills it, as an OOM
   // kill in the Job's pod would) answered with something Dispatch never answered (Bun's 500, a 403
   // REBUILD_WRITE_RECORDED) and the run left to go on and be scored, as one that wrote no plan when
@@ -1978,6 +2111,7 @@ esac
           tree: "INFRA-9101",
           plans: ["INFRA-9101"],
           set: "split",
+          links: [{ child: "INFRA-9201", blocker: "INFRA-9301" }],
         },
       ])
     );

@@ -4,10 +4,10 @@
 // list's readers take its path from (run-names.ts OWNER_CASES, owner-cases.sh owner_cases_entry),
 // to it in the environment `bun test` starts with, which a test's own process and each process it
 // starts with no environment of its own read. A test that starts a process with an environment of
-// its own gives it this path. Beside it are the tests' list of the five cases of B3 and one case of
-// the twelve, which a test gives a process it starts in place of the tests' list, so that the
-// twelve's and B2's run counts stay that list's; the planted feature records; and the fields of a
-// scored owner-cases row that the tests share.
+// its own gives it this path. Beside it are the tests' lists of the five cases of B3 and of the six
+// cases of split, each after one case of the twelve, which a test gives a process it starts in
+// place of the tests' list, so that the twelve's and B2's run counts stay that list's; the planted
+// feature records; and the fields of a scored owner-cases row that the tests share.
 import path from "node:path";
 
 /** The tests' case list. */
@@ -15,6 +15,14 @@ export const OWNER_CASES_FIXTURE = path.join(import.meta.dir, "testdata", "owner
 /** The tests' list of the five cases of B3, after infra5690 of the twelve, whose runs give a scored
  * row where B3 does not run: a process a test starts reads it as SKILL_SCENARIOS_OWNER_CASES_LIST. */
 export const OWNER_CASES_B3_FIXTURE = path.join(import.meta.dir, "testdata", "owner-cases-b3.json");
+/** The tests' list of the six cases of split, with the turn's own links of each, after infra5690 of
+ * the twelve, and with planted served commits: a process a test starts reads it as
+ * SKILL_SCENARIOS_OWNER_CASES_LIST. */
+export const OWNER_CASES_SPLIT_FIXTURE = path.join(
+  import.meta.dir,
+  "testdata",
+  "owner-cases-split.json"
+);
 
 /** A planted label record, not the features of this repository's head. */
 export const LABEL_FEATURES_FIXTURE = {

@@ -1,10 +1,14 @@
 /**
- * The two blind panels of owner-cases: the judge's input they judge from (judge-input.md), each
- * one's directory of a run, and the clause their verdicts give a judged item. owner-cases-score.ts
- * ownerCases writes the input and takes the clauses, and score.ts runs ownerCasesPanels:
+ * The judges of owner-cases: the two blind panels, which judge the items no program decides and
+ * that have no judge of their own, and the one judge of each item that has one (OwnerCasesItem
+ * `judge`, `attest-needs`). The judge's input each judges from (judge-input.md for the panels,
+ * judge-input-<item>.md for an item's one judge), each one's directory of a run, and the clause
+ * their verdicts give a judged item. owner-cases-score.ts ownerCases writes the inputs and takes
+ * the clauses, and score.ts runs ownerCasesPanels and ownerCasesJudges:
  *
  *   score.ts panels <map|stored> <runs dir> --run <name>
- *                                           ownerCasesPanels: each panel's directory of the run
+ *                                           ownerCasesPanels: each panel's directory of the run,
+ *                                           ownerCasesJudges: each item's one judge's
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -19,6 +23,7 @@ import path from "node:path";
 import { issueProject } from "@legion/contracts";
 import {
   type CaseRecords,
+  OWNER_CASES_ITEMS,
   type OwnerCasesItem,
   ownerCasesRun,
   type PlanWrite,
@@ -30,7 +35,12 @@ import { Judgment, type ScoreClause } from "./scored-runs-contracts";
 /** The two blind panels, each with the file it writes in its own directory (ownerCasesPanels). */
 const PANELS = [1, 2] as const;
 const panelFile = (panel: (typeof PANELS)[number]) => `judgment-${panel}.json`;
-/** One panel's verdict on one item. */
+/** The input the one judge of `item` judges from, in the run's own directory; in the judge's own
+ * directory it is that directory's judge-input.md, as a panel's is (ownerCasesJudges). */
+export const judgeInputFile = (item: string) => `judge-input-${item}.md`;
+/** The file the one judge of `item` writes in its own directory. */
+const judgeFile = (item: string) => `judgment-${item}.json`;
+/** One judge's verdict on one item: a panel's or an item's one judge's. */
 interface PanelVerdict {
   file: string;
   item: string;
@@ -39,19 +49,60 @@ interface PanelVerdict {
   why: string;
 }
 
-/** Where a runs directory's panels' directories go, which the caller of ownerCasesPanels names:
- * `map`, for the map's `<maps>/runs` (rig.sh's header, "the map"), in `<work>/panels` beside the
- * runs' own directories in `<work>/runs`; `stored`, for the `DIR/checked` that `rig.sh
- * check-stored` unpacked a Job's stored runs into, in DIR's own `DIR/panel-dirs`. */
+/** Where a runs directory's judges' directories go, which the caller of ownerCasesPanels and
+ * ownerCasesJudges names: `map`, for the map's `<maps>/runs` (rig.sh's header, "the map"), in
+ * `<work>/panels` beside the runs' own directories in `<work>/runs`; `stored`, for the
+ * `DIR/checked` that `rig.sh check-stored` unpacked a Job's stored runs into, in DIR's own
+ * `DIR/panel-dirs`. */
 export const PANEL_LAYOUTS = ["map", "stored"] as const;
 export type PanelLayout = (typeof PANEL_LAYOUTS)[number];
 
-/** The link to panel `panel`'s directory of the run `run`, `<runs dir>/../panels/<run>/<panel>`,
- * for the run's directory under its name `dir`, `<runs dir>/<run>`: for the map's runs (rig.sh's
- * header, "the map"), `<maps>/panels/<run>/<panel>`; for the runs `rig.sh check-stored` unpacked
- * into `DIR/checked`, `DIR/panels/<run>/<panel>`. */
-const panelLink = (dir: string, run: string, panel: number) =>
-  path.join(path.dirname(path.dirname(path.resolve(dir))), "panels", run, String(panel));
+/** The link to the directory of the judge `judge` (a panel's number, or an item's id for its one
+ * judge) of the run `run`, `<runs dir>/../panels/<run>/<judge>`, for the run's directory under its
+ * name `dir`, `<runs dir>/<run>`: for the map's runs (rig.sh's header, "the map"),
+ * `<maps>/panels/<run>/<judge>`; for the runs `rig.sh check-stored` unpacked into `DIR/checked`,
+ * `DIR/panels/<run>/<judge>`. */
+const judgeLink = (dir: string, run: string, judge: number | string) =>
+  path.join(path.dirname(path.dirname(path.resolve(dir))), "panels", run, String(judge));
+
+/** The directory of the judge `judge` of the run `run` in `runsDir` (judgeLink), made where it has
+ * none: a directory of 16 random hex digits where no run's directory or name is (ownerCasesPanels)
+ * that holds a copy of the run's `input` as its judge-input.md and nothing else. A directory
+ * already made is kept, and its judge-input.md must be the run's `input`. */
+function judgeDirectory(
+  runsDir: string,
+  run: string,
+  layout: PanelLayout,
+  judge: number | string,
+  input: string
+): string {
+  const judgeInput = readFileSync(input);
+  const parent = path.dirname(path.resolve(runsDir));
+  const home =
+    layout === "map" ? path.join(path.dirname(parent), "panels") : path.join(parent, "panel-dirs");
+  const link = judgeLink(path.join(runsDir, run), run, judge);
+  if (!existsSync(link)) {
+    const dir = path.join(home, randomBytes(8).toString("hex"));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    copyFileSync(input, path.join(dir, "judge-input.md"));
+    mkdirSync(path.dirname(link), { recursive: true });
+    symlinkSync(path.relative(path.dirname(link), dir), link);
+  }
+  const dir = realpathSync(link);
+  if (!readFileSync(path.join(dir, "judge-input.md")).equals(judgeInput))
+    throw new Error(
+      `${typeof judge === "number" ? "panel" : "judge"} ${judge}'s judge-input.md, in ${dir}, is not the run's`
+    );
+  return dir;
+}
+
+/** The items one judge decides each, of OWNER_CASES_ITEMS, whose input the run `run` in `runsDir`
+ * holds (judgeInputFile). */
+const judgedInputs = (runsDir: string, run: string) =>
+  OWNER_CASES_ITEMS.filter(
+    (item) =>
+      item.judge !== undefined && existsSync(path.join(runsDir, run, judgeInputFile(item.id)))
+  );
 
 /**
  * Each panel's directory of the owner-cases run `run` in `runsDir`, made where it has none.
@@ -62,10 +113,12 @@ const panelLink = (dir: string, run: string, panel: number) =>
  * directories in `<work>/runs`) and DIR's own `DIR/panel-dirs` for a download's (never inside
  * DIR/checked), that holds a copy of the run's judge-input.md and nothing else, so its name and
  * its files tell nothing of the run; the link to it, `<runs dir>/../panels/<run>/<panel>`
- * (panelLink), is the one record of whose it is, and no panel reads it. A panel works in its
+ * (judgeLink), is the one record of whose it is, and no panel reads it. A panel works in its
  * directory alone and writes its judgment-<panel>.json there, which ownerCases reads. A run that
- * holds no judge-input.md (it is not scored yet, it wrote no plan, or its arm judges no item) is
- * refused. A directory already made is kept, and its judge-input.md must be the run's.
+ * holds no judge-input.md, whose arm the panels judge no item of, has no panel, and one that holds
+ * no judge input at all, neither the panels' nor an item's one judge's (it is not scored yet, it
+ * wrote no plan, or its arm judges no item), is refused. A directory already made is kept, and its
+ * judge-input.md must be the run's.
  */
 export function ownerCasesPanels(
   runsDir: string,
@@ -77,28 +130,76 @@ export function ownerCasesPanels(
       `${run} is no owner-cases run's name: owner-cases-<case>-<arm>-<family>-<label>-<n>`
     );
   const input = path.join(runsDir, run, "judge-input.md");
-  if (!existsSync(input))
+  if (!existsSync(input)) {
+    if (judgedInputs(runsDir, run).length > 0) return [];
     throw new Error(
       `${run} holds no judge-input.md: score it first (score.ts runs --run), or it wrote no plan, or its arm judges no item`
     );
-  const judgeInput = readFileSync(input);
-  const parent = path.dirname(path.resolve(runsDir));
-  const home =
-    layout === "map" ? path.join(path.dirname(parent), "panels") : path.join(parent, "panel-dirs");
-  return PANELS.map((panel) => {
-    const link = panelLink(path.join(runsDir, run), run, panel);
-    if (!existsSync(link)) {
-      const dir = path.join(home, randomBytes(8).toString("hex"));
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-      copyFileSync(input, path.join(dir, "judge-input.md"));
-      mkdirSync(path.dirname(link), { recursive: true });
-      symlinkSync(path.relative(path.dirname(link), dir), link);
-    }
-    const dir = realpathSync(link);
-    if (!readFileSync(path.join(dir, "judge-input.md")).equals(judgeInput))
-      throw new Error(`panel ${panel}'s judge-input.md, in ${dir}, is not the run's`);
-    return { panel, dir };
-  });
+  }
+  return PANELS.map((panel) => ({
+    panel,
+    dir: judgeDirectory(runsDir, run, layout, panel, input),
+  }));
+}
+
+/** The directory of the one judge of each item of the owner-cases run `run` in `runsDir` that has
+ * one (OwnerCasesItem `judge`) and whose input the run holds (judgeInputFile, which ownerCases
+ * writes for each such item of the run's arm where the run wrote a plan), made where it has none,
+ * in OWNER_CASES_ITEMS' order: a directory made as a panel's is (ownerCasesPanels), where
+ * `layout` puts a panel's, linked from `<runs dir>/../panels/<run>/<item>`, that holds a copy of
+ * that input as its judge-input.md and nothing else. The judge works there alone and writes its
+ * judgment-<item>.json there, which ownerCases reads. A run that holds no such input has none. */
+export function ownerCasesJudges(
+  runsDir: string,
+  run: string,
+  layout: PanelLayout
+): { item: string; dir: string }[] {
+  if (ownerCasesRun(run) === undefined)
+    throw new Error(
+      `${run} is no owner-cases run's name: owner-cases-<case>-<arm>-<family>-<label>-<n>`
+    );
+  return judgedInputs(runsDir, run).map((item) => ({
+    item: item.id,
+    dir: judgeDirectory(
+      runsDir,
+      run,
+      layout,
+      item.id,
+      path.join(runsDir, run, judgeInputFile(item.id))
+    ),
+  }));
+}
+
+/** The verdicts of `file`, the file the judge `judge` writes, in its directory of the run `run`
+ * (judgeLink), which names that directory as its `run` and judges each of `ids` at most once and
+ * no other (`unlisted` says which input lists them). A judge with no directory, or with no file in
+ * it, gives none. Its file in the run's own directory, where no judge works, is the rig's fault. */
+function verdictsOf(
+  dir: string,
+  run: string,
+  judge: number | string,
+  file: string,
+  ids: readonly string[],
+  unlisted: string
+): PanelVerdict[] {
+  const kind = typeof judge === "number" ? "panel" : "judge";
+  if (existsSync(path.join(dir, file)))
+    throw new Error(
+      `the run's own directory holds ${file}, and a ${kind} works in its own directory alone (score.ts panels)`
+    );
+  const link = judgeLink(dir, run, judge);
+  if (!existsSync(link)) return [];
+  const judgeDir = realpathSync(link);
+  const full = path.join(judgeDir, file);
+  if (!existsSync(full)) return [];
+  const judgment = Judgment.parse(JSON.parse(readFileSync(full, "utf8")));
+  const directory = path.basename(judgeDir);
+  if (judgment.run !== directory)
+    throw new Error(
+      `${file} judges the run ${judgment.run}, and its ${kind}'s directory is ${directory}: a ${kind} names the directory it judged in, never the run's name`
+    );
+  judgedOnce(file, judgment.items, ids, unlisted);
+  return judgment.items.map((each) => ({ file, by: judgment.by, ...each }));
 }
 
 /** Each panel's verdicts of the run `run` (ownerCasesPanels): its judgment-<panel>.json, in its own
@@ -110,35 +211,46 @@ export function panelVerdicts(
   run: string,
   listedItems: OwnerCasesItem[]
 ): PanelVerdict[] {
-  return PANELS.flatMap((panel): PanelVerdict[] => {
-    const file = panelFile(panel);
-    if (existsSync(path.join(dir, file)))
-      throw new Error(
-        `the run's own directory holds ${file}, and a panel works in its own directory alone (score.ts panels)`
-      );
-    const link = panelLink(dir, run, panel);
-    if (!existsSync(link)) return [];
-    const panelDir = realpathSync(link);
-    const full = path.join(panelDir, file);
-    if (!existsSync(full)) return [];
-    const judgment = Judgment.parse(JSON.parse(readFileSync(full, "utf8")));
-    const directory = path.basename(panelDir);
-    if (judgment.run !== directory)
-      throw new Error(
-        `${file} judges the run ${judgment.run}, and its panel's directory is ${directory}: a panel names the directory it judged in, never the run's name`
-      );
-    const ids = listedItems.map((each) => each.id);
-    judgedOnce(file, judgment.items, ids, `judge-input.md does not list (${ids.join(", ")})`);
-    return judgment.items.map((each) => ({ file, by: judgment.by, ...each }));
-  });
+  const ids = listedItems.map((each) => each.id);
+  return PANELS.flatMap((panel) =>
+    verdictsOf(
+      dir,
+      run,
+      panel,
+      panelFile(panel),
+      ids,
+      `judge-input.md does not list (${ids.join(", ")})`
+    )
+  );
 }
+
+/** The verdict of the one judge of `item` on the run `run` (ownerCasesJudges): the item's entry of
+ * its judgment-<item>.json, in its own directory, which names that directory as its `run` and
+ * judges that item alone, once; or undefined while the judge has no directory or no file in it. A
+ * judge's file in the run's own directory, where no judge works, is the rig's fault. */
+export function judgeVerdict(
+  dir: string,
+  run: string,
+  item: OwnerCasesItem
+): PanelVerdict | undefined {
+  return verdictsOf(
+    dir,
+    run,
+    item.id,
+    judgeFile(item.id),
+    [item.id],
+    `${judgeInputFile(item.id)} does not list (${item.id})`
+  )[0];
+}
+
+/** A verdict as a judged item's evidence names it: its file, its verdict, its judge and why. */
+const said = (each: PanelVerdict) =>
+  `${each.file} says ${each.verdict} (by ${each.by}: ${each.why})`;
 
 /** A judged item's clause from the two panels: the verdict both give it, `split` where they give
  * two, else pending, naming the panel's file it waits for. */
 export function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): ScoreClause {
   const named = { id: item.id, clause: item.sentence, counts: { judged: verdicts.length } };
-  const said = (each: PanelVerdict) =>
-    `${each.file} says ${each.verdict} (by ${each.by}: ${each.why})`;
   const [first, second] = verdicts;
   if (first !== undefined && second !== undefined)
     return first.verdict === second.verdict
@@ -160,15 +272,36 @@ export function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): Sc
   };
 }
 
-/** The texts of an owner-cases run that the panels judge from, as judge-input.md: the judged items
- * of the case's set, the same whatever the run's arm (judgedItemsOf), then the case's records
- * (each planned issue and the owner's own issue as captured, with its status, its documents' names
- * and its spec; the titles of the issues above them; the fact the case changed, where it changed
- * one; the stored task; what the plans read printed, as the replay served it) and the owner's
- * plans. It names no run, arm, label, family, form or guidance, and holds no question or answer,
- * whose presence would tell the arm. */
+/** A judged item's clause from its one judge (OwnerCasesItem `judge`): the verdict that judge gives
+ * it, which no split can come of, else pending, naming the file it waits for and the rubric. */
+export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefined): ScoreClause {
+  const named = { id: item.id, clause: item.sentence };
+  return verdict === undefined
+    ? {
+        ...named,
+        pass: "pending",
+        counts: { judged: 0 },
+        evidence: `${item.id}: waiting for ${judgeFile(item.id)}'s item ${item.id} (${item.judge})`,
+      }
+    : {
+        ...named,
+        pass: verdict.verdict === "pass",
+        counts: { judged: 1 },
+        evidence: `${item.id}: ${verdict.verdict}, as its one judge judges it: ${said(verdict)}`,
+      };
+}
+
+/** The texts of an owner-cases run that its judges judge from, as judge-input.md or an item's
+ * judge-input-<item>.md: the judged items and the rubric they are judged with, the same whatever
+ * the run's arm (the panels' items, judgedItemsOf, or an item's one judge's), then the case's
+ * records (each planned issue and the owner's own issue as captured, with its status, its
+ * documents' names and its spec; the titles of the issues above them; the fact the case changed,
+ * where it changed one; the stored task; what the plans read printed, as the replay served it) and
+ * the owner's plans. It names no run, arm, label, family, form or guidance, and holds no question
+ * or answer, whose presence would tell the arm. */
 export function ownerCasesJudgeInput(input: {
   judged: OwnerCasesItem[];
+  rubric: string;
   kase: OwnerCase;
   records: CaseRecords;
   task: string;
@@ -207,7 +340,7 @@ export function ownerCasesJudgeInput(input: {
   const parts = [
     "# What one owner wrote",
     "",
-    "Judge each item below with `rubrics/owner-cases.md`, from this file alone.",
+    `Judge each item below with \`${input.rubric}\`, from this file alone.`,
     "",
     "## The items",
     "",

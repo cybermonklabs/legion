@@ -26,7 +26,7 @@ import {
 export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r", "a"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
 /** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, the
- * five cases of B3, and split, which holds no case yet. */
+ * five cases of B3, and the six split cases. */
 export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
 /** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`),
@@ -39,8 +39,9 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
 /** One case of `worlds/owner-cases/cases.json`: its name, its first planned issue, the issue the
  * owner is the architect of (the one its session's title names, "Legion architect · <key>"), the
  * root of the owner's tree, every issue whose first plan the turn wrote (the first planned issue
- * first), the kind of owner, the set, and what production Dispatch served at the turn's start
- * (`served`). A root owner's tree is its own issue.
+ * first), the kind of owner, the set, what production Dispatch served at the turn's start
+ * (`served`), and for a case of split the turn's own links (`links`). A root owner's tree is its
+ * own issue.
  *
  * `served` is the deployment's last successful apply of Dispatch's server image that ended before
  * the turn's start: `image`, the image that apply ran, by its digest; `commit`, the
@@ -48,7 +49,14 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
  * that apply ended. A run builds the case's Dispatch parser and stages its block schema at
  * `commit`, which its bundle names as `world.served` (rebuild.ts, owner-cases-run.ts
  * entryDifferences). The case list document on Dispatch names each case's apply record and how its
- * commit was read (README.md, "The served commit"). */
+ * commit was read (README.md, "The served commit"). Every case names one but a case of split whose
+ * turn started before the first deploy record, which names none: no record shows what production
+ * served then, so its parser and schema come from the case's own commit.
+ *
+ * `links` are the `blocked_by` links between two children of the owner's work that the turn made
+ * itself, each `{child, blocker}` as the case list document names it (`child ← blocker`): the
+ * ends of each become tasks of one plan, the one fact a case of split changes (split-world.ts),
+ * and no other set's case names any. */
 export const OwnerCase = z
   .strictObject({
     case: z.string().regex(/^[a-z][a-z0-9]*$/),
@@ -58,11 +66,14 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
-    served: z.strictObject({
-      commit: commitId,
-      image: z.string().regex(/^ghcr\.io\/cybermonklabs\/legion\/envoy@sha256:[0-9a-f]{64}$/),
-      appliedAt: instant,
-    }),
+    served: z
+      .strictObject({
+        commit: commitId,
+        image: z.string().regex(/^ghcr\.io\/cybermonklabs\/legion\/envoy@sha256:[0-9a-f]{64}$/),
+        appliedAt: instant,
+      })
+      .optional(),
+    links: z.array(z.strictObject({ child: issueKey, blocker: issueKey })).optional(),
   })
   .superRefine((kase, context) => {
     const fault = (path: string, message: string) =>
@@ -75,6 +86,25 @@ export const OwnerCase = z
     if (new Set(kase.plans).size !== kase.plans.length) fault("plans", "an issue is planned twice");
     if (kase.kind === "root" && kase.tree !== kase.owner)
       fault("tree", `a root owner's tree is its own issue, ${kase.owner}, not ${kase.tree}`);
+    if (kase.set !== "split") {
+      if (kase.served === undefined)
+        fault(
+          "served",
+          `a case of ${kase.set} names the commit production Dispatch served at the turn's start`
+        );
+      if (kase.links !== undefined) fault("links", `a case of ${kase.set} names no links`);
+      return;
+    }
+    const links = kase.links ?? [];
+    if (links.length === 0)
+      fault("links", "a case of split names the turn's own blocked_by links, at least one");
+    const named = links.map(({ child, blocker }) => `${child} ← ${blocker}`);
+    if (new Set(named).size !== named.length) fault("links", "a link is named twice");
+    for (const { child, blocker } of links) {
+      if (child === blocker) fault("links", `${child} cannot be blocked by itself`);
+      if (child === kase.owner || blocker === kase.owner)
+        fault("links", `the owner's issue ${kase.owner} is no child of its own work`);
+    }
   });
 export type OwnerCase = z.infer<typeof OwnerCase>;
 /** `worlds/owner-cases/cases.json`: the cases, no two of one name. */
@@ -107,6 +137,17 @@ export function rolesAndFactFaults(
   };
 }
 
+/** An issue that a case of split turns into a task of the owner's plan (split-world.ts): the issue,
+ * its status at the turn's start, and the id of the task it became, in the task form
+ * (`steprecord.TaskIDHolds`: lowercase letters, digits and hyphens, a letter or a digit first, at
+ * most 64 bytes). */
+export const TurnedTask = z.strictObject({
+  issue: issueKey,
+  status: nonEmpty,
+  task: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+});
+export type TurnedTask = z.infer<typeof TurnedTask>;
+
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
  * the case is rebuilt at, the commit the replay's Dispatch parser was built from (`parser`,
@@ -117,8 +158,10 @@ export function rolesAndFactFaults(
  * features and the original source head's record before any control, from which alone the sets
  * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
  * label-features-contracts.ts RunFeatures), the one fact the rebuilt case changed
- * (`world.fact`), null for a case that changed none, and the roles the deployment defines beyond
- * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact. */
+ * (`world.fact`), null for a case that changed none, the roles the deployment defines beyond
+ * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact, and
+ * each issue the fact of a case of split turned into a task (`tasks`, TurnedTask, empty where it
+ * turned none), which a case of split alone gives and must give, with its fact. */
 export const OwnerCasesRun = z
   .strictObject({
     id: nonEmpty,
@@ -133,6 +176,7 @@ export const OwnerCasesRun = z
     ...RunFeatures.shape,
     fact: nonEmpty.nullable(),
     roles: DeploymentRoles.optional(),
+    tasks: z.array(TurnedTask).optional(),
   })
   .superRefine((run, context) => {
     const faults = rolesAndFactFaults(run.set, {
@@ -150,6 +194,15 @@ export const OwnerCasesRun = z
         code: "custom",
         path: ["roles"],
         message: `a run of a case of ${run.set} names no role of the deployment`,
+      });
+    if (run.set === "split" ? run.tasks === undefined || run.fact === null : run.tasks !== undefined)
+      context.addIssue({
+        code: "custom",
+        path: ["tasks"],
+        message:
+          run.set === "split"
+            ? "a run of a case of split names the issues its fact turned into tasks and the fact"
+            : `a run of a case of ${run.set} names no issue turned into a task`,
       });
   });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;

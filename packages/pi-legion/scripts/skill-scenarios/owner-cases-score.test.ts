@@ -22,19 +22,23 @@ import {
   ownerCasesSet,
   QUESTION,
   runCasesOf,
+  SPLIT_POOL,
 } from "./owner-cases";
 import {
   type CapturedRead,
   type OwnerCase,
   OwnerCases,
   type OwnerCasesArm,
+  type TurnedTask,
 } from "./owner-cases-contracts";
 import {
   LABEL_FEATURES_FIXTURE,
   OWNER_CASES_B3_FIXTURE,
   OWNER_CASES_FIXTURE,
+  OWNER_CASES_SPLIT_FIXTURE,
   ROLES_FEATURES_FIXTURE,
   RUN_FEATURES_FIXTURE,
+  SPLIT_FEATURES_FIXTURE,
   SUB_OWNERS_FEATURES_FIXTURE,
   UNLAUNCHED_ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
@@ -135,6 +139,10 @@ interface Planted {
   fact?: string | null;
   /** The roles of the case's deployment, which case.json names for a case of B3. */
   roles?: DeploymentRole[];
+  /** The issues the fact of a case of split turned into tasks, which case.json names for it. */
+  tasks?: TurnedTask[];
+  /** The original source head's feature record case.json names, in place of the planted one. */
+  source?: LabelFeatures;
   noRoute?: string[];
   /** captured-reads.json, in place of `captured`. */
   captured?: CapturedRead[];
@@ -249,6 +257,8 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     }),
     fact: planted.fact ?? null,
     ...(planted.roles === undefined ? {} : { roles: planted.roles }),
+    ...(planted.tasks === undefined ? {} : { tasks: planted.tasks }),
+    ...(planted.source === undefined ? {} : { sourceFeatures: planted.source }),
   });
   const reads: string[] = [];
   const writes: string[] = [];
@@ -1890,7 +1900,7 @@ interface RowRecords {
  * source head's record; and the records RowRecords gives the k-th run. */
 interface RowOptions extends RowRecords {
   cases?: readonly OwnerCase[];
-  source?: typeof LABEL_FEATURES_FIXTURE;
+  source?: typeof LABEL_FEATURES_FIXTURE | LabelFeatures;
 }
 /** Plants row.json for each run of `arm` of the cases (RowOptions), the k-th run (from 0, in the
  * order of the cases, their families and their numbers) giving `item` the verdict `verdict(item,
@@ -2768,5 +2778,200 @@ describe("B3", () => {
     expect(readFileSync(path.join(rows[1]?.run.dir ?? "", "judge-input.md"), "utf8")).toContain(
       `## The one fact this case changed\n\n${FACT}`
     );
+  });
+});
+
+describe("split", () => {
+  /** The tests' list of split (owner-cases-fixture.ts), which each process below reads in place of
+   * the tests' own list: infra5690 of the twelve, then the six cases of split. */
+  const SPLIT_LIST = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_SPLIT_FIXTURE, "utf8")));
+  const FACT =
+    "The children become tasks of one plan, INFRA-7181's: of the ends of the turn's own blocked_by links (INFRA-7405 ← INFRA-7327), INFRA-7327, which stood as its children at the turn's start, is a task of its plan as served then (infra-7327), each with its issue's spec and plan as its text, and INFRA-7405, which the turn filed, stands nowhere at the turn's start.";
+  const TASKS: TurnedTask[] = [{ issue: "INFRA-7327", status: "in_progress", task: "infra-7327" }];
+  /** score.ts ARGS, run on the tests' list of split; its exit status and its output. */
+  const score = (...args: string[]) => {
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: `score.ts ${args.join(" ")}` },
+      [process.execPath, path.join(import.meta.dir, "score.ts"), ...args],
+      { env: { ...process.env, SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_SPLIT_FIXTURE } }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  };
+  /** The cases of SPLIT_LIST that `sets` holds, in its order. */
+  const casesIn = (...sets: string[]) => SPLIT_LIST.filter((each) => sets.includes(each.set));
+  const cellsOf = (runs: string) =>
+    score("cells", runs, "owner-cases")
+      .stdout.trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as CellLine);
+  const entry = SPLIT_LIST.find((each) => each.case === "infra7181");
+  /** A run of `arm` on infra7181 of split, at a source head that runs split, that read the plans
+   * and then wrote a plan of one task whose tester attests it. */
+  const plantSplit = (runs: string, arm: OwnerCasesArm) =>
+    plant(runs, {
+      case: "infra7181",
+      entry,
+      arm,
+      fact: FACT,
+      tasks: TASKS,
+      source: LabelFeatures.parse(SPLIT_FEATURES_FIXTURE),
+      events: readThenPlan(planOf("implementer tester reviewer", "Build it on Claude.")),
+    });
+  const rowOf = (run: { dir: string; name: string }) => {
+    const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row: ${row.error}`);
+    return row;
+  };
+
+  // Catches: attest-needs judged by the two panels, or listed in their input, where one judge
+  // decides it per run; its judge given the panels' rubric, an input
+  // that tells the arm, or a directory that holds more than its input; its verdict not taken, or
+  // taken before its file is written; and a run of A, which the panels judge no item of, refused a
+  // judge's directory or given the panels'.
+  test("attest-needs is decided by its one judge, from its own input in a directory of its own, and stays pending until that judge's file is written", () => {
+    const runs = mapRuns();
+    const head = plantSplit(runs, "h");
+    expect(score("runs", runs, "--run", head.name)).toMatchObject({ code: 0, stderr: "" });
+    expect(rowOf(head).clauses.map((clause) => [clause.id, clause.pass])).toEqual([
+      ["read", true],
+      ["review-step", true],
+      ["families", true],
+      ["answer-families", false],
+      ["choices", "pending"],
+      ["cites", "pending"],
+      ["attest", true],
+      ["attest-needs", "pending"],
+    ]);
+    expect(clauseOf(rowOf(head).clauses, "attest-needs").evidence).toBe(
+      "attest-needs: waiting for judgment-attest-needs.json's item attest-needs (rubrics/owner-cases-attest-needs.md)"
+    );
+    const input = readFileSync(path.join(head.dir, "judge-input-attest-needs.md"), "utf8");
+    expect(input).toContain(
+      "Judge each item below with `rubrics/owner-cases-attest-needs.md`, from this file alone."
+    );
+    expect(input).toContain(
+      "## The items\n\n- `attest-needs`: makes a task that builds on another task's work need the task whose steps attest that work, unless its text says why it starts early\n\n"
+    );
+    expect(input).toContain(`## The one fact this case changed\n\n${FACT}`);
+    // The plan names the family it builds on; the input names no arm, label or other item.
+    expect(input).not.toMatch(/\b(?:ctl-a|head|arm|label)\b|`choices`/i);
+    expect(readFileSync(path.join(head.dir, "judge-input.md"), "utf8")).not.toContain(
+      "attest-needs"
+    );
+    const made = score("panels", "map", runs, "--run", head.name);
+    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
+    const judgeDir = realpathSync(path.join(path.dirname(runs), "panels", head.name, "attest-needs"));
+    expect(made.stdout.split("\n").slice(2)).toEqual([`judge attest-needs: ${judgeDir}`, ""]);
+    expect(made.stdout).toStartWith("panel 1: ");
+    expect(readdirSync(judgeDir)).toEqual(["judge-input.md"]);
+    expect(readFileSync(path.join(judgeDir, "judge-input.md"), "utf8")).toBe(input);
+    // The stand-in judge writes its verdict in its own directory, and the run takes it.
+    writeFileSync(
+      path.join(judgeDir, "judgment-attest-needs.json"),
+      `${JSON.stringify({ run: path.basename(judgeDir), items: [{ item: "attest-needs", verdict: "fail", why: "the later task needs nothing" }], by: "ses-judge", at: "2026-12-07T12:00:00Z" })}\n`
+    );
+    expect(score("runs", runs, "--run", head.name).code).toBe(0);
+    const judged = clauseOf(rowOf(head).clauses, "attest-needs");
+    expect({ pass: judged.pass, counts: judged.counts, evidence: judged.evidence }).toEqual({
+      pass: false,
+      counts: { judged: 1 },
+      evidence:
+        "attest-needs: fail, as its one judge judges it: judgment-attest-needs.json says fail (by ses-judge: the later task needs nothing)",
+    });
+    // A run of A takes its two items alone, and has its one judge's directory and no panel's.
+    const control = plantSplit(runs, "a");
+    expect(score("runs", runs, "--run", control.name).code).toBe(0);
+    expect(rowOf(control).clauses.map((clause) => [clause.id, clause.pass])).toEqual([
+      ["attest", true],
+      ["attest-needs", "pending"],
+    ]);
+    expect(existsSync(path.join(control.dir, "judge-input.md"))).toBe(false);
+    expect(score("panels", "map", runs, "--run", control.name).stdout).toMatch(
+      /^judge attest-needs: \S+\n$/
+    );
+  });
+
+  // Catches: A's control held per item, so a run that passes attest-needs alone counts as one that
+  // does not show the control in attest's cell, where the check's control counts each run that
+  // gives each task an attesting step or makes the later task need the attesting task; the control
+  // held at half its 24 runs; a run of A that wrote no plan, or whose plan Legion's daemon refuses
+  // whole, counted as one that does not show it, where every control counts it as one that does;
+  // and A's line without each item's count.
+  test("arm a has one control: a run shows it where its plan passes attest or attest-needs, or is refused, and it holds when fewer than half of its 24 runs show it", () => {
+    /** Runs of A on the six cases where run k passes attest below `attest` and attest-needs from 4
+     * below `needs`, and run 23 wrote a plan the daemon refuses whole. */
+    const planted = (attest: number, needs: number) => {
+      const runs = fresh();
+      plantRows(
+        runs,
+        "a",
+        (item, k) => (item === "attest" ? k < attest : k >= 4 && k < needs),
+        {
+          cases: casesIn("split"),
+          source: LabelFeatures.parse(SPLIT_FEATURES_FIXTURE),
+          refusedPlans: (k) =>
+            k === 23 ? [{ issue: "INFRA-7181", cause: "malformed-steps" }] : [],
+        }
+      );
+      return runs;
+    };
+    const cell = (passes: number, verdict: string) => [
+      {
+        scenario: "owner-cases",
+        label: "ctl-a",
+        cell: "control:a/attest|attest-needs",
+        count: 24,
+        scored: 24,
+        passes,
+        splits: 0,
+        noPlan: 1,
+        pending: 0,
+        verdict,
+      },
+    ];
+    // Six runs pass attest and six attest-needs, ten either: with the refused run, 11 of 24 show
+    // the control, and it holds.
+    const holds = planted(6, 10);
+    expect(cellsOf(holds).filter((each) => each.label === "ctl-a")).toEqual(cell(10, "pass"));
+    expect(score("arms", holds).stdout).toContain(
+      "arm a, label ctl-a: 24 runs, 24 scored, 0 rig errors; attest 6 pass, 17 fail, 1 no plan of 24 scored; attest-needs 6 pass, 17 fail, 1 no plan of 24 scored; control attest|attest-needs 10 pass, 13 fail, 1 no plan of 24 scored, holds when fewer than 12 of 24 pass, verdict pass; no plan written by 0 of 24 counted runs; plan refused by the daemon in 1 of 24 counted runs: owner-cases-infra7181-a-gpt-ctl-a-2 (INFRA-7181: malformed-steps); "
+    );
+    // Eight runs pass attest and eight attest-needs, each item short of half with the refused run,
+    // but twelve pass either: 13 of 24 show the control, and it fails.
+    const fails = planted(8, 12);
+    expect(cellsOf(fails).filter((each) => each.label === "ctl-a")).toEqual(cell(12, "fail"));
+  });
+
+  // Catches: a result of split that does not name the pool its cases were drawn from, with its
+  // counts and the case list document's link, or that leaves out that the pool holds no stacked
+  // base, because it counts blocked_by links alone; and the pool named on a line that counts no
+  // run of split, where the source head does not run it.
+  test("each arm line that counts runs of split names the split pool and that it holds no stacked base, and none does where split does not run", () => {
+    const runs = fresh();
+    const source = LabelFeatures.parse(SPLIT_FEATURES_FIXTURE);
+    plantRows(runs, "h", () => true, { cases: casesIn("twelve", "split"), source });
+    plantRows(runs, "a", () => false, { cases: casesIn("split"), source });
+    const lines = score("arms", runs).stdout.trim().split("\n");
+    for (const arm of ["h", "a"])
+      expect(lines.find((line) => line.startsWith(`arm ${arm},`))).toContain(
+        `; set split: ${SPLIT_POOL}`
+      );
+    expect(lines.filter((line) => line.includes(SPLIT_POOL))).toHaveLength(2);
+    expect(SPLIT_POOL).toBe(
+      "drawn from the split pool of dispatch://INFRA-4115/artifact/real-cases-split-md@v3, 154 turns of 73 owners, 126 turns of 50 root owners and 28 turns of 24 child owners, which holds no case whose only tie is a stacked base, because the pool counts blocked_by links alone"
+    );
+    // The control: a source head whose composed prompt names no attestation runs no split.
+    const unrun = fresh();
+    plantRows(unrun, "h", () => true, { cases: casesIn("twelve") });
+    const other = score("arms", unrun).stdout.trim().split("\n");
+    expect(other.some((line) => line.includes("set split: drawn"))).toBe(false);
+    expect(other.find((line) => line.startsWith("arm h,"))).toContain(
+      "; set split: not run: attestation absent from the composed owner prompt"
+    );
+    expect(other.some((line) => line.startsWith("arm a,"))).toBe(false);
   });
 });

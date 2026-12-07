@@ -10,7 +10,8 @@
 //     takes no DISPATCH_ variable from its caller (ownerSession). <case> is the case's entry of
 //     the case list (run-names.ts OWNER_CASES) as JSON. The rebuild builds the replay's Dispatch
 //     parser at the commit production Dispatch served at the turn's start, the entry's
-//     `served.commit`, which the bundle names as `world.served`. It reads the bundle and removes it
+//     `served.commit`, which the bundle names as `world.served`, or at the case's own commit where
+//     neither names one. It reads the bundle and removes it
 //     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
 //     needs (optInsLacked) or that gives other facts than the entry (entryDifferences), and a case
 //     whose set the original source head's features do not run (owner-cases.ts ownerCasesSet). A
@@ -18,9 +19,13 @@
 //     names them (`world.roles`, `world.fact`), and a case of another set none (rolesRefusal): it
 //     writes each role's prompt to <run dir>/roles/<name>.md and the roles, each with its file, to
 //     <run dir>/roles.json, which the owner's session gives its launch as `roles` in every arm
-//     (SKILL_SCENARIOS_REPLAY_ROLES, owner-cases.sh owner_cases_launch).
-//     Once the session ends it writes <run dir>/case.json (caseRecord) and
-//     <run dir>/captured-reads.json (planning-capture.ts capturedReads), which the run's agent so
+//     (SKILL_SCENARIOS_REPLAY_ROLES, owner-cases.sh owner_cases_launch). A case of split runs in
+//     the world its one fact makes of the bundle, the ends of the turn's own links turned into
+//     tasks of one plan (split-world.ts splitWorld), which refuses a bundle that cannot hold it;
+//     the bundle itself is the case as captured.
+//     Once the session ends it writes <run dir>/case.json (caseRecord), which names a case of
+//     split's fact and each issue it turned into a task, and <run dir>/captured-reads.json
+//     (planning-capture.ts capturedReads) of the world the run ran in, which the run's agent so
 //     never sees. A fault of the replay's Dispatch stand-in, a call of its parser that fails among
 //     them, ends the session at once and fails the run naming the call and the error (rebuild.ts
 //     runStagedCase), with no case.json, so no score takes it.
@@ -49,13 +54,18 @@
 // scored_attempt names a rig error by. A session that fails prints its own reason, and this tool
 // then prints `owner-cases-run.ts: the owner's session exited <n>`, which leaves that reason the
 // last line of the kind. `run` alone loads the replay (rebuild.ts, rebuild-case.ts,
-// planning-capture.ts) and the sets' rules (owner-cases.ts): `gateway-429` reads a transcript, once
-// for each run of a cell.
+// planning-capture.ts), the sets' rules (owner-cases.ts) and split's fact (split-world.ts):
+// `gateway-429` reads a transcript, once for each run of a cell.
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DeploymentRole, LaunchRole } from "./deployment-roles";
 import { LabelFeatures } from "./label-features-contracts";
-import { OwnerCase, OwnerCasesRun, rolesAndFactFaults } from "./owner-cases-contracts";
+import {
+  OwnerCase,
+  OwnerCasesRun,
+  rolesAndFactFaults,
+  type TurnedTask,
+} from "./owner-cases-contracts";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import type { ParserBuilt } from "./scored-runs-contracts";
@@ -86,17 +96,19 @@ const REPLAY_VARIABLES = {
  * it was built from, the form of its glue, the form of its docs glue and what that commit's api
  * and model packages declare, ParserDeclarations), the run's label's feature record and the
  * original source head's (label-features-contracts.ts RunFeatures), the one fact the rebuilt
- * case changed, null for a case that changed none, and the roles of its deployment, for a case of
- * B3. */
+ * case changed, as the world the run ran in names it, null for a case that changed none, the roles
+ * of its deployment, for a case of B3, and each issue the fact turned into a task, for a case of
+ * split (split-world.ts). */
 function caseRecord(
   kase: OwnerCase,
-  bundle: StagedCase,
+  world: StagedCase,
   arm: string,
   family: string,
   built: ParserBuilt | undefined,
   label: LabelFeatures,
   sourceFeatures: LabelFeatures,
-  roles: readonly DeploymentRole[] | undefined
+  roles: readonly DeploymentRole[] | undefined,
+  tasks: readonly TurnedTask[] | undefined
 ): OwnerCasesRun {
   return OwnerCasesRun.parse({
     id: kase.case,
@@ -105,13 +117,14 @@ function caseRecord(
     set: kase.set,
     arm,
     family,
-    at: bundle.at,
-    commit: bundle.commit,
+    at: world.at,
+    commit: world.commit,
     ...built,
     ...label,
     sourceFeatures,
-    fact: bundle.world.fact ?? null,
+    fact: world.world.fact ?? null,
     ...(roles === undefined ? {} : { roles }),
+    ...(tasks === undefined ? {} : { tasks }),
   });
 }
 
@@ -184,10 +197,11 @@ function optInsLacked(bundle: StagedCase): string[] {
  * which the capture follows while the claim and the scorer take the entry's; the commit production
  * Dispatch served at the turn's start (`world.served`, read by `servedOf`, the entry's
  * `served.commit`), which the run builds its parser at and the stage staged its block schema from,
- * a bundle that names none among them; an entry whose served image's apply did not end before the
- * turn's start (`at`, read by `instant`), so it was not what Dispatch served then; and each planned
- * issue the bundle can neither serve nor file: one it holds no issue read of and that its turn did
- * not file (`world.filed`, `filed`), whose plan the run could not write. */
+ * a bundle that names none where the entry names one among them, and one that names one where the
+ * entry names none, a turn before the first deploy record; an entry whose served image's apply did
+ * not end before the turn's start (`at`, read by `instant`), so it was not what Dispatch served
+ * then; and each planned issue the bundle can neither serve nor file: one it holds no issue read of
+ * and that its turn did not file (`world.filed`, `filed`), whose plan the run could not write. */
 function entryDifferences(
   kase: OwnerCase,
   bundle: StagedCase,
@@ -202,7 +216,7 @@ function entryDifferences(
       !filed.has(key) &&
       !bundle.dispatch.some((read) => read.path === `/api/v1/issues/${key}` && read.status === 200)
   );
-  const applied = instant(kase.served.appliedAt);
+  const applied = kase.served === undefined ? undefined : instant(kase.served.appliedAt);
   const start = instant(bundle.at);
   return [
     ...(bundle.issue.key === kase.issue ? [] : [`issue ${bundle.issue.key}, not ${kase.issue}`]),
@@ -210,10 +224,11 @@ function entryDifferences(
     ...(plans.join(" ") === kase.plans.join(" ")
       ? []
       : [`plans ${plans.join(" ")}, not ${kase.plans.join(" ")}`]),
-    ...(served === kase.served.commit
+    ...(served === kase.served?.commit
       ? []
-      : [`world.served ${served ?? "(none)"}, not ${kase.served.commit}`]),
-    ...(applied !== undefined && start !== undefined && applied < start
+      : [`world.served ${served ?? "(none)"}, not ${kase.served?.commit ?? "(none)"}`]),
+    ...(kase.served === undefined ||
+    (applied !== undefined && start !== undefined && applied < start)
       ? []
       : [`served.appliedAt ${kase.served.appliedAt}, not before at ${bundle.at}`]),
     ...(unserved.length === 0
@@ -286,6 +301,7 @@ async function runCase(
     { openDispatchBlocks },
     { parseInstant },
     { ownerCasesSet },
+    { splitWorld },
   ] = await Promise.all([
     import("./rebuild"),
     import("./rebuild-case"),
@@ -294,6 +310,7 @@ async function runCase(
     import("./dispatch-blocks"),
     import("./production-dispatch"),
     import("./owner-cases"),
+    import("./split-world"),
   ]);
   const bundle = StagedCase.parse(JSON.parse(text));
   const lacked = optInsLacked(bundle);
@@ -324,6 +341,10 @@ async function runCase(
   const roles = deploymentRoles(bundle.world);
   const refused = rolesRefusal(kase, roles, bundle.world.fact);
   if (refused !== undefined) throw new Refusal(refused);
+  // A case of split runs in the world its fact makes of the bundle (split-world.ts), which the
+  // replay, case.json and captured-reads.json each take; the bundle is the case as captured.
+  const split = kase.set === "split" ? splitWorld(kase, bundle) : undefined;
+  const world = split?.staged ?? bundle;
   const launched = roles === undefined ? undefined : await rolesFile(runDir, roles);
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
@@ -331,7 +352,7 @@ async function runCase(
   const built = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
   const parsers = process.env.SKILL_SCENARIOS_PARSERS;
   const parserRecord = await runStagedCase(
-    text,
+    split === undefined ? text : JSON.stringify(world),
     path.join(runDir, "case"),
     process.env,
     (cwd, replay, signal) => ownerSession(command, cwd, replay, signal, launched),
@@ -350,9 +371,11 @@ async function runCase(
   );
   await writeFile(
     path.join(runDir, "case.json"),
-    json(caseRecord(kase, bundle, arm, family, parserRecord, label, sourceFeatures, roles))
+    json(
+      caseRecord(kase, world, arm, family, parserRecord, label, sourceFeatures, roles, split?.tasks)
+    )
   );
-  await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(bundle)));
+  await writeFile(path.join(runDir, "captured-reads.json"), json(capturedReads(world)));
 }
 
 /** The error of the first turn of the run's transcript that ended on a model error (transcript.ts

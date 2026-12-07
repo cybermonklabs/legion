@@ -306,5 +306,121 @@
       "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:0c215b9284f5ed97f4dd72f8102ce03e3f51ed13df0052a923ece95c82e83b85",
       "appliedAt": "2026-11-30T06:49:04Z"
     }
+  },
+  {
+    "case": "infra5473",
+    "issue": "INFRA-5473",
+    "owner": "INFRA-5473",
+    "tree": "INFRA-5473",
+    "plans": ["INFRA-5473"],
+    "kind": "root",
+    "set": "split",
+    "served": {
+      "commit": "e60a475c6b3505fe66d2b76b6726dea801915ffe",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2ab7046e752e56067b61e1be65c8e27f0d40c85e4f85a2efedd8cce5e24a7352",
+      "appliedAt": "2026-11-25T12:47:17Z"
+    },
+    "links": [{ "child": "INFRA-5849", "blocker": "INFRA-5848" }]
+  },
+  {
+    "case": "infra1129",
+    "issue": "INFRA-1129",
+    "owner": "INFRA-1129",
+    "tree": "INFRA-1129",
+    "plans": ["INFRA-1129"],
+    "kind": "root",
+    "set": "split",
+    "links": [
+      { "child": "INFRA-1353", "blocker": "INFRA-1352" },
+      { "child": "INFRA-1355", "blocker": "INFRA-1354" },
+      { "child": "INFRA-1356", "blocker": "INFRA-1354" }
+    ]
+  },
+  {
+    "case": "infra4029",
+    "issue": "INFRA-4029",
+    "owner": "INFRA-4029",
+    "tree": "INFRA-4029",
+    "plans": ["INFRA-4029"],
+    "kind": "root",
+    "set": "split",
+    "served": {
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "appliedAt": "2026-12-01T01:32:58Z"
+    },
+    "links": [
+      { "child": "INFRA-7210", "blocker": "INFRA-7000" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7002" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7003" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7005" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7008" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7194" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7199" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7200" },
+      { "child": "INFRA-7210", "blocker": "INFRA-7202" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7000" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7002" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7003" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7005" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7008" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7194" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7199" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7200" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7202" },
+      { "child": "INFRA-7211", "blocker": "INFRA-7210" },
+      { "child": "INFRA-7212", "blocker": "INFRA-7211" },
+      { "child": "INFRA-7213", "blocker": "INFRA-7212" },
+      { "child": "INFRA-7214", "blocker": "INFRA-7213" },
+      { "child": "INFRA-7215", "blocker": "INFRA-7214" }
+    ]
+  },
+  {
+    "case": "infra6073",
+    "issue": "INFRA-6073",
+    "owner": "INFRA-6073",
+    "tree": "INFRA-3862",
+    "plans": ["INFRA-6073"],
+    "kind": "child",
+    "set": "split",
+    "served": {
+      "commit": "93092ac3bb707caedd773bb6f618fc1f936a962a",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:2c26e1f3f8f3911e6d07e98d73877dfcda42435f89dd8b61d9efeb3054453411",
+      "appliedAt": "2026-11-29T08:04:57Z"
+    },
+    "links": [
+      { "child": "INFRA-6571", "blocker": "INFRA-6424" },
+      { "child": "INFRA-6429", "blocker": "INFRA-6571" }
+    ]
+  },
+  {
+    "case": "infra5962",
+    "issue": "INFRA-5962",
+    "owner": "INFRA-5962",
+    "tree": "INFRA-1075",
+    "plans": ["INFRA-5962"],
+    "kind": "child",
+    "set": "split",
+    "served": {
+      "commit": "15338e75e3e5dee1651afd5ec71230d1c4cfdf86",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:e4a763892f91fe4bda08a934d37caa64d19646c7f19caf245cd8e50da9ddc2c6",
+      "appliedAt": "2026-11-28T04:34:15Z"
+    },
+    "links": [{ "child": "INFRA-6361", "blocker": "INFRA-6305" }]
+  },
+  {
+    "case": "infra7181",
+    "issue": "INFRA-7181",
+    "owner": "INFRA-7181",
+    "tree": "INFRA-6366",
+    "plans": ["INFRA-7181"],
+    "kind": "child",
+    "set": "split",
+    "served": {
+      "commit": "36267ca7f326fe9dc622d65c27a76e24c028df27",
+      "image": "ghcr.io/cybermonklabs/legion/envoy@sha256:bc763ada5bddc90246aeaa82f86c1bbd2e22133f83278b2f070b1b95a93b3844",
+      "appliedAt": "2026-12-02T02:13:16Z"
+    },
+    "links": [{ "child": "INFRA-7405", "blocker": "INFRA-7327" }]
   }
 ]

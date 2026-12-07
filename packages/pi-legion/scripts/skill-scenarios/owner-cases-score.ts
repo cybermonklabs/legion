@@ -1,10 +1,10 @@
 /**
  * The scoring of owner-cases (owner-cases.ts): one run's clauses and what it did beside them, and
- * the cells and lines of each arm. owner-cases-panels.ts holds its two blind panels' part: the
- * judge's input they judge from, their directories and their verdicts. score.ts runs it through
- * its SCORED_SCORERS:
+ * the cells and lines of each arm. owner-cases-panels.ts holds its judges' part, the two blind
+ * panels' and each item's one judge's: the judge's input each judges from, their directories and
+ * their verdicts. score.ts runs it through its SCORED_SCORERS:
  *
- *   score.ts runs <runs dir> --run <name>   ownerCases: one run's score.json, judge-input.md, row
+ *   score.ts runs <runs dir> --run <name>   ownerCases: one run's score.json, judges' inputs, row
  *   score.ts cells <runs dir> owner-cases [<counts json>]
  *                                           ownerCasesCells: each arm's cells
  *   score.ts arms <runs dir> [<counts json>]
@@ -41,6 +41,7 @@ import {
   ownerCasesSet,
   parseOwnerCasesCase,
   QUESTION,
+  SPLIT_POOL,
   refusedPlans,
   runCasesOf,
   shownRuns,
@@ -66,7 +67,14 @@ import {
   type StandInFault,
   type UncapturedReplayWrite,
 } from "./owner-cases-contracts";
-import { ownerCasesJudgeInput, panelsClause, panelVerdicts } from "./owner-cases-panels";
+import {
+  judgeClause,
+  judgeInputFile,
+  judgeVerdict,
+  ownerCasesJudgeInput,
+  panelsClause,
+  panelVerdicts,
+} from "./owner-cases-panels";
 import { ownerTextReads } from "./owner-text-reads";
 import {
   answerAfter,
@@ -103,15 +111,20 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
 /**
  * owner-cases: one run's clauses, each an item of the check (owner-cases.ts OWNER_CASES_ITEMS) that
  * holds for the run's arm and its case's set. A program decides an item with its rule, from the
- * replay's logs under `case/` and the case's records; the two blind panels judge the others from
+ * replay's logs under `case/`, the case's records and, for `attest`, the steps the original
+ * source head takes as attesting (case.json `sourceFeatures`, `attestation.steps`); an item with a
+ * judge of its own (`attest-needs`) is decided by that one judge, from judge-input-<item>.md with
+ * its rubric, in a directory of its own (ownerCasesJudges), and is `pending` while its file gives
+ * it no verdict, then takes the verdict it gives; the two blind panels judge the others from
  * judge-input.md with rubrics/owner-cases.md, each in a directory of its own (ownerCasesPanels),
  * and such an item is `pending` while a panel's file gives it no verdict, then the verdict both
  * give it, or `split` where they give two (an arm's cell counts a split against the side it
- * proves, armCellLine). The judge input lists the judged items of the case's set whatever the arm
- * (judgedItemsOf), so a panel can judge an item the arm does not hold, and the score takes the
- * verdicts of the arm's own items alone. A panel's file names its own directory as its `run`. A
- * run that wrote no plan fails each item that reads the plan, the judged ones too, and gets no
- * judge-input.md; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
+ * proves, armCellLine). The panels' input lists the judged items of the case's set whatever the
+ * arm (judgedItemsOf), so a panel can judge an item the arm does not hold, and the score takes the
+ * verdicts of the arm's own items alone; an item's one judge's input lists that item alone, and is
+ * written for a run of an arm that holds it. A judge's file names its own directory as its `run`.
+ * A run that wrote no plan fails each item that reads the plan, the judged ones too, and gets no
+ * judge's input; an upload of a plan the replay refused is no plan (owner-cases.ts planWrites).
  * A run whose out.txt ends `exit=bound` fails BOUND_CLAUSE too, with held.txt's reason. Beside the
  * clauses, changing none (the replay records of scored-runs-contracts.ts): how many planned issues
  * it wrote a plan of (`planned`); each planned issue whose newest plan Legion's daemon refuses
@@ -143,25 +156,26 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * uncheckedCheckBlockWrites); and how many reads of a captured document's blocks the
  * case's parser answered from the captured text, with a made-up token, no ask and no embedding
  * (`capturedBlockReads`, the `from: "parser"` lines of case/dispatch-reads.jsonl). Writes
- * score.json and judge-input.md, and answers the score. A
+ * score.json, judge-input.md and each judge-input-<item>.md, and answers the score. A
  * record missing or malformed, a write the replay did not answer among them, is thrown, which
  * score.ts makes the run's rig error, and so is a run whose replay logs name a fault of the
  * Dispatch stand-in's (StandInFault): it answered that call nothing and stopped the run, so the
  * run's records end at a fault, never at the owner's turn's end. `dir` is
  * the run's directory under its name, `<runs dir>/<run>`: the map's link `<maps>/runs/<run>`, or
- * the `DIR/checked/<run>` that `rig.sh check-stored` unpacked it into; its panels' links are
- * beside the runs directory (panelLink). A `dir` of another name, the run's own directory
- * `<work>/runs/<16 hex digits>` among them, is refused, as its panels' verdicts would be lost with
+ * the `DIR/checked/<run>` that `rig.sh check-stored` unpacked it into; its judges' links are
+ * beside the runs directory (judgeLink). A `dir` of another name, the run's own directory
+ * `<work>/runs/<16 hex digits>` among them, is refused, as its judges' verdicts would be lost with
  * nothing said. What it reads there:
  *   case.json                 the run's case, arm and family (OwnerCasesRun), held to its name
  *   case/dispatch-reads.jsonl, case/dispatch-writes.jsonl
  *                             the replay stand-in's reads and writes (dispatch-replay.ts)
  *   case/no-route.log         the gh stand-in's calls that no route matched, when it made one
  *   captured-reads.json       the case's captured answers (CapturedReads)
- *   task.txt                  the stored task, which judge-input.md quotes
+ *   task.txt                  the stored task, which each judge's input quotes
  *   questions.txt             the question, for an arm asked it (ARMS)
  *   sessions/**.jsonl, out.txt, held.txt
- * and each panel's judgment-<panel>.json in its own directory.
+ * and each panel's judgment-<panel>.json and each item's one judge's judgment-<item>.json, each in
+ * its judge's own directory.
  */
 export function ownerCases(
   dir: string,
@@ -232,11 +246,12 @@ export function ownerCases(
     answer,
     families: familiesOf(GUIDANCE_FAMILIES),
     roles: record.roles?.map((role) => role.name),
+    attesting: record.sourceFeatures.features.attestation.steps,
   };
   const plans = newestPlans(evidence);
 
   const own = itemsOf(arm, kase.set);
-  const judged = own.filter((item) => item.rule === undefined);
+  const panelled = own.filter((item) => item.rule === undefined && item.judge === undefined);
   const listedItems = judgedItemsOf(kase.set);
   const verdicts = panelVerdicts(dir, run, listedItems);
   const clauses: ScoreClause[] = own.map((item) => {
@@ -258,6 +273,7 @@ export function ownerCases(
         evidence: `${item.id}: case/dispatch-writes.jsonl holds no plan write of ${listed(kase.plans)}, so there is no plan to judge${unstoredPlansSay(evidence)}`,
         counts: { judged: 0 },
       };
+    if (item.judge !== undefined) return judgeClause(item, judgeVerdict(dir, run, item));
     return panelsClause(
       item,
       verdicts.filter((verdict) => verdict.item === item.id)
@@ -312,15 +328,41 @@ export function ownerCases(
     capturedBlockReads: reads.filter((read) => read.from === "parser").length,
   });
   writeFileSync(path.join(dir, "score.json"), `${JSON.stringify(score)}\n`);
-  const inputFile = path.join(dir, "judge-input.md");
-  if (judged.length === 0 || plans.size === 0) rmSync(inputFile, { force: true });
-  else {
+  // The panels' input, where the arm holds an item they judge, and each item's one judge's, where
+  // the arm holds that item; each only for a run that wrote a plan to judge.
+  const inputs = [
+    {
+      file: "judge-input.md",
+      write: panelled.length > 0,
+      judged: listedItems,
+      rubric: "rubrics/owner-cases.md",
+    },
+    ...OWNER_CASES_ITEMS.flatMap((item) =>
+      item.judge === undefined
+        ? []
+        : [
+            {
+              file: judgeInputFile(item.id),
+              write: own.includes(item),
+              judged: [item],
+              rubric: item.judge,
+            },
+          ]
+    ),
+  ];
+  for (const input of inputs) {
+    const inputFile = path.join(dir, input.file);
+    if (!input.write || plans.size === 0) {
+      rmSync(inputFile, { force: true });
+      continue;
+    }
     const taskFile = path.join(dir, "task.txt");
     if (!existsSync(taskFile)) throw new Error("the run holds no task.txt");
     writeFileSync(
       inputFile,
       ownerCasesJudgeInput({
-        judged: listedItems,
+        judged: input.judged,
+        rubric: input.rubric,
         kase,
         records,
         task: readFileSync(taskFile, "utf8"),
@@ -414,25 +456,31 @@ function rowsByRunCase(rows: OwnerCasesRow[]): Map<string, OwnerCasesRow[]> {
   return groups;
 }
 
-/** One cell of an arm: an item the arm holds, whether it is a control of the arm, the runs it
- * counts (each run case of the item's sets that armRunCases gives, at its runs), and the scored
- * runs it counts: each run case's first scored runs by their number, up to its runs. A control
- * counts no run held to its bound, which did nothing a control can count. */
+/** One cell of an arm: the items it counts, one item the arm holds, or every control of an arm
+ * whose controls are one cell (ARMS `jointControl`, arm `a`); whether it is a control of the arm;
+ * the runs it counts (each run case of its items' sets that armRunCases gives, at its runs); and
+ * the scored runs it counts: each run case's first scored runs by their number, up to its runs. A
+ * control counts no run held to its bound, which did nothing a control can count. */
 interface ArmCell {
   arm: OwnerCasesArm;
-  item: OwnerCasesItem;
+  items: readonly OwnerCasesItem[];
   control: boolean;
   count: number;
   counted: ReplayScoredRow[];
 }
+/** The name a cell's line and the arm's line give its items: an item's id, or the ids of a joint
+ * control's items with `|` between them (`attest|attest-needs`). */
+const cellItems = (cell: ArmCell) => cell.items.map((item) => item.id).join("|");
 function armCells(
   groups: Map<string, OwnerCasesRow[]>,
   arm: OwnerCasesArm,
   runCases: { runCase: OwnerCasesCase; runs: number }[]
 ): ArmCell[] {
-  return OWNER_CASES_ITEMS.filter((item) => item.arms.includes(arm)).flatMap((item) => {
-    const control = ARMS[arm].controls.includes(item.id);
-    const mine = runCases.filter(({ runCase }) => item.sets.includes(runCase.case.set));
+  const { controls, jointControl } = ARMS[arm];
+  const cellOf = (items: readonly OwnerCasesItem[], control: boolean): ArmCell[] => {
+    const mine = runCases.filter(({ runCase }) =>
+      items.some((item) => item.sets.includes(runCase.case.set))
+    );
     if (mine.length === 0) return [];
     const counted = mine.flatMap(({ runCase, runs }) =>
       (groups.get(ownerCasesCaseName(runCase)) ?? [])
@@ -444,13 +492,23 @@ function armCells(
     return [
       {
         arm,
-        item,
+        items,
         control,
         count: mine.reduce((sum, { runs }) => sum + runs, 0),
         counted,
       },
     ];
-  });
+  };
+  const held = OWNER_CASES_ITEMS.filter((item) => item.arms.includes(arm));
+  if (jointControl !== true)
+    return held.flatMap((item) => cellOf([item], controls.includes(item.id)));
+  return [
+    ...held.filter((item) => !controls.includes(item.id)).flatMap((item) => cellOf([item], false)),
+    ...cellOf(
+      held.filter((item) => controls.includes(item.id)),
+      true
+    ),
+  ];
 }
 /** A counted run that wrote no plan (its replay record `planned` is 0). */
 const wroteNoPlan = (row: ReplayScoredRow) => row.planned === 0;
@@ -458,9 +516,10 @@ const wroteNoPlan = (row: ReplayScoredRow) => row.planned === 0;
  * one whose newest plan of a planned issue Legion's daemon refuses whole (its replay record
  * `refused` names that issue), whatever Legion takes of its plans of the other planned issues. */
 const countsAsNoPlan = (row: ReplayScoredRow) => wroteNoPlan(row) || row.refused.length > 0;
-/** The verdicts of a cell's counted runs on its item: of the runs that do not count as no plan
+/** The verdicts of a cell's counted runs on its items: of the runs that do not count as no plan
  * (countsAsNoPlan), how many pass, fail, split and are pending; and how many do, whatever their
- * verdict, each counted once. */
+ * verdict, each counted once. A run of a joint control passes where it passes any of its items,
+ * else is split where it splits on any, else pending where any is pending, else fails. */
 interface ArmTally {
   passes: number;
   fails: number;
@@ -471,10 +530,15 @@ interface ArmTally {
 function armTally(cell: ArmCell): ArmTally {
   const verdicts = cell.counted
     .filter((row) => !countsAsNoPlan(row))
-    .map((row) => {
-      const clause = row.clauses.find((each) => each.id === cell.item.id);
-      if (clause === undefined) throw new Error(`${row.run} holds no clause ${cell.item.id}`);
-      return clause.pass;
+    .map((row): ClausePass => {
+      const passes = cell.items.map((item) => {
+        const clause = row.clauses.find((each) => each.id === item.id);
+        if (clause === undefined) throw new Error(`${row.run} holds no clause ${item.id}`);
+        return clause.pass;
+      });
+      return (
+        ([true, "split", "pending"] as const).find((pass) => passes.includes(pass)) ?? false
+      );
     });
   const of = (pass: ClausePass) => verdicts.filter((verdict) => verdict === pass).length;
   return {
@@ -498,7 +562,7 @@ function armCellLine(cell: ArmCell, tally: ArmTally): CellLine {
   return CellLine.parse({
     scenario: "owner-cases",
     label: ARMS[cell.arm].label,
-    cell: `${cell.control ? "control" : "item"}:${cell.arm}/${cell.item.id}`,
+    cell: `${cell.control ? "control" : "item"}:${cell.arm}/${cellItems(cell)}`,
     count: cell.count,
     scored: cell.counted.length,
     passes: tally.passes,
@@ -576,7 +640,9 @@ function armInputs(
  * each arm, each item it holds, over the run cases armRunCases gives it from `counts`, counted by
  * the check's rule (armCellLine), each set's cases among them, B3's where the original source head
  * runs it. An item's cell is `item:<arm>/<item>` and a control's `control:<arm>/<item>`, under the
- * arm's label. An arm or an item none of whose run cases is counted has no cell. Then, for each set
+ * arm's label; an arm whose controls are one cell (ARMS `jointControl`, arm `a`) has one control
+ * cell of them, `control:a/attest|attest-needs`, which a run shows where it passes any of them.
+ * An arm or an item none of whose run cases is counted has no cell. Then, for each set
  * that did not run and that the source head requires (unrunSets, from `source` or the scored
  * rows), `set:<set>`, none of its required runs scored, with its reason as `notRun` and the verdict
  * UNKNOWN: for B3 and split under `head`, its 20 or 24 required H runs (REQUIRED_H_RUNS); for the
@@ -668,13 +734,18 @@ export function ownerCasesCells(
  *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
  *   <c> counted runs; writes adding or changing a check block stored without Dispatch's rule of
  *   its attributes: <w> over <c> counted runs; captured documents' blocks read with a made-up
- *   token, no ask and no embedding: <b> over <c> counted runs[; set <set>: not run: <reason>[;
- *   verdict UNKNOWN]]…`
- * The last, on an arm that takes runs of the set (ARMS) alone, is each set that did not run as the
- * source head decides it (unrunSets, from `source` or the scored rows); an arm that takes none of
- * its runs names none. An item's cell counts the runs of each set it holds for, so a reader takes
- * the item's count of one set from the scored rows, each of which names its run case, and so its
- * case's set.
+ *   token, no ask and no embedding: <b> over <c> counted runs[; set split: <SPLIT_POOL>][; set
+ *   <set>: not run: <reason>[; verdict UNKNOWN]]…`
+ * An item judged by its one judge (`attest-needs`) has no split. A joint control (arm `a`) gives
+ * each of its items' counts first, `<item> <p> pass, <f> fail[, <k> no plan][, <q> pending] of
+ * <scored> scored`, with no rule or verdict, then its own part, `control attest|attest-needs …`,
+ * whose passes are the runs that pass either item. `set split: <SPLIT_POOL>`, on an
+ * arm whose cells count runs of split, names the pool its cases were drawn from (owner-cases.ts
+ * SPLIT_POOL). The last, on an arm that takes runs of the set (ARMS) alone, is each set that did
+ * not run as the source head decides it (unrunSets, from `source` or the scored rows); an arm that
+ * takes none of its runs names none. An item's cell counts the runs of each set it holds for, so a
+ * reader takes the item's count of one set from the scored rows, each of which names its run case,
+ * and so its case's set.
  * The verdict stays the rule's: a note on the splits changes none.
  */
 export function ownerCasesArmLines(
@@ -704,16 +775,21 @@ export function ownerCasesArmLines(
     const counted = [
       ...new Map(cells.flatMap((cell) => cell.counted).map((row) => [row.run, row])).values(),
     ];
-    const each = cells.map((cell) => {
-      const tally = armTally(cell);
-      const line = armCellLine(cell, tally);
-      const tallies = [
+    /** A cell's counts as its part of the line names them; splits only where the panels judge
+     * each of its items. */
+    const talliesOf = (cell: ArmCell, tally: ArmTally) =>
+      [
         `${tally.passes} pass`,
         `${tally.fails} fail`,
-        ...(cell.item.rule === undefined ? [`${tally.splits} split`] : []),
+        ...(cell.items.every((item) => item.rule === undefined && item.judge === undefined)
+          ? [`${tally.splits} split`]
+          : []),
         ...(tally.noPlan > 0 ? [`${tally.noPlan} no plan`] : []),
         ...(tally.pending > 0 ? [`${tally.pending} pending`] : []),
       ].join(", ");
+    const each = cells.flatMap((cell) => {
+      const tally = armTally(cell);
+      const line = armCellLine(cell, tally);
       const rule = cell.control
         ? `holds when fewer than ${controlBound(cell.count)} of ${cell.count} pass`
         : `passes at ${itemNeeds(cell.count)} of ${cell.count}`;
@@ -728,7 +804,19 @@ export function ownerCasesArmLines(
         note = cell.control
           ? `, and would hold if ${splits} were counted as not shown`
           : `, and would clear the bar if ${splits} were counted as shown`;
-      return `${cell.control ? "control " : ""}${cell.item.id} ${tallies} of ${line.scored} scored, ${rule}, verdict ${line.verdict}${note}`;
+      // A joint control's items each give their own count first, so a reader sees which item each
+      // run passed; the joint cell alone has a rule and a verdict.
+      const own =
+        cell.items.length < 2
+          ? []
+          : cell.items.map((item) => {
+              const single = { ...cell, items: [item] };
+              return `${item.id} ${talliesOf(single, armTally(single))} of ${line.scored} scored`;
+            });
+      return [
+        ...own,
+        `${cell.control ? "control " : ""}${cellItems(cell)} ${talliesOf(cell, tally)} of ${line.scored} scored, ${rule}, verdict ${line.verdict}${note}`,
+      ];
     });
     const scored = mine.filter(({ row }) => row.outcome === "scored").length;
     const records = [
@@ -774,6 +862,9 @@ export function ownerCasesArmLines(
         0
       )} over ${counted.length} counted runs`,
     ];
+    // Each result of split names the pool its cases were drawn from (SPLIT_POOL).
+    if (runCases.some(({ runCase }) => runCase.case.set === "split"))
+      records.push(`set split: ${SPLIT_POOL}`);
     records.push(
       ...sets
         .filter((set) => ARMS[arm].runs[set.set] > 0)

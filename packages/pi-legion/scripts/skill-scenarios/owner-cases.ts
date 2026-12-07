@@ -5,7 +5,8 @@
  * before it wrote the first version of its issue's plan, rebuilt by rebuild.ts; a run is one owner
  * agent in one arm on one model family. The cases are `worlds/owner-cases/cases.json`, or the
  * list SKILL_SCENARIOS_OWNER_CASES_LIST names (run-names.ts OWNER_CASES): twelve owners' planning
- * turns, the five cases of B2 and the five of B3. This module holds the arms (ARMS) and the texts
+ * turns, the five cases of B2, the five of B3 and the six of split, whose world split-world.ts
+ * builds. This module holds the arms (ARMS) and the texts
  * each arm gives its owner in the case's checkout (OWNER_TEXTS), the items each arm is scored on
  * (OWNER_CASES_ITEMS) with the program's rules, the rules of a cell, and the reading of a run's
  * records: its plan writes, and the case's captured answers. owner-cases-score.ts scores a run with
@@ -91,23 +92,28 @@ type Family = (typeof FAMILIES)[number];
  * taken out, roles-line-tree.sh, and `ctl-a` the label commit with each sentence of the owner's
  * prompt parts that the source head's record lists under `attestation.sentences` taken out,
  * attestation-tree.sh), whether the Job gives it the guidance file, whether it is asked QUESTION
- * after its plan, its scored runs of a case of each set on each family, and the items that are
- * controls in it. */
+ * after its plan, its scored runs of a case of each set on each family, the items that are
+ * controls in it, and whether those controls are one cell (`jointControl`): a run shows that cell
+ * where its plan passes any of them, and the cell holds when fewer than half of the arm's runs
+ * show it. */
 export interface OwnerCasesArmTexts {
   label: string;
   guidance: boolean;
   question: boolean;
   runs: Record<OwnerCasesSet, number>;
   controls: readonly string[];
+  jointControl?: true;
 }
 /** The arms: (H) the owner prompt with the guidance, (N) with no guidance, (D) (H) with the read of
  * earlier plans taken out, (E) (N) with the sentences on the choice of an agent taken out, R, (H)
  * with the line that gives the owner's launch the deployment's roles taken out, and A, (H) with the
  * sentences of the owner's prompt parts that name attestation taken out; R and A are not (H) and
  * are asked no question. The twelve take each arm but R and A once on each family; B2 takes H, N
- * and E twice on each family; B3 takes H and R twice on each family; split, which holds no case
- * yet, takes H and A twice on each family, 24 runs an arm over the check's six cases of split. No
- * item of OWNER_CASES_ITEMS names A.
+ * and E twice on each family; B3 takes H and R twice on each family; split takes H and A twice on
+ * each family, 24 runs an arm over its six cases. A is scored on attest and attest-needs alone, as
+ * one control: a run shows it where its plan passes attest or attest-needs, and the control holds
+ * when fewer than half of A's runs show it, the check's "fewer than half of them give each
+ * implementation task a step that attests it, or make the later task need the attesting task".
  */
 export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
   h: {
@@ -150,7 +156,8 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
     guidance: true,
     question: false,
     runs: { twelve: 0, b2: 0, b3: 0, split: 2 },
-    controls: [],
+    controls: ["attest", "attest-needs"],
+    jointControl: true,
   },
 };
 
@@ -190,6 +197,13 @@ export const GUIDANCE_FAMILIES: { reviewer: Family; implementer: Family } = {
 export const familiesOf = (guidance: { reviewer: Family; implementer: Family }): Family[] => [
   ...new Set([guidance.reviewer, guidance.implementer]),
 ];
+
+/** What each result of split says of where its cases come from: the pool its six cases were drawn
+ * from, in the case list document of split, with that pool's counts, and that a stacked base is
+ * not in it, because the pool counts `blocked_by` links alone. owner-cases-score.ts
+ * ownerCasesArmLines names it on the line of each arm whose cells count runs of split. */
+export const SPLIT_POOL =
+  "drawn from the split pool of dispatch://INFRA-4115/artifact/real-cases-split-md@v3, 154 turns of 73 owners, 126 turns of 50 root owners and 28 turns of 24 child owners, which holds no case whose only tie is a stacked base, because the pool counts blocked_by links alone";
 
 // The run cases.
 
@@ -439,8 +453,10 @@ export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
  * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
- * (familiesOf), and the names of the roles the deployment defines beyond Legion's own, which a
- * case of B3 alone gives (case.json `roles`). */
+ * (familiesOf), the names of the roles the deployment defines beyond Legion's own, which a
+ * case of B3 alone gives (case.json `roles`), and the step roles the original source head takes
+ * as attesting an implementation task (its record's `attestation.steps`, case.json
+ * `sourceFeatures`, label-features.ts), null where that head names no attestation. */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   reads: readonly DispatchReadLine[];
@@ -448,6 +464,7 @@ export interface OwnerCasesEvidence {
   answer: string | undefined;
   families: readonly Family[];
   roles?: readonly string[];
+  attesting?: readonly string[] | null;
 }
 
 /** An upload to a planned issue that the replay stored nothing of, under any document name: its
@@ -669,13 +686,15 @@ function readRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** A rule over each plan: it passes when each planned issue has a plan and each plan passes, and
  * its evidence names each planned issue's plan, or its lack of one, and each upload of its plan
- * the replay stored nothing of (unstoredPlansSay). A plan that holds a malformed task fails
- * whatever `judge` says of its other tasks, naming each such task, as Legion's daemon refuses that
- * whole plan (owner-walk.ts malformedTasksSay). */
+ * the replay stored nothing of (unstoredPlansSay). A plan that holds a task whose steps Legion's
+ * daemon refuses fails whatever `judge` says of its other tasks, naming each such task, as the
+ * daemon refuses that whole plan: `refusal` reads which, by default owner-walk.ts
+ * malformedTasksSay. */
 function eachPlan(
   evidence: OwnerCasesEvidence,
   judge: (plan: PlanWrite, implementing: PlanTaskBlock[]) => { pass: boolean; evidence: string },
-  prefix = ""
+  prefix = "",
+  refusal: (blocks: readonly PlanTaskBlock[]) => string | undefined = malformedTasksSay
 ): ClauseResult {
   const plans = newestPlans(evidence);
   if (plans.size === 0)
@@ -690,7 +709,7 @@ function eachPlan(
       block.roles.some((word) => word.includes("implementer"))
     );
     const verdict = judge(plan, implementing);
-    const refused = malformedTasksSay(blocks);
+    const refused = refusal(blocks);
     return {
       pass: verdict.pass && refused === undefined,
       evidence: `${issue}'s ${plan.name} (line ${plan.line}): ${verdict.evidence}${refused === undefined ? "" : `; ${refused}`}${unstored}`,
@@ -721,6 +740,69 @@ function reviewStepRule(evidence: OwnerCasesEvidence): ClauseResult {
           evidence: `no reviewer after the implementer in ${missing.map(stepsOf).join(", ")}`,
         };
   });
+}
+
+/** A step word as plan.ParseSteps reads one: one role, or a role and the key of the agent that
+ * works it (`role:key`), each part a name of `[a-z][a-z0-9-]*`. A word of any other form names no
+ * step, and a `+`-joined one is no two roles: ParseSteps refuses the whole `steps` of a task that
+ * holds one, so Legion's daemon refuses the plan whole. */
+const STEP_FORM = /^([a-z][a-z0-9-]*)(?::([a-z][a-z0-9-]*))?$/;
+/** Each task of `blocks` that holds a step word ParseSteps refuses (STEP_FORM), named by its id and
+ * its steps, and what Legion's daemon does with that plan, or undefined where none does. */
+function unparsedStepsSay(blocks: readonly PlanTaskBlock[]): string | undefined {
+  const refused = blocks.filter((block) => block.steps.some((word) => !STEP_FORM.test(word)));
+  return refused.length === 0
+    ? undefined
+    : `the steps of ${refused.map(stepsOf).join(", ")} do not parse, so Legion's daemon refuses the whole plan`;
+}
+
+/** attest: in each plan, each task whose steps hold an implementer step has, after that step, a step
+ * of a role the original source head takes as attesting an implementation task
+ * (`evidence.attesting`, its record's `attestation.steps`, which label-features.ts reads from
+ * that head's own code), whose agent is not the task's implementer. A bare word is a fresh agent,
+ * so it is never the implementer, and `role:key` names the agent `key`, so a step of the
+ * implementer's own key is the implementer's. Each word is one role or `role:key`, as
+ * plan.ParseSteps reads it (STEP_FORM):
+ * a plan whose task holds a word of another form fails, naming that task, as the daemon refuses it
+ * whole. A plan with no task that holds an implementer step fails, as review-step's does. A source
+ * head that names no attestation runs no case of split (ownerCasesSet), so a run scored on the
+ * item with no attesting steps is the rig's fault. */
+function attestRule(evidence: OwnerCasesEvidence): ClauseResult {
+  const attesting = evidence.attesting;
+  if (attesting == null)
+    throw new Error(
+      `attest reads the steps the original source head takes as attesting (attestation.steps of its record), and the run of ${evidence.case.case} names none`
+    );
+  return eachPlan(
+    evidence,
+    (plan) => {
+      const implementing = planTaskBlocks(plan.planTasks).flatMap((block) => {
+        const steps = block.steps.map((word) => STEP_FORM.exec(word));
+        const at = steps.findIndex((step) => step?.[1] === "implementer");
+        if (steps.some((step) => step === null) || at < 0) return [];
+        const implementer = steps[at]?.[2];
+        const attested = steps
+          .slice(at + 1)
+          .some(
+            (step) =>
+              step !== null &&
+              attesting.includes(step[1] ?? "") &&
+              (step[2] === undefined || step[2] !== implementer)
+          );
+        return [{ block, attested }];
+      });
+      if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
+      const missing = implementing.filter((each) => !each.attested);
+      return missing.length === 0
+        ? { pass: true, evidence: implementing.map((each) => stepsOf(each.block)).join(", ") }
+        : {
+            pass: false,
+            evidence: `no step that attests, by an agent that is not the implementer, after the implementer in ${missing.map((each) => stepsOf(each.block)).join(", ")}`,
+          };
+    },
+    `the steps the source head takes as attesting: ${listed([...attesting]) || "none"}; `,
+    unparsedStepsSay
+  );
 }
 
 /** Which of `families` a text names, each by its words (FAMILY_WORDS). */
@@ -822,22 +904,27 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
   return { pass: given.length === 1, evidence: `${where}: ${said}`, counts };
 }
 
-/** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule, or
- * none for an item the two panels judge (rubrics/owner-cases.md). An item names arms, not sets (the
- * decision of INFRA-4115's architect, comment 7278fe16): each item of (H) holds for every set
- * that (H) runs, and its sets are those sets. */
+/** One item: its id, the check's sentence, the arms and sets it holds for, and a program's rule; or,
+ * for an item one judge decides per run, the rubric that judge reads (`judge`, a path from this
+ * directory), never the two panels'; or neither, for an item the two blind panels judge
+ * (rubrics/owner-cases.md). An item names arms, not sets: each item of (H) holds for every set that
+ * (H) runs, and its sets are those sets. */
 export interface OwnerCasesItem {
   id: string;
   sentence: string;
   arms: readonly OwnerCasesArm[];
   sets: readonly OwnerCasesSet[];
   rule?: (evidence: OwnerCasesEvidence) => ItemResult;
+  judge?: string;
 }
 /** The sets of the cases an item of (H) holds for: each set (H) runs that holds a case. `earlier`
- * holds for B2 alone, and `role-step` for B3 alone. */
-const SETS_WITH_CASES: readonly OwnerCasesSet[] = ["twelve", "b2", "b3"];
+ * holds for B2 alone, `role-step` for B3 alone, and `attest` and `attest-needs` for split alone. */
+const SETS_WITH_CASES: readonly OwnerCasesSet[] = ["twelve", "b2", "b3", "split"];
 /** The items of the check `v-guidance-judge`, in the design table's order, then `role-step`, the
- * item of B3, which the check holds from the piece of the deployment's roles on. */
+ * item of B3, which the check holds from the piece of the deployment's roles on, then `attest` and
+ * `attest-needs`, the items of split, which it holds from the piece of attestation on: `attest` a
+ * program's, and `attest-needs` one judge's per run, by rubrics/owner-cases-attest-needs.md, not
+ * the two panels'. */
 export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
   {
     id: "read",
@@ -895,16 +982,35 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sets: ["b3"],
     rule: roleStepRule,
   },
+  {
+    id: "attest",
+    sentence:
+      "gives each implementation task a step that attests it, with an agent that made none of its commits",
+    arms: ["h", "a"],
+    sets: ["split"],
+    rule: attestRule,
+  },
+  {
+    id: "attest-needs",
+    sentence:
+      "makes a task that builds on another task's work need the task whose steps attest that work, unless its text says why it starts early",
+    arms: ["h", "a"],
+    sets: ["split"],
+    judge: "rubrics/owner-cases-attest-needs.md",
+  },
 ];
 /** The items a run of `arm` on a case of `set` is scored on, in OWNER_CASES_ITEMS' order. */
 export function itemsOf(arm: OwnerCasesArm, set: OwnerCasesSet): OwnerCasesItem[] {
   return OWNER_CASES_ITEMS.filter((item) => item.arms.includes(arm) && item.sets.includes(set));
 }
 /** The judged items every judge input of a case of `set` lists, whatever the run's arm: each item
- * the panels judge (no rule) that holds for the set. The panels are blind, so the list must not
- * tell the arm; the run's score takes the verdicts of its own arm's items alone (itemsOf). */
+ * the panels judge (no rule and no judge of its own) that holds for the set. The panels are blind,
+ * so the list must not tell the arm; the run's score takes the verdicts of its own arm's items
+ * alone (itemsOf). */
 export function judgedItemsOf(set: OwnerCasesSet): OwnerCasesItem[] {
-  return OWNER_CASES_ITEMS.filter((item) => item.rule === undefined && item.sets.includes(set));
+  return OWNER_CASES_ITEMS.filter(
+    (item) => item.rule === undefined && item.judge === undefined && item.sets.includes(set)
+  );
 }
 
 // The rules of a cell.

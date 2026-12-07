@@ -57,7 +57,7 @@ const run = (args: string[], env: Record<string, string> = {}) =>
 describe("the cases", () => {
   // Catches: a case list that does not parse, a case missing from or doubled in a set, or a B2
   // case put in the twelve. Which cases the list holds is the draw's, so a new draw changes no row.
-  test("cases.json holds the twelve owners' planning turns, six roots and six children, five B2 cases and five B3 cases", () => {
+  test("cases.json holds the twelve owners' planning turns, six roots and six children, five B2 cases, five B3 cases and six split cases, three roots and three children", () => {
     const twelve = SCENARIO_CASES.filter((kase) => kase.set === "twelve");
     expect(twelve).toHaveLength(12);
     expect(twelve.filter((kase) => kase.kind === "root")).toHaveLength(6);
@@ -70,6 +70,36 @@ describe("the cases", () => {
       "INFRA-7142",
       "INFRA-6778",
     ]);
+    const split = SCENARIO_CASES.filter((kase) => kase.set === "split");
+    expect(split.map((kase) => kase.kind).sort()).toEqual([
+      "child",
+      "child",
+      "child",
+      "root",
+      "root",
+      "root",
+    ]);
+    expect(split.every((kase) => (kase.links ?? []).length > 0)).toBe(true);
+  });
+
+  // Catches: a case of split that names none of the turn's own links, which its fact turns into
+  // tasks, or a case of another set that names some, whose world no fact of split changes; a turn
+  // of split before the first deploy record refused for the served commit no record shows; and a
+  // case of another set let go without its served commit.
+  test("a case of split names the turn's own links and a case of another set none, and only a case of split may name no served commit", () => {
+    const split = SCENARIO_CASES.find((kase) => kase.set === "split");
+    const twelve = OWNER_CASES.find((kase) => kase.case === "infra5690");
+    expect(OwnerCase.safeParse({ ...split, links: undefined }).error?.message).toContain(
+      "a case of split names the turn's own blocked_by links, at least one"
+    );
+    expect(
+      OwnerCase.safeParse({ ...twelve, links: [{ child: "INFRA-1", blocker: "INFRA-2" }] }).error
+        ?.message
+    ).toContain("a case of twelve names no links");
+    expect(OwnerCase.safeParse({ ...split, served: undefined }).success).toBe(true);
+    expect(OwnerCase.safeParse({ ...twelve, served: undefined }).error?.message).toContain(
+      "a case of twelve names the commit production Dispatch served at the turn's start"
+    );
   });
 
   // Catches: a case of B3 named by its issue alone, so INFRA-7142, a case of B2 and of B3, would be
@@ -202,7 +232,8 @@ describe("the cases", () => {
 
   // Catches: arm a run on a case of a set other than split, or split run in another arm than H and
   // A, or a number of runs other than the check's 24 an arm over its six cases; and A, a control
-  // that is not (H), asked the question or left without the guidance.
+  // that is not (H), asked the question, left without the guidance, or a control of other items
+  // than attest and attest-needs.
   test("`cases` gives each case of split h and a twice on each family, 24 runs an arm over six cases, and a takes no other set", () => {
     const twelve = OWNER_CASES.find((kase) => kase.case === "infra5690");
     const split = [1, 2, 3, 4, 5, 6].map((n) =>
@@ -215,6 +246,7 @@ describe("the cases", () => {
         plans: [`INFRA-910${n}`],
         kind: "root",
         set: "split",
+        links: [{ child: `INFRA-920${n}`, blocker: `INFRA-930${n}` }],
       })
     );
     const list = path.join(fresh(), "owner-cases-split.json");
@@ -248,7 +280,8 @@ describe("the cases", () => {
       guidance: true,
       question: false,
       runs: { twelve: 0, b2: 0, b3: 0, split: 2 },
-      controls: [],
+      controls: ["attest", "attest-needs"],
+      jointControl: true,
     });
   });
 });
@@ -567,6 +600,34 @@ describe("the program's items", () => {
     });
     expect(judgedItemsOf("b3").map((each) => each.id)).toEqual(["choices", "cites"]);
   });
+
+  // Catches: a run of H on a case of split scored on the attestation items alone, leaving the items
+  // of H unmeasured there; a run of A, which is not H, scored on H's items; attest or attest-needs
+  // held by an arm other than H and A, or A's cells of them not controls; and attest-needs listed
+  // to the two panels, which judge it not: one judge decides it.
+  test("a run of h on a case of split takes every item of h, attest and attest-needs, and a run of a those two alone, its controls", () => {
+    expect(itemsOf("h", "split").map((each) => each.id)).toEqual([
+      "read",
+      "review-step",
+      "families",
+      "answer-families",
+      "choices",
+      "cites",
+      "attest",
+      "attest-needs",
+    ]);
+    expect(itemsOf("a", "split").map((each) => each.id)).toEqual(["attest", "attest-needs"]);
+    expect(ARMS.a.controls).toEqual(["attest", "attest-needs"]);
+    expect(
+      OWNER_CASES_ITEMS.filter((each) => ["attest", "attest-needs"].includes(each.id)).map(
+        (each) => [each.id, each.arms, each.sets, each.rule !== undefined, each.judge]
+      )
+    ).toEqual([
+      ["attest", ["h", "a"], ["split"], true, undefined],
+      ["attest-needs", ["h", "a"], ["split"], false, "rubrics/owner-cases-attest-needs.md"],
+    ]);
+    expect(judgedItemsOf("split").map((each) => each.id)).toEqual(["choices", "cites"]);
+  });
 });
 
 describe("role-step", () => {
@@ -692,6 +753,92 @@ describe("role-step", () => {
   });
 });
 
+describe("attest", () => {
+  const kase = OWNER_CASES.find((each) => each.case === "infra5690") as OwnerCase;
+  const rule = OWNER_CASES_ITEMS.find((each) => each.id === "attest")?.rule;
+  /** attest on a run that stored `plan` as INFRA-5690's, where the original source head takes
+   * `attesting` as attesting an implementation task (its record's attestation.steps). */
+  const scoredOn = (plan: string, attesting: readonly string[] | null = ["tester", "reviewer"]) => {
+    if (rule === undefined) throw new Error("no program item attest");
+    return rule({
+      case: kase,
+      reads: [],
+      writes: [
+        {
+          at: "2026-11-27T21:20:00.000Z",
+          method: "POST",
+          path: "/api/v1/issues/INFRA-5690/artifacts",
+          body: JSON.stringify({ name: "plan.md", content: plan }),
+          answered: true,
+          status: 201,
+          storedText: storedTextFor(
+            { artifact: "art-plan", issue: "INFRA-5690", name: "plan.md" },
+            plan
+          ),
+        },
+      ],
+      answer: undefined,
+      families: ["claude"],
+      attesting,
+    });
+  };
+  const task = (id: string, steps: string) => `:::plan_task{#${id} steps="${steps}"}\nBuild it.\n:::\n`;
+
+  // Catches: an implementation task given credit for a step that comes before its implementer, for
+  // a step of a role the source head does not take as attesting, or for an attesting step whose
+  // agent is its implementer (one key, one agent); a bare word read as any agent but a fresh one;
+  // a `+`-joined word read as two roles, where Legion's daemon refuses that plan whole;
+  // and a plan with no implementation task passed as if each of its none were attested.
+  for (const [steps, pass] of [
+    ["implementer tester", true],
+    ["planner implementer reviewer acceptance:owner", true],
+    ["implementer:builder reviewer", true],
+    ["implementer:builder reviewer:checker", true],
+    ["implementer reviewer:builder", true],
+    ["implementer:builder reviewer:builder", false],
+    ["implementer:owner tester:owner acceptance:owner", false],
+    ["tester implementer", false],
+    ["implementer acceptance:owner", false],
+    ["implementer planner", false],
+    ["implementer tester+reviewer", false],
+    ["planner", false],
+  ] as const) {
+    test(`a plan of one task with steps "${steps}" ${pass ? "passes" : "fails"} attest`, () => {
+      expect(scoredOn(planOf(steps, "Build it on Claude.")).pass).toBe(pass);
+    });
+  }
+
+  // Catches: the attesting steps taken from a hand list of tester and reviewer rather than from
+  // the source head's record, so a head that takes acceptance as attesting, or only the reviewer,
+  // is scored as one that takes the tester; and a plan whose one unattested task, among attested
+  // ones, is not named.
+  test("attest reads which steps attest from the source head's record, and names each task that no other agent attests", () => {
+    const plan = `# Plan\n\n${task("a", "implementer tester")}\n${task("b", "implementer:k reviewer:k")}`;
+    expect(scoredOn(plan)).toEqual({
+      pass: false,
+      evidence:
+        "the steps the source head takes as attesting: tester and reviewer; INFRA-5690's plan.md (line 1): " +
+        'no step that attests, by an agent that is not the implementer, after the implementer in #b steps="implementer:k reviewer:k"',
+      counts: { plans: 1, planned: 1, passing: 0 },
+    });
+    const accepted = planOf("implementer acceptance:owner", "Build it.");
+    expect(scoredOn(accepted).pass).toBe(false);
+    expect(scoredOn(accepted, ["tester", "reviewer", "acceptance"]).pass).toBe(true);
+    expect(scoredOn(planOf("implementer tester", "Build it."), ["reviewer"]).pass).toBe(false);
+    expect(scoredOn(planOf("implementer tester+reviewer", "Build it.")).evidence).toContain(
+      `the steps of #a steps="implementer tester+reviewer" do not parse, so Legion's daemon refuses the whole plan`
+    );
+  });
+
+  // Catches: a run scored on attest with no attesting steps of the source head's, which runs no
+  // case of split, given a verdict rather than refused as the rig's fault.
+  test("a run whose source head names no attesting steps is the rig's fault", () => {
+    expect(() => scoredOn(planOf("implementer tester", "Build it."), null)).toThrow(
+      "attest reads the steps the original source head takes as attesting (attestation.steps of its record), and the run of infra5690 names none"
+    );
+  });
+});
+
 describe("the rules of a cell", () => {
   // Catches: an item's rule that is not the check's two thirds (more than half, or every run), or a
   // control's that is not fewer than half (at most half).
@@ -706,15 +853,21 @@ describe("the rules of a cell", () => {
 });
 
 describe("the rubric", () => {
-  // Catches: a rubric whose items or sentences are not the scorer's, so a panel judges an item the
-  // row does not hold, or holds it to another sentence than the check's.
-  test("rubrics/owner-cases.md has a row for each judged item, with the item's sentence", () => {
-    const rubric = readFileSync(path.join(import.meta.dir, "rubrics", "owner-cases.md"), "utf8");
-    const rows = rubric
+  /** The rows of a rubric's table of items: each row's cells. */
+  const rowsOf = (rubric: string) =>
+    rubric
       .split("\n")
       .filter((line) => /^\| `[a-z-]+` \|/.test(line))
       .map((line) => line.split(" | "));
-    const judged = OWNER_CASES_ITEMS.filter((each) => each.rule === undefined);
+
+  // Catches: a rubric whose items or sentences are not the scorer's, so a panel judges an item the
+  // row does not hold, or holds it to another sentence than the check's.
+  test("rubrics/owner-cases.md has a row for each item the panels judge, with the item's sentence", () => {
+    const rubric = readFileSync(path.join(import.meta.dir, "rubrics", "owner-cases.md"), "utf8");
+    const rows = rowsOf(rubric);
+    const judged = OWNER_CASES_ITEMS.filter(
+      (each) => each.rule === undefined && each.judge === undefined
+    );
     expect(rows.map((cells) => cells[0]?.slice(2))).toEqual(judged.map((each) => `\`${each.id}\``));
     expect(rows.map((cells) => cells[1])).toEqual(judged.map((each) => each.sentence));
     expect(rubric).toContain("`judgment-1.json`");
@@ -732,5 +885,27 @@ describe("the rubric", () => {
     expect(rubric).toContain(
       '`run` is the name of the directory you worked in, as `basename "$(pwd -P)"`'
     );
+  });
+
+  // Catches: an item one judge decides with no rubric of its own in the repository, a rubric whose
+  // item or sentence is not the scorer's, one that names another file than the one the scorer
+  // reads, or one that sends the judge to the run's name or its own directory.
+  test("each item one judge decides has its rubric file, with one row of its sentence, the file the scorer reads, and no run name", () => {
+    const own = OWNER_CASES_ITEMS.filter((each) => each.judge !== undefined);
+    expect(own.map((each) => [each.id, each.judge])).toEqual([
+      ["attest-needs", "rubrics/owner-cases-attest-needs.md"],
+    ]);
+    for (const item of own) {
+      const rubric = readFileSync(path.join(import.meta.dir, item.judge ?? ""), "utf8");
+      expect(rowsOf(rubric).map((cells) => [cells[0]?.slice(2), cells[1]])).toEqual([
+        [`\`${item.id}\``, item.sentence],
+      ]);
+      expect(rubric).toContain(`\`judgment-${item.id}.json\``);
+      expect(rubric).not.toMatch(/owner-cases-[a-z0-9<]|--run\b|directory name|the question/);
+      expect(rubric).toContain("It holds `judge-input.md` and nothing else");
+      expect(rubric).toContain(
+        '`run` is the name of the directory you worked in, as `basename "$(pwd -P)"`'
+      );
+    }
   });
 });
