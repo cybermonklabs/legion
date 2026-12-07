@@ -1032,9 +1032,10 @@ func heldParentReaders() []heldParentReader {
 				return answers, nil
 			})
 		}},
-		{"workflow/plan_stop.go heldStepRole", func(t *testing.T, h heldParent) any {
+		{"workflow/plan_stop.go heldStep", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				return heldStepRole(ctx, h.r.engine.store, tx, issue)
+				task, role, err := heldStep(ctx, h.r.engine.store, tx, issue)
+				return fmt.Sprintf("task %q, role %q", task, role), err
 			})
 		}},
 		{"workflow readyStep of each role, and OpenStepsOf, record.Issue.FirstOpenStep and OpenWorkers", func(t *testing.T, h heldParent) any {

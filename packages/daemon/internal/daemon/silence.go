@@ -82,8 +82,9 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // fact's run is the claim's ServingRun, the issue generation its task came from, and not its
 // Generation, which counts launches and goes into the id instead.
 //
-// An architect's claim is the owner of its issue's acceptance, and its silence is an owner's: it
-// is minted only over a run of its issue that started and has not ended (openRuns), once the
+// The claim of an owner of an acceptance, an architect's or a task's sub-owner's, is silent as an
+// owner: its fact is minted only over the run of its own acceptance that started and has not ended
+// (openRuns: the first task whose acceptance it owns, the one the handler weighs), once the
 // owner's silence over that run is past the bound (workflow.OwnerSilentSince, OwnerSilentPast:
 // from its last step, the run's start or the end of the run's last owner-step, whichever is
 // latest), so the owner had the bound to answer the run's own notice (ownersSilent). For an owner
@@ -92,7 +93,7 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 // no fact the handler would judge inside its bound. Its id is the run's too, and names the moment
 // the silence runs from (ownerSilentEventID): a run that starts, or a notice of the run that ends,
 // while the owner stays silent is a silence of its own. The handler tells the owner the step
-// again where the run is its acceptance (workflow's ownerSilent).
+// again over that same run (workflow's ownerSilent).
 func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []supervise.Claim) {
 	if s.applySweepFacts == nil {
 		return
@@ -160,31 +161,28 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 }
 
 // ownersSilent is the fact of each owner of owners, an architect or a task's sub-owner, every one
-// idle past bound since its last step with no report of its own explaining that quiet, whose issue
-// holds a run that started and has not ended, and whose silence over that run is past its bound
-// too (workflow.OwnerSilentSince, workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound
-// where waiting holds the issue (the issues the daemon records as waiting on another issue). The
-// owner of that run had that bound to answer the run's notice. Each fact names its claim, so the
-// handler weighs that claim's silence against the owner of the acceptance the issue stands in
-// (workflow's ownerSilent). A failed read mints none and is logged, and the next sweep reads again.
+// idle past bound since its last step with no report of its own explaining that quiet, whose own
+// acceptance holds a run that started and has not ended (openRuns), and whose silence over that run
+// is past its bound too (workflow.OwnerSilentSince, workflow.OwnerSilentPast): bound, or
+// workflow.WaitSilenceBound where waiting holds the issue (the issues the daemon records as waiting
+// on another issue). The owner of that run had that bound to answer the run's notice. Each fact
+// names its claim, so the handler weighs that claim's silence against that claim's own acceptance,
+// the first task whose acceptance it owns (workflow's ownerSilent), and against that same run:
+// another task's run, a part's acceptance beside the owner's own among them, keys no owner's fact.
+// A failed read mints none and is logged, and the next sweep reads again.
 func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time, waiting map[string]bool) []sweptFact {
 	if len(owners) == 0 || s.openRuns == nil {
 		return nil
 	}
-	issues := make([]string, 0, len(owners))
-	for _, c := range owners {
-		issues = append(issues, c.Issue)
-	}
-	slices.Sort(issues)
-	runs, err := s.openRuns(ctx, slices.Compact(issues))
+	runs, err := s.openRuns(ctx, owners)
 	if err != nil {
-		s.log.Warn("the silence sweep could not read the open runs of the idle architects' issues; none is told and the next sweep reads again",
-			"issues", len(issues), "error", err)
+		s.log.Warn("the silence sweep could not read the open runs of the idle owners' acceptances; none is told and the next sweep reads again",
+			"owners", len(owners), "error", err)
 		return nil
 	}
 	var facts []sweptFact
 	for _, c := range owners {
-		run, open := runs[c.Issue]
+		run, open := runs[c.Token]
 		if !open {
 			continue
 		}

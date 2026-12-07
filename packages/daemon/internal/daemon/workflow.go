@@ -2856,22 +2856,54 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error) {
-	open := make(map[string]record.IssueStepRun, len(issues))
+// openRuns is, for each of owners, idle owners' claims, the open run of that owner's own
+// acceptance, read in one read-only transaction: what the silence sweep keys an idle owner's fact
+// on (supervision.openRuns, ownersSilent). The acceptance is the step of the first task in task id
+// order whose acceptance that claim owns of those its issue stands in (workflow.OwnAcceptancePlaces,
+// the read the handler's ownerSilent makes), and its run the one at that place that started at the
+// issue's generation and has not ended. So where a part's acceptance and one of the top level are
+// open at once, each owner's fact names its own acceptance's run, the run the handler judges again,
+// and another task's newer run delays no telling. An owner that owns no acceptance standing, or
+// whose acceptance's run has ended, has none, and the sweep mints it no fact: the handler would tell
+// it nothing, and the run of a later acceptance is a fact of its own. Each issue is read once.
+func (w *workflowRuntime) openRuns(ctx context.Context, owners []supervise.Claim) (map[claim.Token]record.IssueStepRun, error) {
+	open := make(map[claim.Token]record.IssueStepRun, len(owners))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issues := make([]string, 0, len(owners))
+		for _, c := range owners {
+			issues = append(issues, c.Issue)
+		}
+		slices.Sort(issues)
+		issues = slices.Compact(issues)
 		runs, err := w.records.StepRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
-		for _, run := range runs {
-			if run.Run != record.RunOpen {
+		places := make(map[string]map[claim.Token]record.StepPlace, len(issues))
+		generations := make(map[string]uint64, len(issues))
+		for _, key := range issues {
+			issue, err := w.records.Issue(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if issue == nil {
 				continue
 			}
-			if kept, ok := open[run.Issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[run.Issue] = run
+			if places[key], err = workflow.OwnAcceptancePlaces(ctx, w.records, tx, *issue); err != nil {
+				return err
+			}
+			generations[key] = issue.Generation
+		}
+		for _, c := range owners {
+			place, owns := places[c.Issue][c.Token]
+			if !owns {
+				continue
+			}
+			at := slices.IndexFunc(runs, func(run record.IssueStepRun) bool {
+				return run.Issue == c.Issue && run.Place == place && run.Run == record.RunOpen && run.Generation == generations[c.Issue]
+			})
+			if at >= 0 {
+				open[c.Token] = runs[at]
 			}
 		}
 		return nil
@@ -3956,8 +3988,9 @@ func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Cla
 }
 
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
-// Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
-// names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused
+// Deps.ClaimWriteRefused): the workflow tells the owner that providerErrorRunReached's rule names
+// (a part's sub-owner, named in To, else an architect) and the controller (workflow's
+// claimWriteRefused). The machine tells it inside the refused
 // decision, once for each refusal, with the claim as memory held it; the event id names the claim,
 // the refused claim's generation, the SQLSTATE and the constraint, so a second refusal with the
 // same key, made again at the next window or by the next boot's machine over the same row, tells

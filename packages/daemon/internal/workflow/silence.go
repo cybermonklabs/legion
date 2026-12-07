@@ -40,7 +40,7 @@ const workerSilentNotice record.NoticeKind = "worker-silent"
 // release (IdleHoldDelivery). The mark clears when admission gives the issue a slot again
 // (ClearReleasedForWait), and the first sweep after that applies this same fact under the same id,
 // which then writes the start row and the notice, since SilenceBound reads the configured bound
-// again. Such a worker's architect is told of the silence by the wait notice instead
+// again. The owner of such a worker's task is told of the silence by the wait notice instead
 // (workerSilentWaiting), once it is past WaitSilenceBound. Every other refusal spends the fact.
 //
 // A silence of an owner's claim (OwnerRole) is an owner's (ownerSilent): no worker is started for

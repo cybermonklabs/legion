@@ -14,9 +14,9 @@ import (
 // stands, which reads PlaceClaim, and StepWorkerOfRunning over the running step read from its row,
 // which carries the task's part_of (pods.RunningRow.PartOf, stepOfRow).
 //
-// The control is each of them answering the issue's own architect for every owner's place, as
-// before parts (claim.NewToken of the architect): each part's row fails, and the row of a task of
-// the top level still passes.
+// The control is each of them answering the issue's own architect for every owner's place
+// (claim.NewToken of the architect): each part's row fails, and the row of a task of the top level
+// still passes.
 func TestTheOwnersPlaceOfAPartRunsOnItsTasksSubOwner(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-209"

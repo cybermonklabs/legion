@@ -473,7 +473,9 @@ func LongestPost(body string) string {
 // NoticeKind identifies one persisted notice delivery.
 type NoticeKind string
 
-// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
+// WorkerBackgroundStalledNotice tells the owner of the task whose step the waiting worker works
+// about a long activity hold on its issue: a part's sub-owner, named in To, else the architect
+// (validNoticeKinds says when it is written).
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
@@ -1289,9 +1291,10 @@ func (n ControllerNotice) MarshalJSON() ([]byte, error) {
 // tellOfProviderErrors). It is told once for each run of such turns (supervise.Claim's
 // ProviderErrorRun says what ends a run); nothing is held and nothing is bounded, because a
 // chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
-// two kinds of these that an architect is told as well, in a notice row of its own, with
-// claim-write-refused below (validNoticeKinds; the daemon's providerErrorRunReached says which
-// architect, and for which run none). A tree-stalled notice names a root of the daemon's own
+// two kinds of these that the owner of the claim's task is told as well (a part's sub-owner, named
+// in To, else an architect), in a notice row of its own, with claim-write-refused below
+// (validNoticeKinds; the daemon's providerErrorRunReached says which architect, and for which run
+// none). A tree-stalled notice names a root of the daemon's own
 // whose tree has stopped: nothing of the tree has moved for longer than
 // `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's
 // tellStalledTrees says which trees are told). Its issue is that root,
@@ -1371,12 +1374,13 @@ func (n ControllerNotice) MarshalJSON() ([]byte, error) {
 // SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
-// and the refused state, the SQLSTATE and the constraint, and says what the architect and the
-// controller do (workflow's claimWriteRefused). The controller's copy is queued in the fact that
-// tells the refusal, beside the architect's notice, and never through
-// admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
-// SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
-// says which architect is told, and for which claim none.
+// and the refused state, the SQLSTATE and the constraint, and says what the owner of the claim's
+// task and the controller do (workflow's claimWriteRefused). The controller's copy is queued in
+// the fact that tells the refusal, beside the notice to the owner of the claim's task (a part's
+// sub-owner, named in To, else the architect), and never through admit.Admission.wakeController:
+// the daemon applies that fact once for each claim, generation, SQLSTATE and constraint, also
+// across a restart (the daemon's claimWriteRefused). validNoticeKinds says which owner is told,
+// and for which claim none.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -3201,7 +3205,8 @@ const (
 // mergeForwardRoles is Legion's roles each step of a merge forward may go to: the ask to the
 // implementer or the merger, whose merge it is (MergeForwardAsker, which only in merging names
 // the merger); the hold to a worker of the phase the issue stays in that is neither the role
-// asked, whom the ask tells, nor the architect, whom the checks-red notice tells; the landed to the
+// asked, whom the ask tells, nor the owner of the task, whom the checks-red notice tells (a part's
+// sub-owner, named in To, else the architect); the landed to the
 // worker of that phase, the merger included, which in merging made the merge and learns from it
 // to merge the new head once the checks the repository requires pass; the review, which nothing
 // writes, to the reviewer; and the withdrawal to the implementer, whose ask the merger's ends. The
@@ -4680,8 +4685,8 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // reason names the claim, the store call, the stored and the refused state, the SQLSTATE and the
 // constraint, or the store's rule word where the store refused the write itself — before it sent a
 // statement, or as a retirement over another delivery in the claim's row — and says what the
-// architect and the controller do. No earlier release decodes it, so a rollback deletes its unsent
-// rows first.
+// owner of the claim's task and the controller do. No earlier release decodes it, so a rollback
+// deletes its unsent rows first.
 //
 // The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
 // approval (dispatch://INFRA-3320): `basis-ended` tells a root's architect that its step's wait on
@@ -5007,13 +5012,13 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	return nil
 }
 
-// validateNoticeStopper holds the claim of the architect that stopped a task to the one notice
+// validateNoticeStopper holds the claim that stopped a task (Notice.StoppedBy) to the one notice
 // that carries it: the task-stopped notice of its owner's stop_task (workflow's taskStopped),
-// which the daemon's executor publishes only to an architect that is not that claim. Both arms
+// which the daemon's executor publishes only to a recipient that is not that claim. Both arms
 // of the switch above call it, as they call validateNoticeFailure and for the same reason.
 func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	if stoppedBy != "" && kind != "task-stopped" {
-		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
+		return fmt.Errorf("a %s notice names the claim that stopped its task; only a task-stopped notice does", kind)
 	}
 	return nil
 }

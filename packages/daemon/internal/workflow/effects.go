@@ -480,47 +480,18 @@ func (e *Engine) noticeOwnerTo(ctx context.Context, tx pgx.Tx, issue record.Issu
 // issue whose key claim.IsIssueKey refuses (recordsSteps), which has no claim token at all, as
 // record.SuperviseClaimNamed names none for it, name none with no read. A task the plan does not
 // hold, and a read that fails, are errors, which fail the writer's transaction rather than send a
-// part's notice to the architect. Its readers are noticeOwner, ClaimNoticeTo and the daemon's
-// task-join-failed (its joinCannotEnd), whose task_branch row names its task; CarriedHoldNoticeTo
-// reads the same rule over a plan it read itself.
+// part's notice to the architect. Its callers are noticeOwnerTo, ClaimNoticeTo, HeldNotice and the
+// daemon's enqueueTaskNotice, whose task-join-failed (joinCannotEnd) names the task its
+// task_branch row names.
 func NoticeTo(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) (claim.Token, error) {
 	if task == "" || !recordsSteps(issue) {
 		return "", nil
 	}
-	return subOwnerNamed(record.RunOwnerClaim(ctx, store, tx, issue, task))
-}
-
-// subOwnerNamed is the claim a notice names of owner, the owner of its task in role
-// (record.OwnerClaim), err being that read's error: owner where it is a part's sub-owner, and none
-// for the architect, whom a notice reaches by the delivery-time owner walk (NoticeTo).
-func subOwnerNamed(owner claim.Token, role claim.Role, err error) (claim.Token, error) {
+	owner, role, err := record.RunOwnerClaim(ctx, store, tx, issue, task)
 	if err != nil || role != claim.RoleSubOwner {
 		return "", err
 	}
 	return owner, nil
-}
-
-// CarriedHoldNoticeTo is the claim the held notice admission tells a carried root at its
-// promotion names (HeldNotice, record.Notice.To; admit's startMidPhaseMembers), read through store
-// in tx: the owner of the task whose copy stands where root stands, held, first in task id order,
-// else the task that merges (standingScopeOn), where that owner is a part's sub-owner (NoticeTo's
-// rule), and none otherwise, so a hold of a task of the top level, and of a run with no plan rows,
-// goes to the root's own architect by the walk, as before parts. The first held notice of a part's
-// hold named its sub-owner already, which no hand-over of the root re-routes, so this telling
-// reaches that same owner. A root whose key claim.IsIssueKey refuses names none, with no read.
-func CarriedHoldNoticeTo(ctx context.Context, store record.Store, tx pgx.Tx, root record.Issue) (claim.Token, error) {
-	if !recordsSteps(root) {
-		return "", nil
-	}
-	stored, err := store.Plan(ctx, tx, root.Key, root.Generation)
-	if err != nil || stored == nil {
-		return "", err
-	}
-	s, err := standingScopeOn(root, stored)
-	if err != nil {
-		return "", err
-	}
-	return subOwnerNamed(record.OwnerClaim(root, stored, s.Task()))
 }
 
 // ClaimNoticeTo is the claim a notice about the step that role's claim named (an
@@ -2313,17 +2284,24 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // HeldNotice is the notice of issue's hold as its owner answers one, with a retry or an
-// escalation: the phase it stands at (record.StandsAt), the role that works it, and why it is held.
-// The role is the one the hold keeps at that phase (heldStepRole: the issue's running step held
-// there, the first in task id order; where its hold is its stopped task's, the step the stop
-// ended, read in tx on s from the plan rows, since a stopped task's step is no running step; and
-// where no step stands there, the role of that phase). Admission tells a carried root's owner with
-// it, the owner of the held task (CarriedHoldNoticeTo), since the hold's first notice of a task of
-// the top level was routed in the tree the root was handed over from, where it reached an
-// architect above the root unless the root's own architect held its role then.
+// escalation: the phase it stands at (record.StandsAt), the role that works it, and why it is held,
+// told to the owner of the task whose hold it is. That task and the role are the held step's, read
+// once (heldStep: the step of the task whose hold is the issue's, the one its standing takes from
+// its tasks, standingOfTasks), so the role the notice names and the owner it tells are one task's.
+// To names that task's owner where it is a part's sub-owner (NoticeTo), and none otherwise, so a
+// hold of a task of the top level, and of a run with no plan rows, goes to the architect that owns
+// the issue by the delivery-time owner walk. Admission tells a carried root's hold with it at the
+// root's promotion (admit's startMidPhaseMembers), since the hold's first notice was routed in the
+// tree the root was handed over from: of a task of the top level it reached an architect above the
+// root unless the root's own architect held its role then, and of a part it named the part's
+// sub-owner, which this telling names again.
 func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
-	role, err := heldStepRole(ctx, s, tx, issue)
-	return record.Notice{Kind: "held", Role: role, Phase: record.StandsAt(issue), Reason: string(issue.Hold.Reason)}, err
+	task, role, err := heldStep(ctx, s, tx, issue)
+	if err != nil {
+		return record.Notice{}, err
+	}
+	to, err := NoticeTo(ctx, s, tx, issue, task)
+	return record.Notice{Kind: "held", Role: role, Phase: record.StandsAt(issue), Reason: string(issue.Hold.Reason), To: to}, err
 }
 
 // ChildReenteredNotice is the notice the architect above a re-entered child is told, whichever path

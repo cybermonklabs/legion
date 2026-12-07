@@ -121,11 +121,12 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 // cannot, and it is what an approval standing on the head waits for (review.go's reviewRound). A
 // read that moves it is GitHub answering something other than it answered last time — a check
 // the base requires that has since run, a base that has moved under the head — and the ones that
-// hold an approved head are told to the architect and the reviewer. So a read that changes the
-// state alone and a read that changes the verdict beside it are one kind of fact, and are marked
-// alike. The base the pull request merges into is named for the same reason: a pull request
-// retargeted onto another branch, and the first read to fill the base of one opened before the
-// record kept one, each leave the record holding something of GitHub's it did not hold before.
+// hold an approved head are told to the owner of the pull request's task and the reviewer. So a
+// read that changes the state alone and a read that changes the verdict beside it are one kind of
+// fact, and are marked alike. The base the pull request merges into is named for the same reason:
+// a pull request retargeted onto another branch, and the first read to fill the base of one
+// opened before the record kept one, each leave the record holding something of GitHub's it did
+// not hold before.
 //
 // What it leaves out is every part of the row that is the daemon's own bookkeeping of a fact it has
 // already taken: the moves a push spends as it is reconciled (record.PullRequest.Moves,
@@ -243,7 +244,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	// park and rerun, and an earlier one's late event must not replace it. The workflow keeps one
 	// pull request per branch and assumes one is open at a time; two open at once from one branch,
 	// on different bases, are not modelled, and this fence can then keep the earlier one, whose
-	// close still tells the architect.
+	// close still tells the owner of its task.
 	if recorded != nil && classify.LateLifecycle(fact.UpdatedAt, recorded.HeadUpdatedAt) {
 		return intake.Result{}, nil
 	}
@@ -374,7 +375,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
 // implementing a head that arrives at the commit the implementer's held completion reports is the
 // pull request that completion waited for, and a head it moves to at any other commit moves
-// nothing and is told to the architect (heldImplementationReady).
+// nothing and is told to the owner of its task (heldImplementationReady).
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
@@ -525,18 +526,17 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // escalation, its owner's stop of its task at its merge or the upgrade's data move, since the merge
 // is the one fact GitHub never sends again. A merge before merging is the owner's to act on, the
 // owner of the task whose branch the pull request is on (noticeOwner: a part's sub-owner, else the
-// architect the shipped daemon routes it to): it is told in a pr-merged notice, and the merge is
-// taken once the issue reaches merging (transition, through startMove). So is a merge while a
-// parent is held from merging for its children, which awaits no merge (awaitsMerge): the release
-// of that hold moves it into merging,
-// which takes the merge (StartHeldRetro, through startMove). A merge into the branch of another
-// issue's pull request (OtherIssueBase) is no merge of the issue: it records the pull request
-// merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot,
-// and tells the owning architect once (otherIssueBaseReason). It takes no merge, here or at a
-// later move into merging (mergeClosesAtMove), moves no phase and settles no review round. In
-// each case, a merge advances production checks waiting for its branch: they open when a later
-// merge reaches the default branch or a base that is not another issue's branch. A redelivered
-// merge changes nothing.
+// architect that owns the issue, by the delivery-time owner walk): it is told in a pr-merged
+// notice, and the merge is taken once the issue reaches merging (transition, through startMove).
+// So is a merge while a parent is held from merging for its children, which awaits no merge
+// (awaitsMerge): the release of that hold moves it into merging, which takes the merge
+// (StartHeldRetro, through startMove). A merge into the branch of another issue's pull request
+// (OtherIssueBase) is no merge of the issue: it records the pull request merged with that decision
+// (record.PullRequest.MergedIntoIssueBase), writes no merge snapshot, and tells the owning
+// architect once (otherIssueBaseReason). It takes no merge, here or at a later move into merging
+// (mergeClosesAtMove), moves no phase and settles no review round. In each case, a merge advances
+// production checks waiting for its branch: they open when a later merge reaches the default
+// branch or a base that is not another issue's branch. A redelivered merge changes nothing.
 //
 // It records the head the merge names, as a close does (closed). A synchronize or a push of that
 // head can be lost or wait behind a backlog, and after the merge nothing else moves the record's
@@ -570,7 +570,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 // reviewing: no read of the merged pull request ever comes (mergeStateOwed), and once the
 // reviewer has completed no other fact settles the round. An approval of a head other than the
 // one the merge names ends no round: once its reviewer has completed, the round is stuck on other
-// code (stuckApprovedOtherCode), and the architect is told once.
+// code (stuckApprovedOtherCode), and the owner of its task is told once.
 func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
@@ -628,10 +628,10 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
 	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
 	// merge of that task, and takes only that merge (closeMerged): a merged pull request of a task
-	// another task needs is no merge of the issue, and the architect is told of it below as of a
-	// merge outside merging, since that task's line holds no merging. The store also preserves
-	// merge evidence before replacing or clearing pull request rows (record.Store.PutPullRequest,
-	// clearPullRequests). The boot's sweep (sweepMerged)
+	// another task needs is no merge of the issue, and the owner of that task is told of it below
+	// as of a merge outside merging, since that task's line holds no merging. The store also
+	// preserves merge evidence before replacing or clearing pull request rows
+	// (record.Store.PutPullRequest, clearPullRequests). The boot's sweep (sweepMerged)
 	// writes the snapshot too, for an issue that awaits its merge and holds none, a merge a release
 	// before recorded on the pull request's row alone: it writes it from the merged row of the task
 	// that merges (record.Store.MergePullRequestRow), which is that task's merge by the read
@@ -1020,17 +1020,17 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 
 // closed records the pull request closed unmerged, which a re-admitted generation drops, and tells
 // the owner of the task whose branch the pull request is on (issueOfPullRequest, noticeOwner: a
-// part's sub-owner, else the architect the shipped daemon routes it to), whose decision it is
-// whether the work is reopened, reassigned, or cancelled. It records the head the close carries,
-// which every synchronize before it left, and keeps the close's clock when it is the later one, so
-// a reopen or a synchronize older than the close, redelivered late, changes nothing. A close that
-// finds the pull request already closed records its head and clock too. When it is newer than the
-// record, it is a second close whose reopen has not been delivered yet, and the owner is told; at
-// the record's clock or with no clock it is a redelivery, and it tells nobody more. A close of a
-// merged pull request changes nothing: GitHub never closes one, so the close is older than the
-// merge, which carries no clock to fence it. The phase the notice names is the one the task whose
-// branch the pull request is on stands in (issueOfPullRequest), not the one the issue's tasks
-// derive.
+// part's sub-owner, else the architect that owns the issue, by the delivery-time owner walk), whose
+// decision it is whether the work is reopened, reassigned, or cancelled. It records the head the
+// close carries, which every synchronize before it left, and keeps the close's clock when it is
+// the later one, so a reopen or a synchronize older than the close, redelivered late, changes
+// nothing. A close that finds the pull request already closed records its head and clock too.
+// When it is newer than the record, it is a second close whose reopen has not been delivered yet,
+// and the owner is told; at the record's clock or with no clock it is a redelivery, and it tells
+// nobody more. A close of a merged pull request changes nothing: GitHub never closes one, so the
+// close is older than the merge, which carries no clock to fence it. The phase the notice names is
+// the one the task whose branch the pull request is on stands in (issueOfPullRequest), not the one
+// the issue's tasks derive.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {

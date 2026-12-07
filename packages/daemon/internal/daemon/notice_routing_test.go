@@ -965,7 +965,7 @@ func TestANoticeOfAChildReparentedUnderAnotherTreeStaysWithItsOwnTree(t *testing
 	}
 }
 
-// A notice whose architect cannot be resolved from the record (here an issue whose key makes no
+// A notice whose owner cannot be resolved from the record (here an issue whose key makes no
 // claim token) holds back no later notice of its tree, and finishes undelivered on its own attempt
 // with one log line: retrying cannot change the record, and the outbox has no dead-letter path.
 func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing.T) {
@@ -996,7 +996,7 @@ func TestAnUnroutableNoticeHoldsNothingBackAndFinishesOnItsOwnAttempt(t *testing
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("second run: %v", err)
 	}
-	if outboxRows(t, pool) != 0 || strings.Count(logged.String(), `msg="outbox notice finished undelivered: it has no architect"`) != 1 || !strings.Contains(logged.String(), "issue=LEGION-4x") {
+	if outboxRows(t, pool) != 0 || strings.Count(logged.String(), `msg="outbox notice finished undelivered: the record resolves no owner for it"`) != 1 || !strings.Contains(logged.String(), "issue=LEGION-4x") {
 		t.Fatalf("%d rows left, log %q; want the unroutable row finished with one line naming its issue", outboxRows(t, pool), logged.String())
 	}
 }
@@ -1028,7 +1028,7 @@ func TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree(t 
 	}
 }
 
-// A notice of a tree whose root is not recorded has no architect to go to: it finishes undelivered
+// A notice of a tree whose root is not recorded has no owner to go to: it finishes undelivered
 // on its first attempt, with one error line, instead of waiting on a root that cannot be read.
 func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 	t.Parallel()
@@ -1047,7 +1047,7 @@ func TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	if _, delivered := publisher.snapshot(); len(delivered) != 0 || outboxRows(t, pool) != 0 ||
-		strings.Count(logged.String(), `level=ERROR msg="outbox notice finished undelivered: it has no architect"`) != 1 {
+		strings.Count(logged.String(), `level=ERROR msg="outbox notice finished undelivered: the record resolves no owner for it"`) != 1 {
 		t.Fatalf("delivered %+v with %d rows left, log %q; want the row finished undelivered with one error line", delivered, outboxRows(t, pool), logged.String())
 	}
 }

@@ -2277,10 +2277,10 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // next start, or the resume that lifts a hold over it, starts again — the row is held for it; once
 // nobody will hold that role for this notice — the claim has failed or retired, or its tree lingers
 // or has closed — the row finishes
-// undelivered with one log line. So does a row whose architect cannot be resolved from the record
+// undelivered with one log line. So does a row whose owner cannot be resolved from the record
 // (errNoticeUnroutable), which holds back no later notice either, and, before any publish, a
 // changes request the person's approval followed while it waited (changesSuperseded), a row whose
-// architect stopped with its finished tree (stoppedWithTree), and a child's catch-up while the
+// owner stopped with its finished tree (stoppedWithTree), and a child's catch-up while the
 // child is out of the workflow by its status or its phase (record.InWorkflow), whose next launch
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
@@ -2441,7 +2441,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	if errors.Is(err, errNoticeUnroutable) {
-		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
+		r.log.Error("outbox notice finished undelivered: the record resolves no owner for it", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
 		return nil
 	}
 	if err != nil {
@@ -3133,11 +3133,12 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
 // the daemon's reconcilePodUpdates); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
-// provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
-// architect is told as well, unless the run is the tree root's architect's own, and a child's own
-// architect's run is told to the architect above that child; a claim write the store refused for
-// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
-// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
+// provider error (`provider-errors`, supervise's tellOfProviderErrors), which the owner of the
+// claim's task is told as well (a part's sub-owner, named in To, else the issue's architect),
+// unless the run is the tree root's architect's own, and a child's own architect's run is told to
+// the architect above that child; a claim write the store refused for good
+// (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation, SQLSTATE
+// and constraint, which reaches the owners a `provider-errors` notice reaches; a fail
 // recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
 // tellClosedCheckFailed), which the controller routes as it routes any defect; an issue whose
 // next changes reached the count the owning architect is told of (`next-change-count`, workflow's
@@ -5196,22 +5197,22 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// release's mark is cleared below, so a start queued behind the release waits for it.
 	r.endPods(ctx, row.Issue)
 	if decision.SuspendsNoRole {
-		// No role was suspended, so the record carries none. No
-		// backstop is armed either, which is the one act of the idle release this one must not
-		// make: armBackstops cancels the issue's open backstops before arming at most one of
-		// its own, and this release owes no wake. It
-		// suspended no claim, and a claim an earlier idle release left `released` must keep the
-		// backstop that release armed for it — the pod this teardown took down is not the pod
-		// that claim is waiting to come back to.
+		// No role was suspended, so the record carries none. No backstop is armed either, which
+		// is the one act of the idle release this one must not make: armBackstops cancels the
+		// issue's open backstops before it arms its own, one for each released worker of an open
+		// step that gets one and one for each released owner of an acceptance the issue stands
+		// in, and this release owes no wake. It suspended no claim, and a claim an earlier idle
+		// release left `released` must keep the backstop that release armed for it — the pod this
+		// teardown took down is not the pod that claim is waiting to come back to.
 		if !records {
 			r.log.Info("outbox: the release found no Sandbox of the issue to release and released nothing",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation, "claims", claims)
 		}
 		return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
 	}
-	// The pod is gone, so the backstop is armed now and not before: a release that stopped short
+	// The pod is gone, so the backstops are armed now and not before: a release that stopped short
 	// left the pod standing and needs none. Arming cancels the previous release's backstops too,
-	// since that pod is gone and its backstop has nothing left to bring back.
+	// since that pod is gone and its backstops have nothing left to bring back.
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
@@ -6438,9 +6439,9 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 // enqueueTaskNotice is enqueueNotice for notice, a notice about task, the task of issue's run it
 // is about: in the transaction of its write it names the owner of task where that is a part's
 // sub-owner (workflow.NoticeTo, record.Notice.To), and none otherwise, so a notice about a task of
-// the top level goes to the architect that owns the issue, as before parts. An owner read that
-// fails writes nothing, and the caller's row tries again. The task-join-failed notice is written so
-// (joinCannotEnd).
+// the top level goes to the architect that owns the issue, by the delivery-time owner walk
+// (noticeRecipient). An owner read that fails writes nothing, and the caller's row tries again.
+// The task-join-failed notice is written so (joinCannotEnd).
 func (r *outbox) enqueueTaskNotice(ctx context.Context, issue record.Issue, task string, notice record.Notice) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

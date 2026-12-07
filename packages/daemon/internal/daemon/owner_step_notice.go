@@ -118,10 +118,11 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 // before names the session it left, whose launch is not the fresh session's. So the fresh session
 // is recorded, by its session alone, and its ready tells it nothing more. A listener that names
 // no recipient leaves told alone, launch and session, so the same relaunch then tells the fresh
-// session the acceptance once more: a repeat, never an acceptance left untold. The catch-up
+// session the acceptance once more: a repeat, never an acceptance left untold. The owner's ready
 // decides a mark that names a session by that session alone, and only a mark with no session, a
-// claim that recorded none, by its launch (workflow's toldThisSession). ok is false for a mark that
-// names nobody, which records nothing, so the owner's next ready tells the acceptance again.
+// claim that recorded none, by its launch, that claim's own (workflow's toldThisSession). ok is
+// false for a mark that names nobody, which records nothing, so the owner's next ready tells the
+// acceptance again.
 func ownerToldMark(told supervise.Claim, recipient string) (record.OwnerTold, bool) {
 	mark := record.OwnerTold{Launch: told.Generation, Session: told.Session}
 	if recipient != "" && !told.HoldsSession(recipient) {

@@ -190,12 +190,14 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// askAgain, owedAskClause, conflictNoticesAtLaunch).
 	{file: "internal/workflow/merge_forward.go", fn: "agentTask"}: {calls: 1, tests: []string{
 		"TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest"}},
-	// The role of a held task's own step at the phase the hold is from, which its held notice names
-	// and a retry of its hold starts again, whatever other task works a step of the same phase, and
-	// which a retry naming a claim reads past the refusal of a plan's own hold (Engine.retryOrEscalate).
-	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
+	// A held task's own step at the phase the hold is from, of the task whose hold is the issue's:
+	// its role, which its held notice names and a retry of its hold starts again, whatever other task
+	// works a step of the same phase, and which a retry naming a claim reads past the refusal of a
+	// plan's own hold (Engine.retryOrEscalate); and its task, whose owner the held notice tells
+	// (HeldNotice's To).
+	{file: "internal/workflow/plan_stop.go", fn: "heldStep"}: {calls: 1, tests: []string{
 		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold",
-		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks", "TestACarriedRootsHoldIsToldToTheOwnerOfItsHeldTask"}},
 	// The suspended owner of each running step at the boot, the worker of each open step on its own
 	// task's scope and row (OpenStepWorkers), one per claim, never per role.
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
@@ -251,10 +253,11 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// acceptance, whose owner the settlement wakes (record.OwnerClaim): the issue's own architect for
 	// a task of the top level, a part's sub-owner otherwise; any task's, where no one task holds the
 	// pull request's branch. Whether a task stands at its owner's acceptance (taskAtAcceptance) reads
-	// it.
+	// it, and so does the tree architect's catch-up, which lists an accepting issue for no architect
+	// only where each such task is a part (acceptsOnlyParts).
 	{file: "internal/workflow/wake.go", fn: "acceptingTasks"}: {calls: 1, tests: []string{
 		"TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker", "TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt",
-		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone"}},
+		"TestASettlementOfOneTasksPullRequestWakesThatTaskAlone", "TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance"}},
 }
 
 // goneRunningReaders is the names of a reader of one role for an issue, by the package that would

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -644,6 +645,37 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 	return r
 }
 
+// withParts makes the child's run one of plan rows in place of the run the rig seeded (partsPlan):
+// task f, which names a sub-owner, its part f1 and the task top of the top level, f1 and top each
+// with the open run 1 of its acceptance under the stored agent of the run it replaces. It answers
+// the claim of f's sub-owner.
+func (r *upgradeRig) withParts() claim.Token {
+	r.t.Helper()
+	var agent string
+	if err := r.pool.QueryRow(r.ctx, `delete from step_starts where issue = $1 returning agent`, upgradeChild).Scan(&agent); err != nil {
+		r.t.Fatalf("drop the child's run with no plan rows: %v", err)
+	}
+	r.seedPlan(upgradeChild, r.own, partsPlan()...)
+	for _, task := range []string{"f1", "top"} {
+		seedAcceptanceRun(r.t, r.pool, upgradeChild, task, 1, claim.Token(agent), record.RunOpen, r.at.Add(-time.Hour))
+	}
+	return agentClaimToken(r.t, upgradeChild, planwords.SubOwnerAgent("f"))
+}
+
+// start is the row of the child's acceptance of task, step 5.
+func (r *upgradeRig) start(task string) record.StepStart {
+	r.t.Helper()
+	var start record.StepStart
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		start, err = r.records.StepStarts(ctx, tx, upgradeChild, record.StepPlace{Task: task, Kind: "step", Place: 5})
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the row of the child's acceptance of %s: %v", task, err)
+	}
+	return start
+}
+
 // boot is the repair of the owners' acceptances at the boot numbered boot of the daemon at at, as
 // runBooted applies it after that boot's fact (repairOwnersAcceptances).
 func (r *upgradeRig) boot(at time.Time, boot int64) {
@@ -755,6 +787,47 @@ func TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTh
 	if len(records) != 2 || one.Agent != string(r.above) || one.Result == nil || *one.Result != string(workflow.ResultStopped) ||
 		two.Agent != string(r.own) || two.Result == nil || *two.Result != string(workflow.ResultPassed) {
 		t.Fatalf("Dispatch holds the step records %+v, want run 1 of the root's architect ended stopped and run 2 of the child's own architect ended passed", records)
+	}
+}
+
+// Where the part f1 of task f and the task top of the top level stand at their acceptances at
+// once, each with the open run 1 the release before started under the root's architect, the
+// boot's repair ends each run and starts run 2 of each under its own owner, f1's under f's
+// sub-owner and top's under the child's own architect, and tells each owner its run 2, f1's first
+// as f1 sorts first: f1's names f's sub-owner, and top's names no claim, so it goes to the child's
+// own architect by the walk. A later boot repairs nothing more.
+//
+// The control: a repair of the first task in task id order that stands at accepting
+// (standingScopeOn) alone starts f1's run 2 and leaves top's run 1 open under the root's
+// architect, and fails.
+func TestEachAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsItsOwnersAfterTheUpgrade(t *testing.T) {
+	t.Parallel()
+	r := newUpgradeRig(t, supervise.StateIdle, true)
+	subOwner := r.withParts()
+	owners := map[string]claim.Token{"f1": subOwner, "top": r.own}
+	told := func() []string {
+		var told []string
+		for _, notice := range r.ownerSteps() {
+			if notice.OwnerStep == nil {
+				t.Fatalf("the owner-step %+v names no run", notice)
+			}
+			told = append(told, fmt.Sprintf("%s run %d to %s", notice.OwnerStep.Task, notice.OwnerStep.Starts, notice.To))
+		}
+		return told
+	}
+	want := []string{"f1 run 2 to " + string(subOwner), "top run 2 to "}
+	r.boot(r.at, 1)
+	for _, task := range []string{"f1", "top"} {
+		if start := r.start(task); start.Starts != 2 || start.Run != record.RunOpen || start.Agent != string(owners[task]) {
+			t.Fatalf("after the boot the row of %s's acceptance is %+v, want run 2 open under %s", task, start, owners[task])
+		}
+	}
+	if got := told(); !slices.Equal(got, want) {
+		t.Fatalf("the boot told the owner-steps %q, want %q", got, want)
+	}
+	r.boot(r.at.Add(time.Minute), 2)
+	if got := told(); !slices.Equal(got, want) {
+		t.Fatalf("a later boot's repair left the owner-steps %q, want %q", got, want)
 	}
 }
 

@@ -699,7 +699,7 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, key string
 // role with (claimFailed): the merge of the head, owed to role, which is asked again at the ready
 // of role's next launch (askAgainAtLaunch), and the worker held for it, which stays held, since the
 // head still conflicts and the merge is still owed; "" where no merge is owed to role. So the
-// architect, who can start the role again, is told once, in that notice. The hold it names is the
+// owner of that task, who can start the role again, is told once, in that notice. The hold it names is the
 // hold decision every start makes (holdOf, on s): where the claim of the worker held is role's own,
 // one agent on both steps, nobody is held (holdStartedWorker), and the clause says the merge is
 // that agent's own to make. The pull request is that of the task whose step the failed claim's
@@ -1001,7 +1001,7 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // checks the repository requires pass, as the landed tells it in merging and its task says
 // (task). A reviewer step still to come reviews the head the issue stands at when it runs. The
 // worker is addressed as the hold reached it, at the claim of its step of s's task (scopeWorkerOf).
-// The architect and the role asked are told nothing more: the architect's checks-red notice
+// The owner of the task and the role asked are told nothing more: the owner's checks-red notice
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers
 // (record.TreeLingers, where every role is suspended) records and tells nothing.

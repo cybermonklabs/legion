@@ -154,29 +154,37 @@ func StoppedStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue recor
 	return stopped.Role, nil
 }
 
-// heldStepRole is the role of the step that works issue at the phase it stands at
+// heldStep is the task and the role of the step that works issue at the phase it stands at
 // (record.StandsAt: the phase its hold is from while it is held, and its retro for a parent held
-// for its children): of a copy of the issue read for one task (record.Issue.ViewTask), that task's
-// running step there, else the first of the roles that work issue there (record.WorkingRoles: its
-// running step there, or the step its stopped task's stop ended), and where no step stands there,
-// the role of that phase (RoleFor). Every step of a plan of one task is its one task's, so its copy
-// reads the first of them, as the issue itself does. It is the role a held issue's notice names
-// (HeldNotice) and a retry starts again (retryPhase), which of a plan of several tasks is the role
-// of the held task's own step, whatever other task works a step of the same phase.
-func heldStepRole(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, error) {
+// for its children): the step of the task whose hold is the issue's, the one the issue's standing
+// takes from its tasks (standingOfTasks: of the held and stopped tasks, the one whose hold is from
+// the first phase in today's order, the first in task id order of two). Where that hold is a
+// stop's (record.HoldTaskStopped), it is the step the stop ended (record.Store.StoppedStep, read in
+// tx on s, the first stopped task's there, since a stopped task's step is no running step); else
+// the running step there (record.Issue.RunningAt), held, the first in task id order, which no
+// stopped task there precedes in that order, since that task's hold would then be the issue's. Of
+// a copy of the issue read for one task (record.Issue.ViewTask), which stands in that task's own
+// hold, it is that task's own step, whatever other task works a step of the same phase. Where no
+// step stands there, it is the role of that phase (RoleFor), and the task the copy is read for, ""
+// for the issue itself. Every step of a plan of one task is its one task's, so its copy reads the
+// step the issue itself reads. It is the step whose role a held issue's notice names and whose
+// task's owner it tells, one read for both (HeldNotice), and whose role a retry starts again
+// (retryPhase, retryOrEscalate).
+func heldStep(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (string, claim.Role, error) {
 	at := record.StandsAt(issue)
-	if issue.ViewTask != "" {
-		for _, step := range issue.RunningAt(at) {
-			if step.Task == issue.ViewTask {
-				return step.Role, nil
-			}
+	stopped, ok, err := s.StoppedStep(ctx, tx, issue)
+	if err != nil {
+		return "", "", err
+	}
+	if ok {
+		return stopped.Task, stopped.Role, nil
+	}
+	for _, step := range issue.RunningAt(at) {
+		if issue.ViewTask == "" || step.Task == issue.ViewTask {
+			return step.Task, step.Role, nil
 		}
 	}
-	roles, err := record.WorkingRoles(ctx, s, tx, issue, at)
-	if err != nil || len(roles) == 0 {
-		return RoleFor(at), err
-	}
-	return roles[0], nil
+	return issue.ViewTask, RoleFor(at), nil
 }
 
 // stopRefusal is the refusal of a stop of task of issue where issue stands, and nil where the
@@ -236,7 +244,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // (stopTask) tells the task's owner, which noticeOwner reads after the stop from the task's stored
 // row, since a stopped task runs no step: the sub-owner of a part, and for a task of the top level
 // the architect the issue's notices reach. A failed read of the owner fails the stop with it. The
-// notice names the architect that made the call (Notice.StoppedBy): the daemon's notice executor
+// notice names the claim that made the call (Notice.StoppedBy): the daemon's notice executor
 // publishes it only where that is another claim, since the caller is answered by its own call.
 // Where tasks of the plan need the stopped task and are neither done nor left (tasksWaitingOn), the
 // notice names them and says that each other task goes on; a plan of one task has no such task, so

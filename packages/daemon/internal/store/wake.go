@@ -384,26 +384,33 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, log *slog.Logger, project s
 	return out, rows.Err()
 }
 
-// ReleasedOwner identifies the claim of an issue's own architect while its pod is released.
+// ReleasedOwner identifies the claim of an owner of an acceptance while its pod is released: an
+// issue's own architect, or a task's sub-owner, with the role that claim holds.
 type ReleasedOwner struct {
 	Issue string
 	Token claim.Token
+	Role  claim.Role
 }
 
-// ReleasedOwnersWithNoBackstop gives the issue and token of each owner in project that stands
-// in accepting, is suspended by an idle release, and has no open backstop, in issue key order.
-// This includes an owner the release before this one released
-// with no backstop, since that release armed none for an architect. The first wake tick after the
-// boot arms one for each (internal/daemon's armMissedOwnerBackstops), so its fire tells the owner
-// its acceptance where it is silent (workflow's ownerBackstopFired).
+// ReleasedOwnersWithNoBackstop gives the issue, token and role of each owner's claim in project,
+// an issue's own architect or a task's sub-owner, whose issue stands in accepting, that is
+// suspended by an idle release and has no open backstop of its own claim, in issue key order, then
+// role and token order. This includes an owner the release before this one released with no
+// backstop, since that release armed none for an architect. The first wake tick after the boot
+// arms one for each (internal/daemon's armMissedOwnerBackstops), so its fire tells that owner its
+// own acceptance where it is silent (workflow's ownerBackstopFired): a part's acceptance has its
+// sub-owner's, and an owner whose claim owns no acceptance standing is woken by none. A
+// backstop row of the role's own claim names none (PodWakeBackstop), as an architect's does, and a
+// sub-owner's names its claim; a numbered architect is no owner, and is left out.
 func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]ReleasedOwner, error) {
 	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]ReleasedOwner, error) {
-		rows, err := tx.Query(ctx, `select c.issue, c.token from claims c join issues i on i.key = c.issue
-			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
+		rows, err := tx.Query(ctx, `select c.issue, c.token, c.role from claims c join issues i on i.key = c.issue
+			where c.project = $1 and c.role in ($2, $6) and c.state = $3 and c.suspended_by = $4 and i.phase = $5
 			and not exists (select 1 from pod_wake_backstops b
-				where b.project = c.project and b.issue = c.issue and b.role = c.role and b.claim = '' and not b.fired)
-			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
-			string(phase.Accepting))
+				where b.project = c.project and b.issue = c.issue and b.role = c.role
+				and b.claim = case when c.role = $2 then '' else c.token end and not b.fired)
+			order by c.issue, c.role, c.token`, project, string(claim.RoleArchitect), string(supervise.StateSuspended),
+			string(supervise.SuspendedByReleased), string(phase.Accepting), string(claim.RoleSubOwner))
 		if err != nil {
 			return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
 		}
@@ -411,18 +418,22 @@ func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string
 		var owners []ReleasedOwner
 		for rows.Next() {
 			var owner ReleasedOwner
-			if err := rows.Scan(&owner.Issue, &owner.Token); err != nil {
+			var role string
+			if err := rows.Scan(&owner.Issue, &owner.Token, &role); err != nil {
 				return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
 			}
+			owner.Role = claim.Role(role)
 			if !claim.IsIssueKey(owner.Issue) {
 				continue
 			}
-			named, err := owner.Token.NamedForRole(project, owner.Issue, claim.RoleArchitect)
-			if err != nil {
-				return nil, err
-			}
-			if named != "" {
-				continue
+			if owner.Role == claim.RoleArchitect {
+				named, err := owner.Token.NamedForRole(project, owner.Issue, claim.RoleArchitect)
+				if err != nil {
+					return nil, err
+				}
+				if named != "" {
+					continue
+				}
 			}
 			owners = append(owners, owner)
 		}

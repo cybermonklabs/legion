@@ -772,13 +772,14 @@ keeps none of the refused decision: it reads the claim again from the store,
 so its memory holds what the store holds, and it asks the agent for its state before it sends the
 agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
 again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
-A refusal of a phase worker's claim is told to the architect that owns the issue and to the
+A refusal of a phase worker's claim is told to the owner of the task whose step that claim works
+(the architect that owns the issue, or, for a part of a task, that task's sub-owner) and to the
 project's controller, a refusal of the tree root's architect's own claim to the controller alone,
 and a refusal of a child's own architect's claim to the architect above that child and the
 controller. A refusal of the controller's own claim is told to nobody, and its log lines are the
 whole record. A second refusal of the same claim at the same generation, with the same SQLSTATE and
 constraint, tells nobody, after a restart too. The notice's reason says what each reader does. The
-architect acts only when the role stays stuck for more than one probe interval
+owner acts only when the role stays stuck for more than one probe interval
 (`probe_interval_seconds`), and then sends the claim and the notice to the controller in a comment
 that mentions the controller's role. The controller treats the refusal as a defect of the daemon:
 it finds the two log lines of the claim and files the defect with the claim, the SQLSTATE and the
@@ -1405,6 +1406,9 @@ That is why the daemon clears a worker's report when it launches the worker agai
 The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
 The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
+The acceptance of a part of a task is the step of that task's sub-owner instead: the notice `owner-step` names the sub-owner's claim, and each telling again below reads that owner's own acceptance, at its own ready in place of a catch-up, at its own silence, at the fire of its own backstop and at the boot.
+Two tasks can stand at their acceptances at once, a part's and a task's of the top level, and each owner is told its own.
+No plan with a part passes `register_plan` in this release, so every acceptance today is the architect's.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:

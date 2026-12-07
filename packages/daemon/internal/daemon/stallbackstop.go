@@ -231,7 +231,8 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 }
 
 // stallBackstopNotice is the kind of the notice above (record's validNoticeKind), beside
-// `worker-died`, which is what the architect hears of a claim that died rather than stalled.
+// `worker-died`, which is what the owner of the claim's task hears of a claim that died rather than
+// stalled.
 const stallBackstopNotice = "worker-stalled"
 
 // stallBackstopRecord is what the owner is told and what the log line carries: the record the

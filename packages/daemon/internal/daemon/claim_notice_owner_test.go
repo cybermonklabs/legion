@@ -23,17 +23,17 @@ import (
 // Each notice the daemon writes about a claim's step, or about a task, names the owner of that
 // step's task where it is a part's, the sub-owner of the task the part is a part of
 // (workflow.ClaimNoticeTo, workflow.NoticeTo, read in the transaction that writes the row), and
-// names none for a task of the top level, whose notice goes to the issue's architect by the owner
-// walk as before parts: the stall backstop's worker-stalled (enqueueStallNotice), the background
-// work that holds a phase task's adoption (adoptionBackgroundStalled), the refused start of a next
-// change's working copy (startAtRefused), a run of provider errors (providerErrorRunReached), a
-// hook's prompt that ended undelivered (tellHookPromptUndelivered) and a join of a task's needs
-// that cannot end (joinCannotEnd). Task f names a sub-owner and its part f1 runs its tester, and
-// the task top, of the top level, runs its implementer, on LEGION-2.
+// names none for a task of the top level, whose notice goes to the architect that owns the issue
+// by the delivery-time owner walk: the stall backstop's worker-stalled (enqueueStallNotice), the
+// background work that holds a phase task's adoption (adoptionBackgroundStalled), the refused start
+// of a next change's working copy (startAtRefused), a run of provider errors
+// (providerErrorRunReached), a hook's prompt that ended undelivered (tellHookPromptUndelivered)
+// and a join of a task's needs that cannot end (joinCannotEnd). Task f names a sub-owner and its
+// part f1 runs its tester, and the task top, of the top level, runs its implementer, on LEGION-2.
 //
-// The control is each writer naming no claim, as before this change (the plan's enqueue, and each
-// row built before its transaction with no owner read): every notice of the tester's case names
-// none, and that case fails.
+// The control is each writer naming no claim (the plan's enqueue, and each row built before its
+// transaction with no owner read): every notice of the tester's case names none, and that case
+// fails.
 func TestEachDaemonNoticeAboutAPartsStepNamesItsTasksSubOwner(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-1", "LEGION-2"

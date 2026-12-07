@@ -36,7 +36,7 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 // owner is that part's sub-owner. A task that run does not hold is an error naming it, and so is a
 // project or key that spells no claim. A reader passes the error on, so the write or the read that
 // asked fails rather than tell the architect what is the sub-owner's; the one that drops it is the
-// workflow's AcceptanceOwner, which answers no owner, so the daemon arms no backstop and tells no
+// workflow's AcceptanceOwners, which answers no owner, so the daemon arms no backstop and tells no
 // one.
 func OwnerClaim(issue Issue, run *StoredPlan, task string) (claim.Token, claim.Role, error) {
 	var partOf string

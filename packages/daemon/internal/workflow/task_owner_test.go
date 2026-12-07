@@ -436,26 +436,41 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 	})
 }
 
-// The readers of an owner's acceptance read the owner of the task whose acceptance the issue
+// The readers of an owner's acceptance read the owner of each task whose acceptance the issue
 // stands in, the claim the start of that step names (startAgent): a part's is its task's
 // sub-owner, and a task of the top level's is the issue's own architect. The release of the pod
-// arms the backstop of that owner (AcceptanceOwner, which the daemon's armOwnerBackstop reads), and
-// the failure of the issue's own architect while a part stands at its acceptance starts no
-// architect (restartFailedOwner answers ownerElsewhere), since that architect owns no acceptance
-// there, where at a task of the top level it starts the architect again at once.
+// arms the backstop of each such owner (AcceptanceOwners, which the daemon's armOwnerBackstop
+// reads), and the failure of the issue's own architect while a part alone stands at its acceptance
+// starts no architect (restartFailedOwner answers ownerElsewhere), since that architect owns no
+// acceptance there, where at a task of the top level it starts the architect again at once. Where
+// the part f1 and the task top of the top level stand at their acceptances at once, the release
+// reads both owners, f's sub-owner first, as f1 sorts first, and the architect's failure starts it
+// again for top's acceptance.
 //
-// The control is each reader reading the issue's own architect (record.OwnerClaim of no one task):
-// AcceptanceOwner answers the architect for the part, and the failure queues the architect's start
-// at the part's acceptance, and the part's rows fail.
+// The controls: each reader reading the issue's own architect (record.OwnerClaim of no one task)
+// answers the architect for the part, and the failure queues the architect's start at the part's
+// acceptance, and the part's rows fail; each reader reading the first task in task id order that
+// stands at accepting (standingScopeOn) answers f's sub-owner alone for the row of both, and the
+// failure starts no architect, and that row fails.
 func TestTheReadersOfAnAcceptanceReadTheOwnerOfItsTask(t *testing.T) {
 	t.Parallel()
+	// atAcceptance is task id, a part of parent ("" for a task of the top level), at its step
+	// `acceptance:owner`, its implementer named agent.
+	atAcceptance := func(id, parent string, agent claim.Agent) planTask {
+		return planTask{id: id, partOf: parent, steps: []string{"implementer:work", "acceptance:owner"},
+			agents: []claim.Agent{agent, ""}, state: record.TaskRunning, place: stepPlace(2)}
+	}
 	for _, tc := range []struct {
-		name, task, parent string
-		owner              claim.Agent
-		restart            ownerRestart
+		name    string
+		tasks   []planTask
+		owners  []claim.Agent
+		restart ownerRestart
 	}{
-		{name: "a part", task: "f1", parent: "f", owner: "sub-owner-f", restart: ownerElsewhere},
-		{name: "a task of the top level", task: "top", restart: ownerRestarted},
+		{name: "a part", tasks: []planTask{atAcceptance("f1", "f", "implementer")}, owners: []claim.Agent{"sub-owner-f"}, restart: ownerElsewhere},
+		{name: "a task of the top level", tasks: []planTask{atAcceptance("top", "", "implementer")}, owners: []claim.Agent{claim.Agent(claim.RoleArchitect)},
+			restart: ownerRestarted},
+		{name: "a part and a task of the top level at once", tasks: []planTask{atAcceptance("f1", "f", "implementer"), atAcceptance("top", "", "implementer-2")},
+			owners: []claim.Agent{"sub-owner-f", claim.Agent(claim.RoleArchitect)}, restart: ownerRestarted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -463,13 +478,14 @@ func TestTheReadersOfAnAcceptanceReadTheOwnerOfItsTask(t *testing.T) {
 			engine := stepEngine(nil)
 			stepRoot(t, pool, phase.Implementing)
 			issue := stepChild(t, pool, "LEGION-209", phase.Accepting, nil)
-			seedTasks(t, pool, issue.Key, issue.Generation,
-				planTask{id: "f", owner: "architect", state: record.TaskWaiting},
-				planTask{id: tc.task, partOf: tc.parent, steps: []string{"implementer:work", "acceptance:owner"},
-					agents: []claim.Agent{"implementer", ""}, state: record.TaskRunning, place: stepPlace(2)})
-			want := claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect))
-			if tc.owner != "" {
-				want = agentClaim(t, issue.Key, tc.owner)
+			seedTasks(t, pool, issue.Key, issue.Generation, append([]planTask{{id: "f", owner: "architect", state: record.TaskWaiting}}, tc.tasks...)...)
+			var want []claim.Token
+			for _, owner := range tc.owners {
+				if owner == claim.Agent(claim.RoleArchitect) {
+					want = append(want, claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect)))
+				} else {
+					want = append(want, agentClaim(t, issue.Key, owner))
+				}
 			}
 			var restart ownerRestart
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -477,12 +493,12 @@ func TestTheReadersOfAnAcceptanceReadTheOwnerOfItsTask(t *testing.T) {
 				if err != nil || stored == nil {
 					return fmt.Errorf("read %s: %v", issue.Key, err)
 				}
-				owner, owns, err := AcceptanceOwner(ctx, engine.store, tx, *stored)
+				owners, err := AcceptanceOwners(ctx, engine.store, tx, *stored)
 				if err != nil {
 					return err
 				}
-				if !owns || owner != want {
-					t.Errorf("the owner of the acceptance of task %s of %s = %q (%t), want %s", tc.task, issue.Key, owner, owns, want)
+				if !slices.Equal(owners, want) {
+					t.Errorf("the owners of the acceptances of %s = %q, want %q", issue.Key, owners, want)
 				}
 				restart, err = engine.restartFailedOwner(ctx, tx, *stored)
 				return err
@@ -492,56 +508,71 @@ func TestTheReadersOfAnAcceptanceReadTheOwnerOfItsTask(t *testing.T) {
 				wantStarts = 1
 			}
 			if starts := roleStartsOf(t, pool, issue.Key, claim.RoleArchitect); restart != tc.restart || len(starts) != wantStarts {
-				t.Errorf("the restart of the failed architect of %s at the acceptance of task %s = %d with the architect starts %+v, want %d with %d",
-					issue.Key, tc.task, restart, starts, tc.restart, wantStarts)
+				t.Errorf("the restart of the failed architect of %s = %d with the architect starts %+v, want %d with %d",
+					issue.Key, restart, starts, tc.restart, wantStarts)
 			}
 		})
 	}
 }
 
-// The held notice admission tells a carried root at its promotion (HeldNotice; admit's
-// startMidPhaseMembers) names the owner of the root's held task (CarriedHoldNoticeTo): the task
-// whose copy stands held, a part f1 of task f, whose owner is f's sub-owner; a held task of the
-// top level, and a run with no plan rows, name none, so their notice goes to the root's own
-// architect as before parts. The control is the re-tell naming no claim, as before this change:
-// the part's row fails.
+// The held notice admission tells a carried root at its promotion (HeldNotice, which admit's
+// startMidPhaseMembers enqueues as it answers) reports the root's own hold, the one its standing
+// takes from its tasks (standingOfTasks: the held task whose hold is from the first phase in
+// today's order), and names the owner of that task, read once with the role (heldStep): a part f1
+// of task f held alone names f's sub-owner; a held task of the top level, and a run with no plan
+// rows, name none, so the notice goes to the root's own architect by the walk; and f1 held from
+// testing beside top held from implementing reports top's hold, from implementing with the
+// implementer, and names none, since top is the root's architect's. The test calls HeldNotice
+// itself and runs no admission. Its controls: a HeldNotice that names no claim fails the row of f1
+// alone, and a To read from the first held task in task id order names f1's sub-owner for top's
+// hold and fails the row of both.
 func TestACarriedRootsHoldIsToldToTheOwnerOfItsHeldTask(t *testing.T) {
 	t.Parallel()
+	// heldAt is task id, a part of parent ("" for a task of the top level), held at its one step,
+	// role's.
+	heldAt := func(id, parent string, role claim.Role) planTask {
+		return planTask{id: id, partOf: parent, steps: []string{string(role)}, agents: []claim.Agent{claim.Agent(role)},
+			state: record.TaskHeld, place: stepPlace(1)}
+	}
 	for _, tc := range []struct {
-		name, task, parent string
-		noPlan             bool
-		want               claim.Token
+		name  string
+		tasks []planTask
+		from  phase.Phase
+		role  claim.Role
+		want  claim.Token
 	}{
-		{name: "a held part", task: "f1", parent: "f", want: "legion-legion-legion-208-sub-owner-f"},
-		{name: "a held task of the top level", task: "top"},
-		{name: "a run with no plan rows", noPlan: true},
+		{name: "a held part", tasks: []planTask{heldAt("f1", "f", claim.RoleTester)}, from: phase.Testing, role: claim.RoleTester,
+			want: "legion-legion-legion-208-sub-owner-f"},
+		{name: "a held task of the top level", tasks: []planTask{heldAt("top", "", claim.RoleTester)}, from: phase.Testing, role: claim.RoleTester},
+		{name: "a held part beside a task of the top level held from an earlier phase",
+			tasks: []planTask{heldAt("f1", "f", claim.RoleTester), heldAt("top", "", claim.RoleImplementer)}, from: phase.Implementing,
+			role: claim.RoleImplementer},
+		{name: "a run with no plan rows", from: phase.Testing, role: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := stepEngine(nil)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated},
+				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: tc.from, Reason: record.HoldEscalated},
 				Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 			seedIssue(t, pool, root)
 			seedTreeLifecycle(t, pool, root.Key)
-			if !tc.noPlan {
-				seedTasks(t, pool, root.Key, root.Generation,
-					planTask{id: "f", owner: "architect", state: record.TaskWaiting},
-					planTask{id: tc.task, partOf: tc.parent, steps: []string{"tester"}, agents: []claim.Agent{"tester"},
-						state: record.TaskHeld, place: stepPlace(1)})
+			if tc.tasks != nil {
+				seedTasks(t, pool, root.Key, root.Generation, append([]planTask{{id: "f", owner: "architect", state: record.TaskWaiting}}, tc.tasks...)...)
 			}
+			want := record.Notice{Kind: "held", Role: tc.role, Phase: tc.from, Reason: string(record.HoldEscalated), To: tc.want}
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				stored, err := engine.store.Issue(ctx, tx, root.Key)
 				if err != nil || stored == nil {
 					return fmt.Errorf("read %s: %v", root.Key, err)
 				}
-				got, err := CarriedHoldNoticeTo(ctx, engine.store, tx, *stored)
+				got, err := HeldNotice(ctx, engine.store, tx, *stored)
 				if err != nil {
 					return err
 				}
-				if got != tc.want {
-					t.Errorf("the carried root's held notice names %q, want %q", got, tc.want)
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the carried root's held notice = %+v, want %+v", got, want)
 				}
 				return nil
 			})

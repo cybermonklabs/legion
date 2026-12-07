@@ -172,13 +172,14 @@ func diskNotice(kind record.NoticeKind) bool {
 //
 // It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
 // is no spec decision, so every place a notice finishes undelivered because nobody will hold its
-// architect's role calls both, before its own line: an architect that will not hold its role
-// again (noticeAnswered), and one that stopped with its finished tree, found before a publish
+// owner's role calls both, before its own line: an owner that will not hold its role again
+// (noticeAnswered), and one that stopped with its finished tree, found before a publish
 // (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
 // (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
-// its notice, sent or handed over before under the same key, once the transaction has committed.
+// its notice, sent or handed over before under the same key, once the transaction has committed,
+// and names the notice's owner, whose role nobody will hold, under the field owner.
 func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
+	owner claim.Token, why string) error {
 	if !diskNotice(notice.Kind) {
 		return nil
 	}
@@ -186,7 +187,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 	if err != nil {
 		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
 	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
+	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "owner", owner, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
 		if err != nil {
@@ -197,7 +198,7 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
 				return
 			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
+			r.log.Info("outbox disk notice sent to the controller: no owner will hear it", args...)
 		})
 		if !fresh {
 			return nil

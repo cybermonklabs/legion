@@ -40,11 +40,12 @@ const noticeSummarySeparator = " on "
 // (wakeForDelivery's turn, parkedWait).
 var errNoticeWaits = wait.New("the notice waits for its owner")
 
-// errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
-// not recorded, has no tree or no recorded root, or its keys make no claim token. readNoticeRoute
-// decides it, once, when it reads the tree. Retrying cannot change the record and the outbox has
-// no dead-letter path, so the row finishes undelivered with one log line.
-var errNoticeUnroutable = errors.New("the notice has no architect to go to")
+// errNoticeUnroutable is a notice whose owner cannot be resolved from the record: its issue is
+// not recorded, has no tree or no recorded root, or its keys make no claim token, so neither the
+// claim it names (record.Notice.To) nor an architect can be told. readNoticeRoute decides it,
+// once, when it reads the tree. Retrying cannot change the record and the outbox has no
+// dead-letter path, so the row finishes undelivered with one log line.
+var errNoticeUnroutable = errors.New("the notice has no owner to go to")
 
 // errNoticeRowGone is a notice row, or a controller notice row, deleted while the runner held its
 // claim: a catch-up naming no kept decisions that a newer ready dropped

@@ -1559,7 +1559,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		// pull request stands, so a record holding that pull request open at another head than
 		// the completion's commit holds the completion, as no pull request does, until a pull
 		// request event brings the head to that commit (heldImplementationReady), and the
-		// architect is told why it waits (tellPullRequestAtAnotherHead). A completion the route
+		// owner of its task is told why it waits (tellPullRequestAtAnotherHead). A completion the route
 		// read GitHub for found its pull request open at its commit, which the record's head can
 		// lag, and moves on the record as it stands.
 		if pr == nil {
@@ -1674,10 +1674,17 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// An owner that failed at its acceptance is told the acceptance again at the ready of the
-	// launch that follows, whatever session that launch resumes (forgetOwnerTold).
-	if fact.Role == claim.RoleArchitect {
-		if err := e.forgetOwnerTold(ctx, tx, *issue); err != nil {
+	// An owner that failed at its acceptance, an architect or a task's sub-owner, is told its own
+	// acceptance again at the ready of the launch that follows, whatever session that launch
+	// resumes (forgetOwnerTold over the failed claim's: a sub-owner's failure names its claim,
+	// intake.ClaimFailed.Claim, and an architect's names none). The failure of a sub-owner starts
+	// nothing.
+	if OwnerRole(fact.Role) {
+		var owner claim.Token
+		if fact.Role == claim.RoleSubOwner {
+			owner = fact.Claim
+		}
+		if err := e.forgetOwnerTold(ctx, tx, *issue, owner); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -2313,7 +2320,7 @@ func missingList(list []record.VolumeMissing) string {
 // than this release, could not look up by its id, and that Oh My Pi did not resume by that id, is
 // told as forgotten, in a notice of the kind session-forgotten, and nothing says it was lost:
 // nothing of it was deleted, and a store may hold it still (dispatch://INFRA-4108 R3). The kind is
-// part of what the architect hears, since the outbox publishes each notice as `<kind> on <issue>`
+// part of what the owner of the task hears, since the outbox publishes each notice as `<kind> on <issue>`
 // (the daemon's noticeSummary), so that forget has a kind of its own.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
@@ -2404,7 +2411,7 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 // is the tree root's own architect, and the controller, in a row of its own (noticeWithController,
 // or that row alone where no owner is told). The owners told are those a run of provider errors
 // tells (the daemon's providerErrorRunReached), by the same rule of the claim's task (claimTask,
-// which the daemon's ClaimNoticeTo reads):
+// which this package's ClaimNoticeTo reads too, for the daemon's writers that call it):
 //
 //   - a phase worker's claim tells the owner of the task whose step that claim's agent works
 //     (scopeOfRole on the fact's claim, as a failed claim and a lost session read theirs;
@@ -2426,10 +2433,10 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	tellsArchitect := !claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree)
+	tellsOwner := !claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree)
 	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
-		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
-	if !tellsArchitect {
+		Reason: claimWriteRefusedReason(issue.Key, fact, tellsOwner)}
+	if !tellsOwner {
 		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 	}
 	task, err := claimTask(ctx, e.store, tx, *issue, fact.Role, fact.Claim)
@@ -2441,16 +2448,17 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 
 // claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
 // fields alone: what the store refused and what the daemon did, then what each reader does. The
-// architect's part is left out where no architect is told (tellsArchitect). The controller's part
-// names supervise's two log lines whole (supervise.RefusedWriteLine, supervise.RereadLine): the
-// refused write, with its store call, states, SQLSTATE and constraint, and the read of the claim's
-// row after it. The constraint is the server's name for it or the store's rule word, so it is
-// quoted as a Go string (strconv.Quote), as the session faults quote their detail: a quote or a
-// newline in it stays inside the sentence. A refusal with no SQLSTATE is the store's own, and the
-// reason says what the store found: another delivery in the claim's row than the one a retirement
-// deletes (supervise.RuleOtherDelivery), which the store found by its statements, or else a row it
-// refused before it sent a statement.
-func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsArchitect bool) string {
+// owner's part, which the owner of the claim's task reads, a part's sub-owner or an architect
+// (noticeWithController), is addressed to the owner, and left out where no owner is told
+// (tellsOwner). The controller's part names supervise's two log lines whole
+// (supervise.RefusedWriteLine, supervise.RereadLine): the refused write, with its store call,
+// states, SQLSTATE and constraint, and the read of the claim's row after it. The constraint is the
+// server's name for it or the store's rule word, so it is quoted as a Go string (strconv.Quote), as
+// the session faults quote their detail: a quote or a newline in it stays inside the sentence. A
+// refusal with no SQLSTATE is the store's own, and the reason says what the store found: another
+// delivery in the claim's row than the one a retirement deletes (supervise.RuleOtherDelivery),
+// which the store found by its statements, or else a row it refused before it sent a statement.
+func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsOwner bool) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "The daemon did not keep the new state of the %s claim of %s at generation %d, because the store refused the claim write. ",
 		fact.Role, issue, fact.Generation)
@@ -2468,8 +2476,8 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 		fmt.Fprintf(&out, "The SQLSTATE is %s, and the constraint is %s. ", fact.SQLState, strconv.Quote(fact.Constraint))
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
-	if tellsArchitect {
-		out.WriteString("Architect: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). " +
+	if tellsOwner {
+		out.WriteString("Owner: act only if the role stays stuck for more than one probe interval (probe_interval_seconds). " +
 			"Then send the claim and this notice to the controller. ")
 	}
 	fmt.Fprintf(&out, "Controller: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
@@ -2862,9 +2870,9 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 			return intake.Result{}, err
 		}
 		// The role the hold is from is the role of the step that works the held task there
-		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
+		// (heldStep), read once: the refusal compares the claim of that role's step, and
 		// retryHold starts that role again.
-		role, err := heldStepRole(ctx, e.store, tx, s.issue)
+		_, role, err := heldStep(ctx, e.store, tx, s.issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -2899,13 +2907,13 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	}
 	// The escalation is a line of its own once the fact commits, as the hold's beginning is
 	// (claimFailed): it is the moment the hold became the controller's to act on. The role is
-	// the held phase's, as the held notice names it (HeldNotice).
-	held, err := HeldNotice(ctx, e.store, tx, s.issue)
+	// the held step's, as the held notice names it (heldStep, HeldNotice).
+	_, role, err := heldStep(ctx, e.store, tx, s.issue)
 	if err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
-		"role", held.Role, "reason", held.Reason)
+	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", record.StandsAt(s.issue),
+		"role", role, "reason", string(s.issue.Hold.Reason))
 	// The architect's own words where it named any, beside the cause the hold already names: the
 	// controller must act on this hold, and why the architect escalated it is what it acts on.
 	// They travel in a field of their own, since Reason is the word `escalated` both agents' texts
@@ -2915,7 +2923,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 }
 
 // retryHold is the owner's retry of the hold of s's task (fact): it restores the phase the hold is
-// from and starts role, the role of the step the hold keeps there (heldStepRole), again
+// from and starts role, the role of the step the hold keeps there (heldStep), again
 // (retryPhaseAs).
 func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, fact intake.RetryOrEscalate) error {
 	// The architect's own words where it named any, which the restarted role's task and the log
@@ -3047,9 +3055,9 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // child holds the start, and otherwise the phase the move took the issue to, read back from the
 // record because the move's own row chose that target (transition).
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool) (phase.Phase, error) {
-	// The role of the step that works the task at the phase it stands at (heldStepRole), read
+	// The role of the step that works the task at the phase it stands at (heldStep), read
 	// before any hold is cleared.
-	role, err := heldStepRole(ctx, e.store, tx, s.issue)
+	_, role, err := heldStep(ctx, e.store, tx, s.issue)
 	if err != nil {
 		return "", err
 	}
@@ -3058,7 +3066,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
 // phase it stands at (record.StandsAt), which its caller read before any hold was cleared
-// (heldStepRole).
+// (heldStep).
 func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string, freshSession bool) (phase.Phase, error) {
 	held := s.issue.Phase == phase.Held
 	from := record.StandsAt(s.issue)
@@ -3356,8 +3364,8 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
 // notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
 // the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice to the architect,
-// not the cap's post on the issue (recordRound).
+// the WAITING_ON_CHILDREN refusal (waitingRefusal), and the review-cap notice to the owner of the
+// round's task, not the cap's post on the issue (recordRound).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
@@ -4336,10 +4344,11 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil
 }
 
-// noticeFor is what a transition of issue on trigger out of from into to tells the architect: that
-// from finished, with its worker's handoff. Three moves tell it nothing (a notice of no kind, which
-// notice drops). The first is its own sign-off, whose only recipient would be the architect that
-// just acted. The second is the merge that closes the issue, whose close tells the architect above
+// noticeFor is what a transition of issue on trigger out of from into to tells the owner of the
+// moved task (its caller's noticeOwner: a part's sub-owner, else the architect): that from
+// finished, with its worker's handoff. Three moves tell it nothing (a notice of no kind, which
+// notice drops). The first is its own sign-off, whose only recipient would be the owner that just
+// acted. The second is the merge that closes the issue, whose close tells the architect above
 // a child child-closed itself (leave) and closes the child's own architect with its other claims,
 // and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
 // the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
@@ -4353,7 +4362,7 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
 // kind the architect's prompt routes on, and says in its reason what happened and who asked: the
 // phase it moved the issue to, the role that moved it and the words that role gave. The handoff
-// row a move writes is empty, so without that reason the architect reads a completion with no
+// row a move writes is empty, so without that reason the owner reads a completion with no
 // summary and no verdict and cannot tell it from a worker that finished its phase.
 //
 // ended is the role whose step the move ends, read on the moved task's walk before the move

@@ -129,12 +129,16 @@ func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first boo
 }
 
 // armMissedOwnerBackstops arms, due at now, the backstop of each owner of an acceptance whose
-// claim a release released with none (store.Store.ReleasedOwnersWithNoBackstop): the release
-// before this one armed no backstop for an architect, so such an owner has nothing that wakes it,
-// and an operator need not act for it. The same tick fires each one, and its fire tells the owner
-// its acceptance and wakes it where the owner is silent, or arms it again where the owner is not
-// silent yet (workflow's ownerBackstopFired). A failed read or arm is logged, and the owner's
-// catch-up at its next launch still tells it.
+// claim a release released with none (store.Store.ReleasedOwnersWithNoBackstop), an issue's own
+// architect or a task's sub-owner, each with its own role: the release before this one armed no
+// backstop for an architect, and a backstop that fired leaves none, so such an owner has nothing
+// that wakes it, and an operator need not act for it. The same tick fires each one, and its fire
+// tells that owner its own acceptance and wakes it where the owner is silent, or arms it again
+// where the owner is not silent yet (workflow's ownerBackstopFired). So beside a part alone at its
+// acceptance the part's sub-owner is armed its own backstop, which tells the part's owner-step and
+// wakes the sub-owner, and the architect's, armed too, wakes no one, since the architect owns no
+// acceptance there. A failed read or arm is logged, and the owner's catch-up at its next launch
+// still tells it.
 func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.Time) {
 	owners, err := w.idleStore.ReleasedOwnersWithNoBackstop(ctx, w.projectID)
 	if err != nil {
@@ -143,13 +147,13 @@ func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.
 	}
 	for _, owner := range owners {
 		issue := owner.Issue
-		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Claim: owner.Token, Role: claim.RoleArchitect,
+		if err := w.idleStore.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: w.projectID, Issue: issue, Claim: owner.Token, Role: owner.Role,
 			ArmedAt: now, DueAt: now}); err != nil {
-			w.log.Warn("wake: could not arm the backstop of a released owner of an acceptance", "issue", issue, "error", err)
+			w.log.Warn("wake: could not arm the backstop of a released owner of an acceptance", "issue", issue, "role", owner.Role, "error", err)
 			continue
 		}
-		w.log.Info("wake: the boot arms the backstop of a released owner of an acceptance that a release before armed none for",
-			"issue", issue, "role", claim.RoleArchitect, "due", now.Format(time.RFC3339))
+		w.log.Info("wake: the boot arms the backstop of a released owner of an acceptance that has none",
+			"issue", issue, "role", owner.Role, "due", now.Format(time.RFC3339))
 	}
 }
 
@@ -660,9 +664,9 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // armBackstops arms the backstops of a release that completed: backstop_minutes from now, for the
 // worker of each of the pod's steps that take work (workflow.OpenWorkers, which reads the running
 // steps with the issue) while that worker gets one
-// (getsBackstop, handed the issue with its running steps), and for the owner of an acceptance, the
-// issue's own architect or a part's sub-owner, while the issue stands in accepting
-// (armOwnerBackstop). Any other architect gets none — nothing of its own is due, and a
+// (getsBackstop, handed the issue with its running steps), and for each owner of an acceptance,
+// the issue's own architect or a part's sub-owner, one for each, while the issue stands in
+// accepting (armOwnerBackstop). Any other architect gets none — nothing of its own is due, and a
 // sub-architect woken for nothing would hold a pod open for the backstop period — and
 // neither does a held step or an issue with no step that takes work. Each row records now as its
 // arm time, the
@@ -760,43 +764,49 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
 
-// armOwnerBackstop arms the backstop of the owner of issue's acceptance where the release left its
-// claim released: the owner of the task that stands where issue stands (workflow.AcceptanceOwner,
-// read in a read-only transaction of its own), the issue's own architect for a task of the top
-// level and for a run with no plan rows, and for a part its task's sub-owner, the task whose
-// acceptance the backstop's fire tells. The owner's acceptance waits on it, and nothing else wakes
-// a released owner whose acceptance's notices reached no turn. Its fire tells the owner the
-// acceptance and wakes it only where the owner is silent by the rule the periodic pass reads, and
-// arms it again otherwise (workflow's ownerBackstopFired), so an owner whose report explains its
-// wait is not woken for nothing. A claim with an open resume gets none, as a worker's does not.
-// The row holds the role the owner's released claim holds, architect or sub-owner: a backstop of
-// an owner's role fires as an owner's (workflow's podBackstopDue, workflow.OwnerRole), and the role
-// sub-owner makes no claim token of its own (claim.NewToken), so the row names a sub-owner's claim
-// beside it (store.ArmPodBackstop).
+// armOwnerBackstop arms the backstop of each owner of an acceptance issue stands in whose claim the
+// release left released: each owner of a task that stands at its owner's acceptance
+// (workflow.AcceptanceOwners, read in a read-only transaction of its own), the issue's own
+// architect for a task of the top level and for a run with no plan rows, and for a part its task's
+// sub-owner. Two tasks can stand at their acceptances at once, a part's and one of the top
+// level's, so the release arms one backstop for each owner, keyed by its claim
+// (pod_wake_backstops_open_claim), and the fire of each tells that owner its own acceptance. The
+// owner's acceptance waits on it, and nothing else wakes a released owner whose acceptance's
+// notices reached no turn. Its fire tells the owner the acceptance and wakes it only where the
+// owner is silent by the rule the periodic pass reads, and arms it again otherwise (workflow's
+// ownerBackstopFired), so an owner whose report explains its wait is not woken for nothing. A
+// claim with an open resume gets none, as a worker's does not. The row holds the role the owner's
+// released claim holds, architect or sub-owner: a backstop of an owner's role fires as an owner's
+// (workflow's podBackstopDue, workflow.OwnerRole), and the role sub-owner makes no claim token of
+// its own (claim.NewToken), so the row names a sub-owner's claim beside it (store.ArmPodBackstop).
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
-	var owner claim.Token
-	var owns bool
+	var owners []claim.Token
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		owner, owns, err = workflow.AcceptanceOwner(ctx, r.records, tx, issue)
+		owners, err = workflow.AcceptanceOwners(ctx, r.records, tx, issue)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read the owner of %s's acceptance before arming its backstop: %w", issue.Key, err)
+		return fmt.Errorf("read the owners of %s's acceptance before arming their backstops: %w", issue.Key, err)
 	}
-	if !owns {
+	if len(owners) == 0 {
 		return nil
 	}
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
 	if err != nil {
 		return err
 	}
-	at := slices.IndexFunc(released, func(c supervise.Claim) bool { return c.Token == owner })
-	if at < 0 {
-		return nil
+	for _, owner := range owners {
+		at := slices.IndexFunc(released, func(c supervise.Claim) bool { return c.Token == owner })
+		if at < 0 {
+			continue
+		}
+		if err := r.armReleasedBackstop(ctx, issue.Key, owner, released[at].Role,
+			"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
+			"wake: the release of an issue's pod arms the backstop of the owner of its acceptance"); err != nil {
+			return err
+		}
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, owner, released[at].Role,
-		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
-		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
+	return nil
 }
 
 // armReleasedBackstop arms the backstop of token on issue, due backstop_minutes after the outbox's

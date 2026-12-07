@@ -582,15 +582,14 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // a step no worker runs, and the issue is in the workflow (settlementWakesOwners), the owner of
 // each such acceptance (record.OwnerClaim), which reads the settlement as the evidence its sign_off
 // or its move back weighs: the issue's own architect for a task of the top level, and for a part
-// its task's sub-owner. No step of another task is woken by
-// it. An issue of one task, a run with no plan rows, and a pull request on a branch no one task of
-// a plan of several holds wake the workers of each step of the issue and the owner of each
-// acceptance a task stands at, as before tasks held branches of their own. Without that wake an
-// approved issue whose checks settle after its owner's pod was released waits until something else
-// wakes the owner, since the outbox
-// ends a role message to a released role undelivered (the daemon's outbox.roleMessage). A head that
-// settles again as each of its checks finishes wakes the pod no second time, because the role's
-// resume is still open.
+// its task's sub-owner. No step of another task is woken by it. An issue of one task, a run with
+// no plan rows, and a pull request on a branch no one task of a plan of several holds reach every
+// step of the issue (task "", settlementReach), so they wake the workers of each step of the issue
+// and the owner of each acceptance a task stands at. Without that wake an approved issue whose
+// checks settle after its owner's pod was released waits until something else wakes the owner,
+// since the outbox ends a role message to a released role undelivered (the daemon's
+// outbox.roleMessage). A head that settles again as each of its checks finishes wakes the pod no
+// second time, because the role's resume is still open.
 // It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
 // task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
@@ -933,9 +932,10 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 //
 // The backstop of an owner's claim (OwnerRole: an architect's or a task's sub-owner's, the role its
 // row holds) is an owner's: the release of its pod armed it while its acceptance waits
-// (internal/daemon's armBackstops), and its fire tells the owner its acceptance and wakes it only
-// where the owner is silent (ownerBackstopFired), as the periodic pass reads an owner's silence
-// (workerSilent).
+// (internal/daemon's armBackstops), or the first wake tick after the boot armed it for an owner a
+// release left with none (internal/daemon's armMissedOwnerBackstops), and its fire tells the owner
+// its own acceptance and wakes it only where the owner is silent (ownerBackstopFired), as the
+// periodic pass reads an owner's silence (workerSilent).
 func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodBackstopDue) (intake.Result, error) {
 	if e.cfg.Pods == nil {
 		return intake.Result{}, nil

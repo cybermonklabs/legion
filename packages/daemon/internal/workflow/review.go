@@ -1636,10 +1636,10 @@ func (e *Engine) reviewRound(issue record.Issue, row record.PhaseRow, pr *record
 	return round{}
 }
 
-// personApprovalUnreadReason is what the architect is told of a round a person's approval of the
-// head decides (record.ReviewDecision.Person) once the reviewer has completed at another head, or
-// at none: the reviewer has not read the code the person approved, so the completion does not end
-// the round on that approval (reviewRound).
+// personApprovalUnreadReason is what the owner of the round's task is told of a round a person's
+// approval of the head decides (record.ReviewDecision.Person) once the reviewer has completed at
+// another head, or at none: the reviewer has not read the code the person approved, so the
+// completion does not end the round on that approval (reviewRound).
 func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) string {
 	completedAt := row.HandoffCommit
 	if completedAt == "" {
@@ -1649,12 +1649,12 @@ func personApprovalUnreadReason(row record.PhaseRow, pr record.PullRequest) stri
 		row.Decision.Head, pr.Number, completedAt, pr.HeadSHA)
 }
 
-// undecidedReason is what the architect is told of a round its reviewer completed with no review
-// that decided it (stuckUndecided): what would end the round, and, when the daemon set a review
-// aside that would otherwise have decided it, why it did (record.ReviewDecision.Refused). The
-// refusal is the only thing that says why the round has no decision - the review is on GitHub,
-// approving what looks like the head - so a reader who was not told it would look for a review
-// that never came.
+// undecidedReason is what the owner of the round's task is told of a round its reviewer completed
+// with no review that decided it (stuckUndecided): what would end the round, and, when the daemon
+// set a review aside that would otherwise have decided it, why it did
+// (record.ReviewDecision.Refused). The refusal is the only thing that says why the round has no
+// decision - the review is on GitHub, approving what looks like the head - so a reader who was not
+// told it would look for a review that never came.
 func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 	reason := fmt.Sprintf("the reviewer completed its round on pull request #%d with no review that decides it: only an APPROVE of head %s or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own session as the review App (its Legion footer naming the session recorded on the reviewer's claim, and naming %s as the head it read: a review-App review whose footer names no head, or another head, is set aside and decides nothing, since GitHub's commit_id for a review moves with the pull request), and a COMMENT decides nothing",
 		pr.Number, pr.HeadSHA, pr.HeadSHA)
@@ -1684,9 +1684,9 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // completion the route applied with GitHub unread (api's implementationPullRequest), one open at
 // another head (handoff). A pull request opened, reopened or moved to another head moves nothing:
 // the completion waits for one at its own commit, or for the implementer's next completion. tells
-// is whether a pull request open at another head is told to the architect
+// is whether a pull request open at another head is told to the owner of s's task
 // (tellPullRequestAtAnotherHead, on s's copy of the issue): for each event that brought pr's head
-// to the record, an opened, a reopen or a synchronize that moved the head, so the architect is
+// to the record, an opened, a reopen or a synchronize that moved the head, so the owner is
 // told each time the pull request opens or reopens, or its head moves, at a head other than the
 // completion's commit, a head already told among them, while a synchronize that moves nothing
 // tells nothing; and not for the opened the completion route applies for its own read
@@ -1709,8 +1709,8 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 // settleRound acts on what the review round of s's task comes to (reviewRound, with row its
 // reviewer's and
 // pr its pull request as the fact left them), and says whether it moved the issue. An ended round
-// moves on, its request for changes back to implementing; a stuck round is told to the architect,
-// in a notice whose summary is by, the fact that wrote it. A technical handoff can defer its
+// moves on, its request for changes back to implementing; a stuck round is told to the owner of
+// s's task, in a notice whose summary is by, the fact that wrote it. A technical handoff can defer its
 // notice to a decisive read or the deadline (finishDeferredReview). Other undecided or
 // mismatched reviews use the prior round for deduplication (stuckAs).
 //
@@ -1763,11 +1763,11 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	return false, nil
 }
 
-// tellStuckMergeState tells the architect and the reviewer of the one stuck cause a review
-// cannot decide: an approval of the head's code that GitHub answers for with a merge state it
+// tellStuckMergeState tells the owner of the copy's task and the reviewer of the one stuck cause a
+// review cannot decide: an approval of the head's code that GitHub answers for with a merge state it
 // would not merge from (stuckMergeState). It is the whole of that cause's path through
 // settleRound, which the rest of the function shares nothing with but the notice it ends in -
-// the dedup is against another thing, the reviewer is told as well as the architect, and the
+// the dedup is against another thing, the reviewer is told as well as the owner, and the
 // notice names no topic - so settleRound asks which cause this is once and leaves it here.
 //
 // It is deduped against the findings already told for the head (told, toldFindings), whose rule
@@ -1779,7 +1779,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 // The reviewer's own message is a role message (record.RoleMessage, the way the daemon reaches a
 // role holder with something to read): the reviewer approved that head and would otherwise watch
 // a round it decided go nowhere, and it is the role reading the head's checks on GitHub, which
-// is where what the notice names is answered. The architect's notice names no role topic, since
+// is where what the notice names is answered. The owner's notice names no role topic, since
 // no decision of the reviewer's would move this round. It goes to the owner of the copy's task
 // (noticeOwner over issue.ViewTask: a part's sub-owner, else the architect the issue's notices
 // reach; a copy with no task is about no one task). Only an issue with a reviewer claim sends the
@@ -2142,8 +2142,8 @@ func taskSentence(w Walk) string {
 // waitingOn is the issue's open Dispatch children where they hold the start this request for
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
 // and empty otherwise. The round counts as any other, and the cap's message names the issue as
-// waiting on those children rather than as started. Only the pr-blocked notice, which the
-// architect reads, then adds that a child of another project is not the architect's to release or
+// waiting on those children rather than as started. Only the pr-blocked notice, which the owner
+// of the task reads, then adds that a child of another project is not its reader's to release or
 // end (otherProjectChild); the post on the issue leaves that out. The round that tells prompts the
 // agents of the task all the same, since the mark it writes tells that value of the cap once.
 func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest,

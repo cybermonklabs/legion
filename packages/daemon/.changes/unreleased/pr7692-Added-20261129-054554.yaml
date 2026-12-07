@@ -28,11 +28,20 @@ body: |-
     `record.StepWorkerAt`, `record.StepWorkerOfRunning`). These readers decide the owner of a task
     by it: the accepting step's start and its entry, the owed route's owner, a launch's owner, the
     checks' role message and the confirmed conflict at a phase the owner works (one recipient for
-    both), the settlement's wake of an acceptance's owner, the backstop the release of the pod arms
-    for that owner (`workflow.AcceptanceOwner`, armed with the owner's own role), the owner's
-    silence, the restart of a failed owner, whose restart starts no architect at a part's
-    acceptance, the boot's repair of an owner's acceptance, the tree architect's catch-up, which
-    lists an issue at a part's acceptance for no architect, and every reader of a step's worker.
+    both), the settlement's wake of an acceptance's owner, the backstops the release of the pod
+    arms, one for each owner of a task at its acceptance (`workflow.AcceptanceOwners`, each armed
+    with that owner's own role), the fire of each, the owner's silence, the restart of a failed
+    owner, which starts no architect where every task at its acceptance is a part, the told mark
+    that the failure of an owner's claim clears for that owner's own acceptance (an architect's or
+    a sub-owner's, whose failure starts nothing), the telling again of an owner's own acceptance at
+    each ready of its claim in a session its owner-step did not reach (an architect's after its
+    catch-up, a sub-owner's at its ready, which has no catch-up, each weighed against that claim's
+    own launch), the boot's repair of each owner's acceptance, the boot's arm of a backstop for each
+    released owner of an acceptance that has none (an architect or a sub-owner, with its own role),
+    the tree architect's catch-up, which lists for no architect an issue whose every task at its
+    acceptance is a part, and every reader of a step's worker. Where two tasks
+    stand at their acceptances at once, each reader that weighs one owner reads that owner's own
+    acceptance, the first task whose acceptance it owns, never the first task that stands there.
     Each passes on an owner read that fails, but the backstop's, which then arms none. The readers
     that stay on the architect owner walk answer a question of the issue or its tree, not of a task.
     Each task's sub-owner has a slot in the issue's pod: `store.PlanAgents` names it with the role
@@ -40,8 +49,9 @@ body: |-
     (`runtime.PodLacks`). An idle release names a sub-owner's claim on its stop rows
     (`claim.Token.NamedForRole`), so two claims of one role each resume in their own session; the
     boot's drift read asks no role of a sub-owner's claim; and the silence sweep weighs a
-    sub-owner's silence as an owner's, against the owner of the acceptance its issue stands in
-    (`workflow.OwnerRole`).
+    sub-owner's silence as an owner's (`workflow.OwnerRole`), and keys each owner's fact on the open
+    run of the acceptance it owns of those its issue stands in (`workflow.OwnAcceptancePlaces`), the
+    run the handler judges, not on the newest open run of the issue.
     A notice can name the claim it goes to (`record.Notice.To`, the key `to`), an architect's claim
     or a task's sub-owner's (`record.NoticeGoesTo`, `record.NoticeClaimRole`), and the outbox sends
     it there, in the order the notices for that claim were written, and releases the notices

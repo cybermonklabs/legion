@@ -271,24 +271,29 @@ func lastCatchUp(t *testing.T, pool *pgxpool.Pool) record.CatchUp {
 // wake, and it names every issue in accepting whose acceptance is that architect's, whatever each
 // is waiting for: the acceptance itself is refused while an issue beneath it is still in the
 // workflow (signOff), and the catch-up is what tells the architect the issue is there to be
-// decided. An issue that stands at the acceptance of a part, whose owner is the sub-owner of its
-// task (record.OwnerClaim), is no architect's to accept, and is not named; one that stands at the
-// acceptance of a task of the top level is. The control is awaitingAcceptance deciding by the owner
-// walk alone: the child at its part's acceptance is named, and that row fails.
+// decided. An issue that stands at the acceptance of a part alone, whose owner is the sub-owner of
+// its task (record.OwnerClaim), is no architect's to accept, and is not named; one that stands at
+// the acceptance of a task of the top level is, and so is one where a part f1 and a task top of
+// the top level stand at their acceptances at once, top's being the architect's though f1 sorts
+// first. The control of the part's row is awaitingAcceptance deciding by the owner walk alone: the
+// child at its part's acceptance is named, and that row fails. The control of the row of both is
+// the owner of the first task in id order that stands at accepting (standingScopeOn): f1's
+// sub-owner skips the child, and that row fails.
 func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) {
 	t.Parallel()
 	const base = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"
 	awaiting := func(keys string) string {
 		return base + "; in accepting, waiting for your acceptance, which no worker gives: " + keys + " (read the evidence, then sign_off or request_backward_move)"
 	}
-	// accepting is the child's plan with task id standing at its step `acceptance:owner`, a part of
-	// parent ("" for a task of the top level), beside task f, which names a sub-owner.
-	accepting := func(id, parent string) []planTask {
-		return []planTask{
-			{id: "f", owner: "architect", state: record.TaskWaiting},
-			{id: id, partOf: parent, steps: []string{"implementer:work", "acceptance:owner"}, agents: []claim.Agent{"implementer", ""},
-				state: record.TaskRunning, place: stepPlace(2)},
-		}
+	// atAcceptance is task id standing at its step `acceptance:owner`, a part of parent ("" for a
+	// task of the top level), its implementer named agent.
+	atAcceptance := func(id, parent string, agent claim.Agent) planTask {
+		return planTask{id: id, partOf: parent, steps: []string{"implementer:work", "acceptance:owner"}, agents: []claim.Agent{agent, ""},
+			state: record.TaskRunning, place: stepPlace(2)}
+	}
+	// accepting is the child's plan: tasks, beside task f, which names a sub-owner.
+	accepting := func(tasks ...planTask) []planTask {
+		return append([]planTask{{id: "f", owner: "architect", state: record.TaskWaiting}}, tasks...)
 	}
 	for _, tc := range []struct {
 		name                    string
@@ -302,8 +307,10 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 		{"the root accepting, its child still implementing", phase.Accepting, phase.Implementing, "needs_review", "in_progress", nil, awaiting("LEGION-1")},
 		{"a child accepting while the root implements", phase.Implementing, phase.Accepting, "in_progress", "needs_review", nil, awaiting("LEGION-2")},
 		{"the root and its child both accepting", phase.Accepting, phase.Accepting, "needs_review", "needs_review", nil, awaiting("LEGION-1, LEGION-2")},
-		{"a child accepting at its part's acceptance", phase.Implementing, phase.Accepting, "in_progress", "needs_review", accepting("f1", "f"), base},
-		{"a child accepting at its top-level task's acceptance", phase.Implementing, phase.Accepting, "in_progress", "needs_review", accepting("top", ""), awaiting("LEGION-2")},
+		{"a child accepting at its part's acceptance", phase.Implementing, phase.Accepting, "in_progress", "needs_review", accepting(atAcceptance("f1", "f", "implementer")), base},
+		{"a child accepting at its top-level task's acceptance", phase.Implementing, phase.Accepting, "in_progress", "needs_review", accepting(atAcceptance("top", "", "implementer")), awaiting("LEGION-2")},
+		{"a child accepting at its part's and its top-level task's acceptances", phase.Implementing, phase.Accepting, "in_progress", "needs_review",
+			accepting(atAcceptance("f1", "f", "implementer"), atAcceptance("top", "", "implementer-2")), awaiting("LEGION-2")},
 		{"the root merging", phase.Merging, phase.Done, "retro", "done", nil, base},
 		{"nothing accepting", phase.Reviewing, phase.Testing, "needs_review", "testing", nil, base},
 	} {

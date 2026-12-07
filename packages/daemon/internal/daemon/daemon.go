@@ -1548,7 +1548,8 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// startAtRefused tells the owning architect that the shim refused to start a next change's
+	// startAtRefused tells the owner of the task whose step the claim works (a part's sub-owner,
+	// named in To, else the owning architect) that the shim refused to start a next change's
 	// working copy at its branch, and answers whether that notice is durable; nil without a
 	// workflow, where nobody is told.
 	startAtRefused func(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error
@@ -2370,12 +2371,13 @@ type supervision struct {
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
-	// openRuns reads, for each of issues, the latest run of a step that started and has not ended
+	// openRuns reads, for each of owners, the open run of that owner's own acceptance, by its claim
 	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
-	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
-	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
-	// a run that starts later is a new fact, and a run that has not started mints none.
-	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
+	// workflow. The silence sweep reads it for the owners it finds idle, so the fact it mints for
+	// such an owner is keyed on the run of the acceptance it is silent over (ownerSilentEventID),
+	// the run the handler judges: a run that starts later is a new fact, and an owner with no open
+	// acceptance of its own mints none.
+	openRuns func(ctx context.Context, owners []supervise.Claim) (map[claim.Token]record.IssueStepRun, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records

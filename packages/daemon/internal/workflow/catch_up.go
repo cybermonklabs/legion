@@ -42,13 +42,17 @@ import (
 // issue the daemon has not recorded — an operator's spawn of an issue no record of the project
 // holds, the project's own or another project's, whose record the daemon's records do not read
 // (internal/daemon's projectRecords), so its ready drops and queues no catch-up keyed by that
-// issue — or of a child that has left the workflow or is done. A phase worker's ready is answered
-// differently: a merge forward still owed to its role is asked again at a launch later than the one
-// a row of the ask was last delivered at (askAgainAtLaunch), the worker another role's open merge
-// holds is held again (holdSentWorker), and it is given its phase's task again when it holds that
-// phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
-// work of the claim that works a step of the role (readyStepOf), read once here for both, so two
-// tasks of one role each answer the ready of their own step's claim.
+// issue — or of a child that has left the workflow or is done. A task's sub-owner has no catch-up:
+// its ready is told the conflict notices its claim owns again, and its own acceptance again by the
+// rule an architect's ready follows after its catch-up (tellOwedAfterCatchUp over its claim), so a
+// sub-owner that comes back in a session its acceptance's owner-step did not reach is told it once.
+// A phase worker's ready is answered differently: a merge forward still owed to its role is asked
+// again at a launch later than the one a row of the ask was last delivered at (askAgainAtLaunch),
+// the worker another role's open merge holds is held again (holdSentWorker), and it is given its
+// phase's task again when it holds that phase with no work pending (supervise.HoldsWork,
+// readyWorkerTask). The ask and the task are the work of the claim that works a step of the role
+// (readyStepOf), read once here for both, so two tasks of one role each answer the ready of their
+// own step's claim.
 //
 // The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
 // architect — it reads its whole context when the catch-up arrives, which is what the per-minute
@@ -71,23 +75,20 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// owner is the claim whose own acceptance the ready tells again below: a sub-owner's ready names
+	// its claim (intake.ClaimReady.Claim, which the role sub-owner always names,
+	// claim.Token.NamedForRole); an architect's names none, the issue's own architect.
+	var owner claim.Token
 	if OwnerRole(fact.Role) {
 		// An owner's ready, an architect's or a task's sub-owner's, replays the conflict notices
 		// its claim owns (conflictNoticesAtLaunch's owner branch): an owner works no step, so the
-		// phase worker's read of its step below would find none and tell it nothing. A sub-owner's
-		// ready names its claim (intake.ClaimReady.Claim, which the role sub-owner always names,
-		// claim.Token.NamedForRole); an architect's names none, and its own token is read there.
-		var owner claim.Token
+		// phase worker's read of its step below would find none and tell it nothing. An
+		// architect's own token is read there.
 		if fact.Role == claim.RoleSubOwner {
 			owner = fact.Claim
 		}
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, owner, nil); err != nil {
 			return intake.Result{}, err
-		}
-		// A sub-owner's ready is told nothing more: it works no step of a role (readyStepOf
-		// finds none for it), and the catch-up below states what an architect owns.
-		if fact.Role == claim.RoleSubOwner {
-			return intake.Result{}, nil
 		}
 	} else {
 		// The ready is of the claim of the worker on a step of its role, read from one read of the
@@ -148,6 +149,11 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	}
+	// A sub-owner works no step of a role (readyStepOf finds none for it) and has no catch-up, which
+	// states what an architect owns: its ready is told its own acceptance again, and nothing more.
+	if fact.Role == claim.RoleSubOwner {
+		return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, owner, fact.Launch, toldBySubOwnersReady)
+	}
 	var hold func(id int64, issue string)
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
@@ -155,7 +161,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
+	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, "", fact.Launch, toldByCatchUp)
 }
 
 // QueueCatchUp is the one composer of an architect's catch-up, which both the ready (claimReady)
@@ -641,13 +647,15 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 
 // awaitingAcceptance is the keys, in the order given, of accepting — issues of issue's tree that
 // wait in accepting and are still in the workflow — whose acceptance is issue's architect's. An
-// issue's acceptance is a task's: the task its copy stands at (standingScopeOn), whose owner is the
-// owner of that acceptance (acceptanceOwner, record.OwnerClaim), so an issue that stands at the
-// acceptance of a part, whose owner is its task's sub-owner, is listed for no architect. Its
-// sub-owner is told it by its own notices, which name its claim (record.Notice.To): the owner-step
-// the move into accepting writes (tellOwner), told again where no turn of the owner heard it
-// (tellOwedStep: its silence, its backstop, its next launch's ready). A sub-owner has no catch-up of
-// its own. Every other acceptance, of a task of the top level or of a run with no plan rows, is the
+// issue's acceptance is a task's, and two tasks of it can stand at their owner's acceptance at
+// once: each task a settlement wakes the owner of (acceptingTasks, every step at accepting that its
+// own task's hold does not hold), whose owner is the owner of that acceptance (record.OwnerClaim).
+// So an issue each of whose tasks there is a part, whose owner is its task's sub-owner, is listed
+// for no architect (acceptsOnlyParts). Its sub-owner is told it by its own notices, which name its
+// claim (record.Notice.To): the owner-step the move into accepting writes (tellOwner), told again
+// where no turn of the owner heard it (tellOwedStep: its silence, its backstop, its next launch's
+// ready). A sub-owner has no catch-up of its own. An issue with any other acceptance there, of a
+// task of the top level or of a run with no plan rows, beside a part's or alone, is the
 // architect's the phase-finished notice that moved the issue there goes to, which is the owner walk
 // from the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk).
 // So a root's architect is not asked to accept an issue whose own architect, or an architect
@@ -675,7 +683,7 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	}
 	awaiting := make([]string, 0, len(accepting))
 	for _, waiting := range accepting {
-		if part, err := acceptsAPart(ctx, tx, store, waiting); err != nil || part {
+		if parts, err := acceptsOnlyParts(ctx, tx, store, waiting); err != nil || parts {
 			if err != nil {
 				return nil, err
 			}
@@ -692,22 +700,25 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	return awaiting, nil
 }
 
-// acceptsAPart says whether issue, which stands in accepting, stands at the acceptance of a part:
-// the owner of the task its copy stands at (standingScopeOn, acceptanceOwner) holds the role of a
-// task's sub-owner. An issue that records no steps (recordsSteps) holds no part, and is read no
-// plan.
-func acceptsAPart(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
-	if !recordsSteps(issue) {
+// acceptsOnlyParts says whether every task of issue, which stands in accepting, that stands at its
+// owner's acceptance (acceptingTasks, in task id order) is a part, whose owner holds the role of a
+// task's sub-owner (record.OwnerClaim over the plan of issue's run), one task at least standing
+// there. One task of the top level among them is the architect's acceptance, whatever task sorts
+// first. An issue with no task there, one that records no steps (recordsSteps) and a run with no
+// plan rows hold no part's acceptance alone; the first two are read no plan.
+func acceptsOnlyParts(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
+	tasks := acceptingTasks(issue, "")
+	if len(tasks) == 0 || !recordsSteps(issue) {
 		return false, nil
 	}
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return false, err
 	}
-	s, err := standingScopeOn(issue, stored)
-	if err != nil {
-		return false, err
+	for _, task := range tasks {
+		if _, role, err := record.OwnerClaim(issue, stored, task); err != nil || role != claim.RoleSubOwner {
+			return false, err
+		}
 	}
-	_, role, err := acceptanceOwner(s)
-	return role == claim.RoleSubOwner, err
+	return true, nil
 }

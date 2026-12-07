@@ -144,8 +144,8 @@ type OwnerTold struct {
 // end of that notice: the finish of its row writes that (MarkOwnerStepEnded). It writes only while
 // that run is the place's open run, so a notice of a run that ended, or of a run a later start
 // replaced, marks nothing. A published row is deleted, so this is the one record that a session
-// holds the notice, which the owner's catch-up at a launch reads (workflow's claimReady,
-// OwnerStepTold).
+// holds the notice, which the ready of the owner's launch reads (workflow's claimReady,
+// OwnerStepTold): an architect's after its catch-up, and a sub-owner's, which has no catch-up.
 func (s *Postgres) MarkOwnerStepTold(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep, told OwnerTold) error {
 	if _, err := tx.Exec(ctx, `update step_starts set owner_told_launch = $6, owner_told_session = $7
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and starts = $5 and run = 'open'`,

@@ -4287,11 +4287,12 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // (workflow's Engine.ResumeTask, which says to carry the phase's work on and names no head, since a
 // merger reads the head it merges on GitHub). A root promoted held, which only a hand-over leaves
 // (every other re-admission starts its root at admitted), starts no worker. The hold's first
-// notice was routed in the tree the root was handed over from, where it reached the root's own
-// architect only if that claim held its role then, and else an architect above it, so its
-// architect is told of the hold again as a root's (workflow.HeldNotice), whether or not it carried
-// a gate. Promotion already queued the root's branch; each other member queues its own before
-// starting.
+// notice was routed in the tree the root was handed over from: of a task of the top level it
+// reached the root's own architect only if that claim held its role then, and else an architect
+// above it. So the owner of the held task is told of the hold again as a root's
+// (workflow.HeldNotice, whose To names a part's sub-owner, and none for the root's own
+// architect), whether or not it carried a gate. Promotion already queued the root's branch; each
+// other member queues its own before starting.
 // Unless open children hold the start, each member stays in the phase it carried. A child of a
 // re-admitted tree and a root a hand-over created come back in merging where they stood in it.
 // Their new tree's merger ends the phase: the old tree's linger stopped the merge its own merger
@@ -4348,11 +4349,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	if root.Phase == phase.Held && root.Hold != nil {
 		notice, err := workflow.HeldNotice(ctx, a.store, tx, root)
 		if err != nil {
-			return err
-		}
-		// The owner of the held task: a part's hold goes to its task's sub-owner, who was told its
-		// first held notice by name, and every other hold to the root's own architect.
-		if notice.To, err = workflow.CarriedHoldNoticeTo(ctx, a.store, tx, root); err != nil {
 			return err
 		}
 		if err := a.enqueue(ctx, tx, root.Key, notice, now); err != nil {
