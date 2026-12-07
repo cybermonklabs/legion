@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A keep whose acknowledgement the connection's drop lost, the copy itself stored, answers that
@@ -48,31 +49,25 @@ func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 		err  error
 	}
 	answered := make(chan answer, 1)
+	// The keep's own context leaves testwait.Margin and five seconds of the test binary's deadline
+	// (testwait.Remaining), so it ends five seconds before the row's waits give up, at that deadline
+	// less Margin, and a keep that waits for it fails the row with its own answer. It is made here,
+	// on the test's goroutine, since Remaining fails the test when the deadline leaves no such span.
+	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin+5*time.Second))
+	defer cancel()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t)-5*time.Second)
-		defer cancel()
-		kept, err := storeKeptRoleCopy(ctx, cfg, role, item, client.PublishStoredAck)
+		kept, err := storeKeptRoleCopy(own, cfg, role, item, client.PublishStoredAck)
 		answered <- answer{kept, err}
 	}()
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the hold withheld no acknowledgement of the keep's publish by the test's deadline")
-	}
+	testwait.Receive(t, "the hold to withhold the acknowledgement of the keep's publish", held.Withheld())
 	dropped := time.Now()
 	hold.Drop()
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the keep whose acknowledgement the drop lost was still waiting at the test's deadline")
-	}
+	got := testwait.Receive(t, "an answer of the keep whose acknowledgement the drop lost", answered)
 	if got.err != nil {
 		t.Fatalf("the keep answered %v %s after the drop (ErrRequestLostWithConnection: %t), want the stored copy answered as kept",
 			got.err, time.Since(dropped), errors.Is(got.err, bus.ErrRequestLostWithConnection))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	first, err := client.NextStoredMessage(ctx, subject, 1)
 	if err != nil {
 		t.Fatalf("read the kept lane's first copy: %v", err)

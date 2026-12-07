@@ -51,6 +51,8 @@ func TestEachUnboundRequestEndsAtItsOwnBoundWhenItsReplyIsWithheld(t *testing.T)
 			if took < bound-time.Second || took > bound+margin {
 				t.Errorf("%s answered after %s, want it at its bound %s", what, took, bound)
 			}
+		// This span is the row's subject, not a wait for a fact: the bound under test plus the
+		// row's margin, past which a request that still waits has not ended at its bound.
 		case <-time.After(bound + margin):
 			t.Fatalf("%s was still waiting %s after it began, past its bound %s", what, bound+margin, bound)
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A pull whose connection drops in the moment between its read of the connection's life and its
@@ -54,8 +55,11 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 		once.Do(func() {
 			dropped <- time.Now()
 			hold.Cut()
-			for pull.life.Err() == nil && testnats.Remaining(t) > 0 {
-				time.Sleep(time.Millisecond)
+			// The hook runs on Next's goroutine, not the test's, so its wait for the end of the
+			// life the cut ends fails nothing itself (testwait.InHelper) and reports a give-up as
+			// the test's error.
+			if err := testwait.InHelper("the pull's beforeWait hook", "the end of the pull's connection life once the hold was cut", func() bool { return pull.life.Err() != nil }); err != nil {
+				t.Error(err)
 			}
 		})
 	}
@@ -66,25 +70,24 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 		answered <- err
 	}()
 	var at time.Time
-	select {
-	case at = <-dropped:
-	case err := <-answered:
-		t.Fatalf("the pull answered %v before it waited", err)
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the pull made no wait by the test's deadline")
-	}
-	select {
-	case err := <-answered:
-		answeredAt := time.Now()
-		took := answeredAt.Sub(at)
-		if !errors.Is(err, ErrSessionPullReconnected) {
-			t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
+	testwait.Until(t, "the pull to make its wait (its hook to cut the hold)", func() (struct{}, bool) {
+		select {
+		case at = <-dropped:
+			return struct{}{}, true
+		case err := <-answered:
+			t.Fatalf("the pull answered %v before it waited", err)
+		default:
 		}
-		if consumers.client.Connected() {
-			t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
-		}
-		t.Logf("the pull whose connection dropped before its wait ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the pull whose connection dropped before its wait was still waiting at the test's deadline, want it ended at the drop")
+		return struct{}{}, false
+	})
+	err = testwait.Receive(t, "the end of the pull whose connection dropped before its wait (want it ended at the drop)", answered)
+	answeredAt := time.Now()
+	took := answeredAt.Sub(at)
+	if !errors.Is(err, ErrSessionPullReconnected) {
+		t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
 	}
+	if consumers.client.Connected() {
+		t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
+	}
+	t.Logf("the pull whose connection dropped before its wait ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)
 }

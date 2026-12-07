@@ -12,7 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lossCountingReads is js with each read of a stream that answered the connection's loss
@@ -69,33 +69,31 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 			return "the connection has not dropped and come back yet"
 		})
 	}()
-	select {
-	case <-firstAnswer:
-	case err := <-waited:
-		t.Fatalf("the wait answered %v before any read of it was answered", err)
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("no read of the wait had been answered by the test's deadline")
-	}
+	testwait.Until(t, "a read of the wait to be answered", func() (struct{}, bool) {
+		select {
+		case <-firstAnswer:
+			return struct{}{}, true
+		case err := <-waited:
+			t.Fatalf("the wait answered %v before any read of it was answered", err)
+		default:
+		}
+		return struct{}{}, false
+	})
 
 	hold.Cut()
-	deadline := time.Now().Add(testnats.Remaining(t))
-	for client.Connected() {
-		if time.Now().After(deadline) {
-			t.Fatal("the client was still connected through the cut hold at the test's deadline")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the client to read its connection down through the cut hold (the last read is whether it still read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, !connected
+	})
+	// The outage's span is the row's subject, not a wait for a fact: the row counts the reads the
+	// wait makes while the connection is down for that span (forty of its pauses), so it holds the
+	// connection down for it on the real clock.
 	time.Sleep(outage)
 	back.Store(true)
 	hold.Restore()
 
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("the wait answered %v once the connection was back, want nil", err)
-		}
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the wait had not ended by the test's deadline, though the connection was back")
+	if err := testwait.Receive(t, "the end of the wait once the connection was back", waited); err != nil {
+		t.Fatalf("the wait answered %v once the connection was back, want nil", err)
 	}
 	lost := reads.lost.Load()
 	t.Logf("%d reads of the stream answered the connection's loss in an outage of %s", lost, outage)

@@ -39,6 +39,9 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 		if took := time.Since(started); took < agentStreamReplayTimeout-time.Second || !responding {
 			t.Fatalf("the replay answered responding=%t after %s, want responding at its bound %s", responding, took, agentStreamReplayTimeout)
 		}
+	// This span is the row's subject, not a wait for a fact: the bound under test,
+	// agentStreamReplayTimeout, plus the row's margin, past which a replay that still waits has not
+	// ended at its bound.
 	case <-time.After(agentStreamReplayTimeout + margin):
 		t.Fatalf("the replay was still waiting %s after it began, past its bound %s", agentStreamReplayTimeout+margin, agentStreamReplayTimeout)
 	}

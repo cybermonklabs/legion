@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A request made while its client's connection is down is not sent: Request answers
@@ -39,9 +40,10 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 	}
 
 	proxy.Cut()
-	for client.Connected() {
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the client to read its connection down once the proxy was cut (the last read is whether it still read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, !connected
+	})
 	_, err = Request(ctx, client, read)
 	if !errors.Is(err, ErrRequestLostWithConnection) || sends != 1 {
 		t.Fatalf("the request while the connection was down answered %v after %d sends in all, want ErrRequestLostWithConnection and no send", err, sends)
@@ -77,9 +79,10 @@ func TestALostConnectionEndsOnlyTheRequestsItCutOff(t *testing.T) {
 		t.Fatalf("a request that answered returned %q, %v", answered, err)
 	}
 	hold.Drop()
-	for !client.Connected() {
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the client to read its connection connected after the hold's drop (the last read is whether it read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, connected
+	})
 	for {
 		_, err := Request(ctx, client, func(ctx context.Context) (*nats.StreamInfo, error) {
 			return client.js.StreamInfo(Stream, nats.Context(ctx))

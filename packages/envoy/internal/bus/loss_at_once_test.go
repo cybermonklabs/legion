@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A session consumer call made while its connection is down answers ErrRequestLostWithConnection at
@@ -84,9 +85,10 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 
 	down := consumers.client.Connection()
 	proxy.Cut()
-	for consumers.client.Connected() {
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the session consumers' client to read its connection down once the proxy was cut (the last read is whether it still read connected)", func() (bool, bool) {
+		connected := consumers.client.Connected()
+		return connected, !connected
+	})
 	if closeIt {
 		consumers.CloseConnection()
 		if !down.IsClosed() {

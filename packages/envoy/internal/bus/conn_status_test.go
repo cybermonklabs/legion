@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldAnswerWait is the timeout a row gives a Drain it makes while a handshake is held
@@ -22,14 +23,14 @@ import (
 const heldAnswerWait = 10 * time.Second
 
 // proxiedClient is a client of its own through a handshake hold of its own (testnats.HandshakeHold),
-// whose dials and handshakes nats.go's own timeout does not end before the test's deadline
-// (WithConnectTimeout), so a held handshake lasts until the row releases the hold. The hold is
-// released and the proxy restored before the client closes, since nats.go's Close waits for its
-// connection lock, which a held handshake holds.
+// whose dials and handshakes nats.go's own timeout does not end before the test's waits give up
+// (WithConnectTimeout, testwait.UntilGiveUp), so a held handshake lasts until the row releases the
+// hold. The hold is released and the proxy restored before the client closes, since nats.go's
+// Close waits for its connection lock, which a held handshake holds.
 func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := Connect([]string{hold.URL()}, append([]ConnectOption{WithConnectTimeout(testnats.Remaining(t))}, options...)...)
+	client, err := Connect([]string{hold.URL()}, append([]ConnectOption{WithConnectTimeout(testwait.UntilGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -43,24 +44,17 @@ func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.H
 // caller does, under nats.go's lock.
 func waitForNatsStatus(t *testing.T, conn *nats.Conn, what string, want func(nats.Status) bool) {
 	t.Helper()
-	deadline := time.Now().Add(testnats.Remaining(t))
-	for !want(conn.Status()) {
-		if time.Now().After(deadline) {
-			t.Fatalf("nats.go's status of the connection was still %v at the test's deadline, want %s", conn.Status(), what)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "nats.go's status of the connection to be "+what, func() (nats.Status, bool) {
+		status := conn.Status()
+		return status, want(status)
+	})
 }
 
 // awaitHeld waits until held, the channel a handshake hold's Hold or HoldNext returns, is closed: a
 // client's CONNECT has reached the server through the hold, so its handshake is held.
 func awaitHeld(t *testing.T, held <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-held:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("no reconnect's CONNECT reached the server through the hold by the test's deadline")
-	}
+	testwait.Receive(t, "a reconnect's CONNECT to reach the server through the hold", held)
 }
 
 // endRunningLife ends the life of client's connection that requests are bound to, if one runs, so
@@ -133,11 +127,7 @@ func TestARequestAForcedReconnectCutOffIsLostOnceTheConnectionIsBack(t *testing.
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("force a reconnect: %v", err)
 	}
-	select {
-	case <-gate.held:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the forced reconnect never reached the end of the request's life")
-	}
+	testwait.Receive(t, "the forced reconnect to reach the end of the request's life", gate.held)
 	waitForNatsStatus(t, conn, "connected again after the forced reconnect", func(s nats.Status) bool { return s == nats.CONNECTED })
 	got := finish(natsgoClosedAnswer)
 	gate.release()
@@ -189,13 +179,9 @@ func TestARequestDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 		})
 		answered <- err
 	}()
-	var err error
-	select {
-	case err = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		hold.Release()
-		t.Fatal("a request made during the held handshake gave no answer by the test's deadline: it waited for nats.go's connection lock, which the handshake holds")
-	}
+	// A give-up leaves the hold's release to proxiedClient's cleanup, which runs before the
+	// client's close.
+	err := testwait.Receive(t, "an answer of a request made during the held handshake (one that waits for nats.go's connection lock, which the handshake holds, gives none)", answered)
 	if !errors.Is(err, ErrRequestLostWithConnection) || !requestUnsent(err) || sends.Load() != 0 {
 		t.Fatalf("a request made during the held handshake answered %v (unsent: %t) after %d sends, want ErrRequestLostWithConnection, unsent, and no send", err, requestUnsent(err), sends.Load())
 	}
@@ -229,7 +215,7 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartHandshakeHold(t, url)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, WithConnectTimeout(testnats.Remaining(t)))
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, WithConnectTimeout(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the session consumers through the handshake hold: %v", err)
 	}
@@ -264,13 +250,9 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	for _, call := range calls {
 		answered := make(chan error, 1)
 		go func() { answered <- call.call(ctx) }()
-		var err error
-		select {
-		case err = <-answered:
-		case <-time.After(testnats.Remaining(t)):
-			hold.Release()
-			t.Fatalf("%s made during the held handshake gave no answer by the test's deadline: it waited for nats.go's connection lock, which the handshake holds", call.name)
-		}
+		// A give-up leaves the hold's release to the row's cleanup, which runs before the
+		// consumers' close.
+		err := testwait.Receive(t, "an answer of "+call.name+" made during the held handshake (one that waits for nats.go's connection lock, which the handshake holds, gives none)", answered)
 		var answer *connectionLost
 		if !errors.As(err, &answer) || !answer.unsent || answer.cause != nil {
 			t.Fatalf("%s made during the held handshake answered %v, want ErrRequestLostWithConnection at once, unsent", call.name, err)
@@ -332,12 +314,8 @@ func TestALifeEndsAtTheDropWhileNatsGosCallbacksAreHeld(t *testing.T) {
 		t.Fatalf("the request answered %v before it was sent", err)
 	}
 	proxy.Cut()
-	select {
-	case err := <-answered:
-		if !errors.Is(err, ErrRequestLostWithConnection) {
-			t.Fatalf("the request in flight at the drop answered %v, want ErrRequestLostWithConnection", err)
-		}
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the request in flight at the drop gave no answer by the test's deadline with nats.go's disconnect callback held: its life did not end at the drop")
+	err := testwait.Receive(t, "an answer of the request in flight at the drop with nats.go's disconnect callback held (none comes if its life did not end at the drop)", answered)
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the request in flight at the drop answered %v, want ErrRequestLostWithConnection", err)
 	}
 }

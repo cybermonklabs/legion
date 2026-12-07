@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // closedNotLost reports whether err is nats.ErrConnectionClosed and not ErrRequestLostWithConnection.
@@ -36,19 +37,10 @@ func TestARequestOnAStoppedClientAnswersConnectionClosed(t *testing.T) {
 		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the hold withheld no reply by the test's deadline")
-	}
+	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
 	client.Close()
-	select {
-	case err := <-answered:
-		if !closedNotLost(err) {
-			t.Fatalf("the read the client's stop cut off answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
-		}
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the read the client's stop cut off was still waiting at the test's deadline")
+	if err := testwait.Receive(t, "an answer of the read the client's stop cut off", answered); !closedNotLost(err) {
+		t.Fatalf("the read the client's stop cut off answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
 	}
 	if _, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") }); !closedNotLost(err) {
 		t.Fatalf("a KV read on the stopped client answered %v, want nats.ErrConnectionClosed and not ErrRequestLostWithConnection", err)
@@ -133,24 +125,15 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			client, hold := heldClient(t)
 			held := hold.Hold(row.subject)
 			answered := make(chan error, 1)
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-				defer cancel()
-				answered <- row.send(ctx, client, row.subject)
-			}()
-			select {
-			case <-held.Withheld():
-			case <-time.After(testnats.Remaining(t)):
-				t.Fatal("the hold withheld no acknowledgement by the test's deadline")
-			}
+			// The write's own context is made here, on the test's goroutine: ownWait fails the
+			// test when the binary's deadline leaves it no span.
+			ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
+			defer cancel()
+			go func() { answered <- row.send(ctx, client, row.subject) }()
+			testwait.Receive(t, "the hold to withhold an acknowledgement", held.Withheld())
 			dropped := time.Now()
 			hold.Drop()
-			var err error
-			select {
-			case err = <-answered:
-			case <-time.After(testnats.Remaining(t)):
-				t.Fatal("the write whose acknowledgement the drop lost was still waiting at the test's deadline")
-			}
+			err := testwait.Receive(t, "an answer of the write whose acknowledgement the drop lost", answered)
 			switch {
 			case row.lost && !errors.Is(err, ErrRequestLostWithConnection):
 				t.Fatalf("the write answered %v %s after the drop, want ErrRequestLostWithConnection: it is sent once, so a nil answer is a second send", err, time.Since(dropped))

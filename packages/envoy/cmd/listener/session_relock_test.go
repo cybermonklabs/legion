@@ -6,10 +6,10 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A call that lost its connection under a session's lock releases the lock, waits for the
@@ -21,7 +21,7 @@ import (
 // What the row decides is an order, not a time: the budget is a context the row ends itself, once
 // it has seen the relock waiting on the other holder (the lock's second user), and the relock must
 // then answer no retry while that holder still holds. Every wait is bounded by the test's deadline
-// alone (testnats.Remaining).
+// alone (testwait's give-up).
 //
 // The control is the same row at 2b8a5d7cbb: the relock took the lock with no bound once the
 // connection was back, so it went on waiting for the other holder after its budget had ended, and
@@ -39,9 +39,10 @@ func TestARelockPastItsBudgetGivesUpRatherThanWaitForAnotherHolder(t *testing.T)
 	unlock := m.locks.lock(sessionID)
 
 	proxy.Cut()
-	for client.Connected() {
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the client to read its connection down once the proxy was cut (the last read is whether it still read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, !connected
+	})
 	_, lost := bus.Request(context.Background(), client, func(context.Context) (struct{}, error) { return struct{}{}, nil })
 	if !errors.Is(lost, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("a request while the connection was down answered %v, want ErrRequestLostWithConnection", lost)
@@ -57,26 +58,21 @@ func TestARelockPastItsBudgetGivesUpRatherThanWaitForAnotherHolder(t *testing.T)
 	t.Cleanup(other)
 	proxy.Restore()
 	// Once the connection is back the relock waits for the lock: it is the lock's second user.
-	for lockUsers(&m.locks, sessionID) < 2 {
-		select {
-		case again := <-retried:
-			t.Fatalf("the relock answered %t before it waited for the lock", again)
-		default:
+	testwait.Until(t, "the relock to wait for the lock as its second user (the last read is the lock's users)", func() (int, bool) {
+		users := lockUsers(&m.locks, sessionID)
+		if users < 2 {
+			select {
+			case again := <-retried:
+				t.Fatalf("the relock answered %t before it waited for the lock", again)
+			default:
+			}
 		}
-		if testnats.Remaining(t) <= 0 {
-			t.Fatal("the relock did not wait for the lock by the test's deadline")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return users, users >= 2
+	})
 	end()
 
-	select {
-	case again := <-retried:
-		if again {
-			t.Fatal("the relock reported a retry once its budget had ended, with another holder keeping the lock")
-		}
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the relock was still waiting for the other holder at the test's deadline, after its budget had ended")
+	if again := testwait.Receive(t, "the relock's answer once its budget had ended, another holder keeping the lock", retried); again {
+		t.Fatal("the relock reported a retry once its budget had ended, with another holder keeping the lock")
 	}
 	// The release the caller makes on its way out releases nothing: the other holder still holds.
 	unlock()

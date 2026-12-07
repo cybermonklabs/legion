@@ -4,11 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The two callers of the session consumer list hold nothing while they list, the sweep's pass and
@@ -17,7 +17,7 @@ import (
 // again once the connection is back, inside the list's own budget (bus.Reconnected). The rows below
 // drop the connection while a list waits for its reply (testnats.ReplyHold); the list it makes again
 // on the new connection is the one the caller then uses. Every wait of the rows is bounded by the
-// test's deadline alone (testnats.Remaining); the list's own budget, sessionConsumerCallTimeout
+// test's deadline alone (testwait's give-up); the list's own budget, sessionConsumerCallTimeout
 // (5 s), bounds the code's wait for the reconnect, which nats.go makes at its next attempt, one
 // second on.
 //
@@ -28,7 +28,7 @@ import (
 // consumerListPrefix is the subject a session consumer list is sent on.
 const consumerListPrefix = "$JS.API.CONSUMER.LIST."
 
-// awaitHeldList waits, up to the test's deadline, until the hold has withheld the reply to a
+// awaitHeldList waits, up to testwait's give-up, until the hold has withheld the reply to a
 // consumer list and forwarded the PONG of that list's flush (requestConfirmed flushes behind its
 // publish), so the list is waiting for its reply.
 func awaitHeldList(t *testing.T, held *testnats.HeldReplies) {
@@ -37,11 +37,7 @@ func awaitHeldList(t *testing.T, held *testnats.HeldReplies) {
 		ch   <-chan struct{}
 		what string
 	}{{held.Withheld(), "withheld the list's reply"}, {held.Flushed(), "forwarded the PONG of the list's flush"}} {
-		select {
-		case <-event.ch:
-		case <-time.After(testnats.Remaining(t)):
-			t.Fatalf("the hold had not %s by the test's deadline", event.what)
-		}
+		testwait.Receive(t, "the hold to have "+event.what, event.ch)
 	}
 }
 
@@ -72,11 +68,7 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 	}()
 	awaitHeldList(t, held)
 	hold.Drop()
-	select {
-	case <-passed:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the sweep's pass had not ended by the test's deadline")
-	}
+	testwait.Receive(t, "the end of the sweep's pass", passed)
 	if logs := rig.harness.logs.String(); strings.Contains(logs, "session consumer sweep could not list the session consumers") {
 		t.Fatalf("the sweep's pass gave its list up at the drop rather than list again on the new connection:\n%s", logs)
 	}
@@ -102,11 +94,7 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-		defer cancel()
-		relays.stop(ctx)
-	})
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_relay_lost_list"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -132,24 +120,19 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	}()
 	awaitHeldList(t, held)
 	hold.Drop()
-	select {
-	case n := <-answered:
-		if listedRun == nil {
-			t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers and not the session's, want it listed again on the new connection", n)
-		}
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the relays' list had not answered by the test's deadline")
+	if n := testwait.Receive(t, "an answer of the relays' list", answered); listedRun == nil {
+		t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers and not the session's, want it listed again on the new connection", n)
 	}
 
 	// The restart reads the session's interest row through the listener's own client, which
 	// reconnects on its own one-second wait, apart from the session consumers' client the list
 	// went through. The relay loop would wait for it (relayReconnected); this row makes one restart,
-	// so it waits for that client first, up to the test's deadline.
-	for !client.Connected() && testnats.Remaining(t) > 0 {
-		time.Sleep(10 * time.Millisecond)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-	defer cancel()
+	// so it waits for that client first, up to testwait's give-up.
+	testwait.Until(t, "the listener's own client to read its connection back (the last read is whether it read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, connected
+	})
+	ctx := testwait.Context(t)
 	_, pull, outcome := relays.restart(ctx, listedRun)
 	if pull == nil {
 		t.Fatalf("the relay started from the list did not pull the session's consumer (outcome %d)", outcome)

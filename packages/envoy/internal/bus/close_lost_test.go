@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // withLifeEndGate has the client run gate right before each end of a connection's life
@@ -100,18 +100,9 @@ func TestAReadAnsweredForItsConnectionsCloseBeforeTheLifeEndsIsLost(t *testing.T
 		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the hold withheld no reply by the test's deadline")
-	}
+	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
 	client.Connection().Close()
-	var err error
-	select {
-	case err = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the read the connection's close cut off was still waiting at the test's deadline")
-	}
+	err := testwait.Receive(t, "an answer of the read the connection's close cut off", answered)
 	gate.release()
 	if !errors.Is(err, ErrRequestLostWithConnection) {
 		t.Fatalf("the read a running client's connection close cut off answered %v, before its life ended, want ErrRequestLostWithConnection", err)
@@ -157,11 +148,7 @@ func TestEveryCloseOfARunningClientsConnectionIsALostRequest(t *testing.T) {
 		_, finishes[i] = client.bindRequest(ctx)
 	}
 	client.Connection().Close()
-	select {
-	case <-gate.held:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("no end of the closed connection's life reached the gate by the test's deadline")
-	}
+	testwait.Receive(t, "an end of the closed connection's life to reach the gate", gate.held)
 	for i, closed := range connectionCloses {
 		err := finishes[i](closed)
 		if !errors.Is(err, ErrRequestLostWithConnection) {
@@ -195,18 +182,9 @@ func TestAReadARunningClientsConnectionCloseCutOffIsLost(t *testing.T) {
 		_, _, err := BoundedOn(t.Context(), kv, func() (nats.KeyValueEntry, error) { return kv.Get("key") })
 		answered <- err
 	}()
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the hold withheld no reply by the test's deadline")
-	}
+	testwait.Receive(t, "the hold to withhold a reply", held.Withheld())
 	client.Connection().Close()
-	var err error
-	select {
-	case err = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the read the connection's close cut off was still waiting at the test's deadline")
-	}
+	err := testwait.Receive(t, "an answer of the read the connection's close cut off", answered)
 	if !errors.Is(err, ErrRequestLostWithConnection) {
 		t.Fatalf("the read a running client's connection close cut off answered %v, want ErrRequestLostWithConnection", err)
 	}

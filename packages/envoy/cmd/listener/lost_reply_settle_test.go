@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A relay restart that landed and whose settle then lost its connection - the read of the
@@ -23,8 +23,8 @@ import (
 // connection inside itself, its turn held, could only end at its own budget's end and on the
 // failure of what it did next, its pull. The row sees the order through the restart's own cause:
 // the settle's loss, logged as such, while the listener is still disconnected. Once the connection
-// is back the next restart pulls. Every wait is bounded by the test's deadline alone
-// (testnats.Remaining).
+// is back the next restart pulls. Every wait is bounded by the test's deadline alone (testwait's
+// give-up).
 //
 // The control is the same row at 7a49d38c1c: the restart waited in bus.Reconnected with its turn
 // held until its budget, sessionConsumerCallTimeout (5 s), ended, then its pull failed on the
@@ -37,11 +37,7 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-		defer cancel()
-		relays.stop(ctx)
-	})
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_settle"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
@@ -61,31 +57,19 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 		outcome relayOutcome
 	}
 	answered := make(chan answer, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-		defer cancel()
 		_, pull, outcome := relays.restart(ctx, run)
 		answered <- answer{pull, outcome}
 	}()
-	for held.Load() == nil && testnats.Remaining(t) > 0 {
-		time.Sleep(time.Millisecond)
-	}
-	if held.Load() == nil {
-		t.Fatal("the restart read no row by the test's deadline")
-	}
-	select {
-	case <-held.Load().Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the restart's settle read no row by the test's deadline")
-	}
+	testwait.Until(t, "the restart to read a row (the last read is whether it had)", func() (bool, bool) {
+		read := held.Load() != nil
+		return read, read
+	})
+	testwait.Receive(t, "the restart's settle to read a row (the hold to withhold its reply)", held.Load().Withheld())
 	dropped := time.Now()
 	hold.Cut()
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the restart whose settle lost its connection had not returned by the test's deadline")
-	}
+	got := testwait.Receive(t, "the return of the restart whose settle lost its connection", answered)
 	if client.Connected() {
 		t.Fatalf("the restart returned %s after the drop only once the listener was connected again", time.Since(dropped))
 	}
@@ -104,8 +88,7 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	// back.
 	rig.deps.consumers.afterStoredRowRead = nil
 	hold.Restore()
-	ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-	defer cancel()
+	// The restarts below run under ctx too, which ends where the row's waits give up.
 	for {
 		if !bus.Reconnected(ctx, run.lost) {
 			t.Fatalf("the connection the restart lost (%v) was not back by the test's deadline", run.lost)

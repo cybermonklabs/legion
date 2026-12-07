@@ -3,13 +3,17 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // What these rows decide is an order, not a time: a request whose reply the connection's drop
@@ -21,16 +25,23 @@ import (
 // the order through the error, that deadline and the connection: the answer is
 // ErrRequestLostWithConnection, which connWatch.bound gives only to a request whose own context is
 // still running; the request's own context has not fired when it comes; and the client is not
-// connected when it comes. Every wait is bounded by the test's deadline alone (testnats.Remaining).
+// connected when it comes. Every wait is bounded by the test's deadline alone (testwait's give-up).
 // So a loaded or starved box can make a row slow, never fail it; a request that waits for its own
 // deadline, or for the reconnect, fails it. Each row logs its answer's time after the cut and after
 // nats.go's own report of the drop (dropReport), for a check that bounds the bus's part; the rows
 // themselves bound neither.
 
-// ownWait is the deadline a row gives the request it holds: five seconds short of what the test
-// binary's deadline leaves, so the request's own deadline fires, and fails the row with its own
-// error, before the row's wait for it (testnats.Remaining) ends.
-func ownWait(t *testing.T) time.Duration { return testnats.Remaining(t) - 5*time.Second }
+// ownWaitSpare is what the deadline a row gives the request it holds (ownWait) leaves of the test
+// binary's deadline: testwait.Margin, the span before that deadline at which every wait of the row
+// gives up, and five seconds more. So the request's own deadline, the binary's deadline less Margin
+// and 5 s, comes 5 s before the row's give-up, the binary's deadline less Margin, whatever Margin
+// is: the order holds by construction.
+const ownWaitSpare = testwait.Margin + 5*time.Second
+
+// ownWait is the deadline a row gives the request it holds: what the test binary's deadline leaves
+// less ownWaitSpare (testwait.Remaining), so the request's own deadline fires, and fails the row
+// with its own error, five seconds before the row's wait for it gives up.
+func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitSpare) }
 
 // heldClient is a client of its own on a server of its own, connected through a hold
 // (testnats.ReplyHold), owning the stream so the stream's requests have a stream to answer for.
@@ -74,13 +85,16 @@ func requireLostAtTheDrop(t *testing.T, hold *testnats.ReplyHold, client *Client
 	go func() { answered <- send(own) }()
 	waitFor := func(event <-chan struct{}, what string) {
 		t.Helper()
-		select {
-		case <-event:
-		case err := <-answered:
-			t.Fatalf("the request on %s answered %v before the hold %s", prefix, err, what)
-		case <-time.After(testnats.Remaining(t)):
-			t.Fatalf("the hold had not %s of a request on %s by the test's deadline", what, prefix)
-		}
+		testwait.Until(t, fmt.Sprintf("the hold to have %s of a request on %s", what, prefix), func() (struct{}, bool) {
+			select {
+			case <-event:
+				return struct{}{}, true
+			case err := <-answered:
+				t.Fatalf("the request on %s answered %v before the hold %s", prefix, err, what)
+			default:
+			}
+			return struct{}{}, false
+		})
 	}
 	waitFor(held.Withheld(), "withheld its reply")
 	if flush {
@@ -89,24 +103,20 @@ func requireLostAtTheDrop(t *testing.T, hold *testnats.ReplyHold, client *Client
 	dropped := time.Now()
 	hold.Cut()
 	defer hold.Restore()
-	select {
-	case err := <-answered:
-		answeredAt := time.Now()
-		took := answeredAt.Sub(dropped)
-		reconnected := client.Connected()
-		if !errors.Is(err, ErrRequestLostWithConnection) {
-			t.Fatalf("the request on %s whose reply the drop lost answered %v %s after the drop, want ErrRequestLostWithConnection", prefix, err, took)
-		}
-		if own.Err() != nil {
-			t.Fatalf("the request on %s whose reply the drop lost answered %v only once its own deadline had fired, want it failed at the drop", prefix, err)
-		}
-		if reconnected {
-			t.Fatalf("the request on %s whose reply the drop lost answered %v only once the client was connected again, want it failed while the client was disconnected", prefix, err)
-		}
-		t.Logf("the request on %s whose reply the drop lost failed %s after the drop and %s after nats.go reported the drop, its own deadline still running and the client still disconnected: %v", prefix, took, report.since(t, answeredAt), err)
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatalf("the request on %s whose reply the drop lost was still waiting at the test's deadline, want it failed at the drop", prefix)
+	err := testwait.Receive(t, fmt.Sprintf("an answer of the request on %s whose reply the drop lost (want it failed at the drop)", prefix), answered)
+	answeredAt := time.Now()
+	took := answeredAt.Sub(dropped)
+	reconnected := client.Connected()
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the request on %s whose reply the drop lost answered %v %s after the drop, want ErrRequestLostWithConnection", prefix, err, took)
 	}
+	if own.Err() != nil {
+		t.Fatalf("the request on %s whose reply the drop lost answered %v only once its own deadline had fired, want it failed at the drop", prefix, err)
+	}
+	if reconnected {
+		t.Fatalf("the request on %s whose reply the drop lost answered %v only once the client was connected again, want it failed while the client was disconnected", prefix, err)
+	}
+	t.Logf("the request on %s whose reply the drop lost failed %s after the drop and %s after nats.go reported the drop, its own deadline still running and the client still disconnected: %v", prefix, took, report.since(t, answeredAt), err)
 }
 
 // A request on a client's connection whose reply the connection's drop lost fails at the drop with
@@ -234,12 +244,10 @@ func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	for !consumers.client.Connected() {
-		if ctx.Err() != nil {
-			t.Fatal("the session consumers' connection was not back by the test's deadline")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the session consumers' connection to be back (the last read is whether it read connected)", func() (bool, bool) {
+		connected := consumers.client.Connected()
+		return connected, connected
+	})
 	if id, err := consumers.StreamID(ctx); err != nil || id == "" {
 		t.Fatalf("the stream read made once the connection was back answered %q, %v; want the stream's id", id, err)
 	}
@@ -266,6 +274,8 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	waits := newNextWaits()
+	consumers.pullClock = waits
 	const sessionID = "ses_lost_pull"
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
@@ -283,29 +293,74 @@ func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 		_, err := pull.Next(context.Background())
 		answered <- err
 	}()
-	// The pull request is out and the stream holds nothing for it: Next waits.
-	select {
-	case err := <-answered:
-		t.Fatalf("the pull of an empty consumer answered %v before the drop", err)
-	case <-time.After(200 * time.Millisecond):
+	// The pull request is out and the stream holds nothing for it: Next waits. The row waits for
+	// both, read rather than slept for: the server holds the pull request (the consumer's waiting
+	// requests, read on a connection of the row's own), and Next is in its wait for the server
+	// (nextWaits).
+	server, err := testnats.Connect(t, testnats.URL(t)).JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream on the server: %v", err)
 	}
+	testwait.Until(t, "the server to hold the pull request and Next to wait for it", func() (string, bool) {
+		select {
+		case err := <-answered:
+			t.Fatalf("the pull of an empty consumer answered %v before the drop", err)
+		default:
+		}
+		info, err := server.ConsumerInfo(Stream, pull.name)
+		if err != nil {
+			return fmt.Sprintf("the consumer's info: %v", err), false
+		}
+		select {
+		case <-waits.waiting:
+			return fmt.Sprintf("the server holds %d pull requests and Next waits", info.NumWaiting), info.NumWaiting > 0
+		default:
+			return fmt.Sprintf("the server holds %d pull requests and Next does not wait yet", info.NumWaiting), false
+		}
+	})
 	dropped := time.Now()
 	hold.Cut()
 	defer hold.Restore()
-	select {
-	case err := <-answered:
-		answeredAt := time.Now()
-		took := answeredAt.Sub(dropped)
-		if !errors.Is(err, ErrSessionPullReconnected) {
-			t.Fatalf("the pull whose connection dropped ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
-		}
-		if consumers.client.Connected() {
-			t.Fatalf("the pull whose connection dropped ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
-		}
-		t.Logf("the pull whose connection dropped ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the pull whose connection dropped was still waiting at the test's deadline, want it ended at the drop")
+	err = testwait.Receive(t, "the end of the pull whose connection dropped (want it ended at the drop)", answered)
+	answeredAt := time.Now()
+	took := answeredAt.Sub(dropped)
+	if !errors.Is(err, ErrSessionPullReconnected) {
+		t.Fatalf("the pull whose connection dropped ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
 	}
+	if consumers.client.Connected() {
+		t.Fatalf("the pull whose connection dropped ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
+	}
+	t.Logf("the pull whose connection dropped ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)
+}
+
+// nextWaits is the pull clock (SessionConsumers.pullClock) of a row that must see its pull's Next
+// waiting for the server: the real clock, but each timer it arms closes waiting the first time its
+// channel is read. Next arms its stall's timer on its pull's clock and reads that timer's channel as
+// its select begins to wait (SessionPull.take), so the close says Next is in that wait. The timers
+// are the real clock's, so a pull that hears nothing still stalls at twice its heartbeat.
+type nextWaits struct {
+	clock.Clock
+	waiting chan struct{}
+	once    *sync.Once
+}
+
+func newNextWaits() nextWaits {
+	return nextWaits{Clock: clock.Real(), waiting: make(chan struct{}), once: new(sync.Once)}
+}
+
+func (c nextWaits) NewTimer(d time.Duration) clock.Timer {
+	return readReported{Timer: c.Clock.NewTimer(d), read: func() { c.once.Do(func() { close(c.waiting) }) }}
+}
+
+// readReported is a timer that calls read each time its channel is read.
+type readReported struct {
+	clock.Timer
+	read func()
+}
+
+func (r readReported) C() <-chan time.Time {
+	r.read()
+	return r.Timer.C()
 }
 
 // dropReport is when nats.go reported a connection's drop to a status listener the row registered
@@ -338,11 +393,6 @@ func watchDropReport(t *testing.T, conn *nats.Conn) dropReport {
 // goroutine was read first. It fails the test when nats.go reported no drop by the test's deadline.
 func (r dropReport) since(t *testing.T, answeredAt time.Time) time.Duration {
 	t.Helper()
-	select {
-	case reported := <-r.at:
-		return answeredAt.Sub(reported)
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("nats.go reported no drop of the connection by the test's deadline")
-		return 0
-	}
+	reported := testwait.Receive(t, "nats.go's report of the connection's drop", r.at)
+	return answeredAt.Sub(reported)
 }

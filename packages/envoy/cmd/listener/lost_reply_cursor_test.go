@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A kept-lane walk's last cursor write, whose acknowledgement the connection's drop lost while the
@@ -45,32 +46,26 @@ func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T)
 		err    error
 	}
 	answered := make(chan answer, 1)
+	// The confirm's own context leaves testwait.Margin and five seconds of the test binary's
+	// deadline (testwait.Remaining), so it ends five seconds before the row's waits give up, at
+	// that deadline less Margin, and a confirm that waits for it fails the row with its own answer.
+	// It is made here, on the test's goroutine, since Remaining fails the test when the deadline
+	// leaves no such span.
+	own, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin+5*time.Second))
+	defer cancel()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t)-5*time.Second)
-		defer cancel()
-		confirmed, err := lane.confirm(ctx, cursor)
+		confirmed, err := lane.confirm(own, cursor)
 		answered <- answer{confirmed, err}
 	}()
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the hold withheld no acknowledgement of the cursor write by the test's deadline")
-	}
+	testwait.Receive(t, "the hold to withhold the acknowledgement of the cursor write", held.Withheld())
 	dropped := time.Now()
 	hold.Drop()
-	var got answer
-	select {
-	case got = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the cursor write whose acknowledgement the drop lost was still waiting at the test's deadline")
-	}
+	got := testwait.Receive(t, "an answer of the cursor write whose acknowledgement the drop lost", answered)
 	if !got.landed || got.err != nil {
 		t.Fatalf("confirm answered landed %t with %v %s after the drop (ErrCursorMoved: %t), want the write read back as landed with no error",
 			got.landed, got.err, time.Since(dropped), errors.Is(got.err, bus.ErrCursorMoved))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-	defer cancel()
-	stored, err := client.ReadKeptRoleCursor(ctx, role)
+	stored, err := client.ReadKeptRoleCursor(testwait.Context(t), role)
 	if err != nil {
 		t.Fatalf("read the cursor back: %v", err)
 	}

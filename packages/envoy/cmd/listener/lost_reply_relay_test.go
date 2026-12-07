@@ -1,7 +1,7 @@
 package main
 
 import (
-	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldReplyListener is a listener's /v1 routes and session consumers on a server of their own,
@@ -45,7 +46,7 @@ func heldReplyListener(t *testing.T) (*sessionConsumerRig, *testnats.ReplyHold, 
 // restart logs the read as one that lost its connection (connectionLost), which a read whose own
 // deadline fired first never is, since bindRequest names a request lost only while its own context
 // runs; a read that waited out its deadline logs "could not read the session's interests". Every
-// wait is bounded by the test's deadline alone (testnats.Remaining).
+// wait is bounded by the test's deadline alone (testwait's give-up).
 //
 // What the row cannot tell apart: a request that finds the connection down also ends its life
 // (bus's requestLife), and the registry watchers on this client probe their bucket's stream every
@@ -65,11 +66,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), testnats.Remaining(t))
-		defer cancel()
-		relays.stop(ctx)
-	})
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	const sessionID = "ses_lost_restart"
 	// Registered while the listener holds no durable binding, so no relay restarts the
 	// session's consumer until the hold is in place.
@@ -79,11 +76,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	// reply from the moment the hold withholds it.
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".")
 	relays.setOwned(true)
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the relay restart read no interest row by the test's deadline")
-	}
+	testwait.Receive(t, "the relay restart to read an interest row (the hold to withhold its reply)", held.Withheld())
 
 	// The restart holds the session's lock over the read whose reply the hold keeps from it; a
 	// registration of the session takes the same lock.
@@ -95,23 +88,18 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	}()
 	dropped := time.Now()
 	hold.Cut()
-	select {
-	case at := <-locked:
-		if client.Connected() {
-			t.Fatalf("the session's lock was given up %s after the drop only once the listener was connected again, want it given up while the listener was disconnected", at.Sub(dropped))
-		}
-		t.Logf("the session's lock was given up %s after the drop, the listener still disconnected", at.Sub(dropped))
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the relay restart still held the session's lock at the test's deadline")
+	at := testwait.Receive(t, "the relay restart to give the session's lock up", locked)
+	if client.Connected() {
+		t.Fatalf("the session's lock was given up %s after the drop only once the listener was connected again, want it given up while the listener was disconnected", at.Sub(dropped))
 	}
+	t.Logf("the session's lock was given up %s after the drop, the listener still disconnected", at.Sub(dropped))
 	// The restart logs its read's end after it gives the lock up (storedFilterFailed).
 	const lost, ranOut = "session relay lost its NATS connection to read the session's interests", "session relay could not read the session's interests"
-	for logs := rig.harness.logs.String(); !strings.Contains(logs, lost) && !strings.Contains(logs, ranOut); logs = rig.harness.logs.String() {
-		if testnats.Remaining(t) <= 0 {
-			t.Fatal("the relay restart logged no end of its read by the test's deadline")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the relay restart to log the end of its read (the last read is whether it had)", func() (bool, bool) {
+		logs := rig.harness.logs.String()
+		logged := strings.Contains(logs, lost) || strings.Contains(logs, ranOut)
+		return logged, logged
+	})
 	if logs := rig.harness.logs.String(); !strings.Contains(logs, lost) || strings.Contains(logs, ranOut) {
 		t.Fatalf("the relay restart's read ended other than at the drop, before its own deadline: want %q and not %q in the listener log", lost, ranOut)
 	}
@@ -135,7 +123,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 	if _, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store a message for the session: %v", err)
 	}
-	frame := standIn.collect(t, 1, testnats.Remaining(t))[0]
+	frame := standIn.receive(t, 1)[0]
 	collected := time.Now()
 	if frame.item.EventID != item.EventID {
 		t.Fatalf("the relay delivered %s, want the message stored after the drop, %s", frame.item.EventID, item.EventID)
@@ -184,26 +172,14 @@ func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnectio
 		rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration(sessionID, "epoch-1"))))
 		answered <- recorder
 	}()
-	deadline := time.Now().Add(testnats.Remaining(t))
-	for held.Load() == nil {
-		if time.Now().After(deadline) {
-			t.Fatal("the registration's confirm made no pass by the test's deadline")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	select {
-	case <-held.Load().Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the confirm read no session record by the test's deadline")
-	}
+	testwait.Until(t, "the registration's confirm to make a pass (the last read is whether it had)", func() (bool, bool) {
+		passed := held.Load() != nil
+		return passed, passed
+	})
+	testwait.Receive(t, "the confirm to read a session record (the hold to withhold its reply)", held.Load().Withheld())
 	dropped := time.Now()
 	hold.Drop()
-	var recorder *httptest.ResponseRecorder
-	select {
-	case recorder = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the registration did not answer by the test's deadline")
-	}
+	recorder := testwait.Receive(t, "an answer of the registration", answered)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("the registration answered %d %s, want 200", recorder.Code, recorder.Body.String())
 	}
@@ -250,9 +226,10 @@ func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
 	proxy.Cut()
-	for client.Connected() {
-		time.Sleep(time.Millisecond)
-	}
+	testwait.Until(t, "the listener's client to read its connection down once the proxy was cut (the last read is whether it still read connected)", func() (bool, bool) {
+		connected := client.Connected()
+		return connected, !connected
+	})
 	type answer struct {
 		status int
 		at     time.Time
@@ -279,28 +256,27 @@ func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t
 			}
 		}
 	}()
+	// The refusal window's span is the row's subject, not a wait for a fact: the row measures how
+	// soon after an outage of that length a registration answers 200, and the window outlasts a
+	// registration's own budget, so it holds the proxy cut for it on the real clock.
 	time.Sleep(refusalWindow)
 	admitted := time.Now()
 	proxy.Restore()
 	refused := 0
 	for {
-		select {
-		case got := <-answers:
-			if got.status != http.StatusOK {
-				refused++
-				continue
-			}
-			took := got.at.Sub(admitted)
-			t.Logf("the first registration answered 200 %s after the admit; %d answered otherwise before it", took, refused)
-			if took < 0 {
-				t.Fatalf("a registration answered 200 %s before the admit, inside the refusal window", -took)
-			}
-			if took > 2500*time.Millisecond {
-				t.Fatalf("the first registration answered 200 %s after the admit, want within one reconnect wait (1 s) and a registration's round trips (2.5 s)", took)
-			}
-			return
-		case <-time.After(testnats.Remaining(t)):
-			t.Fatalf("no registration answered 200 by the test's deadline; %d answered otherwise", refused)
+		got := testwait.Receive(t, fmt.Sprintf("a registration to answer 200 (%d answered otherwise so far)", refused), answers)
+		if got.status != http.StatusOK {
+			refused++
+			continue
 		}
+		took := got.at.Sub(admitted)
+		t.Logf("the first registration answered 200 %s after the admit; %d answered otherwise before it", took, refused)
+		if took < 0 {
+			t.Fatalf("a registration answered 200 %s before the admit, inside the refusal window", -took)
+		}
+		if took > 2500*time.Millisecond {
+			t.Fatalf("the first registration answered 200 %s after the admit, want within one reconnect wait (1 s) and a registration's round trips (2.5 s)", took)
+		}
+		return
 	}
 }

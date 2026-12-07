@@ -5,9 +5,9 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -247,8 +247,10 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 		if closeAgain {
 			replaced.Close()
 		}
-		testwait.WithinPolling(t, testnats.Remaining(t), time.Millisecond, "the replacement connection to drop under the cut",
-			func() bool { return !replaced.IsConnected() && (!closeAgain || replaced.IsClosed()) })
+		testwait.Until(t, "the replacement connection to drop under the cut", func() (string, bool) {
+			connected, closed := replaced.IsConnected(), replaced.IsClosed()
+			return fmt.Sprintf("connected %t, closed %t", connected, closed), !connected && (!closeAgain || closed)
+		})
 	}
 	stage.Store(&run)
 	floor, err := consumers.Delete(ctx, session, nil)
@@ -342,17 +344,9 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 		_, err := consumers.recordResumeFloorAt(ctx, session, 0)
 		answered <- err
 	}()
-	select {
-	case <-held.Withheld():
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the hold withheld no acknowledgement of the resume record by the test's deadline")
-	}
+	testwait.Receive(t, "the hold to withhold the acknowledgement of the resume record", held.Withheld())
 	hold.Drop()
-	select {
-	case err = <-answered:
-	case <-time.After(testnats.Remaining(t)):
-		t.Fatal("the resume record whose acknowledgement the drop lost was still waiting at the test's deadline")
-	}
+	err = testwait.Receive(t, "an answer of the resume record whose acknowledgement the drop lost", answered)
 	if !errors.Is(err, ErrRequestLostWithConnection) {
 		t.Fatalf("the resume record whose acknowledgement the drop lost answered %v, want ErrRequestLostWithConnection: the session consumers' client answers the loss to its caller", err)
 	}
