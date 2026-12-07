@@ -106,6 +106,38 @@ func TestAQueueReadRecordsItsEntriesByMergeGroup(t *testing.T) {
 	}
 }
 
+// A queue read deletes its repository's queue reads that began more than queueReadRetention (30
+// days) before it began, in its own transaction: one 30 days and a minute old goes, one 29 days
+// old stays, and another repository's old read stays for that repository's own reads. A read
+// that keeps every row, or that deletes another repository's, fails.
+func TestAQueueReadDeletesItsRepositorysQueueReadsOlderThan30Days(t *testing.T) {
+	t.Parallel()
+	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into merge_bot_queue_reads (repo, read_at, groups) values
+			('acme/widgets', clock_timestamp() - interval '30 days 1 minute', '[]'),
+			('acme/widgets', clock_timestamp() - interval '29 days', '[]'),
+			('acme/gadgets', clock_timestamp() - interval '31 days', '[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	var kept []string
+	rows, err := r.pool.Query(t.Context(), `
+		select repo || ' ' || (clock_timestamp() - read_at > interval '28 days')::text from merge_bot_queue_reads order by repo, read_at`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"acme/gadgets true", "acme/widgets true", "acme/widgets false"}
+	if strings.Join(kept, ", ") != strings.Join(want, ", ") {
+		t.Fatalf("the queue reads after a read are %v (repository, older than 28 days); want %v: the 30-day-old read of acme/widgets deleted, its 29-day-old read and acme/gadgets' kept, and the new read", kept, want)
+	}
+}
+
 // A queue read that fails records no queue read: one GitHub refuses, and one whose transaction
 // fails at its commit, after every statement of it ran, here from a deferred trigger on the
 // window's own queue record. The second shows the read's membership record and its write of
