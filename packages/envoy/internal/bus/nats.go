@@ -2919,7 +2919,12 @@ const reconnectRecheck = time.Second
 // its constructor on, a connection nats.go has yet to connect for the first time and does not
 // close before then, so a caller waits for that first connection as for a reconnect, and nothing
 // here dials beside nats.go before it; a connection dialled later to replace a closed one is an
-// ordinary one, connected before it is installed.
+// ordinary one, connected before it is installed. A dial that found no server to connect to
+// answers nats.go's ErrNoServers after its ten attempts (connectWithContext), through the SOCKS5
+// proxy as without one, and on a client still running that is its closed connection's loss,
+// unsent, whose caller retries once the dial that does connect has (Reconnected): the client's
+// recovery goes on dialling (lostIfClosed). Any other failure of the dial, ctx's end among them, is
+// its own.
 //
 // Each read of the connection's status waits for nats.go's connection lock, which nats.go holds
 // through a reconnect's dial and handshake, up to the attempt's connect timeout (connectTimeout,
@@ -2981,7 +2986,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 
 		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
 		if err != nil {
-			return err
+			return c.lostIfClosed(err, conn, true)
 		}
 		js, err := c.jetStreamOn(nc)
 		if err != nil {
@@ -3819,10 +3824,13 @@ func unacknowledged(err error, mayHold bool) error {
 // second send of one that landed would answer a duplicate of its own copy or a lost precondition.
 // A write with no message id is always sent once, since a second send could store another copy.
 // Otherwise a lost send is made again once the connection is back, within ctx (Reconnected),
-// except on a client whose caller must release what it holds before retrying (withLossAtOnce).
-// A stale JetStream handle's nats.ErrConnectionClosed stays that error while the client's current
-// connection is still up, and is retried on the connection connForRequest serves. On a
-// withLossAtOnce client, a replacement that is down answers an unsent loss instead of waiting.
+// except on a client whose caller must release what it holds before retrying (withLossAtOnce), and
+// for a caller that marks ctx as made under a lock of its own (WithLockHeld): each gets the loss
+// back, and makes the send again itself once it has let go of what it holds and the connection is
+// back. A stale JetStream handle's nats.ErrConnectionClosed stays that error while the client's
+// current connection is still up, and is retried on the connection connForRequest serves. On a
+// withLossAtOnce client, and under such a mark, a replacement that is down answers an unsent loss
+// instead of waiting.
 //
 // A send the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied at once, as soon as the client records the refusal (recordPublishDenial), and
@@ -3902,7 +3910,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, ms
 			return StoredAck{}, unacknowledged(err, mayHold)
 		}
 		resent = true
-	case !c.lossAtOnce && Reconnected(ctx, err):
+	case !c.lossAtOnce && !lockHeld(ctx) && Reconnected(ctx, err):
 		resent = true
 	}
 	if resent {
@@ -4068,6 +4076,14 @@ func preconditionLost(err error) bool {
 // publish, which also catches a cancel that lands as a reconnect completes. A deadline arrives
 // spent through publishHandler (cmd/listener/api.go), whose reads before the publish (the sender
 // stamp's) share the route's deadline with it.
+//
+// A publish nats.go refused for the close of the connection it was made on, which it refuses
+// before writing anything, and a flush it answered with that close, a drop while the flush's PONG
+// was due among them (nats.go clears the pending flushes with nats.ErrConnectionClosed at a drop
+// and at a close), answer the loss of that connection on a client still running (lostIfClosed):
+// unsent for the refused publish, sent for the failed flush, since the publish before it was
+// written. The caller retries once the connection is back (Reconnected), where nats.go's
+// nats.ErrConnectionClosed would read as lasting. A stopped client's close stays that error.
 func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
 	if err := checkSubject(subject); err != nil {
 		return err
@@ -4082,7 +4098,12 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	conn := c.Connection()
-	return c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
+	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: data}, conn.PublishMsg)
+	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
+		return err
+	}
+	var flush flushFailed
+	return c.lostIfClosed(err, conn, !errors.As(err, &flush))
 }
 
 // ForwardMsgID is the Nats-Msg-Id of an envelope sent to subject under key: the key, a colon,

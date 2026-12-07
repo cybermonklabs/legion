@@ -357,12 +357,17 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 		return fmt.Errorf("the session's lock was not free within the filter write's budget: %w", err)
 	}
 	defer func() { unlock() }()
+	// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a read
+	// made while the main connection is down answers the loss at once, unsent, rather than waiting
+	// for the connection with the lock held, and the wait for it is made with the lock released
+	// (relockAfterReconnect), under the unmarked ctx.
+	locked := bus.WithLockHeld(ctx)
 	for {
 		var last, lost error
-		end := fenceFilterWrite(ctx, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
+		end := fenceFilterWrite(locked, m.logger, registry, sessionID, after, func() (uint64, filterWriteOutcome) {
 			var revision uint64
 			var outcome filterWriteOutcome
-			revision, outcome, last = m.storedFilterStep(ctx, registry, sessionID, after)
+			revision, outcome, last = m.storedFilterStep(locked, registry, sessionID, after)
 			lost = cmp.Or(lost, lostConnection(last))
 			return revision, outcome
 		})

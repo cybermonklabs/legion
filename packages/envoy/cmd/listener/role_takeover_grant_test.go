@@ -102,7 +102,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the sweep of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
-	runTakenRoleDrain(dispatch, names[0])
+	runTakenRoleDrain(ctx, dispatch, names[0])
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the claim handover of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
@@ -136,7 +136,7 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	dispatch := rig.dispatchListener(dispatchURL)
 	wire := watchTakeoverWire(t, listenerURL)
 
-	runTakenRoleDrain(dispatch, role)
+	runTakenRoleDrain(context.Background(), dispatch, role)
 	rig.sweep(dispatch, role)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)

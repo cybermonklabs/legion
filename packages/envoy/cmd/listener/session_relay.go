@@ -1255,7 +1255,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		run.lockedAt, run.served = m.clk().Now(), false
 		callCtx, cancel := m.clk().WithTimeout(ctx, relayRestartCallBudget())
 		defer cancel()
-		filter, _, err := m.storedFilter(callCtx, sessionID)
+		// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a
+		// read made while the main connection is down answers the loss at once, unsent, and the
+		// relay's loop waits for the connection holding nothing (storedFilterFailed).
+		locked := bus.WithLockHeld(callCtx)
+		filter, _, err := m.storedFilter(locked, sessionID)
 		if err != nil {
 			unlock()
 			return m.storedFilterFailed(run, err)
@@ -1263,7 +1267,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		// A keep sends no call at all (bus.SessionConsumers.KeepListed): nothing of this filter
 		// lands on the server, so there is nothing for a fence to hold. A restart the row moved
 		// under is the one below.
-		start, kept, err := m.delivery.consumers.KeepListed(callCtx, sessionID, filter, listed)
+		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
 		unlock()
 		if err == nil && kept {
 			run.restartedAt.Store(run.listedAt)
@@ -1317,18 +1321,23 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	at := m.delivery.mark()
 	callCtx, cancel := m.clk().WithTimeout(ctx, relayRestartCallBudget())
 	defer cancel()
-	filter, revision, err := m.storedFilter(callCtx, sessionID)
+	// Every call made under the lock and the turn is made under a context marked so
+	// (bus.WithLockHeld): a read made while the main connection is down answers the loss at once,
+	// unsent, rather than waiting for the connection with both held, and the relay's loop waits for
+	// it holding neither (storedFilterFailed, relayReconnected).
+	locked := bus.WithLockHeld(callCtx)
+	filter, revision, err := m.storedFilter(locked, sessionID)
 	if err != nil {
 		unlock()
 		return m.storedFilterFailed(run, err)
 	}
-	start, err := m.delivery.consumers.RestartAtFloor(callCtx, sessionID, filter)
+	start, err := m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
 	// A restart the server answered with a refusal left no filter of this row on the consumer; a
 	// restart whose answer did not come back may have created it on that filter, so it is settled
 	// against the bucket's newest row like one that answered (consumerCallAnswered).
 	var settleLost error
 	if err == nil || !consumerCallAnswered(err) {
-		settleLost = m.settleFilter(callCtx, sessionID, revision)
+		settleLost = m.settleFilter(locked, sessionID, revision)
 	}
 	unlock()
 	// A landed restart whose settle lost its connection waits for that connection in the relay's
@@ -1370,10 +1379,13 @@ func relayRestartCallBudget() time.Duration {
 // answered 200 for while keeping the consumer's position, at the cost fenceFilterWrite's doc
 // states. The revision is what the write of this filter is fenced on (settleFilter).
 //
-// The read waits within ctx for a reconnecting main connection (bus.BoundedOn, through
-// storedTopics' RefreshAt): the session-consumer connection reconnects on its own, so the restart
-// its reconnect starts can come while the main connection is still reconnecting. A read whose
-// reply the main connection's drop lost ends at the drop (bus.ErrRequestLostWithConnection).
+// The session-consumer connection reconnects on its own, so the restart its reconnect starts can
+// come while the main connection is still reconnecting. The restart marks ctx as made under the
+// session's lock (bus.WithLockHeld), so a read made then sends nothing and answers the loss at once
+// (bus.BoundedOn, through storedTopics' RefreshAt) rather than waiting for the main connection with
+// the lock and the turn held, and the relay's loop waits for it holding neither
+// (storedFilterFailed). A read whose reply the main connection's drop lost ends at the drop
+// (bus.ErrRequestLostWithConnection).
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, error) {
 	topics, revision, err := storedTopics(ctx, m.registry, sessionID)
 	if err != nil {

@@ -203,7 +203,14 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		release, held := cfg.roleKeepDrains.tryHold(role)
 		copies := walk.lanes[role]
-		left := laneHasCopiesLeft(ctx, cfg, role, copies, &hold)
+		// A head read made under the guard is made under a context marked so (bus.WithLockHeld):
+		// one made while the main connection is down answers the loss at once and is passed over as
+		// a read that did not answer, and the next pass reads the lane again.
+		headCtx := ctx
+		if held {
+			headCtx = bus.WithLockHeld(ctx)
+		}
+		left := laneHasCopiesLeft(headCtx, cfg, role, copies, &hold)
 		records, takenRole := taken[role]
 		if !held || (!takenRole && !left) {
 			if held {
@@ -212,14 +219,15 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			<-sweep.slots
 			continue
 		}
-		go func() {
-			from := handOverSweptLane(ctx, cfg, role, records, len(copies) != 0)
-			release()
+		// The handover runs on a goroutine of its own, counted for the listener's stop
+		// (roleKeepGuards.run), under the sweep's own context, which the stop ends first.
+		cfg.roleKeepDrains.run(func(context.Context) {
+			from := handOverSweptLane(ctx, cfg, role, records, len(copies) != 0, release)
 			if from != 0 {
 				raiseKeptRoleWake(ctx, cfg, role, from)
 			}
 			<-sweep.slots
-		}()
+		})
 	}
 	if walked && ctx.Err() == nil {
 		sweep.advance(cfg, walk, hold)
@@ -476,34 +484,69 @@ func (s *keptRoleSweep) advance(cfg listenerDeliveryHandlerConfig, walk keptCopy
 		slog.Uint64("next", s.from))
 }
 
-// handOverSweptLane is one handover the sweep started, for a caller holding role's guard: it hands
-// role's kept lane over (handOverKeptRole) within roleKeepHandoverWindow, a deadline on the real
-// clock (context.WithTimeout), after the passes of records, the role's takeover records that are
-// not finished as the sweep listed them. It reads the head only if the walk saw the lane
-// or a takeover pass may have stored a copy there. It logs failures (reportKeptRoleDrain) and
-// returns the sequence the role's wake read starts from
-// (raiseKeptRoleWake), 0 for a handover after which the role's wake report is not raised again.
-// That sequence is the copy inside its hour the handover's walk with no holder stopped at, when
-// the handover's last pass resolved no live holder - roles.Unclaimed or roles.Lapsed
-// (roleKeepable). A resolution that did not answer raises none, since it says nothing about
-// whether the role has a live holder; the handovers the claim route, a keep and a registration
-// start raise none either, so the reports that follow the one a keep raises are the sweep's
-// alone, one for each interval. It makes no read for the wake itself: its caller gives the role's
-// guard back first, so no handover of the role waits on that read, and keeps its sweep slot
-// through the read and gives it back after it (sweepKeptRoleLanes).
-func handOverSweptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, sawLane bool) uint64 {
+// handOverSweptLane is one handover the sweep started, for a caller holding role's guard, which it
+// gives back through release before it returns: it hands role's kept lane over (handOverKeptRole)
+// within roleKeepHandoverWindow, a deadline on the real clock (context.WithTimeout), after the
+// passes of records, the role's takeover records that are not finished as the sweep listed them
+// (sweptLaneHandover). It reads the head only if the walk saw the lane or a takeover pass may have
+// stored a copy there. It logs failures (reportKeptRoleDrain) and returns the sequence the role's
+// wake read starts from (raiseKeptRoleWake), 0 for a handover after which the role's wake report is
+// not raised again. That sequence is the copy inside its hour the handover's walk with no holder
+// stopped at, when the handover's last pass resolved no live holder - roles.Unclaimed or
+// roles.Lapsed (roleKeepable). A resolution that did not answer raises none, since it says nothing
+// about whether the role has a live holder; the handovers the claim route, a keep and a
+// registration start raise none either, so the reports that follow the one a keep raises are the
+// sweep's alone, one for each interval. It makes no read for the wake itself: it gives the role's
+// guard back first, so no handover of the role waits on that read, and its caller keeps its sweep
+// slot through the read and gives it back after it (sweepKeptRoleLanes).
+//
+// As drainKeptRole does, it holds the guard across no wait for the main client's connection: a
+// handover or a pass that met the loss of that connection, or found it down, ends with it
+// (handOverKeptRole, runTakeoverPasses), the guard is given back, the wait is made with nothing held
+// (bus.Reconnected), and a cursor write the handover left unsettled is settled (settleConfirm).
+// The handover is then made again, within the same window, under the guard taken again without a
+// wait (roleKeepGuards.tryHold): a handover of the role that took the guard meanwhile is the one
+// that hands the lane over, and this one ends.
+func handOverSweptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, sawLane bool, release func()) uint64 {
 	handoverCtx, cancel := context.WithTimeout(ctx, roleKeepHandoverWindow)
 	defer cancel()
-	mayHaveCopied := runTakeoverPasses(handoverCtx, cfg, records)
+	for {
+		handover, handedOver, err := sweptLaneHandover(handoverCtx, cfg, role, records, sawLane)
+		release()
+		if bus.Reconnected(handoverCtx, err) {
+			settleConfirm(handoverCtx, cfg, err)
+			var taken bool
+			if release, taken = cfg.roleKeepDrains.tryHold(role); taken {
+				continue
+			}
+			return 0
+		}
+		if !handedOver {
+			return 0
+		}
+		reportKeptRoleDrain(cfg, role, err)
+		if !roleKeepable(roles.Resolution{State: handover.resolved}) {
+			return 0
+		}
+		return handover.waiting
+	}
+}
+
+// sweptLaneHandover is one run of handOverSweptLane under role's guard: the passes of records,
+// made under a context marked as made under the guard (bus.WithLockHeld), as the handover's own
+// calls are, and the handover, when the sweep's walk saw the lane or a pass may have stored a copy
+// on it (handedOver). A pass that answered the loss of the main client's connection ends the run
+// with it, with no handover made.
+func sweptLaneHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, records []bus.StoredTakeoverRecord, sawLane bool) (keptRoleHandover, bool, error) {
+	mayHaveCopied, err := runTakeoverPasses(bus.WithLockHeld(ctx), cfg, records)
+	if err != nil {
+		return keptRoleHandover{}, false, err
+	}
 	if !sawLane && !mayHaveCopied {
-		return 0
+		return keptRoleHandover{}, false, nil
 	}
-	handover, err := handOverKeptRole(handoverCtx, cfg, role, cfg.now)
-	reportKeptRoleDrain(cfg, role, err)
-	if !roleKeepable(roles.Resolution{State: handover.resolved}) {
-		return 0
-	}
-	return handover.waiting
+	handover, err := handOverKeptRole(ctx, cfg, role, cfg.now)
+	return handover, true, err
 }
 
 // takenRoles is the takeover records that are not finished (passRecords), by the role each

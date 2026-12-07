@@ -135,7 +135,7 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || cursor.Sequence != 0 {
 		t.Fatalf("role %s's drain cursor after the edge's handover is %+v (%v), want none written", role, cursor, err)
 	}
-	runTakenRoleDrain(edge, role)
+	runTakenRoleDrain(ctx, edge, role)
 	select {
 	case key := <-forwards:
 		t.Fatalf("the handover of the edge's claim of role %s handed over %s, which its grant may not write a cursor of", role, key)

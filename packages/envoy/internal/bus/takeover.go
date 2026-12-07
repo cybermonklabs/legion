@@ -307,7 +307,9 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // connection drops, so a read whose answer was lost with its connection fails at the drop
 // with ErrRequestLostWithConnection rather than holding its caller to ctx's end, which for the
 // claim route's handover (cmd/listener's runTakenRoleDrain) is a window of 10 minutes under the
-// role's guard.
+// role's guard. It waits for its connection before it sends as a request does (connForRequest), so
+// a caller holding that guard, which marks ctx so (WithLockHeld), hears the loss at once, unsent,
+// while the connection is down, and waits for it with the guard let go (Reconnected).
 //
 // The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
 // to: this client reads a finished record's subject again only when the STREAM.INFO count of its
@@ -318,7 +320,7 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // a per-subject limit (MaxMsgsPerSubject) drops a message at each write past it and leaves the
 // count where it stood, so on such a stream every subject is read each time.
 func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	filter := TakeoverSubjectPrefix + ">"

@@ -322,6 +322,12 @@ func (c *roleKeepLaneCursor) write(ctx context.Context, cursor bus.KeptRoleCurso
 //   - a read that failed, and a cursor short of cursor.Kept, which still holds this walk's claim,
 //     did not land: the answer is the write's own error, and the copy is the next walk's to
 //     forward or send the dead letter of again.
+//   - a read that answered the loss of its connection (bus.ErrRequestLostWithConnection) says
+//     neither: the walk runs under the role's guard, which marks ctx (bus.WithLockHeld), so a read
+//     made while the connection is down answers at once rather than wait for it with the guard
+//     held. The answer is the write left unsettled (unsettledConfirm), which ends the walk and the
+//     handover with the loss; its caller reads the cursor again once the connection is back, with
+//     the guard let go, and reports the copy there when it finds the write landed (settleConfirm).
 func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCursor) (bool, error) {
 	err := c.write(ctx, cursor)
 	if err == nil {
@@ -332,6 +338,8 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 	}
 	stored, readErr := c.cfg.client.ReadKeptRoleCursor(ctx, c.role)
 	switch {
+	case lostConnection(readErr) != nil:
+		return false, &unsettledConfirm{role: c.role, holder: c.holder, kept: cursor.Kept, err: err, readErr: readErr}
 	case readErr != nil || stored.Cursor.Kept < cursor.Kept:
 		return false, err
 	case stored.Cursor.Kept == cursor.Kept && stored.Cursor.Claiming == 0:
@@ -351,6 +359,59 @@ func (c *roleKeepLaneCursor) confirm(ctx context.Context, cursor bus.KeptRoleCur
 		slog.Uint64("claiming", stored.Cursor.Claiming),
 		slog.String("error", err.Error()))
 	return true, fmt.Errorf("role %s's kept-lane cursor went on from kept %d, which this walk wrote: %w", c.role, cursor.Kept, bus.ErrCursorMoved)
+}
+
+// unsettledConfirm is a walk's last cursor write of a copy, {kept: kept}, whose answer did not say
+// it landed and whose read back of the cursor answered the loss of its connection
+// (roleKeepLaneCursor.confirm): whether the stream holds the write is unknown until the cursor is
+// read again. report is what the walk reports for the copy once the write is read back as landed:
+// the forward's outcome (finishRoleForward) or the dead letter's or notice's (reportKeptCopyEnd),
+// set where the walk confirms the copy. It unwraps to the write's error and to the read's loss, so
+// a caller reads it as a loss (bus.ErrRequestLostWithConnection) and waits for the connection
+// naming the client that lost it (bus.Reconnected).
+type unsettledConfirm struct {
+	role, holder string
+	kept         uint64
+	err, readErr error
+	report       func()
+}
+
+func (e *unsettledConfirm) Error() string {
+	return fmt.Sprintf("%v, and the read of role %s's kept-lane cursor after it: %v", e.err, e.role, e.readErr)
+}
+
+func (e *unsettledConfirm) Unwrap() []error { return []error{e.err, e.readErr} }
+
+// settleConfirm settles the cursor write a handover's walk left unsettled (unsettledConfirm), the
+// handover's error err, once the connection is back and with the role's guard let go
+// (drainKeptRole, runTakenRoleDrain, handOverSweptLane): it reads the cursor again within ctx and
+// runs the copy's report when the stream holds the write, the cursor kept at the write's copy or
+// past it, as confirm reads it. A read that fails, and a cursor short of the write, leave the copy
+// the next walk's to forward or send the dead letter of again, as confirm leaves it. A walk of
+// another handover can take the copy's claim over once it is past bus.KeptRoleClaimWindow while
+// this waits for the connection, and report the copy itself, so an outage that long can report one
+// copy twice; it never reports one that did not land. Any other err settles nothing.
+func settleConfirm(ctx context.Context, cfg listenerDeliveryHandlerConfig, err error) {
+	var unsettled *unsettledConfirm
+	if !errors.As(err, &unsettled) || unsettled.report == nil {
+		return
+	}
+	stored, readErr := cfg.client.ReadKeptRoleCursor(ctx, unsettled.role)
+	if readErr != nil || stored.Cursor.Kept < unsettled.kept {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its unsettled cursor write not stored once the connection was back",
+			slog.String("role", unsettled.role),
+			slog.String("session_id", unsettled.holder),
+			slog.Uint64("kept", unsettled.kept),
+			slog.Uint64("stored_kept", stored.Cursor.Kept),
+			slog.Bool("read_failed", readErr != nil))
+		return
+	}
+	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain found its unsettled cursor write stored once the connection was back",
+		slog.String("role", unsettled.role),
+		slog.String("session_id", unsettled.holder),
+		slog.Uint64("kept", unsettled.kept),
+		slog.Uint64("stored_kept", stored.Cursor.Kept))
+	unsettled.report()
 }
 
 // release gives up the claim this walk holds on one copy, so the role's next walk reads that copy
@@ -399,13 +460,32 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 // until the goroutine returns. Nothing in the listener decides by the count: it is how a test
 // tells a handover not yet begun from one that has ended, where the guard alone reads both as
 // free (roleKeepGuards.idle, in the tests).
+//
+// And it runs every handover the listener starts on a goroutine of its own (run): the claim
+// route's, the registration's, the keep's, the session relay's, a takeover pass's and the sweep's.
+// Each runs under a context the listener's stop ends (end), and the stop waits, within its budget,
+// for each to return (await) before it drains the role lane and the main client, which a handover
+// writes its cursor, its forwards and its dead letters through: a handover the stop cut off at the
+// drain would leave a copy claimed and not forwarded until the next listener's sweep.
 type roleKeepGuards struct {
 	guards  sync.Map
 	started sync.Map
+	// handovers is the context run hands each handover, which end ends.
+	handovers context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	// running is how many handovers run started have not returned, under mu; returned, when not
+	// nil, is closed once it reaches 0 while await waits.
+	running  int
+	returned chan struct{}
+	// awaiting, nil outside tests, runs when await begins to wait for a handover still running, so
+	// a row can tell by order a stop that waits for the handovers from one that does not.
+	awaiting func()
 }
 
 func newRoleKeepGuards() *roleKeepGuards {
-	return &roleKeepGuards{}
+	handovers, cancel := context.WithCancel(context.Background())
+	return &roleKeepGuards{handovers: handovers, cancel: cancel}
 }
 
 // begin counts one handover of role as started, and returns role's count, which the handover's
@@ -423,6 +503,71 @@ func (g *roleKeepGuards) begin(role string) *atomic.Int64 {
 	started := count.(*atomic.Int64)
 	started.Add(1)
 	return started
+}
+
+// run runs handover on a goroutine of its own, under the context the listener's stop ends (end),
+// counted until it returns (await). A config built with no guards runs it under a context nothing
+// ends, counted by nothing.
+func (g *roleKeepGuards) run(handover func(ctx context.Context)) {
+	if g == nil {
+		go handover(context.Background())
+		return
+	}
+	g.mu.Lock()
+	g.running++
+	g.mu.Unlock()
+	go func() {
+		defer g.done()
+		handover(g.handovers)
+	}()
+}
+
+// done counts a handover run started as returned.
+func (g *roleKeepGuards) done() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.running--
+	if g.running == 0 && g.returned != nil {
+		close(g.returned)
+		g.returned = nil
+	}
+}
+
+// end ends the context of every handover run started and of every one it starts from now on: the
+// listener's stop, so each handover's pauses and walks end and its goroutine returns
+// (handOverKeptRole reads the cancel as the shutdown it is). A config built with no guards ends
+// nothing.
+func (g *roleKeepGuards) end() {
+	if g != nil {
+		g.cancel()
+	}
+}
+
+// await waits, within ctx, for every handover run started to return, and reports whether each did.
+// A config built with no guards has none to wait for.
+func (g *roleKeepGuards) await(ctx context.Context) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	if g.running == 0 {
+		g.mu.Unlock()
+		return true
+	}
+	if g.returned == nil {
+		g.returned = make(chan struct{})
+	}
+	returned := g.returned
+	g.mu.Unlock()
+	if g.awaiting != nil {
+		g.awaiting()
+	}
+	select {
+	case <-returned:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // guard is role's own guard, made on the first handover of that role: a channel of one, which the
@@ -835,24 +980,27 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 // pass's for each other role it copied a message of (runTakeoverPass) - since no route's answer,
 // keep's caller, relay or pass waits for a stream read or a forward. The sweep starts its handovers
 // itself, under the guard it already took (sweepKeptRoleLanes). A copy's age is measured by the
-// listener's clock (cfg.now).
-func runKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string) {
-	ctx, cancel := context.WithTimeout(context.Background(), roleKeepHandoverWindow)
+// listener's clock (cfg.now). ctx is the context the listener's stop ends (roleKeepGuards.run), and
+// the handover's window runs within it.
+func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
+	ctx, cancel := context.WithTimeout(ctx, roleKeepHandoverWindow)
 	defer cancel()
 	reportKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
 }
 
 // startHandover runs run, runKeptRoleDrain or runTakenRoleDrain, for role in a goroutine of its
-// own, counted on cfg's guards as started from before that goroutine exists until it returns
-// (roleKeepGuards.begin). Every start of a handover that does not wait for it goes through here.
-func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(listenerDeliveryHandlerConfig, string)) {
+// own, under the context the listener's stop ends and counted for that stop's wait
+// (roleKeepGuards.run), and counted on cfg's guards as started from before that goroutine exists
+// until it returns (roleKeepGuards.begin). Every start of a handover that does not wait for it goes
+// through here.
+func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) {
 	started := cfg.roleKeepDrains.begin(role)
-	go func() {
+	cfg.roleKeepDrains.run(func(ctx context.Context) {
 		if started != nil {
 			defer started.Add(-1)
 		}
-		run(cfg, role)
-	}()
+		run(ctx, cfg, role)
+	})
 }
 
 // reportKeptRoleDrain logs a handover that failed: the one line every start of a handover writes,
@@ -941,6 +1089,14 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 // being handed over here already without waiting for it (roleKeepGuards.tryHold). A handover
 // whose context ended while it waited gives that wait up and walks nothing (roleKeepGuards.hold).
 //
+// The guard is released before Reconnected waits for the main client's connection. The
+// handover's context-taking calls on that client carry the guard mark (bus.WithLockHeld,
+// handOverKeptRole), so a call made while the connection is down sends nothing and answers the
+// loss at once. The handover returns that loss here, where another handover or the sweep can take
+// the guard during the wait. Once the connection is back, this handover takes the guard again and
+// starts from the lane's current head, within the same window. The context-free role forward is
+// the bounded exception described by handOverKeptRole.
+//
 // An edge listener hands no lane over (cfg.edge): a handover writes the lane's drain cursor, which
 // its grant may not publish (natsgrant.Edge). The shared listeners' sweeps hand the lane of a role
 // held at the edge to its holder's agent subject (startKeptRoleSweep), as they hand every lane.
@@ -948,13 +1104,22 @@ func drainKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 	if cfg.edge != nil {
 		return nil
 	}
-	release, taken := cfg.roleKeepDrains.hold(ctx, role)
-	if !taken {
-		return nil
+	var lost error
+	for {
+		release, taken := cfg.roleKeepDrains.hold(ctx, role)
+		if !taken {
+			return lost
+		}
+		_, err := handOverKeptRole(ctx, cfg, role, now)
+		release()
+		if !bus.Reconnected(ctx, err) {
+			return err
+		}
+		// A cursor write the walk left unsettled is read again now, with the guard let go, and its
+		// copy reported if it landed (settleConfirm).
+		settleConfirm(ctx, cfg, err)
+		lost = err
 	}
-	defer release()
-	_, err := handOverKeptRole(ctx, cfg, role, now)
-	return err
 }
 
 // keptRoleHandover is how one handover of a role's kept lane ended (handOverKeptRole): what its
@@ -1052,12 +1217,26 @@ type keptRoleHandover struct {
 // before it. ctx - roleKeepHandoverWindow in the listener - bounds the whole handover, pauses
 // included.
 //
+// The handover runs under the role's guard. Its context-taking calls on the main client carry
+// the guard mark (bus.WithLockHeld): a call made while that connection is down sends nothing and
+// answers the loss at once, and a stored write whose answer the loss took is not sent again
+// under the guard (bus.Client's sendStored). A read, a resolution, a walk or a claim record read
+// that answers the loss (bus.ErrRequestLostWithConnection) ends the handover with it. Its caller
+// releases the guard before waiting for reconnect and starts the handover again once connected
+// (drainKeptRole, runTakenRoleDrain, handOverSweptLane).
+//
+// The role forward keeps its context-free API (forwardAndWait, StartRequestStoredTo). A drop
+// between the cursor claim and the forward can therefore make it wait for reconnect under the
+// guard, but only within roleForwardBound (roleForwardTimeout, 2 s in production). Once sent,
+// the forward's answer wait ends at the drop (PendingForward.Wait), not at the handover's window.
+//
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
 // handover: a test moves it rather than keeping a copy for an hour, since the age is taken from
 // the stream's own store time, which no caller may choose. An outstanding claim's age is measured
 // the same way, against the time the stream stored the cursor that carries it.
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) (keptRoleHandover, error) {
+	ctx = bus.WithLockHeld(ctx)
 	var (
 		err, readErr   error
 		idle           int
@@ -1104,6 +1283,10 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		if shutDown() {
 			return false
 		}
+		if lostConnection(claimErr) != nil {
+			err, readErr = nil, claimErr
+			return false
+		}
 		if claimErr == nil && claimed != "" {
 			readErr = cause
 			waitOut()
@@ -1133,6 +1316,9 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		head, headErr := readKeptLaneHead(headCtx, cfg.client, role)
 		cancelHead()
+		if lostConnection(headErr) != nil {
+			return outcome, headErr
+		}
 		if headErr != nil {
 			if !retry("listener kept role message could not read the role's kept lane", keptLaneHeadReadBound(), headErr) {
 				return ended()
@@ -1145,6 +1331,9 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderBound())
 		resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 		cancelHolder()
+		if lostConnection(holderErr) != nil {
+			return outcome, holderErr
+		}
 		// The walk forwards to a live holder alone, and walks with no holder for every other
 		// resolution, one that did not answer included.
 		var (
@@ -1171,6 +1360,12 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		// the lane is walked.
 		if errors.Is(err, bus.ErrPublishDenied) {
 			return ended()
+		}
+		// A walk that lost its connection, or found it down, ends the handover with the loss: the
+		// copy it may have left claimed and unconfirmed is the next walk's, made once the connection
+		// is back with the guard taken again.
+		if lostConnection(err) != nil {
+			return outcome, err
 		}
 		progressed := result.forwarded > 0 || result.ended > 0
 		if progressed {
@@ -1525,24 +1720,33 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 			return result, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded)
 		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
-		if !landed {
-			result.unconfirmed = true
-			result.end, err = roleKeepWriteFailed(err)
-			return result, err
-		}
-		kept = stored.Sequence
-		result.forwarded++
 		// The copy reached the role's holder, the stream's acknowledgement of the forward being
 		// the whole of that outcome (startRoleForward), so it is reported where every role
 		// forward's outcome is reported (finishRoleForward): counted in
 		// envoy_messages_delivered_total, recorded in the dedupe cache, and logged on the role
 		// forward's own line, with the role, the copy's sender and the time the copy was kept
 		// beside it.
-		finishRoleForward(cfg, handed, forwarded,
-			slog.String("role", role),
-			slog.String("source_session", item.SourceSession),
-			slog.String("dedupe_key", forward.DedupeKey),
-			slog.Int64("kept_at", keptAt))
+		report := func() {
+			finishRoleForward(cfg, handed, forwarded,
+				slog.String("role", role),
+				slog.String("source_session", item.SourceSession),
+				slog.String("dedupe_key", forward.DedupeKey),
+				slog.Int64("kept_at", keptAt))
+		}
+		if !landed {
+			// A confirm whose read back found the connection down is reported where the
+			// handover's caller settles it, once the connection is back (settleConfirm).
+			var unsettled *unsettledConfirm
+			if errors.As(err, &unsettled) {
+				unsettled.report = report
+			}
+			result.unconfirmed = true
+			result.end, err = roleKeepWriteFailed(err)
+			return result, err
+		}
+		kept = stored.Sequence
+		result.forwarded++
+		report()
 		// A confirm another walk has gone on from is reported above all the same, and ends this
 		// walk as one that found the lane busy (roleKeepLaneCursor.confirm).
 		if err != nil {
@@ -2353,6 +2557,12 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept 
 	}
 	landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 	if !landed {
+		// A confirm whose read back found the connection down is reported where the handover's
+		// caller settles it, once the connection is back (settleConfirm).
+		var unsettled *unsettledConfirm
+		if errors.As(err, &unsettled) {
+			unsettled.report = func() { reportKeptCopyEnd(lane.cfg, end.judged, end.report, published) }
+		}
 		return false, true, err
 	}
 	reportKeptCopyEnd(lane.cfg, end.judged, end.report, published)

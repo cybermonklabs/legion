@@ -313,6 +313,11 @@ func (r *Registry) UpsertPlanned(ctx context.Context, item Interest, plan Intere
 		read = readLeader
 	}
 	cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
+	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
+		// An unread row has no revision to compare. Preserve the request's failure, especially
+		// its connection loss, so the registration retries it without spending a CAS attempt.
+		return Interest{}, getErr
+	}
 	if revision != plan.Revision {
 		return Interest{}, fmt.Errorf("write %s's interest record: %w", item.SessionID, ErrInterestPlanConflict)
 	}

@@ -566,7 +566,11 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // lost. A call answered nats.ErrConnectionClosed, a stopped client's or a replaced handle's, may
 // have been taken by the server too. The one difference is a ctx that can never end: Bounded runs
 // call in the caller's goroutine then, with no wait for the connection, and BoundedOn waits for it
-// from another, since the connection can still end the wait.
+// from another, since the connection can still end the wait. A call made under a context its caller
+// marks as made under a lock (WithLockHeld), on a connection a client owns, waits for no connection:
+// while that connection is down it starts nothing and answers false with the loss at once, unsent,
+// naming that client, so the caller lets its lock go before it waits for the connection
+// (awaitConnectedFor, Reconnected).
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -597,7 +601,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	}
 	if ctx.Done() != nil {
 		var zero T
-		if err := awaitConnected(ctx, conn); err != nil {
+		if err := awaitConnectedFor(ctx, conn); err != nil {
 			return zero, false, err
 		}
 		if ctx.Err() != nil {
@@ -609,6 +613,21 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 		watch, _ := watchOwnedConnection(conn)
 		return watch
 	}, call)
+}
+
+// awaitConnectedFor is BoundedOn's wait for conn before its call: awaitConnected's, except for a
+// call made under a context its caller marks as made under a lock (WithLockHeld) on a connection a
+// client owns (clientOwning), which waits as that client's requests do (connForRequest): a
+// connection that is down answers the loss at once, unsent, naming that client, and a stopped
+// client's answers nats.ErrConnectionClosed (closedIfStopped). A connection no client owns is
+// waited for as awaitConnected waits, since no client of this process dials its replacement.
+func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
+	if lockHeld(ctx) {
+		if owner := clientOwning(conn); owner != nil {
+			return closedIfStopped(owner.connForRequest(ctx))
+		}
+	}
+	return awaitConnected(ctx, conn)
 }
 
 // BoundedOnConnection is BoundedOn for a call on client's connection, the one client serves with
