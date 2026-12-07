@@ -7,10 +7,6 @@ Add a testing rule in a new file under [`docs/testing/`](testing/), rather than 
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
-## No test reads the words of a prompt, a skill or an agent definition
-
-Moved to [`docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md`](testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md#no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition).
-
 ## The fixtures a test takes rather than copies
 
 Moved to [`docs/testing/the-fixtures-a-test-takes-rather-than-copies.md`](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies).
