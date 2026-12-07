@@ -946,24 +946,40 @@ func (r *intakeRig) waitingOn(project string) int {
 	return in.waiting.projects[project]
 }
 
-// judgedOrWaiting reports whether every message the stream holds has been delivered, and each one
-// the durable has not acknowledged waits on project's runner (waitingOn) or is parked to come back
-// on the rig's clock (park), and answers what it read, for a wait's failure to print. A message
-// keyed beside the runner, to project's crowded key, has then been judged there (judgeCrowded): a
+// judgedOrWaiting reports whether the durable has delivered every message the rig stored (its
+// delivered stream sequence at or past stored, publishEnvelope), and each one the durable has not
+// acknowledged waits on project's runner (waitingOn) or is parked to come back on the rig's clock
+// (park), and answers what it read, for a wait's failure to print. The durable's count of messages
+// not delivered does not say every message was delivered: between a publish's acknowledgement and
+// the stream's signal of the message it counts none (rigState.received says why). A message keyed
+// beside the runner, to project's crowded key, has then been judged there (judgeCrowded): a
 // message judged there is acknowledged or handed back, and one not judged yet is neither and waits
 // on no runner's count. A message delivered and not keyed yet waits on no runner's count either, so
 // it is keyed by then. It reads the durable first, so a message that moves from the runner's count
-// to its acknowledgement meanwhile counts on the durable's side. The durable's counts are every
-// project's, so it is for a test whose messages are all project's.
+// to its acknowledgement meanwhile counts on the durable's side, and a message stored meanwhile
+// counts as not delivered. The durable's counts are every project's, so it is for a test whose
+// messages are all project's.
 func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	r.t.Helper()
 	info := r.consumerInfo()
 	waiting := r.waitingOn(project)
 	r.mu.Lock()
-	parked := len(r.backs)
+	parked, stored := len(r.backs), r.stored
 	r.mu.Unlock()
-	return fmt.Sprintf("%d messages not delivered, %d not acknowledged, %d waiting on %s's runner, %d parked", info.NumPending, info.NumAckPending, waiting, project, parked),
-		info.NumPending == 0 && info.NumAckPending == waiting+parked
+	read := fmt.Sprintf("%d messages not delivered, delivered through stream sequence %d of %d stored, %d not acknowledged, %d waiting on %s's runner, %d parked",
+		info.NumPending, info.Delivered.Stream, stored, info.NumAckPending, waiting, project, parked)
+	return read, info.NumPending == 0 && info.Delivered.Stream >= stored && info.NumAckPending == waiting+parked
+}
+
+// storedSeq is the highest stream sequence the stream acknowledged a message of the rig's at
+// (stored, publishEnvelope). A wait that needs every such message delivered reads the durable's
+// delivered stream sequence against it, since the durable's count of messages not delivered can be
+// 0 before it counts the newest (rigState.received says why). A wait reads the durable first and
+// this after, so a message stored meanwhile counts as not delivered.
+func (r *intakeRig) storedSeq() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stored
 }
 
 // lastStreamSeq is the stream sequence of the message published last.
