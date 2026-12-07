@@ -12,7 +12,8 @@ the fakes, then `e2e/run-server.sh`, then the
 plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 `e2e/global-teardown.ts` stops them. It keeps the stacks' logs unless the run
 showed that it passed. A run of one stack writes none, since that stack's
-servers write to the run's own stderr.
+servers write to the run's own stderr, unless `DISPATCH_E2E_LOG_DIR` names a
+directory for their log files (below).
 
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.

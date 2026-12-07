@@ -375,8 +375,9 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   // any: the row reads its numbers from a count already stored, so none lands during the load.
   await untilCountSettled(target.key);
 
-  // Both counts arrive over the event feed, whose refetch is held to one per second
-  // (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
+  // A `backlink_count` frame tells the page of each new count once the worker has stored it, and
+  // the page reads the issue again on that frame. The event feed reads the issue again too, held
+  // to one refetch per second (`MIN_REFETCH_INTERVAL_MS`): a page timer the page's own clock fires.
   await page.clock.install();
   await page.goto(`/issues/${target.key}`);
   const header = page.getByTestId("issue-header");

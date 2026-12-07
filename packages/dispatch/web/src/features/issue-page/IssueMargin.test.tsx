@@ -2927,7 +2927,7 @@ test.each(PAGED_LISTS)(
 
 // Details draws its own control of Referenced by: the application's `ReferencedByToggle` is in
 // its link blue, one sky-blue control among values in the page's ink.
-test("Referenced by's control is in the page's ink, opens the list and reads the count", async () => {
+test("Referenced by's control is in the page's ink, opens the list and keeps the issue's count", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, referenced_by_count: 3 });
@@ -3329,12 +3329,12 @@ test("in Details, a refresh that fails over the list Referenced by holds keeps t
   }
 });
 
-// Details draws Referenced by's control only at a count above 0, and a list the reader opened
+// Details draws Referenced by's control disabled at a count of 0, and a list the reader opened
 // stays open as the count Details draws falls to 0, as another session's change makes it. A press
 // of the list's Retry there takes its line away once the read it sent answers, here with nothing
-// to list, and with no link and no control of the list in the row, the focus goes on to
-// References' heading, the button that opens and closes the section, rather than to the page's
-// body.
+// to list, and with no link in the row and a control of the list that takes no press, the focus
+// goes on to References' heading, the button that opens and closes the section, rather than to the
+// page's body.
 test("in Details, Referenced by's Retry pressed at a count of 0 hands its focus to References' heading", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -3427,8 +3427,9 @@ test("closing References or Details takes an open Referenced by list, and its re
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
   });
   const { queryClient, redraw, unmount } = renderDetails(undefined, OPEN_DRAWER);
-  // What reads the list (`ReferencedBy`'s `referencesQuery`). The control's own watch of that
-  // read's cache, which counts the rows it lists, is `enabled: false` and reads nothing.
+  // What reads the list (`ReferencedBy`'s `referencesQuery`): its observers that read, since one
+  // with `enabled: false` reads nothing. The control draws the issue's own count and watches no
+  // read of the list.
   const listReaders = () =>
     (
       queryClient.getQueryCache().find({ exact: true, queryKey: ["references", "to", reference] })

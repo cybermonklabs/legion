@@ -125,11 +125,15 @@
 -- 500 ms, is shorter than deadlock_timeout (1 s by default), so against any such writer the
 -- migration gives up first, before either deadlock check runs: it fails with 55P03 having applied
 -- nothing, the writer finishes, and pgmigrate applies it again, up to pgmigrate.LockTimeoutAttempts
--- times in the same boot, then at the next boot. It carries 20261124011834's cost too: Postgres
--- cancels an autovacuum that holds a lock only after the waiter has waited deadlock_timeout, so an
--- autovacuum of one of the 14 tables outlasts the migration's wait, and the census refuses the
--- migration while one holds a lock on them (internal/pgmigrate/census.go, cancelsAutovacuum). The
--- seven new tables no other session can reach before the commit.
+-- times in the same boot, then at the next boot. An autovacuum of one of the 14 tables does not
+-- hold up the migration's statements: before they run, pgmigrate takes SHARE UPDATE EXCLUSIVE on
+-- each of the 14 under its first-lock bound (pgmigrate.FirstLockTimeout, 2 s), which is longer
+-- than deadlock_timeout, so Postgres cancels a routine autovacuum that holds one, and once the
+-- first lock is held no autovacuum holds up the statements. The census judges an autovacuum on
+-- those tables against that bound, and refuses the migration only while one that Postgres does
+-- not cancel holds a lock on them, such as an anti-wraparound autovacuum
+-- (internal/pgmigrate/census.go, holderRefusal). The seven new tables no other session can reach
+-- before the commit.
 --
 -- Why the census admits it. Each statement is a catalog-only kind (pgmigrate's
 -- catalogOnlyStatements): a set of lock_timeout, which bounds the migration's own wait and keeps

@@ -383,9 +383,11 @@ function Excerpt({
   );
 }
 
-/** The control every host uses: the count comes from the list response the page already read,
- *  so a card or a header costs no graph request until the reader opens its panel. A count of
- *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
+/** The control of an ask's card (`inbox/AskCard.tsx`, wherever the card is drawn) and of a typed
+ *  block (`BlockReferences`, below); the two issue pages draw `ReferencedByCountControl` instead,
+ *  with the issue's own `referenced_by_count`. A card's count comes from the list response the
+ *  page already read, so a card costs no graph request until the reader opens its panel. A count
+ *  of zero is a fact, not an affordance: it renders as plain text, since opening it would only say
  *  nothing references the node. `controls` names the panel the host renders when expanded.
  *
  *  A block of a document has no such count - no listing the tabs read carries one - so `count`

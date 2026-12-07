@@ -875,8 +875,9 @@ const markBacklinkCountsReason = "mark-backlink-counts"
 // triggers disabled): one raw mark naming every issue (refs.MarkEveryIssue), so each server's mark
 // loop counts every issue's backlink count again, as it is now, and a key the load removed from
 // issues loses its stored counts. It takes no argument. It opens the database without migrating
-// it, since it writes nothing a migration makes: a database the backlink count's migration has not
-// reached holds no stored count, and the mark is refused there, naming the missing function.
+// it (store.Open applies no migration), and the mark needs backlink_mark_every_issue, the marking
+// function the backlink count's migration makes: a database that migration has not reached holds
+// no stored count, and the mark is refused there, naming the missing function.
 func markBacklinkCounts(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "mark-backlink-counts: takes no argument, and was given %q\n", args)

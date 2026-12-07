@@ -7,7 +7,8 @@ body: |-
   snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a
   count equal to the one stored acknowledges its marks and stores and tells nothing. No save waits
-  for a count.
+  for a count. A frame that waits for a page's read in flight sends no read while the page is
+  hidden, and the page reads at most once when it is shown again.
   A stored read checks a database-local catalog-row stamp first and the full catalog fingerprint
   only on a stamp mismatch; the definition identity and each count pass use the full fingerprint.
   Registration and the identity timer read both values together. When only the stamp changes,
@@ -21,7 +22,11 @@ body: |-
   restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
   bypasses the marks; each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
-  the sweep's lease and one for the socket's relay, 126 in all. This release follows
+  the sweep's lease and one for the socket's relay, 126 in all. On `envoy-infra:gcp:Dispatch`'s
+  default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
+  three app pods holding connections at once (378) and refuse four (504), where 124 a pod admitted
+  four (496): a deployment that holds four or more at once, a roll's surge pod and its terminating
+  pods counted in, sets `databaseTier` for that count. This release follows
   `legion-envoy-v35.108.0`, because the pre-deploy census exempts the migration
   `20261207084500_backlink_counts` only over a store where `20261202010918_pull_request_link_reads`
   is applied.

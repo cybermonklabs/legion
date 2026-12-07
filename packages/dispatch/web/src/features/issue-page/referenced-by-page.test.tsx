@@ -35,8 +35,9 @@ import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 
 // On the new page the outline is the issue's conversation, so Details' list of what references
-// the issue leaves out what the issue's own asks, comments and messages cite of it, and its
-// control counts the rows the list shows.
+// the issue leaves out what the issue's own asks, comments and messages cite of it. Its control
+// draws the issue's `referenced_by_count`, and the open list draws its own count of the rows it
+// lists.
 
 const REFERENCE = buildDispatchReference({ key: "CORE-1", kind: "issue" });
 const CREATED_AT = "2026-11-16T10:00:00Z";
@@ -472,11 +473,11 @@ function notesBlock(block: string): GraphEdge {
 }
 
 // Details draws what references the issue 20 rows at a time, with Show more under them saying how
-// many rows are left, and its control counts every row. The rows are one list across the sources
+// many rows are left, and its list counts every row. The rows are one list across the sources
 // that cite the issue: a source's card the cut falls in draws its rows before the cut, and the
 // next press draws the rest of them, with the focus on the first row it drew; a press whose first
 // row opens a card moves the focus to that card's link, which names the source.
-test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its control counts them all", async () => {
+test("Details' Referenced by draws 20 rows at a time as one list across its sources, and its list counts them all", async () => {
   const user = userEvent.setup();
   const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
   const comments = Array.from({ length: 42 }, (_, index) => otherIssueComment(index + 1));

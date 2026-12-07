@@ -83,14 +83,15 @@ function olderIssue(next: unknown, cached: unknown): boolean {
 }
 
 /**
- * One issue with its details (`GET /api/v1/issues/{key}`), the one query every view of an issue
- * reads. Dispatch answers a read with the issue as it was when the read reached it, so a read
- * already out when a write changed the issue - a slow GET started before a PATCH - can be answered
- * after the write's own answer was put in its place (`mergeIssue`). Such an answer is older than
- * the cached issue, and is dropped: the cache never takes an issue whose `updated_at` is earlier
- * than the one it holds, as the event log never lets a fetched page take back the events above
- * its head (`mergeEventPages`). The rule is the query's own, so it holds for every writer of the
- * key: a read from any of its views, a PATCH's answer, an optimistic pick and its rollback.
+ * One issue with its details (`GET /api/v1/issues/{key}`), the query every view of an issue
+ * reads outside the two issue pages, which read `issuePageQuery`. Dispatch answers a read with
+ * the issue as it was when the read reached it, so a read already out when a write changed the
+ * issue - a slow GET started before a PATCH - can be answered after the write's own answer was
+ * put in its place (`mergeIssue`). Such an answer is older than the cached issue, and is dropped:
+ * the cache never takes an issue whose `updated_at` is earlier than the one it holds, as the event
+ * log never lets a fetched page take back the events above its head (`mergeEventPages`). The rule
+ * is the query's own, so it holds for every writer of the key: a read from any of its views, a
+ * PATCH's answer, an optimistic pick and its rollback.
  */
 export const issueQuery = (key: string | undefined) =>
   queryOptions({
