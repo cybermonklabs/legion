@@ -10,6 +10,7 @@ import {
 } from "../../packages/contracts/scripts/contracts-register";
 import { GENERATED } from "../../packages/contracts/scripts/contracts-stamp";
 import type { Problem, ProblemKind } from "./problems";
+import { coveredBy } from "./sources";
 import { command, spawn } from "./spawn";
 import type { PlannedStep } from "./steps";
 
@@ -108,12 +109,27 @@ function hasGoHeader(text: string): boolean {
 /** Each committed output that differs from the scratch run's, and the commit rule
  * (docs/contracts.md): an output its entry marks `tracked` is tracked, with a reason and the
  * child that ends it; any other tracked output is a Go file, with Go's one-line header before its
- * package clause; every other output lies under GENERATED, which git ignores; and git tracks no
- * file under GENERATED that no entry names. */
+ * package clause; every other output lies under GENERATED, which git ignores; git tracks no
+ * file under GENERATED that no entry names; and git tracks no file at an entry's baseline_path
+ * that no entry names as an output or covers by a source path. */
 export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   const named = namedOutputs(entries);
   if (named.size === 0) return [];
-  const listed = spawn(["git", "ls-files", "-z", "--", ...named.keys(), GENERATED], root);
+  const baselines = entries.flatMap((entry) =>
+    typeof entry.baseline_path === "string" ? [{ entry, path: entry.baseline_path }] : []
+  );
+  const listed = spawn(
+    [
+      "git",
+      "ls-files",
+      "-z",
+      "--",
+      ...named.keys(),
+      GENERATED,
+      ...baselines.map(({ path }) => path),
+    ],
+    root
+  );
   if (listed.exitCode !== 0) {
     return [
       {
@@ -125,13 +141,26 @@ export function drift(root: string, out: string, entries: Entry[]): Problem[] {
   const tracked = new Set(listed.stdout.split("\0").filter(Boolean));
   const problems: Problem[] = [];
   for (const path of tracked) {
-    if (!named.has(path)) {
+    if (path.startsWith(GENERATED) && !named.has(path)) {
       problems.push({
         kind: "tracking",
         file: path,
         message: `${path}: git tracks it, and no register entry names it: every file under ${GENERATED} is a build output, which git ignores`,
       });
     }
+  }
+  const sourced = coveredBy(
+    root,
+    entries.flatMap((entry) => entry.source?.paths ?? [])
+  );
+  for (const { entry, path } of baselines) {
+    if (!tracked.has(path) || named.has(path) || sourced(path)) continue;
+    problems.push({
+      kind: "tracking",
+      entry: entry.id,
+      file: path,
+      message: `${path}: git tracks it at ${entry.id}'s baseline_path, and no entry names it as an output or covers it by a source path: the document of a release made before releases attached documents is no file of the tree`,
+    });
   }
   for (const entry of entries) {
     const fail = (kind: ProblemKind, file: string, message: string) =>

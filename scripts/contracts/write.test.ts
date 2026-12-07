@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
-import { listingDigest } from "../../packages/contracts/scripts/contracts-stamp";
+import {
+  assertContractsFresh,
+  listingDigest,
+} from "../../packages/contracts/scripts/contracts-stamp";
 import { bun, command, DERIVED, edit, fixtureSuite, PAGES_OUTPUT, write } from "./fixture";
 
 // Every row runs the real command (`bun scripts/contracts.ts --root <tree>`) against a scratch tree
@@ -33,6 +36,67 @@ function stampOf(root: string): {
   listings: Record<string, { sha256: string }>;
 } {
   return JSON.parse(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8"));
+}
+
+/** Gives the tree's generators the write this repository's make (gen-go.ts, gen-api.ts and
+ * cmd/dispatch's writeDocument, docs/contracts.md): an output that holds its render is left alone,
+ * and a changed one is written whole to a temporary file outside every directory the stamp lists,
+ * then renamed into place. */
+function writeAsTheGeneratorsDo(root: string) {
+  for (const script of ["gen-go.ts", "gen-api.ts"]) {
+    const path = `packages/contracts/scripts/${script}`;
+    edit(root, path, 'from "node:fs";', 'from "node:fs";\nimport * as fs from "node:fs";');
+    write(
+      root,
+      path,
+      `${readFileSync(join(root, path), "utf8").replace(/\n {0,2}writeFileSync\(/, "\nwriteOutput(")}
+function writeOutput(target, text) {
+  if (fs.existsSync(target) && fs.readFileSync(target, "utf8") === text) return;
+  const root = args.includes("--out-root") ? args[args.indexOf("--out-root") + 1] : resolve(import.meta.dir, "../../..");
+  const temporary = join(root, "packages/contracts/generated", \`.${script}-\${process.pid}\`);
+  mkdirSync(dirname(temporary), { recursive: true });
+  fs.writeFileSync(temporary, text);
+  fs.renameSync(temporary, target);
+}
+`
+    );
+  }
+  edit(
+    root,
+    "packages/contracts/scripts/gen-api.ts",
+    'from "node:path";',
+    'from "node:path";\nimport { resolve } from "node:path";'
+  );
+  write(
+    root,
+    "gomod/cmd/emit/main.go",
+    readFileSync(join(root, "gomod/cmd/emit/main.go"), "utf8")
+      .replace('\t"flag"\n', '\t"bytes"\n\t"flag"\n')
+      .replace('\t"os"\n', '\t"os"\n\t"path/filepath"\n')
+      .replace(
+        "\tif err := os.WriteFile(*out, append(document, '\\n'), 0o644); err != nil {",
+        [
+          "\tdata := append(document, '\\n')",
+          "\tif current, err := os.ReadFile(*out); err == nil && bytes.Equal(current, data) {",
+          "\t\treturn",
+          "\t}",
+          '\ttmp, err := os.CreateTemp(filepath.Dir(*out), ".emitted-*")',
+          "\tif err != nil {",
+          "\t\tpanic(err)",
+          "\t}",
+          "\tif _, err := tmp.Write(data); err != nil {",
+          "\t\tpanic(err)",
+          "\t}",
+          "\tif err := tmp.Chmod(0o644); err != nil {",
+          "\t\tpanic(err)",
+          "\t}",
+          "\tif err := tmp.Close(); err != nil {",
+          "\t\tpanic(err)",
+          "\t}",
+          "\tif err := os.Rename(tmp.Name(), *out); err != nil {",
+        ].join("\n")
+      )
+  );
 }
 
 /** An environment whose PATH is a directory of the row's own that holds a link to this Bun and
@@ -113,7 +177,7 @@ describe("bun run contracts", () => {
     expect(done.stderr).toContain("gotypes-fixture");
   }, 120_000);
 
-  test("writes a stamp of every input it read, with the register and Go package directories it listed", () => {
+  test("writes a stamp of every input it read and every output it wrote, with the register and Go package directories it listed", () => {
     const root = suite.copy();
     expect(suite.run(root, []).exitCode).toBe(0);
     const stamp = stampOf(root);
@@ -127,6 +191,8 @@ describe("bun run contracts", () => {
         "gomod/cmd/emit/main.go",
         "gomod/lib/lib.go",
         "contracts/register/fixture-doc.yaml",
+        "doc/emitted.json",
+        DERIVED,
       ])
     );
     for (const [path, record] of Object.entries(stamp.files)) {
@@ -178,6 +244,41 @@ describe("bun run contracts", () => {
     expect(done.stderr).toContain("changed while the command ran");
     expect(done.stderr).toContain("packages/contracts/src/consts.ts");
     expect(readFileSync(join(root, "packages/contracts/generated/stamp.json"), "utf8")).toBe(stamp);
+  }, 120_000);
+
+  // Two package scripts started together run the command twice at once over one tree. With
+  // generators that write as the repository's do, each run writes its stamp, and the stamp the
+  // tree is left with matches every input and output it holds.
+  test("two runs at once over an edited source each write a stamp, and the one left is fresh", async () => {
+    const root = suite.copy();
+    writeAsTheGeneratorsDo(root);
+    const settled = suite.run(root, []);
+    expect(settled.stderr).toBe("");
+    expect(settled.exitCode).toBe(0);
+    edit(root, "packages/contracts/src/consts.ts", '"A"', '"B"');
+    const runs = [1, 2].map(() =>
+      Bun.spawn({
+        cmd: [bun, command, "--root", root],
+        env: suite.environment,
+        stdout: "ignore",
+        stderr: "pipe",
+      })
+    );
+    const done = await Promise.all(
+      runs.map(async (run) => ({
+        stderr: await new Response(run.stderr).text(),
+        exitCode: await run.exited,
+      }))
+    );
+    expect(done).toEqual([
+      { stderr: "", exitCode: 0 },
+      { stderr: "", exitCode: 0 },
+    ]);
+    expect(() => assertContractsFresh(root)).not.toThrow();
+    expect(JSON.parse(readFileSync(join(root, DERIVED), "utf8")).sign).toBe("B");
+    expect(readFileSync(join(root, "gomod/consts/generated.go"), "utf8")).toContain(
+      'const Sign = "B"'
+    );
   }, 120_000);
 
   test("refuses a flag without its value, or an unknown flag, before writing anything", () => {

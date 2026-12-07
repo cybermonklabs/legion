@@ -223,7 +223,7 @@ function componentSchemas(path: string): Components {
 
 /** Whether a repository file lies under one of `patterns`: a file a glob matches, the file a path
  * names or a file under the directory it names. */
-function coveredBy(root: string, patterns: string[]): (file: string) => boolean {
+export function coveredBy(root: string, patterns: string[]): (file: string) => boolean {
   const globbed = new Set(patterns.filter(isGlob).flatMap((pattern) => expandGlob(root, pattern)));
   const named = patterns.filter((pattern) => !isGlob(pattern));
   return (file) =>

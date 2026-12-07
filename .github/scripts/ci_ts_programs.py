@@ -151,7 +151,7 @@ LISTED = [
      "their five programs import and what those import, and no other: the SPA build resolves each entry the dashboard imports "
      "through the package's own exports, whose `packages/contracts/package.json#browser` condition names the same sources, "
      "and the dashboard imports ./legion-api, which its tsc programs compile: the SPA's sources take its types alone, "
-     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/legion-api.js"),
+     "and the e2e seed takes `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which Playwright's Node run reads from dist/src/legion-api.js"),
     # The browser suite has no tsc program of its own. Its rows drive the SPA built from
     # packages/dispatch, which bundles the proof editor, and the Playwright config and the e2e
     # helpers it loads are packages/dispatch/e2e, which the dashboard's e2e program compiles: that
@@ -168,7 +168,7 @@ LISTED = [
     # (`packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts` holds the script to every
     # one of them, ./legion-api among them, whose types the SPA's sources import and whose
     # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` the e2e seed imports as a
-    # value, read from dist/legion-api.js by Playwright's Node run); the dashboard's tsc programs
+    # value, read from dist/src/legion-api.js by Playwright's Node run); the dashboard's tsc programs
     # compile every one of them, and so the build compiles nothing outside dispatch_ui's set. A
     # change that breaks the package's full `build` fails the contracts job's own
     # `Build contracts` step, whose filter takes the whole tree.

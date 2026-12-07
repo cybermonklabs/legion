@@ -358,7 +358,7 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 
 # ------------------------------------------------------------------------------------------------
 # go-toolchain: the pinned Go image alone, named once. The plugin stage copies its /usr/local/go,
-# since pi-legion's pack runs `bun run contracts` (docs/contracts.md), whose emitter steps compile
+# since each plugin's pack runs `bun run contracts` (docs/contracts.md), whose emitter steps compile
 # the Dispatch server; go-base below starts from it. It stands before the stages that copy from it.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS go-toolchain
@@ -469,13 +469,14 @@ RUN mkdir -p /out \
 # plugin: the two packed plugins and claude-envoy, built on plugin-deps from this checkout's source.
 FROM plugin-deps AS plugin
 WORKDIR /repo
-# pi-legion's pack runs its package's `build`, which runs `bun run contracts` first: the command's
-# emitter steps compile the Dispatch server in packages/envoy under that module's own go.work, and
-# gen-go.ts writes the committed Go outputs there again, byte for byte. So the stage takes the
-# toolchain stage's Go, which runs on this Debian base as built (GOTOOLCHAIN=local keeps a go.mod
-# bump from downloading another), the envoy module's module and workspace files and their
-# download, in layers a source change reuses, and then what the command reads: the register, the
-# command, the Envoy module and packages/contracts below.
+# Each plugin's pack runs `bun run contracts` before it bundles anything: pi-envoy's prepack runs it
+# as that package's `build` does, and pi-legion's prepack runs its package's `build`, which runs it
+# first. The command's emitter steps compile the Dispatch server in packages/envoy under that
+# module's own go.work, and gen-go.ts writes the committed Go outputs there again, byte for byte.
+# So the stage takes the toolchain stage's Go, which runs on this Debian base as built
+# (GOTOOLCHAIN=local keeps a go.mod bump from downloading another), the envoy module's module and
+# workspace files and their download, in layers a source change reuses, and then what the command
+# reads: the register, the command, the Envoy module and packages/contracts below.
 COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:$PATH GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org|direct
 RUN go version && gofmt -l /dev/null

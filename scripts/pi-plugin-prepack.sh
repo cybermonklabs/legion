@@ -87,10 +87,13 @@ fi
 
 # The Envoy plugin ships the Dispatch CLI as a second bundle, built by envoy-client's
 # scripts/build-dispatch-cli.sh. Its manifest build chains the two, and a forwarded --metafile
-# argument would describe only the last bundle, so each gets its own here.
+# argument would describe only the last bundle, so each gets its own here, after the
+# `bun run contracts` that build runs first (docs/contracts.md), as the Legion plugin's build runs
+# it.
 metafiles=$(mktemp -d)
 trap 'rm -rf "$metafiles"' EXIT
 if [ "$name" = "@sjawhar/pi-envoy" ]; then
+  bun run --cwd "$root" contracts
   bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES

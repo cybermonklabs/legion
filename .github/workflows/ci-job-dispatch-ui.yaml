@@ -204,7 +204,7 @@ jobs:
       # `packages/dispatch/web/src/features/dashboard/role-words.ts#LegionClaimState`), so the
       # SPA build removes the import and resolves no module for it. The e2e seed imports
       # `packages/dispatch/e2e/dashboard-seed.ts#LEGION_CLAIM_STATES` as a value, which
-      # Playwright's Node run reads from dist/legion-api.js, and that is why the script builds
+      # Playwright's Node run reads from dist/src/legion-api.js, and that is why the script builds
       # that entry too; packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds
       # the script to every contracts subpath the dashboard and the proof editor import. The
       # dashboard's tsc programs compile ./legion-api through those imports, so the build

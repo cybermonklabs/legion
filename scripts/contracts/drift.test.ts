@@ -113,6 +113,42 @@ describe("bun run contracts:check", () => {
       expect(done.stderr).toContain(`${extra}: git tracks it`);
     }, 120_000);
 
+    // An entry's baseline_path names where a release made before releases attached documents
+    // held its document. A tracked file there is a tracked generated file unless an entry declares
+    // it a tracked output or a source: a snapshot whose delivery removed it and its mark, and that
+    // came back, is named.
+    test("fails on a tracked file at a baseline_path that no entry declares", () => {
+      const root = suite.copy();
+      const snapshot = "doc/v1-snapshot.json";
+      edit(
+        root,
+        "contracts/register/fixture-consts.yaml",
+        'baseline_path: {none: "a test fixture"}',
+        `baseline_path: ${snapshot}`
+      );
+      const absent = suite.run(root, ["--check"]);
+      expect(absent.stderr).toBe("");
+      expect(absent.exitCode).toBe(0);
+      write(root, snapshot, "{}\n");
+      suite.git(root, "add", "-f", snapshot);
+      const done = suite.run(root, ["--check"]);
+      expect(done.exitCode).not.toBe(0);
+      expect(done.stderr).toContain(`${snapshot}: git tracks it at fixture-consts's baseline_path`);
+    }, 120_000);
+
+    test("passes a tracked source at its own baseline_path", () => {
+      const root = suite.copy();
+      edit(
+        root,
+        "contracts/register/fixture-consts.yaml",
+        'baseline_path: {none: "a test fixture"}',
+        "baseline_path: packages/contracts/src/consts.ts"
+      );
+      const done = suite.run(root, ["--check"]);
+      expect(done.stderr).toBe("");
+      expect(done.exitCode).toBe(0);
+    }, 120_000);
+
     test("fails on a tracked output whose entry no longer marks it tracked, naming it", () => {
       const root = suite.copy();
       edit(

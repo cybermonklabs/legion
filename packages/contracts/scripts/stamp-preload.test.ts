@@ -111,6 +111,14 @@ describe("the stamp preload, under bun test", () => {
     failsNaming(bunTest(root), `missing ${DERIVED}`);
   }, 120_000);
 
+  // The stamp records each output it wrote as well as each input, so an output that no longer
+  // holds what the run wrote is stale too: a hand edit, or a file another checkout's run left.
+  test("a registered output edited after the run fails, naming it", () => {
+    const root = suite.copy();
+    write(root, DERIVED, '{"sign":"edited"}\n');
+    failsNaming(bunTest(root), `changed ${DERIVED}`);
+  }, 120_000);
+
   test("a register source edited after the run fails, naming it", () => {
     const root = suite.copy();
     edit(root, "packages/contracts/src/consts.ts", '"A"', '"B"');
@@ -265,6 +273,18 @@ describe("the same check, under Node through a Vite build", () => {
     expect(done.output).not.toContain("bun run contracts");
     expect(done.exitCode).toBe(0);
     expect(readFileSync(join(root, "dist/index.html"), "utf8")).toContain("<script");
+  }, 120_000);
+
+  // What the dashboard's `build:web` meets when its `bun run contracts` prefix is gone and the
+  // tree holds no output: the build fails before Vite reads a module.
+  test("a missing stamp and output fail the build, naming each", () => {
+    const root = suite.copy();
+    rmSync(join(root, "packages/contracts/generated"), { recursive: true });
+    failsNaming(
+      nodeViteBuild(root),
+      "missing packages/contracts/generated/stamp.json",
+      `missing ${DERIVED}`
+    );
   }, 120_000);
 
   test("a Go file added to a package of the compile fails, naming its directory", () => {

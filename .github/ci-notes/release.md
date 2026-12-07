@@ -261,6 +261,12 @@ ones its tag will hold. A release no fragment belongs to renders no file, and th
 line fold-notes prints says which of the two it was, since publish cannot look into the
 artifact before it downloads it.
 
+## Why pi_envoy_build installs Go
+
+The pack's prepack runs `bun run contracts` before it bundles the plugin, as pi-envoy's `build`
+does (docs/contracts.md), and the command's emitter steps compile the Dispatch server: the job
+installs the Go packages/envoy/go.mod pins, with no cache, as pi_legion_build does.
+
 ## Why pi_legion_build installs Go
 
 The pack's prepack runs pi-legion's `build`, which runs `bun run contracts` first
@@ -307,6 +313,16 @@ $CLAUDE_ENVOY_VERSION_ARGS names (the workflow's `env:` says why each is there).
 This release's own changelog entries, as in pi_envoy_build and for the reasons given
 there: the fragments this release's own commits first added, and the `notes` line
 fold-notes prints says whether there were any.
+
+## Why claude_envoy_build writes the generated contract files
+
+packages/claude-envoy/scripts/verify-build.sh, the plugin's build, runs no `bun run contracts` of
+its own, so the job runs the command after its install, as ci.yaml's claude-envoy and
+tooling-checks jobs do before the same script (docs/contracts.md): the release builds from the
+outputs this tree's command writes, as a pull request's check of the build does. The bundles
+carry none of those outputs today, since every module that reads one reads its types alone. The
+command's emitter steps compile the Dispatch server, so the job installs the Go
+packages/envoy/go.mod pins first, with no cache, as pi_legion_build does.
 
 ## What the Claude plugin's build and pack step checks
 

@@ -109,10 +109,11 @@ function inputContents(
   return read;
 }
 
-/** Writes every output into the tree, then the stamp of every input read. Nothing is written
- * when the register holds no entry, a step's inputs are wrong or a tool is missing, and no stamp
- * is written when an input changed while the steps ran: an input the stamp records then holds
- * other bytes than the outputs were made from. */
+/** Writes every output into the tree, then the stamp of every input read and every output
+ * written, so a later freshness check also sees an output that no longer holds what the run
+ * wrote. Nothing is written when the register holds no entry, a step's inputs are wrong or a tool
+ * is missing, and no stamp is written when an input changed while the steps ran: an input the
+ * stamp records then holds other bytes than the outputs were made from. */
 export function writeContracts(rootArg: string): string {
   const root = realpathSync(rootArg);
   const { entries, steps, problems } = plan(root);
@@ -148,7 +149,11 @@ export function writeContracts(rootArg: string): string {
   );
   runSteps(orderSteps(entries, steps, before, goDirectories), root, root, { overlay: false });
   const resolved = resolveInputs(root, steps, { go: true });
-  const files = new Set<string>([...entries.map((entry) => entry.file), ...command]);
+  const files = new Set<string>([
+    ...entries.map((entry) => entry.file),
+    ...command,
+    ...[...outputs].filter((path) => isFile(root, path)),
+  ]);
   const listings = new Map<string, Listing>([
     [REGISTER_DIR, { dir: REGISTER_DIR, recursive: false }],
   ]);

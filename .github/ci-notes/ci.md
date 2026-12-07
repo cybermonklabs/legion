@@ -405,7 +405,8 @@ The [longest measured remainder](https://github.com/cybermonklabs/legion/actions
 In the throttled registry control, Bun kept complete archives but started an incomplete archive again from byte zero.
 In the [controls for pull request #6900](https://github.com/cybermonklabs/legion/pull/6900), a slow install failed twice with a 40 s limit and passed with a 90 s limit.
 A separate control showed that the 90 s limit still cuts a stalled install and lets it retry.
-The 12-minute job limit fits the measured remainder, the 60 s Zsh limit, and both 90 s Bun attempts with their 5 s kill grace.
+The job also writes the contract files: setup-go, the go-envoy-test restore and the compile of the Dispatch server that `bun run contracts` runs, which no run had measured when the step was added; two minutes bound them, as they do the dashboard job's (.github/ci-notes/dispatch-browser.md#the-dashboard-jobs-budget).
+The 14-minute job limit fits the measured remainder, the 60 s Zsh limit, both 90 s Bun attempts with their 5 s kill grace, and those two minutes.
 The remaining 25 s is not a limit on an individual Docker pull.
 
 ## contracts: The Go copies its tests hold the TypeScript to

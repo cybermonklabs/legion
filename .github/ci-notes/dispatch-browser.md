@@ -624,7 +624,7 @@ packages/dispatch/e2e/playwright.config.ts before it runs anything of this suite
 and that config imports e2e/api.ts, which imports `@legion/contracts`. Playwright's
 runner is Node, which takes that package's `default` export condition - `dist/`, which is
 gitignored - so a checkout that has never built it dies while the config loads, with
-`Cannot find module @legion/contracts/dist/index.js`. No hook of the suite can be early
+`Cannot find module @legion/contracts/dist/src/index.js`. No hook of the suite can be early
 enough: `globalSetup` runs after the config has loaded. A workstation gets the build from
 `bun run e2e`, which carries `build:contracts`; a job that runs Playwright itself needs
 the build too. It is `build:dispatch`, the contracts entries Dispatch imports and no other

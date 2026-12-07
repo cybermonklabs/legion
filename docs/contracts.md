@@ -82,7 +82,7 @@ The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-
 
 ## The commands
 
-- `bun run contracts` runs every step of the register in dependency order and writes every output into the tree, then `packages/contracts/generated/stamp.json`, the inputs it read and a digest of each directory listing it read.
+- `bun run contracts` runs every step of the register in dependency order and writes every output into the tree, then `packages/contracts/generated/stamp.json`, the inputs it read, the outputs it wrote and a digest of each directory listing it read.
   It needs `go` and `bun`, and names a missing one before any step runs.
   It reads its inputs before the steps run, and writes no stamp when an input or a directory listing it records changed while they ran, naming it, since the outputs may come from the earlier bytes (`scripts/contracts/run.ts#writeContracts`).
   An output that already holds its render is left alone, and a changed one is written whole and renamed into place, its temporary file outside every directory the stamp lists: a run beside another over the same inputs changes no output and no listing.
@@ -94,12 +94,13 @@ The rows of `scripts/contracts/register-check.test.ts`, `scripts/contracts/step-
 - `bun run contracts:check` runs the same steps into a scratch directory, compiling Go through `go -overlay` so a compile reads the regenerated files rather than the committed copies, and fails naming each committed output that differs (`scripts/contracts/run.ts#checkContracts`).
   CI's `contracts / check` job runs it on the checkout as it came.
 
-- A `bun test` whose `bunfig.toml` names `packages/contracts/scripts/stamp-preload.ts` (the root's, and each package's whose tests read an output), and the dashboard's `vite build`, fail at once when an output is missing or the stamp no longer matches an input, naming `bun run contracts` and each path that differs (`packages/contracts/scripts/contracts-stamp.ts#assertContractsFresh`).
+- A `bun test` whose `bunfig.toml` names `packages/contracts/scripts/stamp-preload.ts` (the root's, and each package's whose tests read an output), and the dashboard's `vite build`, fail at once when an output is missing or the stamp no longer matches an input or an output, naming `bun run contracts` and each path that differs (`packages/contracts/scripts/contracts-stamp.ts#assertContractsFresh`).
 
 ## The generated layout
 
 Every generated file that is not committed is under `packages/contracts/generated/<id>/`, the register entry's id: `types.ts`, the TypeScript types, and `index.ts`, which re-exports them, beside any document a step writes there.
 A module outside `packages/contracts` imports one as `@legion/contracts/generated/<id>`, the package's one `./generated/*` export, and imports its types alone.
+The export's `default` condition, which Node loads, names `dist/generated/<id>/index.js`, which the package's `build` and `build:dispatch` write beside `dist/src/`, a module for each module of `src/` they build (`packages/contracts/src/build-entries.test.ts`).
 
 ## The commit rule
 
@@ -107,7 +108,7 @@ A generated Go file is committed only where `go build` or `go test` reads it, on
 Every other generated file is a build output that git ignores, except the tracked files a register entry marks `tracked` with its reason and the child that ends it.
 Never edit a generated file: change its source and run its generator.
 That is `bun run contracts` for each file it writes; `packages/contracts/src/dashboard-pages.json`, which the register holds as a source, is written by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
-`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
+`bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, a file at an entry's `baseline_path` that git tracks and that no entry names as an output or covers by a source path, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
 It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts/register-check.ts#checkRegister`).
 
 ## The wire-package import rule

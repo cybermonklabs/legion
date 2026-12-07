@@ -112,6 +112,9 @@ describe("the dispatch CLI the package ships", () => {
     let unpacked = "";
     const plantedModes = new Map<string, number>();
 
+    // The pack runs `bun run contracts` before it bundles (scripts/pi-plugin-prepack.sh), whose
+    // emitter steps compile the Dispatch server: about 20 s on a warm Go cache, so the hook keeps a
+    // guard of its own, as the Legion plugin's pack row does, rather than a bare `bun test`'s 5 s.
     beforeAll(async () => {
       // A checkout made under umask 0002, the one a systemd user unit runs with, leaves group write
       // on every file it writes. The row makes that checkout itself, whatever umask checked this
@@ -157,7 +160,7 @@ describe("the dispatch CLI the package ships", () => {
       expect(
         Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
       ).toBe(0);
-    });
+    }, 120_000);
 
     afterAll(async () => {
       for (const [file, mode] of plantedModes) await chmod(file, mode);

@@ -31,15 +31,6 @@ PI_PLUGIN_ARGS = ["--target", "bun"] + [
 ]
 PI_PLUGIN_NOTICES = ("bundle", ".", "scripts/third-party-notices.ts", ["--target", "bun"])
 
-# pi-plugin-prepack.sh, which `bun pm pack` runs, builds the Envoy plugin's bundle
-# (`scripts/pi-plugin-prepack.sh#bun build extensions/envoy.ts`), the dispatch command beside it
-# (`packages/envoy-client/scripts/build-dispatch-cli.sh#dispatch.js`) and their notices.
-PI_ENVOY_BUILDS = [
-    ("bundle", "packages/pi-envoy", "extensions/envoy.ts", PI_PLUGIN_ARGS),
-    ("bundle", "packages/envoy-client", "bin/dispatch.ts", ["--target", "bun"]),
-    PI_PLUGIN_NOTICES,
-]
-
 # What `bun run contracts` runs with Bun, which a package script that reads a generated output runs
 # first (docs/contracts.md): the command itself and the two generator scripts its register steps
 # start, each with the files it imports by path. These rows leave every package out, so a workspace
@@ -51,6 +42,16 @@ CONTRACTS_COMMAND_BUILDS = [
     ("bundle", ".", "scripts/contracts.ts", ["--target", "bun", "--packages", "external"]),
     ("bundle", "packages/contracts", "scripts/gen-go.ts", ["--target", "bun", "--packages", "external"]),
     ("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun", "--packages", "external"]),
+]
+
+# pi-plugin-prepack.sh, which `bun pm pack` runs, runs the contracts command, as the Envoy plugin's
+# `build` (packages/pi-envoy/package.json) does, then builds the plugin's bundle
+# (`scripts/pi-plugin-prepack.sh#bun build extensions/envoy.ts`), the dispatch command beside it
+# (`packages/envoy-client/scripts/build-dispatch-cli.sh#dispatch.js`) and their notices.
+PI_ENVOY_BUILDS = CONTRACTS_COMMAND_BUILDS + [
+    ("bundle", "packages/pi-envoy", "extensions/envoy.ts", PI_PLUGIN_ARGS),
+    ("bundle", "packages/envoy-client", "bin/dispatch.ts", ["--target", "bun"]),
+    PI_PLUGIN_NOTICES,
 ]
 
 # The Legion plugin's `build` (packages/pi-legion/package.json) runs the contracts command first.

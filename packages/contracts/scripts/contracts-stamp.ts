@@ -1,7 +1,7 @@
-// The stamp `bun run contracts` writes after it writes every output: each input file it read,
-// with the key and the hash a later freshness check compares, and a digest of the listing of the
-// register directory and of each Go package directory and embedded directory it read, so a file
-// added there is seen too. `assertContractsFresh` is that check: the test preloads
+// The stamp `bun run contracts` writes after it writes every output: each input file it read and
+// each output it wrote, with the key and the hash a later freshness check compares, and a digest of
+// the listing of the register directory and of each Go package directory and embedded directory it
+// read, so a file added there is seen too. `assertContractsFresh` is that check: the test preloads
 // (stamp-preload.ts) and the dashboard's Vite build (`contractsFreshPlugin`) run it before anything
 // reads an output. It uses only node: modules and the register reader, so it runs under Node
 // (Vite) as well as Bun.
@@ -43,7 +43,8 @@ export interface Stamp {
   listings: Record<string, { recursive: boolean; sha256: string }>;
 }
 
-/** The stamp's record of one input file. A path that is no regular file throws, naming it. */
+/** The stamp's record of one input or output file. A path that is no regular file throws,
+ * naming it. */
 export function fileRecord(root: string, path: string): FileRecord {
   const absolute = join(root, path);
   const stat = statSync(absolute, { bigint: true, throwIfNoEntry: false });
@@ -166,9 +167,9 @@ function unchanged(root: string, path: string, record: FileRecord, writtenAt: bi
 }
 
 /** Throws, naming `bun run contracts` and each path that differs, unless every registered output
- * under GENERATED exists and the stamp still matches every input it records: no recorded file
- * changed or went, no file the register's input paths name now is new, and no listing it records
- * changed (a Go file or an embedded file added or removed). */
+ * under GENERATED exists and the stamp still matches every input and output it records: no
+ * recorded file changed or went, no file the register's input paths name now is new, and no
+ * listing it records changed (a Go file or an embedded file added or removed). */
 export function assertContractsFresh(root: string): void {
   const entries = loadRegister(root);
   const differ: string[] = [];

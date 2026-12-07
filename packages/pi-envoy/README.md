@@ -552,7 +552,8 @@ dispatch ship in `@sjawhar/pi-legion`; a link from one of its skills into `dispa
 `skill://dispatch/...`, which resolves by name once both are installed.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and the one place
-that says which skills each ships: it builds this package's one entry, writes the notices,
+that says which skills each ships: it runs `bun run contracts`, as this package's `build` does,
+builds this package's one entry, writes the notices,
 stages this package's partition into `dist/skills`, and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
