@@ -390,10 +390,11 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 //
 // So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
 // as gone, whatever its read would be, in whichever of the four queues its row stands: the block
-// index leaves a retired document out and writes nothing for it (owedDocuments,
-// indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex) nor indexed, and
-// its row is settled with no index (refs.SettleOwed). The settle of a refs_forms_owed row relays it
-// into refs_decisions_forms_owed and refs_store_forms_owed (migrations 20261126040100 and
+// index's owed-document pass leaves a retired document out and writes nothing for it
+// (owedDocuments, indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex)
+// nor indexed, and its row is settled with no index (refs.SettleOwed); the window pass still
+// windows it from its latest version (windowDocument). The settle of a refs_forms_owed row relays
+// it into refs_decisions_forms_owed and refs_store_forms_owed (migrations 20261126040100 and
 // 20261206140100), and the passes over those queues, which the duty runs after this one in the
 // same tick (refsFormsTick), settle the relayed rows here again, and relay nothing. A retirement
 // that commits after latestDocumentVersion's read goes on to indexOwedDocument, whose check under

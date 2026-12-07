@@ -212,10 +212,18 @@ func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) 
 // changed from before.
 func (c olderRead) assertHeldAsBefore(t *testing.T, before indexHeld, pass string) {
 	t.Helper()
-	after := indexHeldOf(t, c.database, c.document)
-	assertSameIndex(t, before, after, pass, "the")
+	assertIndexHeldAsBefore(t, c.database, c.document, before, pass, "the")
+}
+
+// assertIndexHeldAsBefore fails for each part of what the block index holds of document
+// (indexHeld) that pass changed from before, the version its blocks are indexed at included. Each
+// failure names the rows as whose: "the", or a document's name with its "'s".
+func assertIndexHeldAsBefore(t *testing.T, database *store.Store, document string, before indexHeld, pass, whose string) {
+	t.Helper()
+	after := indexHeldOf(t, database, document)
+	assertSameIndex(t, before, after, pass, whose)
 	if !reflect.DeepEqual(after.at, before.at) {
-		t.Errorf("%s moved the block index from version %v to %v", pass, derefOrNil(before.at), derefOrNil(after.at))
+		t.Errorf("%s moved %s block index from version %v to %v", pass, whose, derefOrNil(before.at), derefOrNil(after.at))
 	}
 }
 
@@ -459,8 +467,9 @@ func derefOrNil[T any](v *T) any {
 	return *v
 }
 
-// A retired document is left out of the block index, and the block index's passes write nothing
-// for it. A retired document's typing that a save kept, versioning nothing
+// A retired document is left out of the block index's owed-document pass, which writes nothing for
+// it; the window pass still windows it from its latest version (windowDocument). A retired
+// document's typing that a save kept, versioning nothing
 // (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the document's stored
 // state ahead of its latest version with no settlement pending, and no later save writes a version
 // of it, so no read of it need ever be that version's text; and an index of a read that is would
@@ -608,18 +617,17 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	if listedAt < 0 || listing[listedAt].version != 2 {
 		t.Fatalf("the tick's listing lists %+v, want %s at version 2: this test proves nothing of a retirement after the listing", listing, raced.name)
 	}
-	racedStand := blockRowOf(t, database, raced.id)
+	racedStand := blockStandRow(t, database, raced.id)
 	retireAsItStands(t, database, raced.id, raced.name)
 	const racedPass = "the pass for the document as the listing before its retirement listed it"
 	if indexed, ahead, err := service.indexOwedDocument(ctx, listing[listedAt], nil); err != nil || indexed || ahead {
 		t.Errorf("%s answered indexed=%t and live ahead=%t (%v), want neither and no error", racedPass, indexed, ahead, err)
 	}
-	racedHeld := indexHeldOf(t, database, raced.id)
-	assertSameIndex(t, raced.held, racedHeld, racedPass, raced.name+"'s")
-	if !reflect.DeepEqual(racedHeld.at, raced.held.at) {
-		t.Errorf("%s moved %s's block index from version %v to %v", racedPass, raced.name, derefOrNil(raced.held.at), derefOrNil(racedHeld.at))
+	assertIndexHeldAsBefore(t, database, raced.id, raced.held, racedPass, raced.name+"'s")
+	if stand := blockStandRow(t, database, raced.id); stand != racedStand {
+		t.Errorf("%s changed %s's document_block_versions row from %s to %s, want it as it was: the pass writes nothing for a retired document",
+			racedPass, raced.name, racedStand, stand)
 	}
-	assertStandKept(t, racedStand, blockRowOf(t, database, raced.id), racedPass, raced.name)
 
 	var marked []string
 	for _, document := range documents {
@@ -829,14 +837,18 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 		}
 		held[table][document] = struct{}{}
 	}
-	for _, document := range documents {
-		queues := formsQueuesHolding(t, database, document.id)
-		for _, table := range queues {
+	for _, drain := range newFormsDrains() {
+		table := drain.queue.Table()
+		owed := owedRowsOf(t, database, table)
+		for _, document := range documents {
+			if _, owes := owed["artifact "+document.id]; !owes {
+				continue
+			}
 			hold(table, document.id)
-		}
-		if slices.Contains(queues, refs.RefsFormsOwed.Table()) {
-			hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
-			hold(refs.RefsStoreFormsOwed.Table(), document.id)
+			if table == refs.RefsFormsOwed.Table() {
+				hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
+				hold(refs.RefsStoreFormsOwed.Table(), document.id)
+			}
 		}
 	}
 	gone := make(map[string]int, len(held))

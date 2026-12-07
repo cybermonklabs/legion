@@ -876,10 +876,11 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // listed with version 0, which indexOwedDocument passes over.
 //
 // A retired document (artifact_retirements, RetireDocument) is listed by neither arm, whatever it
-// owes: the block index leaves it out and writes nothing for it (indexOwedDocument, which reads
-// the retirement again under the owner's lock for one that commits after this read), so any debt
-// its document_block_versions row holds stays there, where no reader of the backlog counts it
-// (ReconcileBlockIndex, refs.OwedBlockIndexDebts). Each arm reads the retirement as one keyed
+// owes: the block index's owed-document pass leaves it out and writes nothing for it
+// (indexOwedDocument, which reads the retirement again under the owner's lock for one that commits
+// after this read), so any debt its document_block_versions row holds stays there, where no reader
+// of the backlog counts it (ReconcileBlockIndex, refs.OwedBlockIndexDebts); the window pass still
+// windows it from its latest version (windowDocument). Each arm reads the retirement as one keyed
 // probe of artifact_retirements' primary key for each row it takes (refs.DocumentNotRetired), so
 // each still walks its partial index in key order.
 //
@@ -1133,14 +1134,15 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // they are, and each block a version recorded still answers its pinned read (`#<block>@v<n>`,
 // refs.BlockTextAt) with its text, its references and its excerpts. Its document_block_versions
 // row keeps any debt it holds, a null version or this build's mark (store_owed_at), and no reader
-// of the backlog counts it (owedDocuments, ReconcileBlockIndex, refs.OwedBlockIndexDebts). The
-// check stands right after the owner's lock, before any other read, so it holds for every caller:
-// the tick, whose listing leaves a retired document out and which reaches this check only for a
-// retirement that commits after its listing; the forms drain (drainFormsDocument), which settles a
-// retired document's row itself and reaches this check only for a retirement that commits after
-// its own read, whose row then stays owed for a later pass to settle; and the debts
-// drainOwedDocument and reindexScope owe a document (oweDocumentIndex), which may mark a retired
-// document's row and which no pass then drains.
+// of the backlog counts it (owedDocuments, ReconcileBlockIndex, refs.OwedBlockIndexDebts),
+// drainOwedDocument's and reindexScope's included: neither calls this pass, and each owes a
+// document an index (oweDocumentIndex), which may mark a retired document's row. The check stands
+// right after the owner's lock, before any other read under it (the document's text is read
+// before the lock), so it holds for both of its callers: the tick (ReconcileBlockIndex), whose
+// listing leaves a retired document out and which reaches this check only for a retirement that
+// commits after its listing; and the forms drain (drainFormsDocument), which settles a retired
+// document's row itself and reaches this check only for a retirement that commits after its own
+// read, whose row then stays owed for a later pass to settle.
 //
 // A pair the index inserts takes the version's created_at, and the source_seq of the event that
 // recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.

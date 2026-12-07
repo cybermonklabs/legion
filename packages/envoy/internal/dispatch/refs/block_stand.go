@@ -272,9 +272,10 @@ func owedColumn(row, column string) string {
 // blockStand.owed, OwedMarkListed) - each dated by the write that owed it: the created_at of the
 // latest markdown version the document holds, which is the version a tick would index, or the
 // document's own created_at where it holds no markdown version at all. A retired document is no
-// row of it, whatever its row holds (DocumentNotRetired): the block index lists it no more and
-// writes nothing for it (docs' owedDocuments and indexOwedDocument), so a mark its row holds is
-// counted by no reader of the backlog.
+// row of it, whatever its row holds (DocumentNotRetired): the block index's owed-document pass
+// lists it no more and writes nothing for it (docs' owedDocuments and indexOwedDocument), so a
+// mark its row holds is counted by no reader of the backlog; the window pass still windows it from
+// its latest version (docs' windowDocument).
 //
 // Nothing dates a null version - document_block_versions records no time it was set back to null
 // (migration 0121) - so the date is derived, and this build's mark is dated the same way, which
@@ -306,8 +307,7 @@ func DocumentNotRetired(id string) string {
 // exists (migration 20261117002045), and OwedBlockIndexDebtsBeforeTheRetirements where it does not
 // (graphcensus's readBlockIndexBacklog); the tick only ever runs on a migrated database and reads
 // the full text. It binds nothing.
-var OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom + `
-		where b.version is null and ` + DocumentNotRetired("b.artifact_id")
+var OwedBlockIndexDebtsBeforeTheMark = OwedBlockIndexDebtsBeforeTheRetirements + " and " + DocumentNotRetired("b.artifact_id")
 
 // OwedBlockIndexDebtsBeforeTheRetirements is OwedBlockIndexDebtsBeforeTheMark over a database
 // migration 20261117002045 has not reached either, which holds no artifact_retirements and so no

@@ -24,9 +24,7 @@ import (
 // Nothing dates a debt, so the rows are dated by the write that owed them, which is what
 // refs.OwedBlockIndexDebts derives; the tick's own read of the same backlog derives it from
 // that one text too, so the two figures cannot drift.
-var blockIndexBacklogQuery = `
-	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebts + `
-	) owed`
+var blockIndexBacklogQuery = backlogQueryOf(refs.OwedBlockIndexDebts)
 
 // blockIndexBacklogBeforeTheMarkQuery is the same backlog on a database migration
 // 20261120122600 has not reached, where the mark's rule (store_owed_rule) the full text reads
@@ -37,22 +35,24 @@ var blockIndexBacklogQuery = `
 // read (refs.OwedBlockIndexDebtsBeforeTheRetirements). The sizing takes its readings on such
 // databases too.
 var (
-	blockIndexBacklogBeforeTheMarkQuery = `
-	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebtsBeforeTheMark + `
-	) owed`
-	blockIndexBacklogBeforeTheRetirementsQuery = `
-	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebtsBeforeTheRetirements + `
-	) owed`
+	blockIndexBacklogBeforeTheMarkQuery        = backlogQueryOf(refs.OwedBlockIndexDebtsBeforeTheMark)
+	blockIndexBacklogBeforeTheRetirementsQuery = backlogQueryOf(refs.OwedBlockIndexDebtsBeforeTheRetirements)
 )
 
-const backfillMarkHeldQuery = `select exists (
-	select 1 from pg_attribute
-	where attrelid = to_regclass('document_block_versions') and attname = 'store_owed_rule' and not attisdropped)`
+// backlogQueryOf is the backlog's two figures over debts, one of refs' owed-debt texts: how many
+// documents it lists, and the oldest of their debts.
+func backlogQueryOf(debts string) string {
+	return `
+	select count(*), min(owed.owed_at) from (` + debts + `
+	) owed`
+}
 
-// retirementsHeldQuery is whether the database holds artifact_retirements, which migration
-// 20261117002045 creates, before 20261120122600 adds the mark's rule: a database that holds the
-// rule holds the table too, so only a database that holds no rule is asked.
-const retirementsHeldQuery = `select to_regclass('artifact_retirements') is not null`
+// backlogSchemaQuery is whether the database holds the mark's rule (store_owed_rule) and whether
+// it holds artifact_retirements, which pick the backlog's text (readBlockIndexBacklog).
+const backlogSchemaQuery = `select exists (
+	select 1 from pg_attribute
+	where attrelid = to_regclass('document_block_versions') and attname = 'store_owed_rule' and not attisdropped),
+	to_regclass('artifact_retirements') is not null`
 
 // backlogClockQuery is the newest write the database recorded: the created_at of its highest
 // event id, read through events_pkey. It is the clock the oldest debt's age is measured
@@ -88,16 +88,12 @@ func (b BlockIndexBacklog) Age() time.Duration {
 func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx) (BlockIndexBacklog, error) {
 	var backlog BlockIndexBacklog
 	var oldest *time.Time
-	var markHeld bool
-	if err := tx.QueryRow(ctx, backfillMarkHeldQuery).Scan(&markHeld); err != nil {
-		return BlockIndexBacklog{}, fmt.Errorf("read whether the backfill's mark exists: %w", err)
+	var markHeld, retirementsHeld bool
+	if err := tx.QueryRow(ctx, backlogSchemaQuery).Scan(&markHeld, &retirementsHeld); err != nil {
+		return BlockIndexBacklog{}, fmt.Errorf("read whether the backfill's mark and artifact_retirements exist: %w", err)
 	}
 	query, args := blockIndexBacklogQuery, []any{refs.BlockIndexMarkingRule}
 	if !markHeld {
-		var retirementsHeld bool
-		if err := tx.QueryRow(ctx, retirementsHeldQuery).Scan(&retirementsHeld); err != nil {
-			return BlockIndexBacklog{}, fmt.Errorf("read whether artifact_retirements exists: %w", err)
-		}
 		query, args = blockIndexBacklogBeforeTheMarkQuery, nil
 		if !retirementsHeld {
 			query = blockIndexBacklogBeforeTheRetirementsQuery
