@@ -230,7 +230,8 @@ async function expectSingleControlRow(
   });
 }
 
-/** Preserve the first-row diagnostics in k-no-growth, including the controls in the gap. */
+/** Preserve the first-row diagnostics in k-no-growth, including the controls in the gap.
+ *  `k-no-growth` runs this pass, then `expectNoGrowth` over the same pages a second time. */
 async function expectUnmovedFirstRow(
   page: Page,
   scene: SurfaceScene,
