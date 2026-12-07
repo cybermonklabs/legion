@@ -122,11 +122,12 @@ const artifactUploadPreconditionText = "To replace a document, precondition {doc
 
 // artifactUploadRoleText is what the description of an issue's upload says of the documents that
 // play a role on an issue.
-const artifactUploadRoleText = "An issue's plan, Verification document and decisions document are always documents: " +
-	"a file or an image under the name or the slug of one of them (plan.md, verification.md, decisions.md; plan-md, " +
-	"verification-md, decisions-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an " +
+const artifactUploadRoleText = "An issue's plan and Verification document are always documents: " +
+	"a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, " +
+	"verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an " +
 	"earlier upload stored a file or an image makes it that document as its next version, its earlier versions still " +
-	"served as the files they are."
+	"served as the files they are. A new artifact whose name gives the slug of the issue's decisions document " +
+	"is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec."
 
 // artifactUploadAnswerText is what the descriptions of the uploads say of their answer.
 const artifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
@@ -379,10 +380,13 @@ func (list *artifactList) where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
-// bySlugOrName keeps the artifacts at slug and the documents whose file name it is, the
-// steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter.
-func (list *artifactList) bySlugOrName(slug string) {
+// bySlugOrStanding keeps the artifacts at slug and the documents whose file name it is, the
+// steps a /api/v1 read by slug resolves (resolveDocumentReference) as one filter, and with no
+// slug the artifacts that stand: a retired document is in no list of its owner's documents, as
+// the /api/v1 lists leave it out (issueArtifactsStatement), while its slug still reads it.
+func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
+		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
 		return
 	}
 	placeholder := list.argument(slug)
@@ -482,7 +486,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var list artifactList
 	list.where("issue_key = " + list.argument(key))
-	list.bySlugOrName(query.Slug)
+	list.bySlugOrStanding(query.Slug)
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
@@ -511,7 +515,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
-	list.bySlugOrName(query.Slug)
+	list.bySlugOrStanding(query.Slug)
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
@@ -606,7 +610,8 @@ type artifactAsksV2Query = issueAsksV2Query
 // listArtifactAsksV2 answers GET /api/v2/artifacts/{id}/asks: a project document's asks, oldest
 // first, one page of them, each the row a list of asks answers.
 func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
@@ -635,7 +640,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1136,17 +1141,25 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+}
+
+func (s *server) answerUploadV2(r *http.Request) uploadAnswer {
+	return func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := s.loadArtifact(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, artifactV2Include{})
-		if err != nil {
-			return nil, err
-		}
-		return artifactUploadV2{Artifact: rows[0], Version: version}, nil
-	})
+		return s.uploadBodyV2(ctx, r, artifact, version)
+	}
+}
+
+func (s *server) uploadBodyV2(ctx context.Context, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, artifactV2Include{})
+	if err != nil {
+		return nil, err
+	}
+	return artifactUploadV2{Artifact: rows[0], Version: version}, nil
 }
 
 // artifactUploadV2 is the body the /api/v2 uploads answer: the artifact's row, as a

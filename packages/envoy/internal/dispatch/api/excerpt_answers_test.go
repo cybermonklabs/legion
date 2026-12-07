@@ -365,10 +365,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	}
 
 	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
-	// The identical upload owes the document's mention row and leaves its block index owed. The
-	// test deletes version 1's block_refs first, so the routes list the document's artifact
-	// mentions edge across the upload: the document's name while the row is owed, the block's text
-	// after the excerpt reconciliation, and the block edge after the block-index pass.
+	// The identical upload owes the document's excerpts in one row (reference_excerpt_owed), leaves
+	// its mention row's stamp as it was, and leaves its block index owed. The test deletes version
+	// 1's block_refs first, so the routes list the document's artifact mentions edge across the
+	// upload: the document's name while the document is owed, the block's text after the excerpt
+	// reconciliation, and the block edge after the block-index pass.
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
@@ -384,8 +385,12 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if indexed := blockIndexVersion(t, database, sameDoc.ID); indexed != nil {
 		t.Fatalf("unrendered upload block index = %d, want nil", *indexed)
 	}
-	if row := readArtifactRefRows(t, database, sameDoc.ID)[refs.Target{Kind: "issue", ID: tUnrendered.Key}]; row.Version != nil {
-		t.Fatalf("unrendered upload refs row stamp = %d, want nil (owed)", *row.Version)
+	if row := readArtifactRefRows(t, database, sameDoc.ID)[refs.Target{Kind: "issue", ID: tUnrendered.Key}]; row.Version == nil || *row.Version != 1 {
+		t.Fatalf("unrendered upload refs row stamp = %v, want 1: the upload writes no mention row and owes the document in one row", row.Version)
+	}
+	var owedVersion int
+	if err := database.Pool.QueryRow(ctx, `select coalesce(max(version), 0) from reference_excerpt_owed where artifact_id = $1::uuid`, sameDoc.ID).Scan(&owedVersion); err != nil || owedVersion != 2 {
+		t.Fatalf("unrendered upload owed row = %d, %v; want version 2", owedVersion, err)
 	}
 	assertMention("unrendered upload before drains", unrenderedRef, sameDoc.RefKey, "artifact", sameDoc.ID, "", "same.md")
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
@@ -607,13 +612,6 @@ func apiRefsUpdatesSince(t *testing.T, database *store.Store, afterSeq int64) []
 	return out
 }
 
-// runFormsDrainPass invokes ReconcileRefsForms with a zero memo, inferring the unexported
-// formsLiveAhead parameter type from the method value.
-func runFormsDrainPass[M any](ctx context.Context, fn func(context.Context, refs.Owed, M) (docs.RefsFormsTick, error)) (docs.RefsFormsTick, error) {
-	var zero M
-	return fn(ctx, refs.Owed{}, zero)
-}
-
 func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventType, artifactID string, versionNumber int) int64 {
 	t.Helper()
 	var id int64
@@ -640,9 +638,9 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 
 // TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites proves that a mention
 // rebuild-refs or a re-index inserts has no source_seq and that the next write of the document
-// stamps it once, as the last step of that mention's creation, the one write of another column R1
-// allows (dispatch://INFRA-7790/spec#b-re1-written-once), across all three paths that insert a
-// mention of a bare issue key created after the document:
+// stamps it once, as the last step of that mention's creation: the one write of another column
+// that a version may make to a mention row whose excerpt it leaves as it was. It does so across
+// all three paths that insert a mention of a bare issue key created after the document:
 //  1. refs.RebuildAll inserts the mention with no source_seq and null excerpt_version; excerpt
 //     reconciliation records its excerpt; the next rendered version upload that leaves its excerpt
 //     unchanged updates that row once, changing source_seq alone (and no other row), and a ?since=
@@ -830,7 +828,7 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			// Run the selected drain: it re-indexes the document at v1, inserts the mention,
 			// records its excerpt and stamps its source_seq with v1's event (stampVersionEvent).
 			if drain.formsPass {
-				tick, err := runFormsDrainPass(ctx, service.ReconcileRefsForms)
+				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
 					t.Fatalf("ReconcileRefsForms: %v", err)
 				}
