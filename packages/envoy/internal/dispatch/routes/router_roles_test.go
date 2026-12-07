@@ -106,6 +106,7 @@ func testHookPatterns() []string {
 	v1 := []string{
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
 		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
+		"POST /api/v1/artifacts/{id}/_test/emptied-task",
 		"POST /api/v1/artifacts/{id}/_test/hold-persistence",
 		"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 		"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
