@@ -1072,8 +1072,8 @@ const ParentContended = "PARENT_CONTENDED"
 // answers apicode.WriteIDTaken). Dispatch judges the request's fence first, so the event that
 // carries the UUID stands at or below the request's sequence, or on another issue. PermanentRefusal
 // takes it as permanent, as it takes every coded 409 but two; the outbox reads the issue's whole
-// log first (internal/daemon's nextChangeWrite.taken). No mechanism shares a value between this
-// module and Dispatch's, so the two spellings change together.
+// log first (internal/daemon's nextChangeWrite.answer, which calls recover after 0). No mechanism
+// shares a value between this module and Dispatch's, so the two spellings change together.
 const WriteIDTaken = "WRITE_ID_TAKEN"
 
 // IssueClaimed and ClaimContended are Dispatch's own spellings of the two 409s a claim release
