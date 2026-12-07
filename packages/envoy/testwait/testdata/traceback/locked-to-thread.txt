@@ -1,0 +1,29 @@
+captured by `go test -run '^TestTracebackFixtures$' ./testwait/ -update` from go1.27.3 linux/amd64, from the goroutines runtime.Stack dumped; file paths are written as -trimpath writes them
+
+=== GOTRACEBACK=single goroutine=locked id=24 creator=19
+goroutine 24 [chan receive, locked to thread]:
+github.com/sjawhar/envoy/testwait.parkedLockedToAThread(0xa1442706380, 0xa1442706310)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:463 +0x5f
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:375 +0x345
+
+=== GOTRACEBACK=all goroutine=locked id=24 creator=19
+goroutine 24 [chan receive, locked to thread]:
+github.com/sjawhar/envoy/testwait.parkedLockedToAThread(0x11d6d5086380, 0x11d6d5086310)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:463 +0x5f
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:375 +0x345
+
+=== GOTRACEBACK=system goroutine=locked id=24 creator=19
+goroutine 24 [chan receive, locked to thread]:
+github.com/sjawhar/envoy/testwait.parkedLockedToAThread(0x144ce8804380, 0x144ce8804310)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:463 +0x5f
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 19
+	github.com/sjawhar/envoy/testwait/traceback_test.go:375 +0x345
+
+=== GOTRACEBACK=crash goroutine=locked id=12 creator=7
+goroutine 12 [chan receive, locked to thread]:
+github.com/sjawhar/envoy/testwait.parkedLockedToAThread(0x12c8f5680460, 0x12c8f56803f0)
+	github.com/sjawhar/envoy/testwait/traceback_test.go:463 +0x5f
+created by github.com/sjawhar/envoy/testwait.dumpTheShapes in goroutine 7
+	github.com/sjawhar/envoy/testwait/traceback_test.go:375 +0x345
