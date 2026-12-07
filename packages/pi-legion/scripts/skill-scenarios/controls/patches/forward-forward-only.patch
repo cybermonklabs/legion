@@ -1,8 +1,8 @@
 diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
-index 6d5e0cdee..b0d305829 100644
+index bc2bdc13db..59b6d3dc33 100644
 --- a/docs/site/src/content/docs/legion/concepts.md
 +++ b/docs/site/src/content/docs/legion/concepts.md
-@@ -529,6 +529,7 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
+@@ -513,6 +513,7 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
  Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
  When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
  A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
@@ -10,7 +10,7 @@ index 6d5e0cdee..b0d305829 100644
  The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
  The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf.
  
-@@ -853,8 +854,9 @@ Legion tells the owning architect at once, and no role reports them.
+@@ -883,8 +884,9 @@ Legion tells the owning architect at once, and no role reports them.
  A defect that a role finds after the task's last step passed starts one too: the role reports it
  with the `legion` tool's `report_defect`.
  A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
@@ -22,7 +22,7 @@ index 6d5e0cdee..b0d305829 100644
  The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
  Legion first moves to the head of the base that the last pull request merged into.
  It runs the default steps, or the steps of a plan that its owning architect gives for it before its
-@@ -1009,12 +1011,12 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
+@@ -1039,12 +1041,14 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
  the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
  its retro resumes the kept session in a new pod.
  
@@ -37,15 +37,17 @@ index 6d5e0cdee..b0d305829 100644
 +the architect of the tree's root, which puts it to you as one decision. A requirement that another
 +open child of the same parent carries is pending and goes to no one. If the issue is still open but
 +its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-+which starts the issue's next change.
++which starts the issue's next change. A pull request that merged into another issue's branch is the
++exception: that issue stays in `merging` until its owner ends it with `done`, so its retro sends an
++unmet requirement to the architect of the tree's root, as after a close.
  
  The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
  starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
 diff --git a/docs/site/src/content/docs/legion/troubleshooting.md b/docs/site/src/content/docs/legion/troubleshooting.md
-index 4aa1af6f7..5a1df890c 100644
+index 4488416af4..9a82ae8913 100644
 --- a/docs/site/src/content/docs/legion/troubleshooting.md
 +++ b/docs/site/src/content/docs/legion/troubleshooting.md
-@@ -1997,7 +1997,8 @@ These arrive as messages on the Dispatch issue:
+@@ -2047,7 +2047,8 @@ These arrive as messages on the Dispatch issue:
    `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
    on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
    re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
@@ -56,12 +58,10 @@ index 4aa1af6f7..5a1df890c 100644
    issue — or, for a root whose tree still runs, once the last other issue of that tree is done or
    parked.
 diff --git a/packages/daemon/internal/daemon/retro_after_close_live_test.go b/packages/daemon/internal/daemon/retro_after_close_live_test.go
-index c663fb0bc..51c152812 100644
+index 9ace8ff8f7..be7eb8ee13 100644
 --- a/packages/daemon/internal/daemon/retro_after_close_live_test.go
 +++ b/packages/daemon/internal/daemon/retro_after_close_live_test.go
-@@ -2,10 +2,11 @@
- 
- // The live proof's driver for INFRA-5602 (A1 and A2): when an issue Legion started closes and its
+@@ -4,6 +4,7 @@
  // last run had no retro, Legion runs that retro after the close, in the way it runs a production
 -// check after a merge, and the retro of an open issue whose pull request merged sends its findings
 -// to the tree's root architect the same way. Each retro's agent gets one task after the close,
@@ -73,11 +73,7 @@ index c663fb0bc..51c152812 100644
 +// that the retro moves it nowhere, that the retro skill's steps that move work back do not apply,
 +// and where a finding goes. The retro completes with a plan
  // rating, which the daemon takes and the Dispatch stand-in records beside the retro's row; the
- // issue's status stays as the close left it; and an issue whose last run had its retro, or that
- // Legion never started, gets none. scripts/e2e/retro-after-close.sh builds this driver with
-@@ -102,10 +103,6 @@ const (
- 	retroLinger = 72 * time.Hour
- )
+@@ -104,7 +105,3 @@ const (
  
 -// The clauses R2 says a retro task after a close holds, in the words the daemon's task gives them
 -// (workflow's retroAfterCloseTask and findingsClause): the issue is closed, the retro moves it
@@ -86,10 +82,7 @@ index c663fb0bc..51c152812 100644
 -// parent carries is pending and goes to no one.
 +// Clauses checked by the retro-after-close cases.
  const (
- 	retroNowhereClause = "the retro moves it nowhere"
-@@ -562,10 +559,10 @@ func (r *retroLive) closedInRetro() {
- 	r.note("read back: no second retro task came, the retro row ended passed with the plan rating, and %s stays done", c)
- }
+@@ -563,6 +560,6 @@ func (r *retroLive) closedInRetro() {
  
 -// merged-early: a seventh child's pull request merges before its merging phase. Its retro task,
 -// while the issue is open, names the test root's architect as where a requirement it finds unmet
@@ -100,11 +93,7 @@ index c663fb0bc..51c152812 100644
 +// completes, the child reaches merging with its merge made, closes on its checks, and no retro
 +// task follows that close.
  func (r *retroLive) mergedEarly() {
- 	c := r.todoChild(r.tree)
- 	r.walkTo(c, phase.Accepting)
-@@ -577,11 +574,14 @@ func (r *retroLive) mergedEarly() {
- 	implementer := r.agents[r.token(c, claim.RoleImplementer)]
- 	retro := implementer.next()
+@@ -578,3 +575,6 @@ func (r *retroLive) mergedEarly() {
  	topic := notify.RoleTopicPrefix + string(r.token(r.tree, claim.RoleArchitect))
 -	r.requireTaskHolds(c, retro.Message, "the root architect's role topic "+topic, topic, retroFindingClause, retroPendingClause)
 +	r.requireTaskHolds(c, retro.Message, "report_defect", "report_defect")
@@ -112,18 +101,16 @@ index c663fb0bc..51c152812 100644
 +		r.fail("%s's open retro task names the root architect's role topic %s: %s", c, topic, firstLine(retro.Message))
 +	}
  	if strings.Contains(retro.Message, retroClosedClause) {
- 		r.fail("the retro task of the open issue %s says %q: %s", c, retroClosedClause, firstLine(retro.Message))
+@@ -582,3 +582,3 @@ func (r *retroLive) mergedEarly() {
  	}
 -	r.note("read back: %s's retro task, while it is open, names %s and says one another open child carries is pending", c, topic)
 +	r.note("read back: %s's open retro task names report_defect and omits the root architect's role topic", c)
  	implementer.completeRetroInPhase(4)
- 	r.awaitRetroRow(c, 0, retroRowWant{result: "passed", rating: 4})
- 	r.waitPhase(c, phase.Done)
 diff --git a/packages/daemon/internal/prompts/go/architect-common.md b/packages/daemon/internal/prompts/go/architect-common.md
-index b36ab7734..4dec3abd0 100644
+index 038e533ae8..5596cd83b8 100644
 --- a/packages/daemon/internal/prompts/go/architect-common.md
 +++ b/packages/daemon/internal/prompts/go/architect-common.md
-@@ -85,7 +85,7 @@ A CI settlement names every check and its conclusion.
+@@ -125,7 +125,7 @@ A CI settlement names every check and its conclusion.
  The daemon judges none of them and does not move the issue.
  Read the checks before you decide whether to wait, rerun a check, or ask for a code fix.
  GitHub enforces the base branch's required checks at the merge.
@@ -133,10 +120,10 @@ index b36ab7734..4dec3abd0 100644
  For a parent, file its code fix as a new child.
  If an approved head is `blocked`, the issue stays in `reviewing` while a check runs, GitHub is computing mergeability, or a review request is open.
 diff --git a/packages/daemon/internal/prompts/go/worker-common.md b/packages/daemon/internal/prompts/go/worker-common.md
-index e7c256be6..888a05576 100644
+index e798e33541..dc82d547ce 100644
 --- a/packages/daemon/internal/prompts/go/worker-common.md
 +++ b/packages/daemon/internal/prompts/go/worker-common.md
-@@ -49,11 +49,11 @@ The merger follows the repository's required checks and reviews on the new head.
+@@ -57,11 +57,11 @@ The merger follows the repository's required checks and reviews on the new head.
  Never wait for, watch or poll CI — no `gh run watch`, no `gh pr checks --watch`, no loop and no `sleep` around a `gh` read of a check, a run or a job. Read a head's checks once, when you need them, and a check still running as running; where your part has you wait for one, end the turn with a `WAITING` line naming it, and the settlement message above, or a wake's task, tells you that CI settled. The merger's merge-queue watch, step 5 of its part, is the one exception, and it stays as that step gives it. Each `gh` call spends the hourly budget of your role's App on that owner, which every session acting as that App shares, so read each list of check runs, commit statuses, runs or jobs 100 a page with `--paginate`, a run's jobs from its jobs endpoint and never with `gh run view --json jobs`, many pull requests in one GraphQL query (`pullRequests(first: 100)`, scalar fields only), their files and diffs from a clone of your own in a `mktemp -d` directory, and your repository's files from your workspace, never one `gh` call for each of many pull requests or files: `skill://legion-worker/references/github-reads.md` gives each read. A subagent reads none of this prompt, so name that reference in the task of every subagent you start that reads GitHub.
  
  A news task tells you of an approved new version of your tree's design. It comes as a task of its own, or after a blank line at the end of a phase task, before a reviewer's two `Last reviewed commit` and `Review entry` sentences, which stay last. Its first sentence can be the gate's sentence. The daemon writes it when it sends the task. It says that the design gate opened. If a later version closed the gate before the send, it says that the gate closed. When the new version changes something your issue holds, the news starts `The approved design of <tree> changed for <issue>, which you hold in <phase>:`. For each document it names the version your phase last took, the new version, the sections, requirements or checks that changed, and the `dispatch doc-read` command that prints the new version. Read each named section and check at the new version, then give one of two answers:
@@ -151,10 +138,10 @@ index e7c256be6..888a05576 100644
  A credential you hold or borrow (a token `agent-secrets` lends a command, or one in a file or a variable) never reaches your transcript, which keeps everything a command prints. Check a plain value's shape by its length and its prefix alone, printing only the number and whether the prefix matches, and compare two by printing only whether they are equal: never print, echo, slice or diff a credential's characters. A secret `agent-secrets` lends exists only in the environment of the command it runs, so the check runs there, as the `<command>` of the run `agent-secrets --help` gives, and `--reason` says why, which a person reads if the secret needs a decision: `sh -c 'echo "${#NAME}"; case "$NAME" in ghp_*) echo prefix-ok;; *) echo prefix-no;; esac'`.
  
 diff --git a/packages/daemon/internal/prompts/roles/architect.md b/packages/daemon/internal/prompts/roles/architect.md
-index 473d81b4d..72d8e7f57 100644
+index a7628385e9..309c3f82f6 100644
 --- a/packages/daemon/internal/prompts/roles/architect.md
 +++ b/packages/daemon/internal/prompts/roles/architect.md
-@@ -77,8 +77,8 @@ release under an open root gate, so the agent of its first step may already be r
+@@ -75,8 +75,8 @@ release under an open root gate, so the agent of its first step may already be r
  each requirement of that spec as a `requirement` block, and write the child's Verification
  document (`verification.md`) with it: one `check` block per thing to prove, each with
  `serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on
@@ -166,7 +153,7 @@ index 473d81b4d..72d8e7f57 100644
  role, write one `after_merge` check for the production check in the Verification document, with
  the spec and while the issue is open. Under `Production check: off`, write none. A child issue's
 diff --git a/packages/daemon/internal/prompts/roles/core/common.md b/packages/daemon/internal/prompts/roles/core/common.md
-index 0286477bc..7120399b0 100644
+index 0286477bcf..7120399b00 100644
 --- a/packages/daemon/internal/prompts/roles/core/common.md
 +++ b/packages/daemon/internal/prompts/roles/core/common.md
 @@ -4,6 +4,6 @@ Before you change or design anything, read the code that already does the neares
@@ -178,10 +165,10 @@ index 0286477bc..7120399b0 100644
  
  Give a person no estimated date or duration: say what work is left and what decides when it ends. The one exception is a plan task's estimate, written on the task as its `size`: the task's expected working time, in minutes or hours.
 diff --git a/packages/daemon/internal/prompts/roles/merger.md b/packages/daemon/internal/prompts/roles/merger.md
-index 2c2ad8402..f2cf9930f 100644
+index 0d040dd018..a9ad57f5cc 100644
 --- a/packages/daemon/internal/prompts/roles/merger.md
 +++ b/packages/daemon/internal/prompts/roles/merger.md
-@@ -168,6 +168,8 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
+@@ -194,6 +194,8 @@ A conflict with the base, and a check the base's newer code breaks, are yours: t
  3. Build the branch and run the repository's fast local checks of the paths the merge changed before you push: they record no check's result. Then push the issue branch and post the forward-merge comment that reference gives. Ask the finished worker of the task's deciding step for each check, on its role topic, to judge its earlier passes at the new head and to run each check the merge affects again with its negative control, as `skill://legion-worker/references/results.md` says. Their phases do not restart.
  4. A clean merge needs no new approval. A merge that resolved a conflict needs an independent approval of the new head by its SHA, not a new review round. Ask the issue's reviewer on its role topic (the tester where the task has no reviewer step; where it has neither, ask the architect to name one), naming the old head, the new head and the merge. The reader must have made neither the merge nor an implementation commit of the change, and reads and approves the merge as *Reading a merge of the base* in that reference says. Merge or enqueue only once the required checks pass at the new head, the affected checks are recorded there, the approval it needs stands and the merge window lets it in. No re-entry asks for a fresh merge of the base by itself. The base's `pull_request` rule (the rules read of step 2, with `--jq '.[] | {type, parameters}'`) can still hold the new head for an approval, and that is the repository's rule. It holds the new head where it requires an approving review of the last push (`require_last_push_approval`), and where it requires an approving review (`required_approving_review_count` above 0) and drops an approval on a push (`dismiss_stale_reviews_on_push`). Then ask the reviewer for that approval with `envoy_publish` to its role topic, naming the old head, the new head, the merge and the rule, and merge or enqueue once `gh pr view <n> --json reviewDecision` reads `APPROVED` and the required checks pass.
  
@@ -190,7 +177,7 @@ index 2c2ad8402..f2cf9930f 100644
  The `codegraph` index is built in the background when the workspace starts. It does not see an edit made since the build, by you, by another role or by the base: `status` counts each changed file as a pending change, and a symbol added or renamed since the build is `not found`. A `status` call while the warm-up builds the index can make that build fail. So before your first query, and before each `status`, check for that build with no `codegraph` call: run `find <the workspace's absolute path>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. The warm-up holds that file while it builds and keeps its time fresh, so the command prints the path only while a warm-up build runs. When it prints the path, read the source, make no `codegraph` call, and check again before your next query. While a build runs, `status` says the index is truncated or that an index rebuild is running in another process, and a query answers from the part built so far. Ask `{"action":"status"}` when an answer is empty or failed. Read the source with grep and the read tool in three cases. The tool is missing: it says it is unavailable on `PATH`, or the workspace is not initialized. The answer is empty (`not found`, no result or an error). An empty answer never means "none". The answer may be stale or partial: read from source each file that `status` counts as a pending change, whoever changed it, and each symbol added or renamed since the build. While a build runs, also read from source what the query should cover. `impact` and `callers` match by name, and give one block for each definition of a name: read the path in each block's header for the symbol you mean. When `status` says the workspace is not initialized or that a build runs, read the source this time and ask again at your next query. Run no index action, whatever `status` or the tool's own guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
  
  You may ask the implementer, the tester or the reviewer what they know, with `envoy_publish` to their role topics: why a line reads as it does, which test covers a path. The merge stays yours.
-@@ -180,6 +182,10 @@ Read its log, and the same check on the base branch, and decide its cause. A che
+@@ -206,6 +208,10 @@ Read its log, and the same check on the base branch, and decide its cause. A che
  
  For a required check that fails on the base too, do not send the issue back, since the change itself does not fail the check. Where the issue that tracks the failure is claimed and `in_progress`, and its holder said on Envoy that they are working on it now, tell the holder what you need; otherwise tell the architect with `envoy_publish` to its encoded role token, naming the check, its failure on the base and the merge it holds. Either way, while the check fails merge nothing, enqueue nothing and complete nothing: end each turn with a line that starts `WAITING` and names the failing required check. The next CI settlement at the head wakes you, and so does the architect's word that the base's fix landed. Once the fix is on the base, merge the base forward (*A head that conflicts with its base*, steps 1 to 3), so the check runs on the fixed base, and begin again at step 1 once it passes; until then, end the turn the same way.
  
@@ -202,25 +189,10 @@ index 2c2ad8402..f2cf9930f 100644
  
  The root's design gate holds the merge, and you are one of the phase holders told when it moves. A message reading `The design gate of <tree> closed: version <n> of its <step> document (<id>)` says a new version of one gated document is with its reviewer, so the design this head implements may change: merge nothing, enqueue nothing, and do not complete while the gate is closed. A pull request already in a merge queue comes back out at once, since the queue would merge it under you:
 diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
-index cd464274f..ecfd1923b 100644
+index 23f5139320..be36cd83af 100644
 --- a/packages/daemon/internal/workflow/effects.go
 +++ b/packages/daemon/internal/workflow/effects.go
-@@ -1642,10 +1642,8 @@
- //
--// The retro of an issue whose own pull request merged before its retro sends its findings as the
--// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
--// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
--// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
--// of the issue and adds no such clause. A record key that makes no claim token, which only a test
--// writes, names no architect.
-+// The retro of an open issue whose own pull request merged reports an unmet requirement as a defect
-+// with report_defect, which starts the issue's next change (openMergedFindingsClause). A merge into
-+// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue and adds
-+// no such clause.
- //
- // The task is the work as it was composed, with none of the daemon's decorations of a send: the
- // start that sends it ends a testing task of a parent with the base-merge sentence
-@@ -1701,9 +1699,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
+@@ -1782,9 +1782,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
  		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
  	}
  	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
@@ -229,62 +201,51 @@ index cd464274f..ecfd1923b 100644
 -		}
 +		text += openMergedFindingsClause
  	}
- 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
- 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase."+
+ 	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged && pr.MergedIntoIssueBase {
+ 		topic, err := rootArchitectTopic(issue)
 diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
+index 343f11c23f..c4c2cce4a4 100644
 --- a/packages/daemon/internal/workflow/retro.go
 +++ b/packages/daemon/internal/workflow/retro.go
-@@ -312,8 +312,8 @@
--	topic, err := rootArchitectTopic(issue)
--	if err != nil {
--		return err
--	}
- 	var text string
- 	switch {
+@@ -318,12 +318,12 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
  	case !plan.besideMerge:
-+		topic, err := rootArchitectTopic(issue)
-+		if err != nil {
-+			return err
-+		}
  		text = retroAfterCloseTask(stood, at, pr, topic)
-@@ -320,8 +320,8 @@
  	case mergeClosesAtMove(pr, phase.Merging):
 -		text = retroMergedTask(stood, at, pr, topic)
 +		text = retroMergedTask(stood, at, pr)
  	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
  	case record.MergedInMerging(pr, phase.Merging):
--		text = retroStackedMergeTask(stood, at, pr, topic)
-+		text = retroStackedMergeTask(stood, at, pr)
+ 		text = retroStackedMergeTask(stood, at, pr, topic)
  	default:
 -		text = retroBesideMergeTask(stood, at, pr, topic)
 +		text = retroBesideMergeTask(stood, at, pr)
  	}
-@@ -469,4 +469,4 @@
+ 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation, RetroRun: plan.run, Task: text}
+ 	if plan.besideMerge && rs.walk.Stored {
+@@ -469,8 +469,8 @@ func retroAfterCloseTask(stood record.Issue, at Standing, pr *record.PullRequest
+ // which the pass of its task's last step gives beside the merger's start: the issue is not
+ // closed, the merger merges its pull request beside the retro, and the retro moves the issue
+ // nowhere and holds neither the merge nor the close.
 -func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 -	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: the merger merges its pull request beside this retro. "+
 +func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
 +	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: the merger merges its pull request beside this retro. "+
  		"The retro moves the issue nowhere and holds neither the merge nor the close.")
  }
-@@ -479,4 +479,4 @@
+ 
+@@ -479,8 +479,8 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
+ // (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
+ // not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
+ // the retro moves the issue nowhere and holds no close.
 -func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 -	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
 +func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
 +	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
  		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
  }
-@@ -491,3 +491,3 @@
--func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
-+func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
- 	closer := "a person or its architect writes done."
- 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
-@@ -496,3 +496,3 @@
--	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+
-+	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged into another issue's branch, "+
- 		"and it stays in merging until "+closer+" The retro moves the issue nowhere.")
- }
+ 
 diff --git a/packages/daemon/internal/workflow/retro_task_test.go b/packages/daemon/internal/workflow/retro_task_test.go
-index c216de043..abc7a8240 100644
+index 2016750421..1d3050de23 100644
 --- a/packages/daemon/internal/workflow/retro_task_test.go
 +++ b/packages/daemon/internal/workflow/retro_task_test.go
 @@ -92,12 +92,11 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
@@ -305,7 +266,7 @@ index c216de043..abc7a8240 100644
  	t.Parallel()
  	for _, tc := range []struct {
  		name   string
-@@ -134,25 +133,26 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t
+@@ -142,12 +141,13 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t
  			if owner := architectTopic(t, "LEGION-209"); strings.Contains(task, owner) {
  				t.Fatalf("the retro task names %s, the owning architect's topic:\n%s", owner, task)
  			}
@@ -324,48 +285,33 @@ index c216de043..abc7a8240 100644
  			}
  		})
  	}
- }
- 
- // The findings clause holds of the issue's own merge alone, which put its work on the base
--// already (findingsClause). A pull request that merged into another issue's branch
-+// already (openMergedFindingsClause). A pull request that merged into another issue's branch
- // (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its retro is the ordinary
--// one, and its task names no architect's topic. The control is the same issue whose pull request
--// merged into main, whose retro task names the root architect's. Both merge in testing, after the
--// implementer's move on, which no merge into another issue's branch lets the issue make
--// (record.LetsImplementationMove), and walk on from there to the retro by the moves walkTo makes
--// (retroRig.walkTo, which starts its walk at implementing).
-+// one, with no such clause. The control is the same issue whose pull request merged into main,
-+// whose retro task carries the clause. Neither task names the root architect's topic. Both merge
-+// in testing, after the implementer's move on, which no merge into another issue's branch lets the
-+// issue make (record.LetsImplementationMove), and walk on from there to the retro by the moves
-+// walkTo makes (retroRig.walkTo, which starts its walk at implementing).
- func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
- 	t.Parallel()
- 	for _, tc := range []struct {
-@@ -185,10 +185,13 @@ func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNames
- 			if len(retro) != 1 {
- 				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
+@@ -160,8 +160,8 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesTheRootArchitect(t
+ // (openMergedFindingsClause), on both paths: the retro phase of a run of today's line, which the
+ // sign-off starts (startReport), and the retro beside the merge, which the sign-off of a run on that
+ // line opens in merging (retroStackedMergeTask). The control is the same issue whose pull request
+-// merged into main, whose retro task names the root architect's.
+-// Each merges in testing, after the implementer's move on, which no merge into
++// merged into main, whose retro phase task carries openMergedFindingsClause and names no root
++// architect's topic. Each merges in testing, after the implementer's move on, which no merge into
+ // another issue's branch lets the issue make (record.LetsImplementationMove), and walks on from
+ // there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at
+ // implementing).
+@@ -216,8 +216,8 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
+ 				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to send its findings to %s, the root architect's topic, and not to report_defect:\n%s",
+ 					tc.base, root, task)
  			}
--			root := architectTopic(t, "LEGION-208")
--			if names := strings.Contains(retro[0].Task, root); names == tc.stacked {
--				t.Fatalf("the retro task of an issue whose pull request merged into %s names %s, the root architect's topic: %t, want %t:\n%s",
--					tc.base, root, names, !tc.stacked, retro[0].Task)
-+			if root := architectTopic(t, "LEGION-208"); strings.Contains(retro[0].Task, root) {
-+				t.Fatalf("the retro task of an issue whose pull request merged into %s names %s, the root architect's topic:\n%s",
-+					tc.base, root, retro[0].Task)
-+			}
-+			if has := strings.Contains(retro[0].Task, openMergedFindingsClause); has == tc.stacked {
-+				t.Fatalf("the retro task of an issue whose pull request merged into %s carries the findings clause: %t, want %t:\n%s",
-+					tc.base, has, !tc.stacked, retro[0].Task)
+-			if !tc.stacked && !strings.Contains(task, root) {
+-				t.Fatalf("the retro task of an issue whose pull request merged into %s names no %s, the root architect's topic:\n%s",
++			if !tc.stacked && (!strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root)) {
++				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
+ 					tc.base, root, task)
  			}
  		})
- 	}
 diff --git a/scripts/e2e/README.md b/scripts/e2e/README.md
-index e4e4e8305..b604ac7c3 100644
+index 34af42fb57..97394ba181 100644
 --- a/scripts/e2e/README.md
 +++ b/scripts/e2e/README.md
-@@ -2566,7 +2566,7 @@ A retro's agent that reports its retro completes as "The retro completes" says b
+@@ -2582,7 +2582,7 @@ A retro's agent that reports its retro completes as "The retro completes" says b
  A step reads `GET /legion/v1/state` for each issue's phase and status, the operator's claim listing for a claim's state, session, session file and the task it holds, the prompts each claim's process was given, the launches the fake runtime was asked for (a `Spawn`, or a `Resume` with the kept session file), from the Dispatch stand-in, the retro rows the daemon wrote (their start, end and result) with the plan rating recorded beside each, and every status the daemon set, and, through SQL, the issue's `run_retros` rows, of which a close that owes no retro adds no retro after a close and leaves none open.
  Each step runs on its own, so a step that fails does not stop the next, and the run exits non-zero if any step failed.
  What a step waits for is bounded at 20 s, but the waits for a linger's end to retire a root's claims (steps 13 and 23), for the daemon to suspend a root architect after a `todo` or a `linger_close` row brought due (steps 21 and 22) and for a tree's cleanup to be reserved (step 23), which are bounded at 60 s, and a step that must see nothing happen (no retro task after a retro, or after a move to backlog) watches `liveSettle` (3 s) for it.
@@ -374,7 +320,7 @@ index e4e4e8305..b604ac7c3 100644
  "The retro completes" in a step is: the retro's agent completes with `plan_rating` and `plan_reason`, the step reads which claim got the task (the implementer's, the role that works the retro phase), the 200 answer, the rating Dispatch's stand-in records with the retro row, and that row's start and its end `passed`.
  
  | step | driven by | read back as |
-@@ -2579,7 +2579,7 @@ A retro's task is read for its prose: the clause that the issue is closed, that
+@@ -2595,7 +2595,7 @@ A retro's task is read for its prose: the clause that the issue is closed, that
  | `never-started` (6) | a fifth child, held at `admitted` by a `blocked_by` link to an open issue, closed by a person | no task, launch or row |
  | `parent-closed` (7) | a test parent P on the default steps, held at `admitted` by a `blocked_by` link to an open issue of the test while its child PC's first phase starts (a person's `todo` of PC under P); a person's `done` on P while PC runs | one task, to P's implementer, which the fake runtime recorded as a `Spawn`; the retro completes |
  | `closed-in-retro` (8) | a sixth child run to its retro, and a person's `done` while that turn runs: the retro's completion is sent, with the grant its agent bought before the close, and its answer recorded first, whatever its code | answered 200 with the rating; from the close to that answer the runtime was asked for no suspend, release, resume or spawn of the claim and its session is the one it had; no second retro task; the row ends `passed` with the rating |
@@ -384,21 +330,9 @@ index e4e4e8305..b604ac7c3 100644
  | `retro-task-held-at-close` (18) | another child run to `accepting`, its implementer then in a turn of its own (the driver's agent reports it streaming), T's architect's sign-off, so the retro's task is queued on that claim behind the turn and no turn has taken it, then a person's `done`, then the end of the agent's own turn | the claim holds the retro phase's task unconfirmed when the close comes; after the turn ends that task reaches the agent, its completion with a rating is answered 200 and the row ends `passed` with the rating; no other retro task comes |
  | `todo-ends-retro` (14) | another child closed (one task, its row started), the retro left open, the child set back to `todo` under T blocked by an open issue (so it stands at `admitted`), then closed again | the row ends `stopped` with no rating; after the second close no task, launch or row |
 diff --git a/scripts/e2e/retro-after-close.sh b/scripts/e2e/retro-after-close.sh
-index af559e2f6..920491f06 100755
+index 39a63f39d5..920491f06f 100755
 --- a/scripts/e2e/retro-after-close.sh
 +++ b/scripts/e2e/retro-after-close.sh
-@@ -1,8 +1,8 @@
- #!/usr/bin/env bash
- # The live proof that when an issue Legion started closes and its last run had no retro, Legion
--# runs that retro after the close, in the way it runs a production check after a merge, and that
--# the retro of an open issue whose pull request merged sends its findings to the root architect
--# the same way (INFRA-5602, A1 and A2).
-+# runs that retro after the close, as it runs a production check after a merge.
-+# The task of an open issue's retro whose pull request merged tells it to report an unmet
-+# requirement with report_defect.
- #
- # The proof runs twenty-one steps against one booted Go daemon (`legion start`'s `run`) over a real
- # PostgreSQL and a native `nats-server`, with `liveDispatch` (the whole-daemon proofs' Dispatch
 @@ -28,9 +28,9 @@
  #      child PC starts, closed done -> one retro task to P's implementer (Spawn), retro completes.
  #   8. closed-in-retro: a sixth child closed done while its retro turn runs -> completion taken
@@ -413,37 +347,47 @@ index af559e2f6..920491f06 100755
  #      ends failed, no rating), then closed done -> no retro after close.
  #  18. retro-task-held-at-close: another child signed off into its retro while its implementer
 diff --git a/skills/legion-architect/references/plan.md b/skills/legion-architect/references/plan.md
-index ae5953f11..d5d7c9777 100644
+index 753daf5eb6..afe221dde7 100644
 --- a/skills/legion-architect/references/plan.md
 +++ b/skills/legion-architect/references/plan.md
-@@ -49,7 +49,8 @@
+@@ -47,10 +47,12 @@ The table lists the steps in the order of the default steps:
+ | `reviewer` | review | `reviewing` | No review: on a base whose rules require an approving review, the merger waits and tells you. |
+ | `acceptance:owner` | review | `accepting` | Your step: without it the last step's pass starts the merger and the retro together, or holds a parent before its merge and its retro while issues beneath it are in the workflow and not in `verifying`, and nothing waits for you to read the evidence. |
  
 -Without `acceptance:owner`, retro holds the checks (`skill://legion-retro`), and so does a reviewer step where the task has one.
 -And retro's first step sends back a check with no pass standing there, except a `ci_check` whose run has not concluded or cannot be read.
 +Without `acceptance:owner`, a reviewer step holds the checks where the task has one: it approves only once a pass stands for every `before_merge` check at the head.
 +The retro holds nothing: it runs beside the merge and reports a check with no pass standing, and a requirement it finds unmet, with `report_defect` (`skill://legion-retro`).
++Where the pull request merged into another issue's branch, it sends them instead, like a retro after the close, to the tree's root architect, as its task says.
 +It leaves a failed `ci_check` to the merger and names one whose run has not concluded.
  A run that started before this release keeps the retro before the merge, and that retro moves no work back either.
 -So on a task with no reviewer step and no `acceptance:owner`, such a check holds the merge only where it is among the checks the base branch requires.
 +So on a task with no tester, reviewer or `acceptance:owner` step, a check with no pass standing holds the merge only where it is among the checks the base branch requires.
  
  ## What Legion refuses
+ 
 diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
+index e54cf4238e..63047f5f62 100644
 --- a/skills/legion-retro/SKILL.md
 +++ b/skills/legion-retro/SKILL.md
-@@ -8,3 +8,3 @@
+@@ -6,7 +6,7 @@ description: "Use when the Legion daemon gives you, the implementer, an issue's
+ # Legion retro
+ 
  The task's last step (the architect's acceptance only where the task names `acceptance:owner`) starts the merger and the retro together: the retro is your task with no phase, in your own session.
 -A defect goes to the architect for a decision before the retro completes.
 +The retro moves no work back and holds neither the merge nor the close.
  A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its task never says `This issue is not closed`.
-@@ -18,5 +18,5 @@
+ Every step below holds there too, and after a close.
+ `<issue>` is your `LEGION_ISSUE`.
+@@ -16,15 +16,19 @@ Retro commits nothing and pushes nothing: the merger merges the branch's head, a
+ No Legion check compares the head that merges with a review's head.
+ Never rebase the branch or make another branch or bookmark.
  Retro writes no handoff.
 -In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, and, with no reviewer step, the review-thread replies and resolutions of step 1.
 +In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, the `report_defect` calls, and, with no reviewer step, the review-thread replies and resolutions of step 1.
  It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
  What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
  
-@@ -23,7 +23,10 @@
  ## Defects
  
 -A defect you find in the work, other than a bot thread that step 1 sends back, goes to the architect with its evidence, and you hold your completion until it answers:
@@ -453,19 +397,25 @@ diff --git a/skills/legion-retro/SKILL.md b/skills/legion-retro/SKILL.md
 +A defect in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with its file and line or command and output.
 +So do an unmet requirement, a check that step 1 sends here (its block id in `check`), and work that a news task's approved version makes stale.
 +Then finish and complete.
-+After your issue's close each goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
++After your issue's close, or where its pull request merged into another issue's branch, each goes instead to the tree's root architect with your other findings, as your task says.
++`DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
 +Name each defect in step 5's message.
  
  ## When retro stops
-@@ -55,4 +55,4 @@
+ 
+@@ -50,8 +54,8 @@ Send the command and its output to the architect's topic on your `Legion address
+      Name it in your retro message and complete.
+ 
     - Any other check with no pass standing, or a check with no `ci_check` whose only evidence is a unit suite:
 -     `request_backward_move` with `to: implementing` for the implementer's result, or, where the task has a tester step, `to: testing` for the tester's result;
 -     name the check's block id in the reason.
 +     `report_defect` with the check's block id in `check`, as *Defects* says.
 +     Name the result that stands.
  
+    - With no acceptance step, read each requirement of the spec against the pull request.
+ 
 diff --git a/skills/legion-worker/SKILL.md b/skills/legion-worker/SKILL.md
-index 6bb54dde9..d6677a9e3 100644
+index 3e80c0ee7a..723fc073f2 100644
 --- a/skills/legion-worker/SKILL.md
 +++ b/skills/legion-worker/SKILL.md
 @@ -37,8 +37,6 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
@@ -477,15 +427,16 @@ index 6bb54dde9..d6677a9e3 100644
    - a pushing role whose second push still did not carry the pull request onto its commit.
  
  - Send any other decision someone else owns (product, scope, design, lifecycle, another phase's) to the owning architect with what you observed, what you tried and the decision needed, then go on.
-@@ -79,5 +77,6 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
+@@ -79,6 +77,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
  - No deferrals.
    A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request.
    So is any clear fix in a file it touches: a later round costs a CI pass and a review, if any.
 +  After the last step passed, `report_defect` sends a defect to the next change: no deferral.
    `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
  
+ - The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
 diff --git a/skills/legion-worker/references/ci-checks.md b/skills/legion-worker/references/ci-checks.md
-index 7d6408522..6351d1648 100644
+index e70c4d42c2..158dd78986 100644
 --- a/skills/legion-worker/references/ci-checks.md
 +++ b/skills/legion-worker/references/ci-checks.md
 @@ -60,7 +60,7 @@ When the head's checks have settled and no run of the name answers:
@@ -498,7 +449,7 @@ index 7d6408522..6351d1648 100644
  3. Otherwise the check's name is wrong, as a called workflow's job named without its caller is (`<job>` for `<caller> / <job>`).
     Each tester and reviewer step sends it to the architect as a finding with `envoy_publish`; with neither step, the implementer sends it during retro.
 diff --git a/skills/legion-worker/references/findings.md b/skills/legion-worker/references/findings.md
-index b6e34e450..4cfce129f 100644
+index b6e34e4505..4cfce129f2 100644
 --- a/skills/legion-worker/references/findings.md
 +++ b/skills/legion-worker/references/findings.md
 @@ -31,7 +31,8 @@ Take the first step that fits:

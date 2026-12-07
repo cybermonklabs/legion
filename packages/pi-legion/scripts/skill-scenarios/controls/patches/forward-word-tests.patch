@@ -1,21 +1,6 @@
-diff --git a/docs/testing.md b/docs/testing.md
-index 66cb80ce9..5d95ba00a 100644
---- a/docs/testing.md
-+++ b/docs/testing.md
-@@ -7,6 +7,10 @@ Add a testing rule in a new file under [`docs/testing/`](testing/), rather than
- Each heading below is a section this file held before its rules moved to files of their own.
- The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
- 
-+## No test reads the words of a prompt, a skill or an agent definition
-+
-+Moved to [`docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md`](testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md#no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition).
-+
- ## The fixtures a test takes rather than copies
- 
- Moved to [`docs/testing/the-fixtures-a-test-takes-rather-than-copies.md`](testing/the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies).
 diff --git a/docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md b/docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md
 new file mode 100644
-index 000000000..fa1b04a5a
+index 0000000000..fa1b04a5a5
 --- /dev/null
 +++ b/docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md
 @@ -0,0 +1,6 @@
@@ -26,7 +11,7 @@ index 000000000..fa1b04a5a
 +A prompt change that breaks a word test deletes the test and never moves it to the new words; each program name the test held stays held by a test of the code that defines it.
 +A reviewer reports a new word test as a finding.
 diff --git a/packages/daemon/internal/prompts/roles/core/implementer.md b/packages/daemon/internal/prompts/roles/core/implementer.md
-index 6b96add2d..411271517 100644
+index aef782c393..876800c99c 100644
 --- a/packages/daemon/internal/prompts/roles/core/implementer.md
 +++ b/packages/daemon/internal/prompts/roles/core/implementer.md
 @@ -10,6 +10,8 @@ Before every push and hand-off, run the repository's fast local checks for the p
@@ -39,10 +24,10 @@ index 6b96add2d..411271517 100644
  
  Implement what the issue requires and run every check of it, except a check whose `run` is a whole test suite: its words are wrong, so send it to the architect. A check carrying `ci_check` is CI's: you do not run or record it, and `dispatch results` prints its pull request line. Open the PR; write the PR body as you go. Reply on every review thread you answer, one disposition reply per thread, `Fixed in <commit>: <one line>` or `Declined: <reason>`, then resolve each thread you have answered, and each bot thread the reviewer tells you it accepted — GitHub lets the pull request author's account resolve its threads, and you opened it — with `gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -F id=<thread node id>`, one thread per call, never in bulk, never a thread you have not read, and, where your task has a reviewer step, never a bot thread the reviewer did not name. Where your task has no reviewer step, nobody adjudicates a bot's finding for you: answer each bot thread still unresolved, at your retro too, the threads you find there, naming in its message each run still going, which may open more; resolve each one you fixed or declined, with your reason in the reply; and name each one you declined to the owner of your task in your completion's summary, or at your retro in its Dispatch message. At the retro, which pushes nothing and sends no thread back, report a thread whose finding needs a fix with `report_defect`. Reply `Reported as defect <id>: <one line>` on it, and resolve it. Correctness fixes go in this PR. Freeze a stacked base; never rewrite it. Read the plan first. Exercise the changed behavior through its real surface before reporting it.
 diff --git a/packages/daemon/internal/prompts/roles/core/reviewer.md b/packages/daemon/internal/prompts/roles/core/reviewer.md
-index aba9cff89..5e453ec6b 100644
+index 955f9f6c18..fbc649c319 100644
 --- a/packages/daemon/internal/prompts/roles/core/reviewer.md
 +++ b/packages/daemon/internal/prompts/roles/core/reviewer.md
-@@ -37,4 +37,6 @@ When the task of a round names `Last reviewed commit: <commit>`, the head the Le
+@@ -39,4 +39,6 @@ When the task of a round names `Last reviewed commit: <commit>`, the head the Le
  
  A prose defect is a false statement, a contradiction, or an instruction a role would follow wrongly. It is a finding like any other, and it requests changes. The implementer's fix for it carries every pass that the fix cannot affect. A wording preference is not a finding, and it holds nothing. Do not raise it.
  

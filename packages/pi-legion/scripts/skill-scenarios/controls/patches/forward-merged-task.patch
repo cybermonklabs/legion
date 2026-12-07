@@ -1,23 +1,8 @@
 diff --git a/packages/daemon/internal/workflow/effects.go b/packages/daemon/internal/workflow/effects.go
-index cd464274f..ecfd1923b 100644
+index 23f5139320..be36cd83af 100644
 --- a/packages/daemon/internal/workflow/effects.go
 +++ b/packages/daemon/internal/workflow/effects.go
-@@ -1642,10 +1642,8 @@
- //
--// The retro of an issue whose own pull request merged before its retro sends its findings as the
--// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
--// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
--// a step. A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge
--// of the issue and adds no such clause. A record key that makes no claim token, which only a test
--// writes, names no architect.
-+// The retro of an open issue whose own pull request merged reports an unmet requirement as a defect
-+// with report_defect, which starts the issue's next change (openMergedFindingsClause). A merge into
-+// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue and adds
-+// no such clause.
- //
- // The task is the work as it was composed, with none of the daemon's decorations of a send: the
- // start that sends it ends a testing task of a parent with the base-merge sentence
-@@ -1701,9 +1699,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
+@@ -1782,9 +1782,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
  		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
  	}
  	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
@@ -26,33 +11,29 @@ index cd464274f..ecfd1923b 100644
 -		}
 +		text += openMergedFindingsClause
  	}
- 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
- 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase."+
+ 	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged && pr.MergedIntoIssueBase {
+ 		topic, err := rootArchitectTopic(issue)
 diff --git a/packages/daemon/internal/workflow/retro.go b/packages/daemon/internal/workflow/retro.go
+index 67774cb6c5..c4c2cce4a4 100644
 --- a/packages/daemon/internal/workflow/retro.go
 +++ b/packages/daemon/internal/workflow/retro.go
-@@ -312,8 +312,8 @@
--	topic, err := rootArchitectTopic(issue)
--	if err != nil {
--		return err
--	}
- 	var text string
- 	switch {
+@@ -318,7 +318,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
  	case !plan.besideMerge:
-+		topic, err := rootArchitectTopic(issue)
-+		if err != nil {
-+			return err
-+		}
  		text = retroAfterCloseTask(stood, at, pr, topic)
-@@ -320,3 +320,3 @@
  	case mergeClosesAtMove(pr, phase.Merging):
 -		text = retroMergedTask(stood, at, pr, topic)
 +		text = retroMergedTask(stood, at, pr)
  	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
-@@ -479,4 +479,4 @@
+ 	case record.MergedInMerging(pr, phase.Merging):
+ 		text = retroStackedMergeTask(stood, at, pr, topic)
+@@ -479,8 +479,8 @@ func retroBesideMergeTask(stood record.Issue, at Standing, pr *record.PullReques
+ // (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
+ // not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
+ // the retro moves the issue nowhere and holds no close.
 -func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 -	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
 +func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
 +	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
  		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
  }
+ 
