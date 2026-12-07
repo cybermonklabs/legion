@@ -54,6 +54,8 @@ The daemon applies private events the same way as their public forms.
 The GitHub decoder, not JetStream, filters by repository.
 The project-update decoder applies only its own project's updates and those of projects watched for rank.
 `SetRankProjects` replaces that set without a JetStream call, before or during intake.
+It refuses a key that is no project key and keeps the set it held, and the delivery-rank reader then marks the rank unread with a reason that names that key.
+A replay of a give-up decodes a project update against the same set as a live delivery.
 The daemon updates an existing Dispatch consumer to the issue filter in place.
 JetStream keeps the next stream sequence when the filter changes.
 When the project consumer does not exist and the Dispatch durable does, the project consumer starts at that durable's acknowledgement floor plus one, read before narrowing.

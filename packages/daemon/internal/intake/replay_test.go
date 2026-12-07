@@ -35,10 +35,12 @@ func replaySpec(t *testing.T, logs *lockedBuffer) ConsumerSpec {
 	return spec
 }
 
-// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, applying with handlers.
+// giveUpsOf is the replay and the discard of CAPTURE's give-ups on pool, applying with handlers,
+// with no rank project beside CAPTURE.
 func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...Handler) *GiveUps {
 	t.Helper()
-	giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }}, handlers...)
+	giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories },
+		RankProjects: func() []string { return nil }}, handlers...)
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
 	}
@@ -51,7 +53,7 @@ func giveUpsOf(t *testing.T, pool store.TxPool, spec ConsumerSpec, handlers ...H
 // record.
 func storedGiveUp(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, deliveries int) record.IntakeFailure {
 	t.Helper()
-	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, data, nil)
+	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, data, nil)
 	if err != nil {
 		t.Fatalf("decode the message to give up: %v", err)
 	}
@@ -335,6 +337,52 @@ func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
 			}
 			if closed := replayedRecord(t, pool, given.ID); closed.ClosedHow != record.IntakeNoFact || closed.ClosedBy != "operator" || closed.ClosedAt != replayNow {
 				t.Errorf("the record = %+v, want it closed as no fact by the operator at %s", closed, replayNow)
+			}
+		})
+	}
+}
+
+// A replay decodes a project update against the projects beside the daemon's own whose updates
+// the intake applies now (Records.RankProjects), as a live delivery is decoded: OTHER's update
+// closes as no fact while the set does not name OTHER, and is applied while it does.
+//
+// Control: with the rank rule taken out of decodeMessage, the first row applies the update.
+func TestAReplayDecodesAProjectUpdateAgainstTheRankProjectsNow(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.project.OTHER.project.updated"
+	consumer := tableRow("CAPTURE", "project").Name
+	for _, row := range []struct {
+		name   string
+		ranked []string
+		want   ReplayOutcome
+	}{
+		{"OTHER out of the rank set", []string{"ALPHA"}, ReplayNoFact},
+		{"OTHER in the rank set", []string{"ALPHA", "OTHER"}, ReplayApplied},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			spec := replaySpec(t, &lockedBuffer{})
+			data := envelopeJSON(t, "dispatch-512", "dispatch", `{"id":512,"project":"OTHER","seq":4,"type":"project.updated","payload":{"key":"OTHER"}}`)
+			given := storedGiveUp(t, pool, consumer, subject, data, 7, 21)
+			handler := &keysHandler{}
+			giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories },
+				RankProjects: func() []string { return row.ranked }}, handler)
+			if err != nil {
+				t.Fatalf("NewGiveUps: %v", err)
+			}
+			answer, err := giveUps.Replay(context.Background(), record.IntakeSelector{ID: given.ID}, "operator")
+			if err != nil {
+				t.Fatalf("replay give-up %d: %v", given.ID, err)
+			}
+			if want := (ReplayedGiveUp{ID: given.ID, Consumer: consumer, StreamSeq: 7, Outcome: row.want}); len(answer.Replayed) != 1 || answer.Replayed[0] != want {
+				t.Fatalf("the replay with rank projects %v answered %+v, want %+v", row.ranked, answer, want)
+			}
+			applied := 0
+			if row.want == ReplayApplied {
+				applied = 1
+			}
+			if handled := handler.handled(); len(handled) != applied {
+				t.Errorf("the handler was handed %d facts, want %d", len(handled), applied)
 			}
 		})
 	}

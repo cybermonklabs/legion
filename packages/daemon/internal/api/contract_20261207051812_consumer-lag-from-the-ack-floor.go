@@ -1,6 +1,6 @@
 package api
 
-// 20261129032744 consumer-lag-from-the-ack-floor: dispatch://INFRA-6180 -- `GET /legion/v1/state`'s
+// 20261207051812 consumer-lag-from-the-ack-floor: dispatch://INFRA-6180 -- `GET /legion/v1/state`'s
 // `consumers` lists seven durables in table order (natsgrant.DaemonConsumers): public Dispatch
 // issues, public project updates, GitHub events, public wakes, private Dispatch issues, private
 // updates of the daemon's own project, and private wakes.
@@ -19,7 +19,7 @@ package api
 // list (`legion state` prints it, `<n> waiting, last acknowledgement <age> ago`), so the entry adds no
 // row to any table: it is an entry because it changes what fields both sides read mean.
 // `packages/contracts/src/legion-api.ts`'s `legionConsumerLag` says the same.
-const consumerLagFromTheAckFloorContract = 20261129032744
+const consumerLagFromTheAckFloorContract = 20261207051812
 
 func init() {
 	registerEntry(contractEntry{id: consumerLagFromTheAckFloorContract, slug: "consumer-lag-from-the-ack-floor"})

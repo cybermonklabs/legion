@@ -122,19 +122,25 @@ type envoyEnvelope struct {
 
 // decodeMessage checks the subject's project, then decodes the Envoy envelope and its payload.
 // A private subject (private.<P>.<public subject>) of another project returns no fact. The
-// daemon decodes its own private issue and wake events as it decodes their public forms. An
-// issue event of another project is decided from the issue key its subject names before the
-// envelope is read: it is a ForeignIssue only where rankWatch, admission's watch of its rank read
-// (nil for none), takes it, and no fact otherwise, and one that does not decode is no fact
-// either, so another project's message is never a give-up of this daemon's
-// (decodeWatchedForeignIssue). An unreadable issue name is poison (errIssueNameInNeitherForm).
-// A GitHub event returns no fact if its payload names a repository outside the heard set.
-func decodeMessage(subject, project string, repositories []ghrepo.Repository, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+// daemon decodes its own private issue and wake events as it decodes their public forms. A
+// project update of a project that is neither the daemon's own nor in ranked, the projects its
+// delivery rank reads (Consumers.SetRankProjects), returns no fact, decided from the subject
+// before the envelope is read. An issue event of another project is decided from the issue key
+// its subject names before the envelope is read: it is a ForeignIssue only where rankWatch,
+// admission's watch of its rank read (nil for none), takes it, and no fact otherwise, and one
+// that does not decode is no fact either, so another project's message is never a give-up of
+// this daemon's (decodeWatchedForeignIssue). An unreadable issue name is poison
+// (errIssueNameInNeitherForm). A GitHub event returns no fact if its payload names a repository
+// outside the heard set.
+func decodeMessage(subject, project string, repositories []ghrepo.Repository, ranked []string, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	if owner, public, ok := subjectforms.SplitPrivate(subject); ok {
 		if owner != project {
 			return decodedMessage{}, nil
 		}
 		subject = public
+	}
+	if updated, ok := updatedProject(subject); ok && updated != project && !slices.Contains(ranked, updated) {
+		return decodedMessage{}, nil
 	}
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
@@ -370,12 +376,9 @@ func projectUpdatedSubject(project string) string {
 	return projectTopicPrefix + project + ".project.updated"
 }
 
-// updatedProject is the project whose project.updated subject names, read in either form
-// (private.<P>. before the public subject), and whether subject is a project.updated at all.
+// updatedProject is the project whose project.updated a public subject names, and whether
+// subject is a project.updated at all.
 func updatedProject(subject string) (string, bool) {
-	if _, public, ok := subjectforms.SplitPrivate(subject); ok {
-		subject = public
-	}
 	rest, ok := strings.CutPrefix(subject, projectTopicPrefix)
 	if !ok {
 		return "", false

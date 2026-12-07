@@ -713,8 +713,9 @@ In this table `P` is the project key.
 
 The GitHub consumer reads all repositories' events.
 The decoder acknowledges events from repositories outside its set without applying them.
-The project consumer reads every public project's update, but applies only its own project's updates and those of the projects `SetRankProjects` currently lists.
+The project consumer reads every public project's update, and the decoder applies only its own project's updates and those of the projects `SetRankProjects` currently lists.
 Adding or removing a rank project makes no JetStream call, before or during intake.
+`SetRankProjects` refuses a key that is no project key and keeps the list it held.
 The private project consumer reads only its own project's update.
 Both project consumers count toward the reconcile target and hold position through their probes, as the issue consumers do.
 A new project consumer starts at the existing Dispatch durable's acknowledgement floor plus one, so narrowing the earlier durable to issue events loses no pending project update.

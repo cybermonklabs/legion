@@ -138,8 +138,9 @@ type workflowRuntime struct {
 	// setRepositories replaces the GitHub decoder's in-memory repository set in tests that
 	// open no consumers. The daemon leaves it nil and uses w.consumers.SetRepositories.
 	setRepositories func(repositories []ghrepo.Repository) error
-	// setRankProjects stands in for the intake decoder's rank-project set change in reader tests.
-	setRankProjects func(context.Context, []string) error
+	// setRankProjects replaces the intake decoder's in-memory rank project set in reader tests
+	// that open no consumers. The daemon leaves it nil and uses w.consumers.SetRankProjects.
+	setRankProjects func(projects []string) error
 	outbox          *outbox
 	// outboxWake is the outbox as the records' wake reaches it (wakeOutbox): the records are built
 	// at open, before the outbox exists, and the facts the boot applies before attach write rows

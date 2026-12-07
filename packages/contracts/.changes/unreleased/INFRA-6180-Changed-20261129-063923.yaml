@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The Legion state API lists seven durable consumers without changing the JSON shape (contract entry `20261129032744`).
+  The Legion state API lists seven durable consumers without changing the JSON shape (contract entry `20261207051812`).
   The order is public Dispatch issues, public project updates, GitHub events, public wakes, private Dispatch issues, private updates of the daemon's own project, and private wakes.
   `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement JetStream processed for any of the consumer's messages.
   A recent acknowledgement does not mean the oldest waiting message was handled.
