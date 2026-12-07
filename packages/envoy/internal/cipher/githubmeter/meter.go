@@ -41,7 +41,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"os"
@@ -54,6 +53,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/ownhttp"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -92,7 +92,7 @@ type Options struct {
 	// the installations whose tokens it was told of (Register, Minted).
 	Sources func(context.Context) (Sources, error)
 	// Transport is what the meter's own calls go out on, under its Counter; nil is a transport of
-	// the meter's own.
+	// the meter's own (ownhttp.NewTransport).
 	Transport http.RoundTripper
 	// Log is where the lines go, and nil is slog.Default().
 	Log *slog.Logger
@@ -188,7 +188,7 @@ func New(o Options) *Meter {
 	counter.KeepEndedWindows()
 	transport := o.Transport
 	if transport == nil {
-		transport = newTransport()
+		transport = ownhttp.NewTransport()
 	}
 	stop, stopRun := context.WithCancel(context.Background())
 	return &Meter{
@@ -203,21 +203,6 @@ func New(o Options) *Meter {
 		listed:      map[string]target{},
 		stop:        stop,
 		stopRun:     stopRun,
-	}
-}
-
-// newTransport is a transport of the meter's own, with the settings net/http documents for
-// http.DefaultTransport.
-func newTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
 	}
 }
 
@@ -315,8 +300,11 @@ func (m *Meter) Run(ctx context.Context) {
 // to end and only then writes each installation's line, final, for every installation of the
 // last listing and every installation whose token the process minted or served, with error and
 // the local counts where a read did not answer, so the line holds every call answered before
-// finish runs. cipherd calls BeginLast when the airlock's drain starts and finish once it has
-// drained. A second call answers the first's finish, and finish writes the lines once.
+// finish runs. An installation the process first minted for or served after the reads started
+// gets its stop line too (late), with error in place of the quota: no read starts after the
+// reads did, so the stop pass still ends inside passBound. cipherd calls BeginLast when the
+// airlock's drain starts and finish once it has drained. A second call answers the first's
+// finish, and finish writes the lines once.
 func (m *Meter) BeginLast() (finish func()) {
 	m.runMu.Lock()
 	defer m.runMu.Unlock()
@@ -332,8 +320,37 @@ func (m *Meter) BeginLast() (finish func()) {
 		defer cancel()
 		read <- m.readAll(ctx)
 	}()
-	m.finish = sync.OnceFunc(func() { m.write(context.Background(), <-read, true) })
+	m.finish = sync.OnceFunc(func() {
+		readings := <-read
+		m.write(context.Background(), append(readings, m.late(readings)...), true)
+	})
 	return m.finish
+}
+
+// late is the stop pass's reading of each installation the process minted or served a token of
+// (Register, Minted) that readings, the pass's own, hold none of: one first served after those
+// reads started. None of them is read, since no read that starts then fits the stop's bound, so
+// each is an error, and its line carries the local counts alone. They come in the order of their
+// ids.
+func (m *Meter) late(readings []githubrate.Reading) []githubrate.Reading {
+	inPass := make(map[string]bool, len(readings))
+	for _, r := range readings {
+		inPass[r.InstallationID] = true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var late []githubrate.Reading
+	for installation, h := range m.held {
+		if !h.served || inPass[installation] {
+			continue
+		}
+		late = append(late, githubrate.Reading{
+			AppID: h.appID, Owner: h.owner, InstallationID: installation,
+			Error: "not read: first served after the stop pass's reads started",
+		})
+	}
+	slices.SortFunc(late, func(a, b githubrate.Reading) int { return byID(a.InstallationID, b.InstallationID) })
+	return late
 }
 
 // next is when the next pass is due after one at now.
@@ -535,9 +552,13 @@ func (m *Meter) targets(ctx context.Context) []target {
 	}
 	m.mu.Unlock()
 	return slices.SortedFunc(maps.Values(targets), func(a, b target) int {
-		x, y := a.reading.InstallationID, b.reading.InstallationID
-		return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y))
+		return byID(a.reading.InstallationID, b.reading.InstallationID)
 	})
+}
+
+// byID orders two installation ids, GitHub's decimal numbers, by their value.
+func byID(x, y string) int {
+	return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y))
 }
 
 // listedInstallation is one installation of GET /app/installations' answer.
@@ -705,8 +726,8 @@ func (m *Meter) token(ctx context.Context, t target) (string, error) {
 
 // call sends one call to GitHub with bearer, the App's JWT or an installation token, and answers
 // its status and at most answerLimit bytes of its body. A call that got no answer is named by its
-// class, never its text: Go's client quotes a malformed status line, which an upstream can fill
-// with the credential the call carried.
+// class (ownhttp.Failure), never its text: Go's client quotes a malformed status line, which an
+// upstream can fill with the credential the call carried.
 func (m *Meter) call(ctx context.Context, method, path, bearer string, body []byte) (int, []byte, error) {
 	var payload io.Reader
 	if body != nil {
@@ -723,34 +744,15 @@ func (m *Meter) call(ctx context.Context, method, path, bearer string, body []by
 	}
 	response, err := m.client.Do(request)
 	if err != nil {
-		return 0, nil, errors.New("GitHub " + failure(err))
+		return 0, nil, errors.New("GitHub " + ownhttp.Failure(ctx, err))
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(response.Body, answerLimit+1))
 	switch {
 	case err != nil:
-		return response.StatusCode, nil, errors.New("GitHub's answer " + failure(err))
+		return response.StatusCode, nil, errors.New("GitHub's answer " + ownhttp.Failure(ctx, err))
 	case len(answer) > answerLimit:
 		return response.StatusCode, nil, fmt.Errorf("GitHub answered more than %d bytes", answerLimit)
 	}
 	return response.StatusCode, answer, nil
-}
-
-// failure names the class of a call or a body read that failed.
-func failure(err error) string {
-	var dns *net.DNSError
-	var op *net.OpError
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return "did not answer in time"
-	case errors.Is(err, context.Canceled):
-		return "was cancelled before it answered"
-	case errors.As(err, &dns):
-		return "could not be resolved"
-	case errors.As(err, &op):
-		return "could not be reached"
-	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return "ended its answer early"
-	}
-	return "gave no usable HTTP answer"
 }

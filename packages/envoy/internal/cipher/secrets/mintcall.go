@@ -14,10 +14,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/sjawhar/envoy/internal/cipher/ownhttp"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
-	"github.com/sjawhar/envoy/internal/tlsalert"
 )
 
 // mintResponseLimit caps what a minter reads of an upstream answer. GitHub's installation pages
@@ -66,7 +65,7 @@ func (e *mintStatusError) refused() bool {
 }
 
 // mintTransportError is an attempt that got no answer it could read: the call failed, or the
-// read of its body did. It is named by its class alone (TransportFailure) and wraps
+// read of its body did. It is named by its class alone (ownhttp.Failure) and wraps
 // ErrMintUpstream.
 type mintTransportError struct {
 	what, who, class string
@@ -203,7 +202,7 @@ type mintHooks struct {
 // and is sent again as any failed call is. what names the call and who the upstream in its
 // errors. No error quotes the request, the answer or the transport's own text: Go's HTTP client
 // quotes a malformed status line, and a status line or body can echo the credential the request
-// carried, so a failed call is named by its class alone (TransportFailure). A status other than
+// carried, so a failed call is named by its class alone (ownhttp.Failure). A status other than
 // want is a *mintStatusError, returned with the body, so a caller can read the upstream's own
 // reason from it; an answer whose body was read in part, or past limit, is returned with as much
 // of it as was read; every other failure wraps ErrMintUpstream. hooks tells the caller of its
@@ -271,12 +270,12 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
-		return nil, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
+		return nil, &mintTransportError{what: what, who: who, class: ownhttp.Failure(request.Context(), err), sent: !noConnection && !beforeConnection(err)}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil {
-		return body, &mintTransportError{what: what, who: who, class: TransportFailure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
+		return body, &mintTransportError{what: what, who: who, class: ownhttp.Failure(request.Context(), err), read: true, sent: true, status: response.StatusCode}
 	}
 	if int64(len(body)) > limit {
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
@@ -288,33 +287,16 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 	return body, nil
 }
 
-// ownTransport is the transport a minter sends through when it names no HTTP client, built by
-// this package alone and held here (newOwnTransport), so no code outside it can register a
-// protocol on it (http.Transport.RegisterProtocol), give it a callback for a negotiated protocol
-// (TLSNextProto) or wrap what it does. Its trace is net/http's own: GetConn before it asks for a
-// connection and GotConn before it writes a byte, on HTTP/1 and on the HTTP/2 net/http sets up
-// itself, a connection it already holds included.
-var ownTransport = newOwnTransport()
+// ownTransport is the transport a minter sends through when it names no HTTP client: one
+// ownhttp.NewTransport built for this package alone and held here, so no code outside it can
+// register a protocol on it (http.Transport.RegisterProtocol), give it a callback for a negotiated
+// protocol (TLSNextProto) or wrap what it does. Its trace is net/http's own: GetConn before it
+// asks for a connection and GotConn before it writes a byte, on HTTP/1 and on the HTTP/2 net/http
+// sets up itself, a connection it already holds included.
+var ownTransport = ownhttp.NewTransport()
 
 // ownClient sends through ownTransport.
 var ownClient = &http.Client{Transport: ownTransport}
-
-// newOwnTransport builds a transport with the settings net/http documents for
-// http.DefaultTransport, rather than a clone of it: a clone carries whatever other code set on
-// http.DefaultTransport before this package started, TLSNextProto callbacks among them, and
-// those can send a request in a way no trace reports.
-func newOwnTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-}
 
 // tracedTransports is every transport whose trace mintAttempt reads (tracesConnections):
 // ownTransport, and a transport a test made itself and registers no protocol on
@@ -390,35 +372,4 @@ func beforeConnection(err error) bool {
 		return op.Op == "dial"
 	}
 	return false
-}
-
-// TransportFailure names the class of a failed call or body read, never its text: the request was
-// cancelled or ran out of time, the upstream's name did not resolve, its TLS handshake failed, it
-// answered with a TLS alert or met one this side sent (tlsalert.In, which reads the *net.OpError
-// crypto/tls returns one as over TCP: its Op is no dial's), it could not be reached, or its answer
-// ended early. Any other failure, such as a status line that is not HTTP, "gave no usable HTTP
-// answer". The minters name their failed calls by it, and so does the group reader
-// (groups.Reader), whose calls carry the reader account's token.
-func TransportFailure(ctx context.Context, err error) string {
-	var dns *net.DNSError
-	var op *net.OpError
-	var certificate *tls.CertificateVerificationError
-	var record tls.RecordHeaderError
-	switch {
-	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
-		return "was cancelled before it answered"
-	case nettimeout.InChain(err):
-		return "did not answer in time"
-	case errors.As(err, &dns):
-		return "could not be resolved"
-	case errors.As(err, &certificate) || errors.As(err, &record):
-		return "failed its TLS handshake"
-	case tlsalert.In(err):
-		return "answered, but the TLS exchange failed"
-	case errors.As(err, &op):
-		return "could not be reached"
-	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
-		return "ended its answer early"
-	}
-	return "gave no usable HTTP answer"
 }

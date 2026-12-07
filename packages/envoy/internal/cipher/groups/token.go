@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/ownhttp"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -123,17 +124,17 @@ var googleWord = regexp.MustCompile(`^[A-Za-z0-9_.]{1,64}$`)
 // call sends request and answers its body when the status is 200, and a *googleRefusal naming
 // who answered otherwise. It follows no redirect (redirects.Refused): the request carries a token,
 // which no 3xx may take anywhere. A call that fails is named by its class alone
-// (secrets.TransportFailure), since Go's client can quote a malformed status line. An answer past
+// (ownhttp.Failure), since Go's client can quote a malformed status line. An answer past
 // answerLimit is refused rather than read in part.
 func call(client *http.Client, request *http.Request, who string) ([]byte, error) {
 	response, err := redirects.Refused(client).Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s", who, secrets.TransportFailure(request.Context(), err))
+		return nil, fmt.Errorf("%s %s", who, ownhttp.Failure(request.Context(), err))
 	}
 	defer response.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, answerLimit+1))
 	if err != nil {
-		return nil, fmt.Errorf("%s %s", who, secrets.TransportFailure(request.Context(), err))
+		return nil, fmt.Errorf("%s %s", who, ownhttp.Failure(request.Context(), err))
 	}
 	if len(payload) > answerLimit {
 		return nil, fmt.Errorf("%s answered more than %d bytes", who, answerLimit)
