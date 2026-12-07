@@ -342,6 +342,9 @@ const labelledRoot, leftOutRoot, listedTodo = "CAPTURE-755", "CAPTURE-760", "CAP
 // leftOutLine is the ERROR line of a listing that leaves an issue out of admission's decision.
 const leftOutLine = "workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read"
 
+// notRecovered is the warning of a repository recovery pass that failed over Dispatch's listing.
+const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
+
 // leftOutBoard is a daemon over that board. Its Dispatch serves leftOutRoot's event log as
 // leftOutLog, or fails the read with readErr where readErr is set, and the daemon logs JSON to the
 // buffer it returns.
@@ -554,7 +557,6 @@ func TestBootReconcileFailsTheListingOnARefusedEventLogRead(t *testing.T) {
 // repository to recover, so a later pass reads the listing again.
 func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *testing.T) {
 	t.Parallel()
-	const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
 	// pass runs one recovery pass over the board, with leftOutRoot's log served as log or its read
 	// failed with readErr. It returns the daemon, its logs and the pass's warnings that the issues
 	// were not recovered.
@@ -762,7 +764,6 @@ func TestBootReconcileLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T)
 // the repository to recover.
 func TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead(t *testing.T) {
 	t.Parallel()
-	const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
 	for _, tc := range heldLogs {
 		t.Run(tc.name, func(t *testing.T) {
 			w, logs := heldBoard(t, tc.log, tc.readErr)

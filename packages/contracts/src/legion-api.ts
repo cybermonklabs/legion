@@ -3220,7 +3220,10 @@ export const LegionGateRegisterRequest = z.strictObject({
   reason: nonEmptyString.optional(),
 });
 
-/** `api.WaveReleaseRequest`, the architect's selected child issues. */
+/** `api.WaveReleaseRequest`, the architect's selected child issues. Its write of `todo` on a child
+ * answers as `LegionIssueStatusRequest`'s does where it is not made or not known to be made:
+ * `500 RECORD_UNAVAILABLE`, or a `502` that carries `KEY_IN_FLIGHT`, `KEY_REUSED` or
+ * `KEY_COMMITTED`. */
 export const LegionWaveReleaseRequest = z.strictObject({
   grantId: nonEmptyString,
   issues: z.array(nonEmptyString),

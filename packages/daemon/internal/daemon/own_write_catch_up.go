@@ -217,7 +217,7 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 		if pending == nil {
 			continue
 		}
-		events, last, err := w.readOwnWriteLog(ctx, summary.Key, pending)
+		issueFacts, last, err := w.readOwnWriteLog(ctx, summary.Key, pending)
 		var unreadable *dispatch.EventLogError
 		var refusal *dispatch.Error
 		switch {
@@ -228,7 +228,7 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 			w.log.Error(unreadableOwnWriteLog, "issue", summary.Key, "error", err)
 			continue
 		case err == nil:
-			err = w.applyOwnWriteLog(ctx, summary.Key, pending, events, last, check)
+			err = w.applyOwnWriteLog(ctx, summary.Key, pending, issueFacts, last, check)
 		}
 		if err != nil {
 			var later *intake.RetryLater

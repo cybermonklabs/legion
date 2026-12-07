@@ -396,7 +396,7 @@ func TestReleaseChildrenDisclosesAnEarlierWriteWhenAHeldChildRefusesTheWave(t *t
 	statuses.issues[firstReleased] = childOfStatusRoot(firstReleased, "backlog", 6)
 	statuses.issues[secondReleased] = childOfStatusRoot(secondReleased, "backlog", 8)
 	standing := record.OwnWriteAsker{Issue: secondReleased, ReadingSeq: 8, Status: "icebox", Requester: record.RequesterPerson,
-		Person: "operator", Operation: "legion:set_status:" + secondReleased + ":" + t.Name()}
+		Person: "operator", Operation: "legion:set_status:" + secondReleased}
 	standingAsker(t, h, standing)
 	before := askerRowsWhole(t, h, secondReleased)
 	architect := newLiveClaim(t, h, releaseRoot, claim.RoleArchitect)

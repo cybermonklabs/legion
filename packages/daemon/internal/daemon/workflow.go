@@ -2380,8 +2380,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// names no actor, so in that event's place it would make the request a person's. The records
 	// are read after it, so they hold what it applied. An issue whose log that read cannot decode,
 	// whose log page the Dispatch client cannot read, or whose read Dispatch answers with a 5xx is
-	// left out of admission's decision with an ERROR line naming it, and the listing goes on; every
-	// other failure of the catch-up fails the listing.
+	// left out of admission's decision with an ERROR line naming it, and the listing goes on; a write
+	// the catch-up leaves pending (a RetryLater) is logged at Info and left out the same way, and
+	// every other failure of the catch-up fails the listing.
 	held, err := w.catchUpListedOwnWrites(ctx, issues)
 	if err != nil {
 		return nil, err

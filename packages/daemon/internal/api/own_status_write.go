@@ -43,13 +43,17 @@ func (s *server) issueOfOwnProject(w http.ResponseWriter, r *http.Request, key s
 	return true
 }
 
-// statusWriteLanded and statusWriteNotLanded are the two messages setDispatchStatus logs, one line
-// per status write: the first for a write Dispatch took, the second for a write it did not take,
-// because Dispatch refused it or it failed before Dispatch answered. The production check reads
-// the first by its message. Neither holds an apostrophe, so a log filter quotes it plainly.
+// statusWriteLanded, statusWriteNotLanded and statusWriteUnsettled are the messages
+// setDispatchStatus logs, one line per status write: the first for a write Dispatch took, the
+// second for a write it did not take, because Dispatch refused it or it failed before Dispatch
+// answered, and the third for a write Dispatch answered KEY_COMMITTED, which shows only that an
+// earlier request under its key committed, not whether its status was written. The production
+// check reads the first by its message. None holds an apostrophe, so a log filter quotes it
+// plainly.
 const (
 	statusWriteLanded    = "api: a route wrote an issue status in Dispatch for its caller"
 	statusWriteNotLanded = "api: a route did not write an issue status in Dispatch for its caller"
+	statusWriteUnsettled = "api: a route cannot tell whether an issue status it asked Dispatch to write for its caller was written"
 )
 
 // statusWriteRoute is a route that writes an issue's status in Dispatch for its caller
@@ -167,13 +171,14 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 // show whether its status was written, so its text claims neither. A record of
 // the asker that fails is answered 500 RECORD_UNAVAILABLE, and nothing is written. Every write
 // leaves one line in the log, naming the route, the issue, the status, the caller and the sequence
-// it was fenced on: statusWriteLanded for a write Dispatch took, statusWriteNotLanded with the code
-// and the error for one it did not. A test's seam (Options.StatusWriteRead) is told of the write
+// it was fenced on: statusWriteLanded for a write Dispatch took, statusWriteUnsettled with the code
+// for a KEY_COMMITTED answer, and statusWriteNotLanded with the code and the error for any other
+// write it did not take. A test's seam (Options.StatusWriteRead) is told of the write
 // between the reading and the record of its asker.
 func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route statusWriteRoute, caller statusWriteCaller, reading dispatch.Issue, status string,
 	requester claim.Role, person string) (dispatch.Issue, bool) {
 	named := []any{"route", route.name, "issue", reading.Key, "status", status, "caller", caller.name, "sequence", reading.LastSeq}
-	notWritten := func(httpStatus int, code, message string) (dispatch.Issue, bool) {
+	answerFailure := func(httpStatus int, code, message string) (dispatch.Issue, bool) {
 		s.writeFailure(w, r, httpStatus, code, message)
 		return dispatch.Issue{}, false
 	}
@@ -184,28 +189,29 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		var refusal *dispatch.Error
 		if !errors.As(err, &refusal) {
 			s.logRequestFailure(r, err, statusWriteNotLanded, append(named, "code", "DISPATCH_FAILED")...)
-			return notWritten(http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch status write of %s to %s failed: %v", reading.Key, status, err))
-		}
-		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
-		if refusal.Code == "ISSUE_CHANGED" {
-			return notWritten(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
+			return answerFailure(http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch status write of %s to %s failed: %v", reading.Key, status, err))
 		}
 		if refusal.Code == dispatch.IdempotencyKeyCommitted {
-			return notWritten(http.StatusBadGateway, refusal.Code,
+			s.log.Warn(statusWriteUnsettled, append(named, "code", refusal.Code, "error", refusal.Message)...)
+			return answerFailure(http.StatusBadGateway, refusal.Code,
 				fmt.Sprintf("Dispatch answered the status write of %s to %s %s: an earlier request under its key committed, which alone does not show whether the status was written: %s",
 					reading.Key, status, refusal.Code, refusal.Message))
 		}
-		return notWritten(http.StatusBadGateway, cmp.Or(refusal.Code, "DISPATCH_FAILED"),
+		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
+		if refusal.Code == "ISSUE_CHANGED" {
+			return answerFailure(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
+		}
+		return answerFailure(http.StatusBadGateway, cmp.Or(refusal.Code, "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the status write of %s to %s: %s", reading.Key, status, refusal.Message))
 	}
 	if reading.LastSeq < 1 {
 		message := fmt.Sprintf("the status write of %s to %s names no Dispatch reading to fence on (sequence %d), so nothing was written", reading.Key, status, reading.LastSeq)
 		s.logFailure(statusWriteNotLanded, append(named, "code", "STATUS_WRITE_UNFENCED", "error", message)...)
-		return notWritten(http.StatusInternalServerError, "STATUS_WRITE_UNFENCED", message)
+		return answerFailure(http.StatusInternalServerError, "STATUS_WRITE_UNFENCED", message)
 	}
 	if s.dispatch == nil {
 		s.logFailure(statusWriteNotLanded, append(named, "code", "DISPATCH_UNAVAILABLE", "error", "Dispatch is unavailable")...)
-		return notWritten(http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
+		return answerFailure(http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 	}
 	if route.callersReading {
 		shown, err := s.dispatch.IssueRow(r.Context(), reading.Key)
@@ -214,7 +220,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 			return failed(err)
 		case shown.LastSeq != reading.LastSeq:
 			s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", fmt.Sprintf("Dispatch shows %s at sequence %d", reading.Key, shown.LastSeq))...)
-			return notWritten(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
+			return answerFailure(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
 		}
 	}
 	if s.statusWriteRead != nil {
@@ -229,7 +235,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		return written, true
 	case errors.Is(err, errOwnWriteUnrecorded):
 		s.logRequestFailure(r, err, statusWriteNotLanded, append(named, "code", "RECORD_UNAVAILABLE")...)
-		return notWritten(http.StatusInternalServerError, "RECORD_UNAVAILABLE",
+		return answerFailure(http.StatusInternalServerError, "RECORD_UNAVAILABLE",
 			fmt.Sprintf("could not record who asked for the status write of %s to %s, so nothing was written; retry", reading.Key, status))
 	case errors.As(err, &held):
 		s.fenceHeldWrite(r.Context(), held.held, named)
@@ -240,7 +246,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		} else {
 			message = heldStatusWriteRefusal(reading) + fmt.Sprintf(" Read %s again, decide again, and call %s again.", reading.Key, route.name)
 		}
-		return notWritten(http.StatusConflict, "ISSUE_CHANGED", message)
+		return answerFailure(http.StatusConflict, "ISSUE_CHANGED", message)
 	}
 	return failed(err)
 }

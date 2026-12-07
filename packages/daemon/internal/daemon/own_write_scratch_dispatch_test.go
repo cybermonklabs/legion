@@ -476,7 +476,8 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 		t.Fatalf("the committed write's real event = %+v, want one daemon todo naming no asker", events)
 	}
 
-	// Rebuild every workflow handler as at a restart; no process-local writer remains in flight.
+	// Rebuild every workflow handler as at a restart. The route has answered, so no writer in
+	// r.pool's registry remains in flight.
 	engine := workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger())
 	admission := admit.New(r.records, engine, 4, mnwProject, quietLogger())
