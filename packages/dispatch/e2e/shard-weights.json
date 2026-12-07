@@ -101,11 +101,13 @@
       "handoffs.e2e.ts": 2.22,
       "heavy-streamed-turn.e2e.ts": 6.64,
       "held-sends.e2e.ts": 2.81,
+      "inbox-answer-dismisses.e2e.ts": 11.66,
       "inbox-approval-message.e2e.ts": 2.81,
       "inbox-cli.e2e.ts": 7.24,
       "inbox-compose.e2e.ts": 12.18,
       "inbox-decline.e2e.ts": 4.38,
       "inbox-dismiss.e2e.ts": 4.74,
+      "inbox-dismissed-window.e2e.ts": 19.91,
       "inbox-drawer.e2e.ts": 6.22,
       "inbox-mark-all.e2e.ts": 8.63,
       "inbox-pane-scroll.e2e.ts": 6.85,
@@ -252,6 +254,7 @@
       "agent-workspace-budget.e2e.ts": 7.18,
       "agent-workspace-timing.e2e.ts": 2.12,
       "heavy-bodies.e2e.ts": 1.77,
+      "inbox-dismissed-timing.e2e.ts": 31.77,
       "nested-directive.e2e.ts": 0.73
     },
     "chromium-bus": {
@@ -1639,6 +1642,9 @@
         "e dismisses the selected thread row, and does nothing on an Ask row, which draws no Dismiss": 2.95,
         "the row's Dismiss takes a thread out of the list, the counts and the Inbox number, and the selection moves on @pr": 4.87,
         "three thread rows picked with x go out together in one bulk Dismiss": 3.42
+      },
+      "inbox-dismissed-window.e2e.ts": {
+        "a focused row scrolled out of the window is no loss of focus": 19.91
       },
       "inbox-drawer.e2e.ts": {
         "a half-typed message in a live conversation survives opening the drawer, answering an ask in it and closing it": 1.96,
@@ -3285,6 +3291,9 @@
         "a reader who scrolls while a long body above them fills keeps where they scrolled to": 3.35,
         "the Inbox's ask card draws a reply of 8,000 list items without holding the main thread for a second": 2.17
       },
+      "inbox-dismissed-timing.e2e.ts": {
+        "the Dismissed view draws a window of its rows over thousands dismissed": 31.77
+      },
       "nested-directive.e2e.ts": {
         "Conversation draws a comment of 1,000 nested openers then 1,000 closing lines without holding the main thread for a second": 0.72,
         "Conversation draws a comment of 2,000 nested unclosed openers then a 21,000-character line without holding the main thread for a second": 0.74
@@ -4492,7 +4501,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; Dismissed timing and window weights from merged report 45249938146 (the timing row is assigned to chromium-alone); inbox-answer-dismisses.e2e.ts file weight from #4932 at 8c8c98bd, from merged reports 45536754874 and 45934891825",
     "read": "2026-12-06T16:20:20.620Z",
     "runs": [
       {
@@ -4606,6 +4615,18 @@
       {
         "commit": "5bdc0f2d62ca471dbd3d470db53211e51067f3e3",
         "run": 47614776905
+      },
+      {
+        "commit": "e357cf98424c8cfb8d3e81ea5796bb6b8c5ed75a",
+        "run": 45249938146
+      },
+      {
+        "commit": "fb6d951b140f485739d0132f7872e9a51ec99540",
+        "run": 45536754874
+      },
+      {
+        "commit": "6b425c2acfc763be11dafe4d8cd592f2ae731c9d",
+        "run": 45934891825
       }
     ]
   }
