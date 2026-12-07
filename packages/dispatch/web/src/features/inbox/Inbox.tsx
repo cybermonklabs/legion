@@ -1245,8 +1245,7 @@ function InboxBody({
   const columnsRef = useRef<HTMLDivElement>(null);
   /** How much of that grid the reading column takes, kept for the reader's browser. */
   const [paneWidth, setPaneWidth] = usePaneWidth();
-  // A refetch can land while a pointer travels between rows, and the first answer under a press
-  // made before it; adopt it once that pointer settles or that click has run (`useMotionHold`).
+  // A refetch can land while a pointer travels between rows; adopt it once that pointer settles.
   const adoptedInbox = useMotionHold(inbox.data, listRef);
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.

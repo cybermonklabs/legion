@@ -181,9 +181,10 @@ test("a press with the pointer at rest before the list's first answer keeps that
 
 test("a press with the pointer at rest once the list shows its data holds nothing, and what lands under it is drawn at once", () => {
   jest.useFakeTimers();
-  const view = render(<Harness data="first" />);
+  const view = render(<Harness data={undefined} />);
 
   try {
+    view.rerender(<Harness data="first" />);
     const pick = screen.getByRole("button", { name: "Pick" });
     // Only the raw down, with no move before it: the pointer rests on the button as it presses.
     fireEvent.pointerDown(pick);
