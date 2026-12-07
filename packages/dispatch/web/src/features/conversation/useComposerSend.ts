@@ -1,13 +1,19 @@
-import { hashKey, type MutationKey, useMutation } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useMutation, useMutationState } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
 
 type PrepareSend = (request: SentRequest) => Promise<SentRequest>;
 
 interface PreparingSend {
+  /** The press Send began under, which the write keeps once the read is done (`pressOfWrite`):
+   *  the reader may have pressed again while it was out. */
+  readonly focus: WritePress;
   readonly mutationKey: MutationKey;
   readonly prepare: PrepareSend;
   readonly request: SentRequest;
@@ -18,6 +24,13 @@ interface PreparingSend {
 export interface ComposerSend {
   /** The send its target holds - out, or refused - which a composer mounting now shows. */
   readonly held: HeldSend | undefined;
+  readonly inboxThreadId: string | undefined;
+  /** The Inbox Send control alone stays held through its bounded read after success. */
+  readonly readHeld: boolean;
+  /** The press of a send still reading what it needs before its write (`prepare`), which the
+   *  Inbox keeps as it keeps a held send's press; undefined once the write holds it. */
+  readonly preparingFocus: WritePress | undefined;
+  readonly unsettled: string | undefined;
   /** Builds the request and sends it, unless a send under the composer's name is out, or the
    *  refusal it holds lives at another address than the request's (`HeldSends.send`); `build`
    *  runs only when no send is out, handed the refused send it replaces, if any - its request and
@@ -71,12 +84,14 @@ export function useComposerSend(
   const mount = useId();
   const key = useMemo<MutationKey>(() => mutationKey ?? ["composer", mount], [mount, mutationKey]);
   const preparationKey = useMemo<MutationKey>(() => [...key, "preparing"], [key]);
+  const inboxThreadId = inboxThreadSentBy(key);
+  const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
   const pending = useSending(preparationKey);
   const preparation = useMutation({
-    mutationFn: async ({ mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
+    mutationFn: async ({ focus, mutationKey, prepare, request, visibleDraft }: PreparingSend) => {
       const ready = await prepare(request);
-      store.send(mutationKey, ready, visibleDraft);
+      store.send(mutationKey, ready, visibleDraft, focus);
     },
     mutationKey: preparationKey,
     // Preparation must reject offline, not pause while every host's controls stay held.
@@ -84,6 +99,10 @@ export function useComposerSend(
     retry: false,
   });
   const held = useHeldSend(key, composeAddress);
+  const preparingFocus = useMutationState({
+    filters: { mutationKey: preparationKey, status: "pending" },
+    select: (mutation) => (mutation.state.variables as PreparingSend | undefined)?.focus,
+  }).at(-1);
   const outcomes = useRef({ landed, refused });
   outcomes.current = { landed, refused };
   const id = useMemo(() => hashKey(key), [key]);
@@ -104,7 +123,10 @@ export function useComposerSend(
       store.discard(key);
     },
     held,
+    inboxThreadId,
     keep: (draft) => store.keep(key, draft),
+    preparingFocus,
+    readHeld,
     refusal: preparation.error ?? (held?.status === "refused" ? held.refusal : undefined),
     send: (build, visibleDraft, prepare) => {
       if (store.sendingNow(key) || pending.sendingNow()) return;
@@ -114,11 +136,18 @@ export function useComposerSend(
         if (preparation.error !== null) preparation.reset();
         store.send(key, request, visibleDraft);
       } else {
-        preparation.mutate({ mutationKey: key, prepare, request, visibleDraft });
+        preparation.mutate({
+          focus: pressOfWrite(),
+          mutationKey: key,
+          prepare,
+          request,
+          visibleDraft,
+        });
       }
     },
     sending: (held !== undefined && held.status !== "refused") || pending.sending,
     sendingNow: () => store.sendingNow(key) || pending.sendingNow(),
     stop: () => store.stop(key),
+    unsettled,
   };
 }

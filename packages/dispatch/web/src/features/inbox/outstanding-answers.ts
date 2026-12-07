@@ -15,6 +15,7 @@ import type { WriteBounds, WriteMethod } from "../../api/client";
 import { inboxQuery, myAsksKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type KeyedPress, type KeyedWriteOptions, useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AskPress, pressAsk, useAskWrites } from "./ask-writes";
@@ -26,8 +27,16 @@ const OUTSTANDING_ANSWER_KEY = ["outstanding-answer"];
 /** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
  *  puts them back, and when the write landed, which `useAsksTakenOut` reads. Undefined where the
  *  write left the Inbox alone - a change to an answer the server has already recorded, whose ask
- *  has no open row there - and so kept nothing. */
+ *  has no open row there, or an Inbox Send, which waits for the server's read of the Inbox - and
+ *  so kept nothing. */
 type InboxRowsBefore = { readonly rows: InboxRow[] | undefined; landedAt?: number } | undefined;
+
+/** What a press keeps from its `onMutate` to its answer: the rows it took out of the Inbox's
+ *  read, and the press it began under (`pressOfWrite`), which a hold after its answer takes. */
+interface AnswerAttempt {
+  readonly before: InboxRowsBefore;
+  readonly focus: WritePress;
+}
 
 /** What an answer, a decline, a question back or a reply is written with, beyond what the write
  *  itself does with the Inbox's row. */
@@ -44,10 +53,23 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
    *  one step - so a refusal restores exactly what that press took out. Every press does by
    *  default. */
   readonly removesRow?: (variables: TVariables) => boolean;
+  /** Called as each press goes, before its row comes out: an Inbox Send tells the Inbox which
+   *  rows it keeps until the read after the send (`useInboxOwnSend`). */
+  readonly onPress?: (variables: TVariables) => void;
+  /** Whether a press's own `onSuccess` reads again what a landing with no answer from Dispatch
+   *  leaves unread, so the writes read nothing more for it (`WriteSpec.refreshesUnanswered`). */
+  readonly refreshesUnanswered?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
   readonly onSettled?: () => void;
-  readonly onSuccess?: (data: TData | null, variables: TVariables) => void;
+  /** Called once Dispatch has taken the press, with the press it began under (`pressOfWrite`).
+   *  The surface's own write stays pending until a promise it answers settles: an Inbox Send's
+   *  read of the Inbox after it (`holdReadThrough`). */
+  readonly onSuccess?: (
+    data: TData | null,
+    variables: TVariables,
+    focus: WritePress
+  ) => void | Promise<void>;
 }
 
 /** An answer's, a decline's, a question back's or a reply's write as the surface that makes it
@@ -76,17 +98,18 @@ export interface OutstandingAnswerWrite<TVariables> {
  * `ask.resolved` event, and at most `SEND_DEADLINE_MS`): one asked before could be answered with
  * the row still in it. The Inbox lists the asks other people open, so the hold ends on the event
  * rather than wait out an answer that is late. A write that leaves the row alone - a change to a
- * recorded answer, a question back, a reply - takes nothing out and holds no read. Every write
- * of these reads the reader's ask counts again once it settles (`myAsksKey`): an answer, a
- * decline or a question back moves whose turn the ask is, which the Inbox number counts, and the
- * counts hold no row to take out at once. The write is inline: the surface shows a refusal
- * itself, over what the reader wrote, so the shell's indicator carries the write only while it
- * is out.
+ * recorded answer, a question back, a reply, and an Inbox Send, whose row leaves with the read of
+ * the Inbox after it - takes nothing out and holds no read. Every write of these reads the
+ * reader's ask counts again once it settles (`myAsksKey`): an answer, a decline or a question
+ * back moves whose turn the ask is, which the Inbox number counts, and the counts hold no row to
+ * take out at once. The write is inline: the surface shows a refusal itself, over what the reader
+ * wrote, so the shell's indicator carries the write only while it is out. Each press keeps the
+ * press it began under (`pressOfWrite`), which its landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
   queryClient: QueryClient,
   surfaceOf: (press: TVariables) => OutstandingAnswerWriteOptions<TData, TVariables>
-): KeyedWriteOptions<TData, TVariables, InboxRowsBefore> {
+): KeyedWriteOptions<TData, TVariables, AnswerAttempt> {
   const removes = (press: TVariables) => surfaceOf(press).removesRow?.(press) ?? true;
   return {
     holds: (press) => ({
@@ -97,17 +120,21 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     method: (press) => surfaceOf(press).method,
+    refreshesUnanswered: (press) => surfaceOf(press).refreshesUnanswered?.(press) ?? false,
     write: (press, bounds) => surfaceOf(press).write(press, bounds),
     onMutate: async (press) => {
-      if (!removes(press)) return undefined;
+      const focus = pressOfWrite();
+      surfaceOf(press).onPress?.(press);
+      if (!removes(press)) return { before: undefined, focus };
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
       const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
       queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
-      return { rows };
+      return { before: { rows }, focus };
     },
-    onError: (error, press, before) => {
+    onError: (error, press, attempt) => {
+      const before = attempt?.before;
       if (before !== undefined) {
         queryClient.setQueryData(inboxQuery().queryKey, before.rows);
         void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
@@ -120,9 +147,9 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
     },
     // The press's own record keeps when it landed, so a list read before then is known to hold
     // the ask as it stood before the answer (`useAsksTakenOut`).
-    onSuccess: (data, press, before) => {
-      if (before !== undefined) before.landedAt = Date.now();
-      surfaceOf(press).onSuccess?.(data, press);
+    onSuccess: (data, press, attempt) => {
+      if (attempt.before !== undefined) attempt.before.landedAt = Date.now();
+      return surfaceOf(press).onSuccess?.(data, press, attempt.focus);
     },
   };
 }
@@ -138,7 +165,11 @@ export type PressSurface = RefObject<OutstandingAnswerWriteOptions<unknown, AskP
 export type OutstandingAnswerShown = Omit<
   OutstandingAnswerWrite<AskPress>,
   "mutate" | "reset" | "retry"
-> & { readonly scope: string | undefined };
+> & {
+  readonly scope: string | undefined;
+  /** The newest attempt's order across the Inbox's write kinds, including retries of its values. */
+  readonly order: number | undefined;
+};
 
 /** Every write of one kind the reader makes from a card in one Inbox - its answers, its declines,
  *  its questions back or its replies (`useOutstandingAnswerWrites`). */
@@ -151,8 +182,9 @@ export interface OutstandingAnswerWrites {
   /** The newest press of `askId`. Every surface drawn for the ask shows this one write. */
   readonly of: (askId: string) => OutstandingAnswerShown;
   /** The asks whose write is out. The Inbox keeps each one's row where the reader saw it, if it
-   *  drew one, until the write lands (`heldRow`). A refused or stopped write is not out, so the
-   *  next read of the Inbox places its row. */
+   *  drew one (`heldRow`). An Inbox Answer or Reply follows the live read during its write only
+   *  while the reading pane or view keeps that row's form (`useInboxOwnSend`). A refused or
+   *  stopped write holds nothing, but the reader's focus or pointer can still keep its row. */
   readonly out: ReadonlySet<string>;
   /** Makes `press` for `surface`. */
   readonly press: (press: AskPress, surface: PressSurface) => void;
@@ -236,6 +268,7 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
               ? made.get(entry.press)?.current.method
               : undefined,
           scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
+          order: entry?.order,
           submittedAt: entry?.at ?? 0,
           variables: entry?.press,
         };
@@ -278,7 +311,7 @@ interface TakenOutPress {
  * `listedAt`. The ask is out while its press is out, and after it lands until that read has
  * answered again (a `listedAt` after the landing), as the Inbox's read is held until Dispatch has
  * taken the press. Of two presses of one ask, one still out decides, else the latest landing. A
- * press that took nothing out has no `onMutate` result, so it is not one of them.
+ * press that took nothing out kept no rows (`AnswerAttempt.before`), so it is not one of them.
  */
 export function useAsksTakenOut(): AskTakenOut {
   const presses = useMutationState({
@@ -288,7 +321,7 @@ export function useAsksTakenOut(): AskTakenOut {
       predicate: ({ state }) => state.status === "pending" || state.status === "success",
     },
     select: ({ state }): TakenOutPress | undefined => {
-      const before = state.context as InboxRowsBefore;
+      const before = (state.context as AnswerAttempt | undefined)?.before;
       const press = state.variables as KeyedPress<AskPress> | undefined;
       if (before === undefined || press === undefined) return undefined;
       return {
