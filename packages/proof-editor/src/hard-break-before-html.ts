@@ -22,6 +22,10 @@
  * text. HTML on which neither reader opens one, such as `<i>`, stands at the start of its line. A
  * list item or a quote puts its own prefix before the line, as before any line it holds.
  *
+ * Later lines of an HTML value also stay in the paragraph: a paragraph-interrupting start goes
+ * four columns past its content. micromark retains one of those spaces inside the HTML value.
+ * That returned space counts toward four on the next write, so repeated saves keep the bytes.
+ *
  * Text that ends in a backslash right before a break is written with that backslash escaped
  * (`x\\`), and the default's break after it makes `x\\\` and a line ending: the browser's reader
  * reads that back with the break, but Go's reader reads it as text and no break. So after a
@@ -141,14 +145,9 @@ function breakBeforeHtmlHandler(
 // the text before escape its own trailing backslash (`x\\`), which is the Go renderer's spelling.
 breakBeforeHtmlHandler.peek = defaultHandlers.break;
 
-/** The phrasing parents that are blocks, whose last child ends its line: a paragraph, a heading
- *  and a table cell. A break writes no line ending in a table cell or an ATX heading, so of these
- *  only a paragraph and a setext heading hand `firstLineEnds` their HTML. */
-const BLOCK_PARENTS: Readonly<Record<string, true>> = {
-  paragraph: true,
-  heading: true,
-  tableCell: true,
-};
+/** The blocks in which a break writes a line ending and whose last child ends its line.
+ *  ATX headings reach neither handler's line-ending branch. */
+const BLOCK_PARENTS: Readonly<Record<string, true>> = { paragraph: true, heading: true };
 
 /** Whether nothing follows the first line of inline HTML whose value is `value` on that line,
  *  `parent` being the HTML's parent and `next` the node after it there: the value holds a line
@@ -172,17 +171,39 @@ function firstLineEnds(
   );
 }
 
-/** remark-stringify `html` handler: the value, after a hard break that left its line ending to it
- *  (`breaksLineBeforeHtml`) the line ending first, and four spaces before a value that would open
- *  a block of HTML there, which can turn on whether anything follows its first line on that line
- *  (`firstLineEnds`). */
+/** micromark-core-commonmark's paragraph-interrupting starts on a later HTML value line:
+ *  block quotes, ATX headings (one to six hashes), nonempty list items (only 1 interrupts for
+ *  ordered lists), fences (no backtick in a backtick fence's info or meta), thematic breaks and
+ *  setext underlines. HTML starts use the same rule as the value's first line. Each construct
+ *  allows up to three leading spaces; four columns keep it in the paragraph. */
+function laterLineInterruptsParagraph(line: string): boolean {
+  const content = line.replace(/^ {0,3}/, "");
+  return (
+    /^(?:>|#{1,6}(?:[\t ]|$)|(?:[-+*]|1[.)])[\t ]+\S)/.test(content) ||
+    /^`{3,}[^`]*$/.test(content) ||
+    /^~{3,}/.test(content) ||
+    /^(?:=+|-+)[\t ]*$/.test(content) ||
+    /^(?:(?:\*[\t ]*){3,}|(?:_[\t ]*){3,}|(?:-[\t ]*){3,})$/.test(content) ||
+    interruptsParagraph(content, true)
+  );
+}
+
+/** remark-stringify `html` handler: four spaces before each later value line that interrupts
+ *  the paragraph, and, after a hard break that left its line ending to it (`breaksLineBeforeHtml`),
+ *  the line ending first and four spaces before a value that would open a block of HTML there.
+ *  That first line's choice can turn on what follows it (`firstLineEnds`). */
 function htmlAfterBreakHandler(
   node: Html,
   parent: Parent | undefined,
   state: State,
   info: Info
 ): string {
-  const value = defaultHandlers.html(node);
+  const value = defaultHandlers.html(node).replace(/\n([^\n]*)/g, (_, line: string) => {
+    if (!laterLineInterruptsParagraph(line)) return `\n${line}`;
+    const padding =
+      line.startsWith(" ") && !line.startsWith("  ") ? PAST_ANY_BLOCK.slice(1) : PAST_ANY_BLOCK;
+    return `\n${padding}${line}`;
+  });
   if (parent === undefined) return value;
   const index = indexIn(parent, node, state);
   if (!breaksLineBeforeHtml(parent, index - 1, state, info)) return value;

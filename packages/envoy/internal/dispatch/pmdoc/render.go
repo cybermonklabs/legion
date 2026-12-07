@@ -44,9 +44,9 @@ type renderer struct {
 	// textblock's prefix, until that line ends (indentHTMLLine), and 0 otherwise: the break is
 	// written before any such line, so none starts at the markdown's first byte.
 	htmlLineAt int
-	// indentedHTMLLines is where each line indentHTMLLine indented in the inline run being
-	// written starts, its prefix included, in the order they were written (paragraphLineAbove).
-	indentedHTMLLines []int
+	// htmlLines records the last inline HTML value's lines that need the paragraph above them
+	// to be read in context: an indented first line, or a value holding a line feed.
+	htmlLines struct{ first, last, above int }
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener

@@ -340,7 +340,7 @@ func (r *renderer) escapesOpener(node *Node, offset int) bool {
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
-	r.indentedHTMLLines = r.indentedHTMLLines[:0]
+	r.htmlLines.first, r.htmlLines.last, r.htmlLines.above = 0, 0, 0
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -475,7 +475,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, escapePipes)
 			active = nil
 			value, _ := n.Attrs["value"].(string)
-			r.writeSyntax(escapeTableHTMLPipes(value, escapePipes))
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, escapePipes)
@@ -544,17 +544,108 @@ func (r *renderer) endLine(continues bool) {
 	}
 }
 
-// paragraphLineAbove is where the read of the textblock's line at lineFrom with the line above it
-// starts: at that line, or, where that line is one indentHTMLLine indented (indentedHTMLLines), at
-// the line above that one, and so on while that line is one too. Read on its own, such a line is
-// indented code, which a setext underline or a table delimiter row cannot follow; a reader reads
-// it as a later line of the paragraph above it, which one at lineFrom makes a heading or a table.
+// paragraphLineAbove is where a line's textblock context starts. An indented HTML line must be
+// read after a paragraph line, not as indented code; a later line of a multi-line HTML value must
+// be read with that value, not as a block opener of its own. htmlLines caches the paragraph line
+// above those lines, including adjacent HTML values, so finding it never scans their text again.
 func (r *renderer) paragraphLineAbove(written []byte, lineFrom int) int {
 	readFrom := markdownLineStart(written, lineFrom-1)
-	for lines := r.indentedHTMLLines; len(lines) > 0 && lines[len(lines)-1] == readFrom; lines = lines[:len(lines)-1] {
-		readFrom = markdownLineStart(written, readFrom-1)
+	if r.htmlLines.last > 0 && lineFrom >= r.htmlLines.first &&
+		(lineFrom <= r.htmlLines.last || readFrom == r.htmlLines.last) {
+		return r.htmlLines.above
 	}
 	return readFrom
+}
+
+// recordHTMLLines remembers a value's first and last line starts, or one indented line. Values
+// on adjacent lines share their cached paragraph line; a later ordinary line needs no such context.
+func (r *renderer) recordHTMLLines(first, last int) {
+	above := first
+	if first > 0 {
+		above = r.paragraphLineAbove(r.b.Bytes(), first)
+	}
+	r.htmlLines.first, r.htmlLines.last, r.htmlLines.above = first, last, above
+}
+
+// writeInlineHTML keeps a value's later lines bare wherever Go reads them as paragraph lines.
+// Otherwise it tries the container prefix, then four columns past the paragraph's content.
+// Each probe reads one line after a fixed paragraph in the same containers, not the whole value:
+// a block parser decides whether the line continues that paragraph before it reads inline HTML.
+// The nesting bound bounds the context, so the probes and writing are linear in the value's size.
+func (r *renderer) writeInlineHTML(value, prefix string) {
+	first, rest, multiline := strings.Cut(value, "\n")
+	if !multiline {
+		r.writeSyntax(value)
+		return
+	}
+	from := markdownLineStart(r.b.Bytes(), r.b.Len())
+	r.writeSyntax(first)
+	r.indentHTMLLine()
+	var opener strings.Builder
+	previous := ""
+	for _, frame := range r.scopes {
+		part := strings.TrimPrefix(frame.prefix, previous)
+		switch frame.node.Type {
+		case "list_item":
+			opener.WriteString("- " + part[2:])
+		case "footnote_definition":
+			opener.WriteString("[^html]: ")
+		default:
+			opener.WriteString(part)
+		}
+		previous = frame.prefix
+	}
+	before := opener.String() + "x\n"
+	kinds := blockKinds(before + prefix + "x")
+	continues := func(form, line string) bool {
+		probe := []byte(before + form + line)
+		root, err := blockReader.parse(probe, false, readBackBudget(), fromStart)
+		if err != nil || refuseBlocks(root, probe, fromStart.line) != nil {
+			return false
+		}
+		count := 0
+		var last ast.Node
+		_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+			if entering && node.Type() == ast.TypeBlock {
+				if count == len(kinds) || kinds[count] != node.Kind() {
+					count = -1
+					return ast.WalkStop, nil
+				}
+				count++
+				if node.Kind() == ast.KindParagraph || node.Kind() == ast.KindTextBlock {
+					last = node
+				}
+			}
+			return ast.WalkContinue, nil
+		})
+		if count != len(kinds) || last == nil || last.Lines().Len() == 0 {
+			return false
+		}
+		segment := last.Lines().At(last.Lines().Len() - 1)
+		return strings.TrimLeft(string(segment.Value(probe)), " \t") == strings.TrimLeft(line, " \t")
+	}
+	last := from
+	for {
+		line, after, more := strings.Cut(rest, "\n")
+		r.writeSyntax("\n")
+		last = r.b.Len()
+		if !continues("", line) {
+			r.writeSyntax(prefix)
+			if prefix == "" || !continues(prefix, line) {
+				padding := pastAnyBlock
+				if strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "  ") {
+					padding = padding[1:]
+				}
+				r.writeSyntax(padding)
+			}
+		}
+		r.writeSyntax(line)
+		if !more {
+			break
+		}
+		rest = after
+	}
+	r.recordHTMLLines(from, last)
 }
 
 // pastAnyBlock is four columns of indentation: CommonMark opens no block on a line indented so far
@@ -567,10 +658,9 @@ const pastAnyBlock = "    "
 // and unindented, as a paragraph's later line (refusesBlockHTML), four spaces are written before
 // it, and each text `<` recorded on it (openers) moves with them. The line is asked about after
 // the line `x\`, with no container around it: it stands past its containers' prefix, which both
-// readers take off before they decide whether a block opens on it. A value of HTML that holds a
-// line feed opens its block, if any, on its first line, so that line is the one asked about. No
-// text character starts the line, so nothing is held on it (heldLineStart). Where a line it
-// indents starts is recorded (indentedHTMLLines).
+// readers take off before they decide whether a block opens on it. A value holding a line feed
+// ends its first line here before writeInlineHTML writes its later lines. No text character starts
+// the line, so nothing is held on it (heldLineStart). Its paragraph context is cached (htmlLines).
 func (r *renderer) indentHTMLLine() {
 	at := r.htmlLineAt
 	if at == 0 {
@@ -594,7 +684,7 @@ func (r *renderer) indentHTMLLine() {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at >= at; index-- {
 		r.openers[index].at += len(pastAnyBlock)
 	}
-	r.indentedHTMLLines = append(r.indentedHTMLLines, markdownLineStart(written, at))
+	r.recordHTMLLines(markdownLineStart(written, at), markdownLineStart(written, at))
 }
 
 // refusesBlockHTML reports whether Go's reader refuses source for a block of HTML (ErrBlockHTML):

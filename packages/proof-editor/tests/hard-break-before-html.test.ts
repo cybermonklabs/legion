@@ -223,7 +223,8 @@ type GridNodes = readonly DocumentJSON[];
  *  and ending (an index of `endings`), which follow the break there to make a row's tree, with
  *  Go's writing of that tree in each container, in the order of `containers`, and this package's
  *  writers' where they write it otherwise in one of them (`editor`, with Go's `-` for a bullet
- *  list's `*`). */
+ *  list's `*`). `engineHTML` requires exactly one retained space on an interrupting continuation
+ *  line, including when that space was already in the input value. */
 type Grid = {
   readonly containers: readonly { readonly name: string; readonly tree: DocumentJSON }[];
   readonly html: DocumentJSON;
@@ -235,16 +236,16 @@ type Grid = {
   }[];
   readonly values: readonly {
     readonly html: string;
+    readonly engineHTML?: string;
     readonly ending?: number;
     readonly markdown: readonly string[];
     readonly editor?: readonly string[];
   }[];
 };
 
-/** A row of the grid: its name, whether its paragraph stands in a bullet list item, its tree as Go
- *  reads it (block ids and all), Go's writing of that tree and the tree both readers read that
- *  writing back as, and this package's writers' writing and the tree both readers read that back
- *  as. */
+/** A row: its name, container, input tree, each writer's bytes and their engine readings.
+ *  Fixed-point rows exclude soft breaks and text line feeds, whose spellings differ for reasons
+ *  unrelated to HTML. */
 type GridRow = {
   readonly name: string;
   readonly bulleted: boolean;
@@ -253,6 +254,7 @@ type GridRow = {
   readonly read: DocumentJSON;
   readonly editor: string;
   readonly editorRead: DocumentJSON;
+  readonly fixedPoint: boolean;
 };
 
 /** `node` with `after` following the content of its first paragraph, which each container's first
@@ -282,11 +284,12 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
   const ending = gridEndings[value.ending ?? 0];
   if (ending === undefined) throw new Error(`the grid holds no ending ${value.ending}`);
   const html = { ...gridHtml, attrs: { ...gridHtml.attrs, value: value.html } };
-  const withValue = (nodes: GridNodes): GridNodes =>
-    nodes.map((node) => (node.type === "html" ? html : node));
+  const engineHtml = { ...html, attrs: { ...html.attrs, value: value.engineHTML ?? value.html } };
+  const withValue = (nodes: GridNodes, reading = false): GridNodes =>
+    nodes.map((node) => (node.type === "html" ? (reading ? engineHtml : html) : node));
   const after = withValue(ending.after);
-  const read = withValue(ending.read ?? ending.after);
-  const editorRead = ending.editorRead === undefined ? read : withValue(ending.editorRead);
+  const read = withValue(ending.read ?? ending.after, true);
+  const editorRead = ending.editorRead === undefined ? read : withValue(ending.editorRead, true);
   return gridContainers.map((container, index) => {
     const markdown = value.markdown[index] ?? "";
     return {
@@ -294,9 +297,10 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       bulleted: container.name === "in a bullet list item",
       tree: withAfter(container.tree, [html, ...after]),
       markdown,
-      read: withAfter(container.tree, [html, ...read]),
+      read: withAfter(container.tree, [engineHtml, ...read]),
       editor: value.editor?.[index] ?? markdown,
-      editorRead: withAfter(container.tree, [html, ...editorRead]),
+      editorRead: withAfter(container.tree, [engineHtml, ...editorRead]),
+      fixedPoint: value.html.includes("\n") && ![3, 4].includes(value.ending ?? 0),
     };
   });
 });
@@ -352,6 +356,22 @@ describe("Go's grid", () => {
             mismatches.push(
               `${row.name}: ${writer} writes ${JSON.stringify(markdown)}, want ${JSON.stringify(written)}`
             );
+          }
+          if (row.fixedPoint) {
+            const reread = engine.parseMarkdown(markdown);
+            let again: string;
+            if (writer === "the headless engine") {
+              again = engine.serializeMarkdown(reread);
+            } else {
+              live.setDocumentJSON(reread.toJSON() as DocumentJSON);
+              again = live.getMarkdown();
+              live.setDocumentJSON(row.tree);
+            }
+            if (again !== markdown) {
+              mismatches.push(
+                `${row.name}: ${writer}'s second output is ${JSON.stringify(again)}, first ${JSON.stringify(markdown)}`
+              );
+            }
           }
         }
         // Go's writing, and this package's writers' where it is otherwise.
