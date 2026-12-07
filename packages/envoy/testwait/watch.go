@@ -106,18 +106,29 @@ func (w *watcher) finish(t testing.TB, key any) {
 	if !failed || explicit || !ok {
 		return
 	}
+	spent := !candidate.started.Before(candidate.End)
+	of := now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String()
+	if spent {
+		of = "after " + candidate.String()
+	}
 	wait := Wait{
 		What:           "a wait of its own until the end of " + candidate.String(),
 		Began:          candidate.started,
 		End:            candidate.End,
 		EndDescription: candidate.EndDescription,
-		Spent:          !candidate.started.Before(candidate.End),
-		When:           "read at " + clockOf(now) + ", as the test ended, " + now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String(),
+		Spent:          spent,
+		When:           "read at " + clockOf(now) + ", as the test ended, " + of,
 	}
-	diagnostics := Diagnostics(t, wait)
+	text, read := diagnostics(t, wait)
 	// now is the moment the header says the stacks were read; the test ends as this line prints.
 	ended := time.Now()
-	Print(t, diagnostics+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
+	if !read {
+		// A spent bound's give-up prints no stacks where an earlier give-up of the binary did.
+		Print(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
+			t.Name(), clockOf(ended)))
+		return
+	}
+	Print(t, text+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
 		t.Name(), clockOf(ended), ended.Sub(now).Round(time.Millisecond)))
 }
 

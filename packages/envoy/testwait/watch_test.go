@@ -6,12 +6,17 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 // readLabelChildEnv marks the child run of TestTheLineAfterAWatchsStacksSaysHowLongAgoTheyWereRead.
 const readLabelChildEnv = "TESTWAIT_READ_LABEL_CHILD"
+
+// spentBoundChildEnv marks the child run of TestASpentBoundsLastLineNamesAReadOnlyWhereItPrintedTheStacks.
+const spentBoundChildEnv = "TESTWAIT_SPENT_BOUND_CHILD"
 
 var (
 	readHeader = regexp.MustCompile(`testwait: TestReadLabelChild: the goroutine stacks read at (\S+), as the test ended, (\S+) after the end of `)
@@ -82,4 +87,73 @@ func TestReadLabelChild(t *testing.T) {
 	<-time.After(time.Until(end.Add(time.Second)))
 	t.Log("forcing fired: the test fails a second after its bound ended")
 	t.Error("the test fails a second after its bound ended")
+}
+
+// A test that fails after a wait took a bound already spent prints the collateral line of a spent
+// give-up. In a binary whose give-ups have printed no stacks yet, the stacks follow, their header
+// naming the spent bound, and the last line says how long before it they were read; where an
+// earlier give-up printed them, the last line says the stacks were not read, and names no read.
+// The child's two tests each take a bound that ended a second before and fail.
+func TestASpentBoundsLastLineNamesAReadOnlyWhereItPrintedTheStacks(t *testing.T) {
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestSpentBoundChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
+	child.Env = append(os.Environ(), spentBoundChildEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	child.Stdout, child.Stderr = &stdout, &stderr
+	err := child.Run()
+	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the child = %v, want exit status 1 from its two failing tests", err)
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
+		t.Fatal("the child reported a data race")
+	}
+	lines := strings.Split(stdout.String(), "\n")
+	first := "TestSpentBoundChild/first"
+	line := lineFrom(lines, 0, "testwait: "+first+": this give-up is collateral: ")
+	header := lineFrom(lines, line, "testwait: "+first+": the goroutine stacks read at ")
+	end := lineFrom(lines, header, "testwait: "+first+": end of the goroutine stacks: ")
+	ended := lineFrom(lines, end, "testwait: "+first+": the test ended failed at ")
+	failed := lineFrom(lines, ended, "--- FAIL: "+first+" (")
+	if failed < 0 {
+		t.Fatalf("the first test printed no collateral line, stacks, last line and --- FAIL in that order: at lines %d, %d to %d, %d, %d", line, header, end, ended, failed)
+	}
+	if !strings.Contains(lines[header], ", as the test ended, after testwait.Plant gave an already-spent bound at ") {
+		t.Errorf("the first test's stacks header names no spent bound: %s", lines[header])
+	}
+	if !strings.Contains(lines[ended], " after those stacks were read") {
+		t.Errorf("the first test's last line names no read of the stacks it printed: %s", lines[ended])
+	}
+	second := "TestSpentBoundChild/second"
+	line = lineFrom(lines, 0, "testwait: "+second+": this give-up is collateral: ")
+	ended = lineFrom(lines, line, "testwait: "+second+": the test ended failed at ")
+	failed = lineFrom(lines, ended, "--- FAIL: "+second+" (")
+	if failed < 0 {
+		t.Fatalf("the second test printed no collateral line, last line and --- FAIL in that order: at lines %d, %d, %d", line, ended, failed)
+	}
+	if slices.ContainsFunc(lines[line:failed], func(line string) bool { return strings.Contains(line, "the goroutine stacks") }) {
+		t.Errorf("the second test printed stacks, though the first had:\n%s", strings.Join(lines[line:failed], "\n"))
+	}
+	if strings.Contains(lines[ended], "after those stacks were read") || !strings.Contains(lines[ended], "its stacks were not read, as an earlier give-up of the test binary printed them") {
+		t.Errorf("the second test's last line names a read of stacks it did not print, or does not say why it printed none: %s", lines[ended])
+	}
+}
+
+// TestSpentBoundChild is the child of TestASpentBoundsLastLineNamesAReadOnlyWhereItPrintedTheStacks:
+// each of its two tests hands Watch a deadline bound that ended a second before, and fails. It
+// runs only when the parent re-executes this binary.
+func TestSpentBoundChild(t *testing.T) {
+	if os.Getenv(spentBoundChildEnv) == "" {
+		t.Skip(spentBoundChildEnv + " is not set: this test is the child of TestASpentBoundsLastLineNamesAReadOnlyWhereItPrintedTheStacks")
+	}
+	for _, name := range []string{"first", "second"} {
+		t.Run(name, func(t *testing.T) {
+			Watch(t, Bound{Function: "Plant", End: time.Now().Add(-time.Second), EndDescription: "the planted end"})
+			t.Error("the test fails after its wait took a bound already spent")
+		})
+	}
 }

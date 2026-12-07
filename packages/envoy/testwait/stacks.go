@@ -50,57 +50,75 @@ type waited struct {
 
 // binary holds the state shared by every Envoy and daemon testwait package linked into this test
 // binary. The longest completed wait is named in a collateral failure; a first spent wait with no
-// completed wait does not make a false causal claim or print an unrelated dump.
+// completed wait does not make a false causal claim. stacksPrinted says a give-up of the binary
+// has printed the goroutine stacks, which a spent wait prints only where none has.
 var binary struct {
 	sync.Mutex
-	longest *waited
+	longest       *waited
+	stacksPrinted bool
 }
 
 // ResetForTest clears process state for a test that must isolate a test binary's diagnostics.
 // Production wait packages never call it.
 func ResetForTest() {
 	binary.Lock()
-	binary.longest = nil
+	binary.longest, binary.stacksPrinted = nil, false
 	binary.Unlock()
 }
 
 // Diagnostics is the stack text that follows the failure of wait in t. A wait that reached its end
 // records itself and prints a dump. A wait that began after its own end did not wait: its line says
 // it is collateral, how long it waited, how far after its caller's end it began, and names the
-// longest completed testwait wait recorded so far. It prints no dump: a later real wait prints the
-// relevant one, and a first spent wait has no evidence that it caused the deadline to pass. How long
-// a wait waited runs from Began to GaveUp, or to time.Now() where GaveUp is zero.
+// longest completed testwait wait recorded so far; it records nothing. Where no give-up of the
+// binary has printed the goroutine stacks yet, it prints them after that line, so a binary whose
+// deadline a wait outside testwait used up still prints them once; otherwise it prints the line
+// alone, as the earlier dump shows what the binary was doing. How long a wait waited runs from
+// Began to GaveUp, or to time.Now() where GaveUp is zero.
 func Diagnostics(t testing.TB, wait Wait) string {
+	text, _ := diagnostics(t, wait)
+	return text
+}
+
+// diagnostics is Diagnostics, and whether its text holds the goroutine stacks.
+func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	gaveUp := wait.GaveUp
 	if gaveUp.IsZero() {
 		gaveUp = time.Now()
 	}
 	duration := gaveUp.Sub(wait.Began)
+	when := wait.When
+	if when == "" {
+		when = "as the wait gave up"
+	}
 	if !wait.Spent {
 		binary.Lock()
 		if binary.longest == nil || duration > binary.longest.duration {
 			binary.longest = &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration}
 		}
+		binary.stacksPrinted = true
 		binary.Unlock()
-		when := wait.When
-		if when == "" {
-			when = "as the wait gave up"
-		}
 		// runtime.Stack writes the calling goroutine's trace first, so the waiting one leads.
-		return dumpStacks(t.Name(), when, goroutinetest.Traces())
+		return dumpStacks(t.Name(), when, goroutinetest.Traces()), true
 	}
 
 	late := wait.Began.Sub(wait.End)
 	binary.Lock()
 	cause := binary.longest
+	first := !binary.stacksPrinted
+	binary.stacksPrinted = true
 	binary.Unlock()
 	line := fmt.Sprintf("testwait: %s: this give-up is collateral: it began %s after %s and waited %s; ",
 		t.Name(), late.Round(time.Millisecond), wait.EndDescription, duration.Round(time.Millisecond))
 	if cause == nil {
-		return line + "no completed testwait give-up is recorded yet\n"
+		line += "no completed testwait give-up is recorded yet\n"
+	} else {
+		line += fmt.Sprintf("the longest completed testwait give-up recorded so far waited %s: %s, waiting for %s\n",
+			cause.duration.Round(time.Millisecond), cause.test, cause.what)
 	}
-	return fmt.Sprintf("%sthe longest completed testwait give-up recorded so far waited %s: %s, waiting for %s\n",
-		line, cause.duration.Round(time.Millisecond), cause.test, cause.what)
+	if !first {
+		return line, false
+	}
+	return line + dumpStacks(t.Name(), when, goroutinetest.Traces()), true
 }
 
 // Print writes stacks to t's output, beside t's own log. go test -json files each line under t,

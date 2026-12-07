@@ -27,7 +27,8 @@ const unbounded = time.Duration(1 << 60)
 // less left there is no span to wait, and Remaining fails t at once on the one line Left gives,
 // written to stderr first, as a wait that gives up writes its line (gaveUp). After that line comes
 // the one a wait begun past its end prints (shared.Diagnostics): that its give-up is collateral,
-// and the longest completed testwait wait recorded so far, or that none is recorded yet.
+// and the longest completed testwait wait recorded so far, or that none is recorded yet, then the
+// goroutine stacks where no give-up of the binary has printed them yet.
 // A2's callers still use this; A2 deletes it with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()

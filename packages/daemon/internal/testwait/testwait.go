@@ -31,6 +31,7 @@
 // later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,
 // how long it waited, how far after that caller's end it began, and names the longest completed
 // testwait wait recorded so far; it does not claim the first line in time order was the cause.
+// Where no give-up of the binary has printed the goroutine stacks yet, they follow that line.
 // Under a -timeout of 30 s or less every wait begins after its end, so no completed testwait wait
 // is recorded and the line says that plainly.
 package testwait

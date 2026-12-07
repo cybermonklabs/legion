@@ -35,10 +35,11 @@ var deadlineOf = (*testing.T).Deadline
 // left there is no span a wait could run on, so Remaining fails t there, on one line naming the
 // deadline and the margin, and returns nothing; after that line comes the one a wait begun past
 // its end prints (diagnostics): that its give-up is collateral, and the longest completed testwait
-// wait recorded so far, or that none is recorded yet. Otherwise the span it gives ends at the
-// deadline less giveUpMargin, which is watched (watchBound): a test that fails after its wait gave
-// up there prints the goroutine stacks as that moment came. It calls t.Fatalf, so it must be
-// called from the goroutine running the test.
+// wait recorded so far, or that none is recorded yet, then the goroutine stacks where no give-up of
+// the binary has printed them yet. Otherwise the span it gives ends at the deadline less
+// giveUpMargin, which is watched (watchBound): a test that fails after its wait gave up there
+// prints the goroutine stacks as that moment came. It calls t.Fatalf, so it must be called from
+// the goroutine running the test.
 func Remaining(t *testing.T) time.Duration {
 	t.Helper()
 	started := time.Now()

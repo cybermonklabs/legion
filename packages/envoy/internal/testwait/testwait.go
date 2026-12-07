@@ -48,11 +48,12 @@
 // at the margin (gaveUp) or at Eventually's own end, the test's output carries the goroutine stacks
 // as the wait gave up, the dump Go's alarm would print had the wait not given up before it: the
 // waiting goroutine's, then those its test started, bounded (goroutineStacks). A wait that began
-// past its end did not wait, so its failure is collateral: in place of the stacks it prints a line
-// that says so and names the longest completed testwait wait recorded so far, or says none is
-// recorded yet (shared.Diagnostics). A wait with a failure text of its own that takes its bound
-// from Bounded, Remaining, Left or Context gets the same stacks, read at that bound's end and
-// printed when its test fails (watchBound).
+// past its end did not wait, so its failure is collateral: it prints a line that says so and names
+// the longest completed testwait wait recorded so far, or says none is recorded yet, and the stacks
+// after that line only where no give-up of the binary has printed them yet (shared.Diagnostics).
+// A wait with a failure text of its own that takes its bound from Bounded, Remaining, Left or
+// Context gets the same stacks, read at that bound's end and printed when its test fails
+// (watchBound).
 //
 // # The waits
 //
