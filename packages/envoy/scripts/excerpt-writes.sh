@@ -580,7 +580,7 @@ table_present() {
 # where it does not.
 function_present() {
   local present
-  present="$(sql "select to_regprocedure('public.$1') is not null")"
+  present="$(sql "select to_regprocedure('public.$1') is not null")" || return
   case $present in
     t) printf '1\n' ;;
     f) printf '0\n' ;;
@@ -985,7 +985,7 @@ day_phase() {
 # settled, through the running server's API (the header says which documents and why), and waits
 # for refs' counters to hold still.
 day_of_versions() {
-  local documents settled=() index
+  local documents settled=() index accessor
   mkdir -p "$day_dir"
   step "day of versions: read the documents it writes"
   # The first day_versions documents in id order of those a version of this step can write in its
@@ -1013,7 +1013,8 @@ day_of_versions() {
   # which has spent the seed's hour by now: every one of them may fail, and the run fails only where
   # none settled. The settling reads each document's stored text through artifact_version_text
   # where the database holds that accessor, so it asks once here rather than once a document.
-  if (($(function_present 'artifact_version_text(uuid, integer)'))); then
+  accessor="$(function_present 'artifact_version_text(uuid, integer)')" || exit
+  if ((accessor)); then
     day_settle_text='artifact_version_text(artifact_id, number)'
   else
     day_settle_text='markdown'
