@@ -2419,7 +2419,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It parses and renders that text again only when the bytes differ.
   If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
   The loop reads a deferred document again when it is due, without another wake.
-  A retired document is listed by no pass: a save of it keeps its typing and writes no version, so no read of it is ever its latest version's text, and its mention rows, its freshness and its owed row (`reference_excerpt_owed`) stay as they are, the marking at a process start (`refs.MarkStaleExcerpts`) owing none of its rows, while the retry read deletes its backoff row and holds no timer for it.
+  A retired document is listed by no pass, since a save of it writes no version: its mention rows, freshness and owed row stay as they are, `refs.MarkStaleExcerpts` owes none of them, and the retry read deletes its backoff row.
 
   An unreadable document, or one with no stored state, represents that version's markdown with no blocks.
   No block holds a mention, so these reads record no excerpt.
@@ -2429,7 +2429,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   The block index tells an empty document from one with no stored state through the same read, and holds an empty read to the latest version's text as any other.
   With no settlement pending, its owed-document pass indexes a document only from a read that holds that text, compared as the reconciliation compares its read, and otherwise writes nothing and leaves the document owed for a later tick, which reads it again.
   Its window pass writes the windows of the version's own stored rendering for a read that is not that text, an empty one included.
-  A retired document is the exception: a save of it keeps its typing and writes no version, so where its read is not its latest version's text, the pass clears the document's owed mark at the version its blocks stand at and writes nothing, and every recorded block keeps its text, references and excerpts.
+  A retired document is the exception: where its read is not its latest version's text, the pass clears its owed mark at the version its blocks stand at and writes nothing, so each recorded block keeps its text, references and excerpts.
   The reference forms drain settles a retired document's row without owing it a block index.
 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
