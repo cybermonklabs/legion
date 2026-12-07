@@ -157,6 +157,9 @@ SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT r
 The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
 `backfill-copied-timing` expands the integration-base and pinned-production producer captures into a prior-schema corpus of 2,000,000 rows and 10,000 linked identities.
 It copies that corpus with `pg_dump` and `pg_restore` into an empty database, then times a complete initial pass, an interrupted and resumed retry and a no-op repeat on the copy.
+The dump omits planner statistics by default.
+Before the independent facts oracle, it analyzes `audit`, `enrollments`, `requests` and `request_secrets` on the restored copy.
+This preparation follows the writer and wide-fixture setup and stays outside every measured backfill pass.
 It takes the same build's release captures as `writer` does, made once per build as above; `--compat-base` and `--compat-previous` supply existing captures instead, and `--writer-catalog` names a producer catalog other than the build's.
 It runs `psql`, `pg_dump` and `pg_restore` of the server's own release, in a container of the image of the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, on the host network, or else from `PATH`; a password goes in their environment, never in an argument.
 Its eight mutants must fail their declared properties.

@@ -109,10 +109,17 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	// One dedicated wide migration-time fact. It is not multiplied into two million audit rows.
 	bfrExec(t, r.db, `update requests set decision_detail=repeat('wide-界',1500000) where id=$1`, wideRequest.ID)
 	bfrRows(r, 1, widePod.enrollmentID, wideRequest.ID)
+	// The dump omits planner statistics. Analyze the destination before the oracle's correlated
+	// join, as the source was analyzed before the dump.
+	bfrExec(t, r.db, `analyze audit;analyze enrollments;analyze requests;analyze request_secrets`)
+	phase("destination-analyzed")
 	known, _ := fieldsKnownCredentials()
 	bfrExpected(t, r.db)
+	phase("expected-facts-captured")
 	dimensions := bfrCorpusDimensions(t, r)
+	phase("dimensions-captured")
 	original := bfrOriginal(t, r.db)
+	phase("original-bytes-captured")
 	eligible := bfrMissing(r)
 	preexisting := r.count(`select count(*) from audit_facts_backfill`)
 	b.e.record("", "copied-corpus-prepared", auditPass, "scenario-owned prior-schema data logically copied before real destination expansion", map[string]any{"seed": bfrCorpusSeed, "source_fixture": captureIdentity, "source_rows": priorCount, "source_identities": bfrCorpusIdentities, "prepared_ns": preparation.Nanoseconds(), "logical_copy_ns": copyElapsed.Nanoseconds(), "logical_dump_bytes": copyBytes, "pg_dump_version": dumpVersion, "copy_original_bytes_equal": true, "old_writer_rows_with_xid": oldXid, "side_table_preexistence": preexisting, "dimensions": dimensions})
