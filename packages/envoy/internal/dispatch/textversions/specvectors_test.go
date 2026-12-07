@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1236,8 +1237,27 @@ func TestTheSpecVectorSweepNamesAVectorThatChanged(t *testing.T) {
 	}
 
 	t.Run("the first sweep of a new hold logs at ERROR each row that names a changed vector", func(t *testing.T) {
-		fill := startFill(t, database, nil, true)
-		fill.AwaitLine(t, sweptMessage)
+		// The fill logs sweptMessage and only then the line that names the changed rows
+		// (runner.sweptBatch), so a read of the log once the swept line is in it can come before
+		// that line. The leaf waits instead until the fill waits for its next pass (Config.waiting)
+		// after a batch of the first sweep has read the last issue row (Config.sweepWritten, which
+		// sets sweptAll). Both hooks run on the fill's goroutine, which logs both lines after that
+		// batch's sweepWritten and before its next await, so once waited is set both lines are in
+		// the log. Only the hooks read sweptAll; the test reads waited.
+		var waited atomic.Bool
+		sweptAll := false
+		fill := startFillWith(t, database, nil, true, func(config *Config) {
+			config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
+				sweptAll = sweptAll || result.done
+			}
+			config.waiting = func(time.Duration) { waited.Store(sweptAll) }
+		})
+		testwait.Until(t, "the keyword fill to wait for its next pass once its first sweep has read the last issue row (the fill's log)", func() (string, bool) {
+			if waited.Load() {
+				return "", true
+			}
+			return fill.Log(), false
+		})
 		var lines []map[string]any
 		for _, line := range logtest.JSONLines(t, fill.Log()) {
 			if line["msg"] == changedMessage {
