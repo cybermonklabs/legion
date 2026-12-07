@@ -20,10 +20,10 @@ import (
 // raised the issue's own generation to this one.
 const changeGeneration = 2
 
-// changeBase is the branch the issue's last pull request merged into, as its merge snapshot
-// records it (record.Merge.Base). It is not the issue's default branch, so a start that names it
-// names the snapshot's base and not the default branch a snapshot without one falls back to
-// (workflow's nextChangeStartAt).
+// changeBase is the branch the issue's last pull request merged into, as the merge its next change
+// starts from records it (record.Issue.NextChangeStart.Base). It is not the issue's default branch,
+// so a start that names it names that merge's base and not the default branch a start merge
+// without one falls back to (workflow's nextChangeStartAt).
 const changeBase = "release"
 
 // firstEntryTask is the task the next change's first start handed key's worker, which that start
@@ -44,8 +44,10 @@ func branchStart(key string) record.StartAt {
 }
 
 // nextChangeRecord gives key's record the next change it stands on (record.OnNextChange: the next
-// change it names is its own generation, changeGeneration) and the merge snapshot the change
-// follows, whose base is changeBase, and writes role's phases row on seededEntry, the entry the
+// change it names is its own generation, changeGeneration), the merge the change starts its branch
+// from, the issue's own #41 into changeBase with no head recorded, which the change's start keeps
+// on the issue (record.Issue.NextChangeStart, workflow's StartNextChange), and the merge snapshot
+// the change follows, the same merge, and writes role's phases row on seededEntry, the entry the
 // change's first start raised, holding that start's task as the work of the entry and as the task
 // given for it in the change's generation, which is what the start writes (workflow's enter). The
 // change's start emptied every other row's given task with the rest of the generation it cleared
@@ -55,6 +57,7 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	t.Helper()
 	recorded := issue(t, pool, key)
 	recorded.NextChange, recorded.NextChanges = changeGeneration, 1
+	recorded.NextChangeStart = record.Merge{Number: 41, Base: changeBase}
 	putIssue(t, pool, recorded)
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
@@ -69,9 +72,9 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 		}
 	})
 	if got := issue(t, pool, key); !record.OnNextChange(got) || got.Generation != changeGeneration || got.Merge.Base != changeBase ||
-		got.BranchStartedGeneration != 0 {
-		t.Fatalf("%s stands on next change %d of generation %d with the merge base %q and the branch start of generation %d, want its next change %d open from %s with no start at the branch run: the fixture's own premise",
-			key, got.NextChange, got.Generation, got.Merge.Base, got.BranchStartedGeneration, changeGeneration, changeBase)
+		got.NextChangeStart.Base != changeBase || got.BranchStartedGeneration != 0 {
+		t.Fatalf("%s stands on next change %d of generation %d with the merge base %q, the start merge base %q and the branch start of generation %d, want its next change %d open from %s with no start at the branch run: the fixture's own premise",
+			key, got.NextChange, got.Generation, got.Merge.Base, got.NextChangeStart.Base, got.BranchStartedGeneration, changeGeneration, changeBase)
 	}
 }
 
