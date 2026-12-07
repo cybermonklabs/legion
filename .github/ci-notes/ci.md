@@ -223,7 +223,7 @@ which its step runs plain, beside main's own growth of that string. They share n
 a filter of the other steps but ci_router, go_workspace, bun_install and legion_command,
 which this string writes again. Seven more filters moved here when main's growth and the
 spec-check filters took the second string to 98,525 bytes, past the margin:
-broker_multiprocess, airlock_lean, envoy_smoke, worker_image, ci_filters, tool_fallback and
+broker_multiprocess, formal_models, envoy_smoke, worker_image, ci_filters, tool_fallback and
 ci_images, which need no group but ci_router and go_workspace. With them and envoy_go's two
 filters here, each of the three strings has 25,000 bytes or more of room to rule 18's margin
 again.
@@ -273,7 +273,7 @@ worker_image name it too and the image check, .github/scripts/check-image-trigge
 ## daemon_envoy_deps: The airlock's rules, its decision and its header swap
 
 The airlock's rules, its decision and its header swap. Not the whole tree: lean/
-holds the model, which airlock-lean alone reads, and testdata/ the fuzz seeds and
+holds the model, which formal-models reads, and testdata/ the fuzz seeds and
 the mutant patches, which the proxyrules package's own tests read - the daemon
 compiles that package without running them.
 
@@ -802,18 +802,19 @@ this repository's own notes through the composite action
 through the composite action .github/actions/spec-check. gofmt -l . walks every .go
 file under packages/envoy, and
 the build step (`go build ./cmd/dispatch ./cmd/listener` and listenerwire's four envoy client
-packages, built before the listenerwire step so its clients test reads their export data from the
-build cache) and the darwin vet compile packages of that module alone, as the two actions' builds
-of their commands do.
+packages, queued in the job's pool right before the listenerwire step so its clients test reads
+from the build cache the export data the build has written) and the darwin vet compile packages of
+that module alone, as the two actions' builds of their commands do.
 
 The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
 fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
 reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
 and head with Go and the editor, and compares the head's display reads with the editor's
-read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
-job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
-re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
-readings unlike the read-only engine's, and version readings unlike the editing engine's.
+read-only engine. Both it and the edited-migrations check take the migration-base step's base
+output. Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head
+panics, head panics in the gate's re-read, documents newly refused by the writer, engine readings
+Go's schema refuses, display readings unlike the read-only engine's, and version readings unlike
+the editing engine's.
 Churn, engine-tree churn, and lost fixed points are reported without failing the job.
 The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`. The test fails
 when Go's rendering of a document in `testdata/corpus/*.md` changes, and its message asks for a
@@ -929,16 +930,16 @@ What cmd/listener's test binary compiles that `go list -deps ./cmd/listener` doe
 not, so listener_command, which is that build closure, leaves them to the jobs
 that run the tests: the chat client and the router.
 
-## airlock_lean: The Lean model of the airlock and the Go code it covers
+## formal_models: The formal models and the code they cover
 
-The Lean model of the airlock and the Go code it covers (airlock-lean): `lake build`
-and the axiom print read the model's own project, and the two fuzz runs compile the
-proxyrules package and compare it against the model's program, so a change to either
-side runs the job. Both sides live under internal/cipher/proxyrules, which one glob
-names, and the Go side also compiles internal/fold, the case fold it compares names
-in; the axiom check is a script of its own, which check k15 runs too; the Lean
-toolchain comes from the elan the job's action installs, and that action reads the
-`elan` row of the tool manifest through the fetch helper every install goes through.
+The gate reads the model tree, the Go command and its module files, and the generated
+`tests/models/reads.txt` list the text checks also read. This list covers model directories,
+modelled code, fixed inputs, generators, and fault patches and their targets outside `tests/models`.
+If a listed path disappears, the gate reads its nearest existing parent so a deletion or
+rename still selects validation. The manifest names each Go comparison's package and build
+tags, so the computed test closure adds imports and test fixtures. The gate also covers the
+tool installers, Lean toolchain pin, PostgreSQL settings script and test-event upload.
+A pull request whose changes select it needs no label.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
@@ -1120,6 +1121,10 @@ The job reads no Markdown file: its steps read the image rows, the two scripts
 that copy and check them, the tool rows and the filler beside them, and the
 crane the action installs, so a guide written under one of those directories
 would start it for nothing.
+
+The tree-mode image check accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}`
+in a workflow service. An empty image starts no service. The checker accepts only this
+matrix-flag form and checks its literal against the same pins as an unconditional image.
 
 ## proof_sdk_offline: The proof-sdk-offline job: a frozen install behind a
 
@@ -1387,9 +1392,9 @@ A job split off another keeps its steps in that job's file instead: its caller p
 caller's `uses:`.
 docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
-Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
-actions its jobs call can save one, and only in a dispatched or a scheduled run (setup-bun, and
-architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
+Caches: no pull request or merge queue job saves an Actions cache entry.
+On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
+The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
@@ -1501,7 +1506,7 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared) and elan (airlock-lean) are;
+    (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -1553,8 +1558,9 @@ whatever the paths say: the audit of the path selection
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input; the seven inputs this file declares (`migration-base`, `job`, `pull-request`,
-`head-sha`, `issue`, `check` and `two-builds-previous`) are a dispatch's (`every-job` is removed).
+It passes no input; the ten inputs this file declares (`migration-base`, `job`, `pull-request`,
+`head-sha`, `issue`, `check`, `two-builds-previous`, `formal-models-deep`, `formal-models-models`
+and `round-trips`) are a dispatch's (`every-job` is removed).
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -1600,13 +1606,17 @@ existing pending job or workflow run in the same group is canceled"). It is keye
 not the commit, because main can stay at one commit for a day and a re-run of an older scheduled
 run keeps that run's id, so no two scheduled runs share a group either. No run of another event
 can have such a group: a pull request keys on its number, a merge group and a dispatch of main on
-a commit, a dispatch that names `job` on its own run id (`ci-request-<run id>`), and a dispatch of
-any other ref naming no `job` on that ref. browser-image.yaml's build job keys a scheduled run on
+a commit, a dispatch that names `job` on its own run id (`ci-request-<run id>`), a
+`formal-models-deep` dispatch that names no `job` on its own run id too
+(`ci-formal-models-deep-<run id>`), and a dispatch of any other ref naming neither on that ref.
+browser-image.yaml's build job keys a scheduled run on
 its run id the same way (`browser-image-schedule-<run id>`), and a dispatch naming `job` on
 `browser-image-dispatch-job-<run id>`, since a called workflow's `github` context is its caller's.
 ci-router-outputs.test.sh holds the group of a scheduled run, two scheduled runs at one commit, and
 a copy of this file whose group has no
 schedule arm, which keys a scheduled run on its commit.
+A branch's `formal-models-deep` dispatch names `job=formal-models`, so it is a request and keys on
+`ci-request-<run id>` (#a-dispatch-can-run-the-formal-models-at-deep-depth).
 
 Its verdict, on main's tip. The changes job's ref step reads refs/heads/main on a scheduled run,
 so ref_is_main is true, the ci-ok job is named `ci-ok`, and its step "Set every other ci-ok on this
@@ -1617,7 +1627,7 @@ pull request: find-pr-payload.sh, which reads one for a merge group alone, would
 check-pr-text.sh the schedule's own payload, and that script would fail on it. So the job is named
 `pr-title (schedule)`, which no ruleset reads: a pr-title that checks nothing never carries the
 plain name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own). check-ci-filters.sh
-holds that name (ci_filter_coverage.py's DISPATCH_NAMES), and ci-router-outputs.test.sh holds the
+checks that name in `.github/scripts/ci_filter_coverage.py#dispatch_name`, and ci-router-outputs.test.sh holds the
 scope step's schedule arm, with a copy of this file without it, which selects no job on a
 scheduled run whose filters all say no.
 
@@ -1680,10 +1690,16 @@ and every job's `if:` off `ci.yaml` itself (including jobs `CI_OK_EXEMPT` names,
   `IS_MAIN`): every flag `true`, `matched_filters=all` and `every_job=true`. On `main`, `job` and
   the four request inputs are not read, and a notice says so; `two-builds-previous` on `main`
   exits 1.
+- `formal-models-deep` on exactly `refs/heads/main`: the flag the `if:` of `formal-models` tests,
+  `formal_models`, and `formal_models_deep=true`, which no output reads and only the `base`,
+  `filter` and statement steps read, to skip; no `requested_jobs`, so the run is no request
+  (#a-dispatch-can-run-the-formal-models-at-deep-depth). `job` and the four request inputs are not
+  read there either, and a notice says so.
 - `two-builds-previous` with no `job` off `main`: `dispatch_two_builds=true`,
   `dispatch_two_builds_go=true` and `two_builds_alone=true`
   (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
-- an accepted request (any other dispatch): the flags tested by the `if:` of each job in the
+- an accepted request (any other dispatch; off `main`, `formal-models-deep` is a request of
+  `job=formal-models`): the flags tested by the `if:` of each job in the
   request's closure (`$job` plus `.github/scripts/ci-job-graph.jq#prerequisites`,
   walking `needs:` except `changes` and .github/wait-in-place-producers.yaml), every step gate
   (a flag read by name outside a job's `if:`, at this head `go_notices` and
@@ -1699,11 +1715,13 @@ trap); on a `workflow_dispatch`, no work job starts when `changes` did not succe
 
 Rule 19 of `.github/scripts/check-ci-filters.sh` holds the `scope` step to running
 `.github/scripts/ci-scope.sh`, each filter-backed output to opening with its own scope flag
-(refusing the old shared `every_job` term), and `matched_filters`, `filter_verdicts`,
-`ref_is_main`, `requested_jobs` and `refusal` to their exact expressions. The `base` step runs on
-`pull_request`, `pull_request_review`, `merge_group`, and a `workflow_dispatch` where neither
-`every_job` nor `requested_jobs` is set (the release comparison); the `filter` step runs only when
-none of `every_job`, `two_builds_alone` or `requested_jobs` is set.
+(refusing the old shared `every_job` term, and any other scope output, `formal_models_deep`
+among them), and `matched_filters`, `filter_verdicts`, `ref_is_main`, `requested_jobs` and
+`refusal` to their exact expressions. The `base` step runs on `pull_request`,
+`pull_request_review`, `merge_group`, and a `workflow_dispatch` where none of `every_job`,
+`requested_jobs` or `formal_models_deep` is set (the release comparison); the `filter` step runs
+only when none of `every_job`, `two_builds_alone`, `requested_jobs` or `formal_models_deep` is set,
+and the statement step only when none of the last three is.
 
 Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scripts/ci-scope.test.sh`):
 
@@ -1714,10 +1732,12 @@ Mode table (held by `.github/scripts/ci-router-outputs.test.sh` and `.github/scr
 | `pull_request_review` call of `large-pr-lanes.yaml` | held-back suites selected by paths at the approved head |
 | `schedule` | every job a merge group can run, at `main`'s tip |
 | `workflow_dispatch`, exactly `refs/heads/main`, `migration-base` (or `job=...`, ignored with notice) | every job (`pr-title (dispatch)`, `lint`, `priority-conflicts`, every output-gated job admitting a dispatch, `ci-ok`) |
+| `workflow_dispatch`, exactly `refs/heads/main`, `formal-models-deep` (`job=...` ignored with notice) | `changes`, `lint`, `priority-conflicts`, `pr-title (dispatch)`, `formal-models` at depth `deep`, `ci-ok (dispatch)` |
 | `workflow_dispatch`, `refs/heads/main`, `two-builds-previous` | `scope` exits 1; no work job; `ci-ok` fails |
 | `workflow_dispatch`, tag or branch off `main`, `two-builds-previous`, no `job` | `changes`, `lint`, `priority-conflicts`, `pr-title (dispatch)`, `dispatch-two-builds` (not `dispatch-two-builds-same`), `ci-ok (dispatch)` |
 | `workflow_dispatch`, branch or tag off `main` (including `refs/heads/Main` or `refs/tags/main`), accepted request `job=<id>` | `changes`, `<id>` and its `needs:` and wait-in-place producers (with `dispatch-two-builds-same` when `job=dispatch-two-builds`), `ci-ok (dispatch)` |
-| `workflow_dispatch`, any refusal (missing `job`, unknown or non-dispatchable job, PR/SHA/issue/check missing on an open pull request's head branch or at an open pull request's head commit, a malformed PR/SHA/issue, a named PR that is not this branch's open pull request at this commit or a named SHA that is not this commit, or a pull request read that failed) | `changes`, `ci-ok (dispatch)` (fails naming the refusal) |
+| `workflow_dispatch`, branch off `main`, `formal-models-deep`, accepted request `job=formal-models` | `changes`, `formal-models` at depth `deep`, `ci-ok (dispatch)` |
+| `workflow_dispatch`, any refusal (missing `job`, unknown or non-dispatchable job, PR/SHA/issue/check missing on an open pull request's head branch or at an open pull request's head commit, a malformed PR/SHA/issue, a named PR that is not this branch's open pull request at this commit or a named SHA that is not this commit, a pull request read that failed, or `formal-models-deep` off `main` with no `job` or another `job`, beside `two-builds-previous`, or on a tag) | `changes`, `ci-ok (dispatch)` (fails naming the refusal) |
 | `workflow_dispatch`, any ref/inputs, `changes` does not succeed (any step failed before or after `scope`, or `changes` published no outputs) | zero work jobs; `ci-ok` (on exactly main once the ref step wrote) or `ci-ok (dispatch)` fails |
 | non-dispatch (`pull_request`, `merge_group`, `pull_request_review`, `schedule`), `changes` fails at any fault point | the fail-open set for that event and fault point (plus both fallbacks where `tool_fallback` was written before the fault, including a scheduled run after `schedule`) |
 
@@ -1764,6 +1784,33 @@ when that release was tagged. `dispatch-two-builds-same`'s `if:` admits `merge_g
 `pull_request_review`, `schedule`, and a request (`inputs.request != ''`), so the release
 comparison still skips it while a `job=dispatch-two-builds` request runs it.
 
+## A dispatch can run the formal models at deep depth
+
+Off `main`, a deep run is a request of the formal-models job: dispatch `ci.yaml` on a branch with
+`job=formal-models` and `formal-models-deep=true`, and on the head branch of an open pull request,
+or at the head commit of one, with the four values `pull-request`, `head-sha`, `issue` and `check`,
+as every request there (#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table); its
+run name names the job and the four values. Set `formal-models-models` to space-separated model
+IDs, or leave it empty for every model. The scope step refuses a deep dispatch off `main` that
+names no `job` or another `job`, one that names `two-builds-previous` too, and one on a tag, each
+naming the reason; a request runs `formal-models` alone, with `changes` and `ci-ok (dispatch)`, and
+skips the base step, the paths filter and the slow-suite statement, as every request does.
+On `main` the deep dispatch names no `job`: it selects only `formal_models` among filtered jobs and
+is no request, so the router's always-run jobs and final checks still run, and its scope step
+writes `formal_models_deep`, on which the base step, the paths filter and the slow-suite statement
+skip. This limited run reports `ci-ok (dispatch)` and does not change other `ci-ok` checks.
+`.github/scripts/ci-scope.test.sh` and `.github/scripts/ci-router-outputs.test.sh` hold each of
+these, each with a copy of the selector or of ci.yaml without its rule that fails it.
+
+ci-results.yaml's scheduled run, at 03:23 UTC on main, runs at deep the models a program check
+names ([its job formal-models](#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input));
+any other model runs at deep only on such a dispatch.
+Each deep router dispatch has its own workflow-level group: a request's `ci-request-<run id>`, and
+main's `ci-formal-models-deep-<run id>`. At deep depth each leg has a
+concurrency group keyed by ref and the matrix entry's `id` (the model, or `<model>/<leg>` for a
+leg of a depth's `legs`), with `cancel-in-progress: false`. A newer run can replace a pending run
+of the same ref and entry, but never a running one.
+
 ## The commit a change is measured against
 
 The changes job hands the filter generation the commit the run's change lands onto
@@ -1774,12 +1821,17 @@ request, and on the approval-time run of a large one, which runs under pull_requ
 checks out the same merge commit
 (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head), the first parent of the
 merge commit the run checked out, which is main as GitHub merged the branch into it; and on a
-release-comparison `workflow_dispatch` (where neither `every_job` nor `requested_jobs` is set),
+release-comparison `workflow_dispatch` (where none of `every_job`, `requested_jobs` or
+`formal_models_deep` is set),
 its merge base with main
 (#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table). The step "Find the
 commit this run's change is measured against" finds all three with
 .github/scripts/edited-migrations-base.sh, which picks the base of envoy-go-build's migration
 check by the same rule.
+
+At `ci` depth, the models command uses the same base on a pull request, its approval run
+or a merge group. A scheduled run selects all models, as does a router dispatch at `ci` depth
+that starts the job (a request of `formal-models` off `main`, or a dispatch of `main`).
 
 The pull_request event's own `base.sha` is not that commit. It is the commit the branch is based
 on, older than the merge commit's first parent whenever main has moved since: in 98 of the 149
@@ -1808,7 +1860,9 @@ main's tip is that group's head, and the base moves up to it.
 Every step that checks a merge group's change reads this one commit, which
 edited-migrations-base.sh finds: the filter generation and the paths-filter step's `base`,
 envoy-go-build's edited-migrations check and the pmdoc differential that takes its base,
-text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
+text-checks' step "Point origin/main at the commit this run's tree lands onto", the formal-models
+job's step "Select models" (.github/workflows/ci-job-formal-models.yaml), which selects the
+models a change reaches at `ci` depth from it, the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
 merge base for its negative control, the ratchet of dispatch-ui's clone gate
@@ -1854,8 +1908,13 @@ event. A reopen within about a minute of the close can race tests-closed.yaml's 
 tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok. A `workflow_dispatch` that
 names `job` runs in a concurrency group of its own run id and is never cancelled
-(#a-request-runs-in-a-concurrency-group-of-its-own). A dispatched run of a ref other than main
-that names no `job` keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
+(#a-request-runs-in-a-concurrency-group-of-its-own), a branch's deep run of the formal models,
+which names `job=formal-models`, among them. A `formal-models-deep` dispatch that names no `job`
+(the deep run of main, or one the scope step refuses) uses its run id too
+(`ci-formal-models-deep-<run id>`), so that group cancels nothing; see
+[the deep dispatch section](#a-dispatch-can-run-the-formal-models-at-deep-depth) for the legs' own
+groups. A dispatched run of a ref other than main that names neither `job` nor
+`formal-models-deep` keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
 dispatched run, waiting or running: the newer dispatch tests the ref's newer state, and the older
 run's `ci-ok (dispatch)` is required by nothing
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own), so a
@@ -1871,9 +1930,9 @@ cancels the other: the deployment repository's move of Dispatch can read a run o
 Two dispatches of one ref that name the same previous build share a group, and the newer cancels
 the older. Keyed on the ref alone, the second cancelled the first: on 2026-11-29, run 46273103161
 at legion-envoy-v35.60.2, naming legion-envoy-v35.51.1's commit, cancelled that tag's
-release_publish run 46271851086, which named legion-envoy-v35.60.1's. A
-dispatch of main keys on the commit it runs at and is never
-cancelled: each bypass check's run answers for its own push. That one comparison is GitHub's
+release_publish run 46271851086, which named legion-envoy-v35.60.1's. A dispatch of main
+without `formal-models-deep` keys on its commit and is never cancelled: each bypass check's
+run answers for its own push. That one comparison is GitHub's
 `github.ref != 'refs/heads/main'`, which ignores case, so a dispatch of a branch spelled
 refs/heads/Main keys on its commit and is never cancelled either; it errs toward running, and
 the selection reads the ref step's exact shell test, not this. GitHub compares concurrency group
@@ -2809,10 +2868,12 @@ result.
 
 ## What the filter step diffs on a dispatched run
 
-The filter step runs only when none of `every_job`, `two_builds_alone` or `requested_jobs` is set
+The filter step runs only when none of `every_job`, `two_builds_alone`, `requested_jobs` or
+`formal_models_deep` is set
 (.github/ci-notes/ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table), so no
-`workflow_dispatch` (a dispatch of `main`, the release comparison, an accepted request or a
-refusal) runs it: the step is skipped and `ci-scope.sh` selects directly. The step is handed no
+`workflow_dispatch` (a dispatch of `main`, its deep run among them, the release comparison, an
+accepted request or a refusal) runs it: the step is skipped and `ci-scope.sh` selects directly. The
+step is handed no
 `ref`, and a `base` on a merge group alone. On a pull request and an approval call `base` is empty,
 which paths-filter reads as unset, so its files come from the API. On a merge group `base` is the
 base step's commit, main's commit under the group, and the empty `ref` is read as the event's
@@ -2827,10 +2888,10 @@ with `checks: write` and names the run's jobs in it with `actions: read`. The qu
 the one: its post step uses `checks: write` for the `quality-report` check run, and its report
 step reads this job's own record with `actions: read`, for the queue wait its busy limit tests
 (.github/ci-notes/ci.md#the-quality-report-in-the-lint-job). `contents: read` is the checkout's.
-The daemon API contract check reads no pull request: it, or on a merge group the job's step "Find
-main's commit under this merge group", fetches its base from origin with git,
-with no token. The pull request's text is the `pr-title` job's, which declares the scopes its own
-routes read.
+The daemon API contract check reads no pull request: on a pull request the job's base-fetch step,
+and on a merge group its step "Find main's commit under this merge group", fetch its base from
+origin with git, as the check's lazy blob reads do, with no token. The pull request's text is the
+`pr-title` job's, which declares the scopes its own routes read.
 
 ## The census of file classes and the ShellCheck error gate
 
@@ -2861,31 +2922,39 @@ among them, as unknown). To add a class, add its line to .gitattributes and its 
 classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
 and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
-The lint job's step "Check every shell file the change adds or edits with ShellCheck at error
-severity" runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml carries,
-with `--norc --severity=error` over the `shell`-class files that a pull request or a merge group
-adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
-checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The step is written
-inline, with Git, that image and, on a merge group, edited-migrations-base.sh, so it adds no
-script, no harness and no gate file. When the
-change edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class
-file instead, because a reclassified file or a new ShellCheck then reaches files the diff does not
-list. `--norc` and no `-x` make the result for each file depend on that file alone, so once main
-holds no error, the changed files are the whole set that can hold a new one. On a pull request the
-base is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only
-adds files to the set, never removes one. On a merge group it is main's commit under the group,
-which the job's step "Find main's commit under this merge group" found with
-edited-migrations-base.sh for the daemon API contract check too, so both checks measure the group
-from one commit and the group checks the files of every entry ahead of it
-(#the-commit-a-change-is-measured-against); where an earlier failure skipped that step, this step
-finds the commit itself. `!cancelled()` lets the step report beside a failed
-census step or any earlier failed step. When the `shell` class lists no tracked file, the step
-prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census
-step, since every path still has a value, and would leave this step nothing to read and a pass. A
-typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown
-class value. A dispatched run of main skips the step, as it skips the daemon API contract step of
-the same job (`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has
-merged, and no base is there to compare with.
+The lint job's step "Check the daemon API contract: no numbered entry is added or renumbered, an
+entry and its fixture stay, and no file commits a number; then every shell file the change adds or
+edits with ShellCheck at error severity" runs the daemon API contract check when `JOB_STATUS` is
+`success` and then runs ShellCheck 0.11.0, the one the actionlint image of .github/ci-images.yaml
+carries, with `--norc --severity=error` over the `shell`-class files that a pull request or a
+merge group adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the
+checked-out commit, through the pathspec `:(attr:quality-class=shell)`. The ShellCheck half is
+written inline, with Git and that image alone, so it adds no script, no harness and no gate file,
+and it fetches nothing: on a pull request the synchronous base-fetch step before the pool has
+already fetched `BASE` (together with the base commits the contract check and the quality report
+read, in one depth-1 fetch), and on a merge group the job's step "Find main's commit under this
+merge group" has found and fetched it, so no pooled command fetches with a depth. When the change
+edits .gitattributes or .github/workflows/ci-job-lint.yaml, it reads every `shell`-class file
+instead, because a reclassified file or a new ShellCheck then reaches files the diff does not list.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds
+no error, the changed files are the whole set that can hold a new one. On a pull request the base
+is `pull_request.base.sha`, which can be older than the merge ref's first parent: that only adds
+files to the set, never removes one. On a merge group it is main's commit under the group, which
+that step found with edited-migrations-base.sh for the daemon API contract check too, so both
+checks measure the group from one commit and the group checks the files of every entry ahead of it
+(#the-commit-a-change-is-measured-against). That step runs under `!cancelled()`, as this one does,
+so an earlier failure does not skip it; where it found no commit it failed, and ShellCheck refuses
+rather than fetch. The census is a pooled command of its own and cannot stop ShellCheck;
+ShellCheck runs after the contract check whatever its result; and `!cancelled()` lets the step
+queue them after an earlier plain step failed (the bun.lock check, the base step or the base
+fetch). The combined command exits 1 if either half failed. When the `shell` class lists no
+tracked file, ShellCheck prints UNKNOWN and fails: an edit of .gitattributes that leaves the class
+empty passes the census step, since every path still has a value, and would leave this check
+nothing to read and a pass. A typo in one pattern that leaves the class non-empty is the quality
+report's to show, as an unknown class value. A dispatched run of main skips this step, the base
+step and the base-fetch step before it
+(`.github/workflows/ci-job-lint.yaml#check-daemon-api-contract.sh`): the change has merged, and no
+base is there to compare with.
 
 Each container runs one ShellCheck process per file, with `--` before the file's name, and 1 CPU.
 One ShellCheck process holds the memory of every file it read, so a process over many files grows
@@ -2904,7 +2973,7 @@ the step. With no changed `shell` file, xargs runs nothing and the step exits 0.
 
 ## The quality report in the lint job
 
-The last steps of the lint job build tools/quality/cmd/quality and run `quality report`: for each
+The lint job also builds tools/quality/cmd/quality and runs `quality report`: for each
 of eight standard linters (golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl
 and markdownlint), the findings the change adds, removes and keeps, read on the merge commit's
 first parent (the base) and on the merge commit (the head), with the head's tool versions and the
@@ -2922,23 +2991,31 @@ while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` 
 running check run).
 
 The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
-the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
-`timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
-cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
-deadline starts with the report, so it covers the git reads, the base worktree's checkout (a
-partial clone fetches each base blob then) and the queue read as well as the tools. The step
-passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and the report ends earlier
+the merge queue runs none of it. The build step runs synchronously after the Go-using checks are
+queued, while the job's pool works, and the report runs in a second harness pool of its own
+(`$RUNNER_TEMP/harness-pool/quality`, bounded by `--minutes 15` beside the report's own deadline
+of 14 minutes) with its own wait step after the job pool's wait; the build, worktree
+(`quality-head`, .github/ci-notes/ci-job-lint.md#why-the-quality-report-reads-a-worktree-of-head),
+queuing, quality-wait and cancelled-job steps each carry `continue-on-error`, so the report
+overlaps the required checks while a finding, a tool that cannot read its input or a hang never
+fails lint, and ci-ok never depends on the report. The deadline starts with the report, so it
+covers the git reads, the base worktree's checkout (the base commit itself is already in the
+checkout from the job's base-fetch step, and a partial clone fetches each base blob then) and the
+queue read as well as the tools.
+The report passes `--job-timeout` the job's own limit (`JOB_TIMEOUT_MINUTES`), and ends earlier
 where that limit, counted from the job's start, leaves less than 3 minutes for the upload, the
 check and the job's end; the summary names such a deadline, and with no time left each selected
 tool's row is FAILED, naming the job's limit. The job's start is the `started_at` of the record
-the queue read reads; when that read fails, it is the start of the step's Runner.Worker process,
-read from /proc as `.github/scripts/gh-read.sh#_gh_read_deadline` reads it
-(`tools/quality/internal/busy/busy.go#WorkerStart`). With neither, nothing keeps the report
-inside the job's limit, so it sheds the whole-tree tools, as the busy limit below does, and says
-why. The token the step passes reaches the queue read alone: the report takes `GH_TOKEN` out of
-its environment before it starts a tool, git or docker. On a runner (`GITHUB_ACTIONS=true`) the
-report removes none of its worktrees or files, since GitHub throws the runner away, so no cleanup
-runs between the summary and the step's limit. The report's verdict is the check run
+the queue read reads; when that read fails, the report looks for a Runner.Worker process among its
+parents in /proc, as `.github/scripts/gh-read.sh#_gh_read_deadline` does
+(`tools/quality/internal/busy/busy.go#WorkerStart`) — which finds none once the queuing step has
+ended and the pooled process is no longer a child of that step's shell. With neither, nothing
+keeps the report inside the job's limit, so it sheds the whole-tree tools, as the busy limit below
+does, and says why. The token the step passes reaches the queue read alone: the report takes
+`GH_TOKEN` out of its environment before it starts a tool, git or docker. On a runner
+(`GITHUB_ACTIONS=true`) the report removes none of its worktrees or files, since GitHub throws the
+runner away, so no cleanup runs between the summary and its 15-minute bound. The report's verdict
+is the check run
 `quality-report`, posted complete through .github/scripts/post-check-run.sh, which no ruleset
 requires. It is failure when a tool could not read its input, ran past its deadline or was not at
 its pin (a FAILED row), or when a path has no class or one the table does not hold. A failed
@@ -2949,9 +3026,10 @@ files it did not read (a TypeScript or JavaScript file in no tsc program, a Go f
 default build tags leave out); the row keeps the counts of what it read, and the summary names
 each file it did not, so the row is neither clean nor failed. GitHub and the daemon count neutral
 as passed. Otherwise it is success. A new finding never fails it. The report writes the
-conclusion into `conclusion` beside summary.md, and the post step posts failure when the file is
-missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
-check run, so the post step skips a fork's pull request; its job summary still holds the report.
+conclusion into `conclusion` beside summary.md, and the post step (after the quality pool's wait)
+posts failure when the file is missing, as it is when the 15-minute bound ended the report. A
+fork's read-only token cannot post a check run, so the post step skips a fork's pull request; its
+job summary still holds the report.
 
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
@@ -3412,15 +3490,21 @@ the first four hold every slot: the one that generates en_US.UTF-8 where the run
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
 fourteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
-(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+(#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack). text-checks,
+envoy-go-build and lint queue their independent commands the same way, and each job's note says
+which and why:
+.github/ci-notes/ci-job-text-checks.md#which-steps-run-in-the-pool-and-which-stay-plain-steps,
+.github/ci-notes/ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order and
+.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group.
 
 The envoy-go-race-impossible test step starts its four Go test commands, not shell harnesses,
 through the pool and ends with the pool's wait in the same step, since every step those tests need
 comes before it. That job uploads no harness-times record: each command's go test events file
 already holds the start and the end of each test it ran (docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).
 
-Each job that queues shell harnesses (envoy-go-checks, envoy-session-stall and test)
-also keeps a record of when each line of each harness's log was written.
+Each other job that queues commands through the pool (envoy-go-checks, envoy-session-stall, test,
+text-checks, envoy-go-build and lint) also keeps a record of when each line of each harness's log
+was written.
 GitHub stamps a job's log by the line, and a pooled harness's log reaches GitHub only
 when the wait prints it at the end, so the job's log says when the wait printed each line and
 nothing about when the harness wrote it: every shell row of the weekly test inventory had no
@@ -3439,10 +3523,13 @@ record from a part. The step "Upload the harness case
 times" (.github/actions/harness-times-upload, `if: always()`) keeps those files, with each
 entry's name, start, exact end (`.ended`), seconds, status and bound and the wait's count of what it judged, as the
 artifact `harness-times-<the job's check
-run id>` for 90 days, and .github/scripts/harness_case_times.py reads one run's cases out of
-them (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides nothing: the
-stamper reads the log and never the harness, every file the record needs is written so that a
-failure to write it cannot end the recorder, the harness runs in a subshell of its own whose
+run id>` for 90 days (a job with a second pool keeps that pool's directory under
+`$RUNNER_TEMP/harness-pool/`, as lint's `harness-pool/quality`, whose record the artifact holds
+under that directory's name), and .github/scripts/harness_case_times.py reads one run's cases out
+of the top-level pool (docs/testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases). The record decides
+nothing: the stamper reads the log and never the harness, every file the record needs is written
+so that a failure to write it cannot end the recorder, the harness runs in a subshell of its own
+whose
 `times` is the harness's CPU alone (`?` where that cannot be read, never 0), and a stamper that
 fails leaves an incomplete record, which the reader reports as UNKNOWN, and its error output in
 the entry's recorder log, which the wait prints in the harness's group. The upload step has
@@ -3761,9 +3848,8 @@ step runs in legs by area, beside a job of the other steps
 ## Why envoy-go leg 5 installs Quint
 
 Leg 5 runs `modelreplay`, which checks that a Go counter agrees with traces from the pinned Quint and its Rust evaluator.
-It also runs `modelreplay/fixturelock`, which checks that the fixture's Go lock agrees with traces from its Quint model.
-The install step runs only in leg 5 and does not install Java.
-If either package moves to another leg without the install step, its test fails when it cannot find Quint.
+The install step runs only in leg 5 and does not install Java. The `modelreplay/fixturelock` test
+runs in the formal-models fixture leg, which installs its own tools.
 
 ## Why envoy's Go tests run in legs
 
@@ -4454,6 +4540,40 @@ envoy-go's unit step having run them already, so the -run comes from
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
+## What formal-models runs
+
+The select job builds the Go command, validates the manifest, runs the fixed-seed fixture
+simulation once with the pod's arguments, and prints the selected matrix. The tools module's
+unit tests run in text-checks, not here. Model selection compares paths with
+[the router's base](#the-commit-a-change-is-measured-against), uses the dispatch's model
+IDs, or selects every model. A change to a Go comparison's package or import selects the
+model too. When `go list` cannot resolve a comparison's packages, select includes that model
+and prints why. An empty matrix skips the legs. Like every job ci.yaml calls, the select job ends
+with its ci-ok report.
+
+Each entry of the selected matrix runs in a leg of its own.
+A model has one entry, or, where its depth has `legs`, one entry for each leg, which runs with `--leg <name>`.
+The `ci` legs use the bounds and seeds in the manifest and time out after 25 minutes with setup included.
+Deep legs time out after 350 minutes;
+the simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER`
+to choose a shard. One leg's failure does not stop the others.
+
+The leg passes `--enforce-limit` at both depths. If a model reaches its limit for that
+depth, the command stops its runs, reports the limit, and fails the leg. A run in a pod
+or on a person's machine omits the flag, runs each check to its end, and reports each
+model's time against its limit.
+
+Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a
+leg that needs Java installs the pinned JRE and Apalache. Lean legs restore elan and
+check their proofs and axioms. The matrix starts PostgreSQL only for Go tests that need it
+and installs Bun only for a generator that needs it. The command prints its summary to the
+log and to the Actions step summary, and uploads the Go test events on failure as well as
+on success.
+
+All jobs run on the standard `ubuntu-24.04-arm` runner. The limit is 25 minutes for the
+select job and 25 minutes per selected model's leg at `ci` or 350 minutes at `deep`.
+Standard runners in this public repository cost $0 in runner charges.
+
 ## The Lean model of the airlock, and why its fuzz run is two minutes
 
 The Lean model of the airlock and the Go code it covers: the model is built, the axioms the
@@ -4461,9 +4581,11 @@ theorems Axioms.lean names rest on are printed and held to the three Lean's own 
 FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so a change made
 on one side and not on the other fails here rather than in production.
 
-The fuzz run is two minutes, because this is a required check and a required check stays
-short. The ten-minute run the issue's verification asks for is the implementer's recorded
-result on the head that merges, not this job.
+The `ci` depth fuzzes for two minutes because that time counts against the model's five-minute
+limit, which the required CI leg enforces with `--enforce-limit`. The deep run fuzzes for 1,800 seconds.
+The leg restores the Go fuzz corpus at both depths and saves it only at deep depth on main.
+Nothing prunes older corpora:
+[the two fuzz corpus families](ci-caches.md#the-two-fuzz-corpus-families) says how GitHub evicts them.
 
 ## Why the container smoke test is a job of its own
 
@@ -5051,20 +5173,22 @@ record that keeps one check run per name and lets the higher id replace the lowe
 packages/envoy/internal/cistore's does (cistore.go's check-run update), would hold the
 dispatched run's success as the head's ci-ok, and its skipped pr-title as the head's pr-title.
 
-So on such a run the `ci-ok` job is named `ci-ok (dispatch)`, and the reconcile step, "Set every
-other ci-ok on this head to this job's conclusion", is skipped, since every ci-ok that step could
-set is the pull request's or the queue's. On a request (`needs.changes.outputs.requested_jobs`
+So on such a run, and on any dispatch at deep depth (`formal-models-deep`, main's included, whose
+verdict judges formal-models alone), the `ci-ok` job is named `ci-ok (dispatch)`, and the reconcile
+step, "Set every other ci-ok on this head to this job's conclusion", is skipped, since every ci-ok
+that step could set is the pull request's or the queue's, or on main the head's own verdict, which
+a limited verdict must not overwrite. On a request (`needs.changes.outputs.requested_jobs`
 set), `.github/scripts/ci-ok.sh` judges in request mode rather than by `ALWAYS_RUN` and
 `SELECTED_BY`: it fails when `refusal` is set or `changes` did not succeed, requires every job in
 `requested_jobs` that `ci-ok` needs to succeed and every other needed job (including `lint` and
 `priority-conflicts`) to be skipped, and notes that an exempt job in `requested_jobs` is carried by
 its own check run. GitHub evaluates a job's name only when the job runs. `ci-ok` runs on every
-event, so it is `ci-ok` on every run but a dispatch off main, and GitHub evaluates its name when
-the job is queued, after its needs: on scratch run 44872165102 the queued check run 136750697832
-was already named ci-ok. `pr-title` needs `changes` and is skipped on drafts, on requests and
-refusals (`requested_jobs` set), and on any dispatch whose `changes` did not succeed; it runs as
-`pr-title (dispatch)` on a passing dispatch of `main` or the release comparison, `pr-title
-(schedule)` on a scheduled run
+event, so it is `ci-ok` on every run but a dispatch off main or at deep depth, and GitHub evaluates
+its name when the job is queued, after its needs: on scratch run 44872165102 the queued check run
+136750697832 was already named ci-ok. `pr-title` needs `changes` and is skipped on drafts, on
+requests and refusals (`requested_jobs` set), and on any dispatch whose `changes` did not succeed;
+it runs as `pr-title (dispatch)` on a passing dispatch of `main` (its deep run among them) or the
+release comparison, `pr-title (schedule)` on a scheduled run
 (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and `pr-title` on every other run.
 When GitHub skips `pr-title` (on a draft, a request, a refusal, or a failed-`changes` dispatch), it
 leaves the job's name unevaluated, so its check run carries the literal text of the expression and
@@ -5080,11 +5204,11 @@ and `github.ref_name != 'main'` is false for those and for a tag named main too:
 any of them would report ci-ok and run the reconcile step. The changes job's step "Read whether
 this run's ref is exactly refs/heads/main" runs `[ "$GITHUB_REF" = refs/heads/main ]`, whose `=`
 is case-sensitive, and writes is_main=true for exactly that ref and is_main=false for every
-other; the job hands it on as the output `ref_is_main`. ci-ok's name is `${{ github.event_name ==
-'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' ||
-'ci-ok' }}` and the reconcile step's if: is `${{ always() && (github.event_name !=
-'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') }}`. The comparisons left
-are of a fixed event name and of the string the step wrote, which case cannot change. A dispatch
+other. The job hands it on as `ref_is_main`. The name and the reconcile step share one condition:
+`github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')`.
+The name uses the dispatch label when that condition is true. The reconcile step skips when
+the condition is true or the hold step runs. The string comparisons are on fixed event names
+and on the output of the shell step. A dispatch
 whose changes job failed or was cancelled wrote no output, and reads as a dispatch of another
 ref: it is named `ci-ok (dispatch)` and skips the reconcile step, main's included. Evaluated with
 GitHub's expression library (@actions/expressions 0.3.61) and the step run by bash for each ref
@@ -5093,14 +5217,14 @@ shell form reads only exactly refs/heads/main as main.
 
 The dispatched run still reaches its verdict and shows it on the head under its own name, so a
 reader by name finds one ci-ok and one pr-title on a pull request's head, and they are the pull
-request's own. Only a pull request's run and a merge group's, which the ruleset and the queue
-read, and a run on main report ci-ok, and only the first two report pr-title: a run on main posts
-its verdict on main's tip, which is no pull request's head and where a person reading that commit
-looks for it. The name is chosen by the event and the ref of the run alone, so no run has to read
-whether another run exists, and nothing races. check-ci-filters.sh holds both jobs to their one
-`name:` (ci_filter_coverage.py's DISPATCH_NAMES), the reconcile step to its one `if:`
-(RECONCILE_IF), the changes job to the output and the exact step (REF_OUTPUT, REF_STEP_RUN), and
-every other job to a name that can evaluate to neither check.
+request's own. A pull request's run, a merge group's run and the daily run or the bypass check's
+dispatch on main report ci-ok. Only the first two report pr-title: they are the runs the ruleset
+and queue read. Runs on main post their verdict on main's tip, which is no pull request's head.
+No job reads whether another run exists to decide these names. check-ci-filters.sh holds the
+jobs to their names (`.github/scripts/ci_filter_coverage.py#dispatch_name`) and the reconcile step
+to its condition (`.github/scripts/ci_filter_coverage.py#reconcile_condition`). It also holds the
+changes job to its output and exact step (REF_OUTPUT, REF_STEP_RUN). Other jobs cannot use either
+required check name.
 
 ## A cache restore comes before every step that can write a path it names
 
@@ -5113,8 +5237,8 @@ script starts or installs is one the floor takes" runs `bun test scripts/e2e/lib
 and that file runs `go build ./natsversion/cmd/natsfloor` when it loads.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
-ci-caches.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml and
-release.yaml, and those of the architecture-note and spec-file actions. The restores of
+ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
+and release.yaml, and those of the architecture-note and spec-file actions. The restores of
 release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and three setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.
@@ -5190,6 +5314,32 @@ deep}`, with no secrets:, name:, if: or other key. Rule 27 (p) of
 caller runs at the depth ci, and a branch's caller can ask for the depth deep. ci-results.yaml
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
+
+ci-results.yaml's job formal-models runs the checks of model properties: the model each program
+check that names it gives as the first word of its selector, run with the models command
+(tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
+daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
+ci-caches.yaml fills the elan home for and the runner
+[ci.yaml's formal-models job](#what-formal-models-runs) (ci-job-formal-models.yaml) runs the same
+checks on, where each model's limit was measured. Its select step asks the models command for
+the legs of those models before step checks, since rule 27 (j) puts no step between checks,
+tests and upload, and the job installs what a leg needs from that answer: the elan home for a
+Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
+models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
+Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
+saves Bun to the Actions cache on a run of main, while rule 27 (c) admits one save in the file,
+the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
+check and its runner, since such a check gives it no model to run. The job restores the newest
+Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
+it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
+branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes
+an entry: each goes after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves
+at most one entry: the deep probe's run saved one entry of 53,399 bytes.
+Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
+own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
+at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
+runs named in the comment above it. The last line of its step summary names the minutes and
+seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
 
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet

@@ -47,6 +47,15 @@ on:
           the previous build. release-envoy-listener.yaml names the release before each one it tags.
         type: string
         required: false
+      # why: ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
+      formal-models-deep:
+        description: Run formal-models alone at deep depth, on main or beside job=formal-models.
+        type: boolean
+        default: false
+      formal-models-models:
+        description: Space-separated model IDs for the deep run. Leave empty for every model.
+        type: string
+        required: false
       # why: ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       round-trips:
         description: >-
@@ -65,8 +74,8 @@ on:
 # why: ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || format('ci-{0}{1}{2}', github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha, inputs.two-builds-previous && '-' || '', inputs.two-builds-previous) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.job != '') && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.job && format('ci-request-{0}', github.run_id) || format('ci-{0}{1}{2}', github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha, inputs.two-builds-previous && '-' || '', inputs.two-builds-previous) }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.job != '' || inputs.formal-models-deep)) && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
 
 # why: ci.md#why-the-routers-permissions-block-holds-those-two-scopes
 permissions:
@@ -168,7 +177,8 @@ jobs:
       dispatch_two_builds_go: ${{ steps.scope.outputs.dispatch_two_builds_go && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.listener_server_change && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.broker_multiprocess && 'true' || steps.filter.outputs.broker_multiprocess }}
-      airlock_lean: ${{ steps.scope.outputs.airlock_lean && 'true' || steps.filter.outputs.airlock_lean }}
+      # why: ci.md#formal_models-the-formal-models-and-the-code-they-cover
+      formal_models: ${{ steps.scope.outputs.formal_models && 'true' || steps.filter.outputs.formal_models }}
       envoy_smoke: ${{ steps.scope.outputs.envoy_smoke && 'true' || github.event_name != 'pull_request' && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.envoy_e2e_local && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.envoy_session_stall && 'true' || steps.filter.outputs.envoy_session_stall }}
@@ -218,6 +228,7 @@ jobs:
           persist-credentials: false
       # why: ci.md#what-a-dispatched-run-selects-one-job-off-main-and-the-mode-table
       # why: ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
+      # why: ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       # why: ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Read what a scheduled run or a dispatch selects
         id: scope
@@ -229,6 +240,7 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           CHECK: ${{ inputs.check }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
+          FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
           GH_TOKEN: ${{ github.token }}
           STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, for gh-read.sh's wait
@@ -249,7 +261,7 @@ jobs:
       # why: ci.md#the-commit-a-change-is-measured-against
       - name: Find the commit this run's change is measured against
         id: base
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs) }}
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'pull_request_review' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && !steps.scope.outputs.every_job && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.formal_models_deep) }}
         timeout-minutes: 3
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)
@@ -281,14 +293,14 @@ jobs:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         timeout-minutes: 3
-        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
+        if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.formal_models_deep }}
         with:
           predicate-quantifier: some-with-excludes
           filters: ${{ runner.temp }}/ci-filters.yaml
           base: ${{ github.event_name == 'merge_group' && steps.base.outputs.sha || '' }}
       # why: ci.md#the-changes-job-says-what-decided-each-slow-suite
       - name: Say what decided each slow suite on this run
-        if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs }}
+        if: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.requested_jobs && !steps.scope.outputs.formal_models_deep }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -883,17 +895,19 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes
-  airlock-lean:
+  # why: ci.md#what-formal-models-runs
+  formal-models:
     needs: changes
-    if: needs.changes.outputs.airlock_lean == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.formal_models == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
       checks: write
-    uses: ./.github/workflows/ci-job-airlock-lean.yaml
+    uses: ./.github/workflows/ci-job-formal-models.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
+      models: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
 
   # why: ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:
@@ -1127,7 +1141,7 @@ jobs:
   # why: ci.md#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router
   ci-ok:
     # why: ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
-    name: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}
+    name: ${{ github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true') && 'ci-ok (dispatch)' || 'ci-ok' }}
     needs:
       - changes
       - lint
@@ -1172,7 +1186,7 @@ jobs:
       - dispatch-two-builds
       - listener-server-change
       - broker-multiprocess
-      - airlock-lean
+      - formal-models
       - envoy-smoke
       - envoy-e2e-local
       - envoy-session-stall
@@ -1255,7 +1269,7 @@ jobs:
 
       # why: ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

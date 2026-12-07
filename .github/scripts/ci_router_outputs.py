@@ -136,7 +136,9 @@ the caller runs, one row per step, literal matrix combination, course (passing, 
 and assignment of each free read (`steps.<id>.outcome`, `.conclusion` and `.outputs.<name>`,
 `needs.<job>.result` and `.outputs.<name>`, `vars.<name>`, `job.<name>`), as
 `<called job>[<matrix values>]/<step>[<assignment>]=true|false`, with the called job's own `if:`
-among the rows (`<called job>/<job>[<assignment>]=true|false`). --jobs evaluates every top-level
+among the rows (`<called job>/<job>[<assignment>]=true|false`). Literal matrix entries may hold
+objects, whose fields a condition reads as `matrix.<dimension>.<field>`. An expression-driven
+matrix is still refused: this reader does not run the step that writes it. --jobs evaluates every top-level
 job of <workflow> in `needs:` order (with `failure()` read over the job's whole `needs:` closure)
 and prints the id of each job that starts, one per line. --job-if <job> prints `runs=<true|false>`: whether that job of <workflow> runs, its `if:` read as
 GitHub reads a job's, over the `github` context above, the workflow_dispatch inputs and
@@ -202,7 +204,7 @@ MODELLED_ALL_STEPS = re.compile(
     + r"|steps\.[A-Za-z0-9_-]+\.conclusion"
     + r"|vars\.[A-Za-z0-9_-]+"
     + r"|job\.[A-Za-z0-9_-]+"
-    + r"|matrix\.[A-Za-z0-9_-]+",
+    + r"|matrix\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*",
     re.I,
 )
 FREE_READ = re.compile(
@@ -817,6 +819,14 @@ def steps_of(workflow, document, job_id, outputs, context, result):
             name = str(step.get("name") or step.get("id") or step.get("run", "")).strip()
             out.append((name, runs(step, evaluator, f"step {index + 1} of job {called_id} of {called_path.name}")))
     return out
+
+
+def cancel_in_progress(concurrency, evaluator):
+    """Read the boolean or expression without turning YAML false into a truthy string."""
+    value = concurrency.get("cancel-in-progress", False)
+    return truthy(interpolate(value, evaluator) if isinstance(value, str) else value)
+
+
 def called_concurrencies(workflow, document, job_id, outputs, context, result):
     """Evaluate the job-level `concurrency:` of each job in the workflow that `job_id` calls."""
     _, called, passed, _ = called_workflow_and_inputs(workflow, document, job_id, outputs, context, result)
@@ -832,7 +842,7 @@ def called_concurrencies(workflow, document, job_id, outputs, context, result):
             cip = False
         elif isinstance(conc, dict):
             group = text_of(interpolate(conc.get("group", ""), evaluator))
-            cip = truthy(interpolate(conc.get("cancel-in-progress", False), evaluator))
+            cip = cancel_in_progress(conc, evaluator)
         else:
             raise Refused(f"job {called_id} has concurrency: {conc!r}, which is neither a string nor a mapping")
         out.append((called_id, group, cip))
@@ -843,7 +853,7 @@ def print_concurrency(document, evaluator):
     """Print the workflow's own `concurrency:` group and cancel-in-progress, as the run evaluates them."""
     concurrency = document.get("concurrency") or {}
     print(f"group={text_of(interpolate(concurrency.get('group', ''), evaluator))}")
-    print(f"cancel-in-progress={text_of(truthy(interpolate(concurrency.get('cancel-in-progress', False), evaluator)))}")
+    print(f"cancel-in-progress={text_of(cancel_in_progress(concurrency, evaluator))}")
 
 
 def has_embedded_expression(value):
