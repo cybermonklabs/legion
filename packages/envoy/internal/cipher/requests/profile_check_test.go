@@ -296,7 +296,7 @@ func (f *profileFixture) createWith(t *testing.T, details []record.Authorization
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	return f.Create(t.Context(), f.enrollmentID, compact, "")
+	return f.Create(t.Context(), f.enrollmentID, compact, "", nil)
 }
 
 // heldRows counts the request rows, grant rows and credential-request records the broker holds.

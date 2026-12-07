@@ -66,7 +66,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	outsiderSession, outsiderKey := newEnrollment(t, m.Store, "session", "outsider-laptop-"+t.Name(), new(outsider), nil)
 	granted := func(t *testing.T, session string, key *ecdsa.PrivateKey, name string) Request {
 		t.Helper()
-		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs "+name, name), "")
+		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs "+name, name), "", nil)
 		if err != nil || req.State != "granted" || req.GrantID == nil {
 			t.Fatalf("Create(%s) = %+v, %v; want it granted at once", name, req, err)
 		}
@@ -81,7 +81,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 
 	t.Run("an agent-tier shared secret asked for under a restricted operator is denied", func(t *testing.T) {
-		req, err := m.Create(ctx, outsiderSession, signRequest(t, m, outsiderKey, "needs it", "SHARED_FRESH"), "")
+		req, err := m.Create(ctx, outsiderSession, signRequest(t, m, outsiderKey, "needs it", "SHARED_FRESH"), "", nil)
 		if err != nil || req.State != "denied" || req.GrantID != nil || req.Detail == nil ||
 			!strings.Contains(*req.Detail, "SHARED_FRESH: "+policy.ReasonRestrictedMember) {
 			t.Fatalf("Create(SHARED_FRESH) = %+v, %v; want it denied naming %s", req, err, policy.ReasonRestrictedMember)
@@ -89,7 +89,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	})
 
 	t.Run("an ask for a name it holds a grant of is denied and the grant ended", func(t *testing.T) {
-		req, err := m.Create(ctx, outsiderSession, signRequest(t, m, outsiderKey, "needs it again", "SHARED_TOKEN"), "")
+		req, err := m.Create(ctx, outsiderSession, signRequest(t, m, outsiderKey, "needs it again", "SHARED_TOKEN"), "", nil)
 		if err != nil || req.State != "denied" || req.GrantID != nil || req.Detail == nil ||
 			!strings.Contains(*req.Detail, "SHARED_TOKEN: "+policy.ReasonRestrictedMember) {
 			t.Fatalf("Create(SHARED_TOKEN) = %+v, %v; want it denied naming %s", req, err, policy.ReasonRestrictedMember)
@@ -98,7 +98,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 	})
 
 	t.Run("a human-tier ask is denied, not put to anyone", func(t *testing.T) {
-		req, err := m.Create(ctx, outsiderSession, signRequest(t, m, outsiderKey, "needs it", "SHARED_KEY"), "")
+		req, err := m.Create(ctx, outsiderSession, signRequest(t, m, outsiderKey, "needs it", "SHARED_KEY"), "", nil)
 		if err != nil || req.State != "denied" || req.RecordID != nil {
 			t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it denied with no approval record", req, err)
 		}
@@ -144,7 +144,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 		if len(release.Values) != 0 {
 			t.Fatalf("Values(SHARED_TOKEN) while Dispatch is down released %v; want nothing", release.Values)
 		}
-		_, err = m.Create(ctx, unaskedSession, signRequest(t, m, unaskedKey, "needs it while Dispatch is down", "SHARED_OTHER"), "")
+		_, err = m.Create(ctx, unaskedSession, signRequest(t, m, unaskedKey, "needs it while Dispatch is down", "SHARED_OTHER"), "", nil)
 		uncheckable("Create(SHARED_OTHER)", err)
 		if n := requests(); n != before {
 			t.Fatalf("the refused ask left %d requests for the session, want %d", n, before)
@@ -333,7 +333,7 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 					t.Helper()
 					// A federation secret's max-grant is an hour (policytest.FixtureMaxGrant), so
 					// the request names that lifetime.
-					req, err := f.m.Create(ctx, session, signRequestFor(t, f.m, key, 60*60, name), "")
+					req, err := f.m.Create(ctx, session, signRequestFor(t, f.m, key, 60*60, name), "", nil)
 					if err != nil {
 						t.Fatalf("Create(%s): %v", name, err)
 					}
@@ -430,7 +430,7 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	twoNames := func(t *testing.T, person string) (string, string) {
 		t.Helper()
 		session, key := newEnrollment(t, m.Store, "session", person+"-box-"+t.Name(), new(person), nil)
-		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs both", "GONE_SECRET", "KEPT_SECRET"), "")
+		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs both", "GONE_SECRET", "KEPT_SECRET"), "", nil)
 		if err != nil || req.State != "granted" || req.GrantID == nil {
 			t.Fatalf("Create(GONE_SECRET, KEPT_SECRET) for %s = %+v, %v; want it granted at once", person, req, err)
 		}
@@ -442,7 +442,7 @@ func TestARestrictedMembersGrantEndsWhateverItsNames(t *testing.T) {
 	pendingGoneKey := func(t *testing.T, person string) Request {
 		t.Helper()
 		session, key := newEnrollment(t, m.Store, "session", person+"-asks-"+t.Name(), new(person), nil)
-		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs the key", "GONE_KEY"), "")
+		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs the key", "GONE_KEY"), "", nil)
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(GONE_KEY) for %s = %+v, %v; want pending with a record", person, req, err)
 		}
@@ -510,7 +510,7 @@ func TestAnApprovalOfARestrictedMembersOldRequestGrantsNothing(t *testing.T) {
 	pending := func(t *testing.T, person string) (string, Request) {
 		t.Helper()
 		session, key := newEnrollment(t, m.Store, "session", person+"-box-"+t.Name(), new(person), nil)
-		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "")
+		req, err := m.Create(ctx, session, signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "", nil)
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("Create(SHARED_KEY) for %s = %+v, %v; want pending with a record", person, req, err)
 		}
@@ -642,7 +642,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 					t.Fatalf("Values(AWS_KEY) = %+v, %v; want a placeholder release", release, err)
 				}
 				placeholder := release.Airlock.ProxyPassword
-				pending, err := m.Create(ctx, enr, signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "")
+				pending, err := m.Create(ctx, enr, signRequest(t, m, key, "needs the shared key", "SHARED_KEY"), "", nil)
 				if err != nil || pending.State != "pending" || pending.RecordID == nil {
 					t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending with a record", pending, err)
 				}
@@ -678,7 +678,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				})
 
 				t.Run("an ask for a shared agent-tier secret", func(t *testing.T) {
-					req, err := m.Create(ctx, enr, signRequest(t, m, key, "needs it", "SHARED_FRESH"), "")
+					req, err := m.Create(ctx, enr, signRequest(t, m, key, "needs it", "SHARED_FRESH"), "", nil)
 					switch {
 					case pod.restricted && (err != nil || req.State != "denied" || req.GrantID != nil || req.Detail == nil || !strings.Contains(*req.Detail, "SHARED_FRESH: "+policy.ReasonRestrictedMember)):
 						t.Fatalf("Create(SHARED_FRESH) = %+v, %v; want it denied naming %s", req, err, policy.ReasonRestrictedMember)
@@ -688,7 +688,7 @@ func TestARestrictedMembersPodGetsNoSecretAfterTheSettingChanges(t *testing.T) {
 				})
 
 				t.Run("an ask for a name it holds a grant of", func(t *testing.T) {
-					req, err := m.Create(ctx, enr, signRequest(t, m, key, "needs the token again", "SHARED_TOKEN"), "")
+					req, err := m.Create(ctx, enr, signRequest(t, m, key, "needs the token again", "SHARED_TOKEN"), "", nil)
 					if !pod.restricted {
 						if err != nil || req.GrantID == nil || *req.GrantID != heldToken {
 							t.Fatalf("Create(SHARED_TOKEN) = %+v, %v; want grant %s reused", req, err, heldToken)

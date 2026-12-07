@@ -148,7 +148,7 @@ func TestCarriedAnswersADaemonsOwnPodEnrollments(t *testing.T) {
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
 		insertPendingRequest(t, svc, row.ID)
-		if err := svc.Revoke(context.Background(), acme, row.ID.String(), "launcher"); err != nil {
+		if err := svc.Revoke(context.Background(), acme, row.ID.String(), "launcher", nil); err != nil {
 			t.Fatalf("revoke %s: %v", row.ID, err)
 		}
 		if left := readCarryState(t, svc, row.ID); !left.Dormant || left.LiveGrants != 0 || left.Pending != 1 {
@@ -176,7 +176,7 @@ func TestCarriedLeavesOutARowThatCanHandNothingOn(t *testing.T) {
 	t.Run("a row ended for good", func(t *testing.T) {
 		svc, enrol, acme, _ := carriedDaemons(t)
 		row := enrol(acme, session, "acme-pod-1")
-		if err := svc.Revoke(context.Background(), acme, row.ID.String(), "launcher"); err != nil {
+		if err := svc.Revoke(context.Background(), acme, row.ID.String(), "launcher", nil); err != nil {
 			t.Fatalf("revoke %s: %v", row.ID, err)
 		}
 		if left := readCarryState(t, svc, row.ID); !left.Ended || left.Dormant {
@@ -433,7 +433,7 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 		{"ACME's dormant row holding only a pending request", func(t *testing.T, r rig) uuid.UUID {
 			row := r.enrol(r.acme, session, "acme-pod-1")
 			insertPendingRequest(t, r.svc, row.ID)
-			if err := r.svc.Revoke(context.Background(), r.acme, row.ID.String(), "launcher"); err != nil {
+			if err := r.svc.Revoke(context.Background(), r.acme, row.ID.String(), "launcher", nil); err != nil {
 				t.Fatalf("revoke %s: %v", row.ID, err)
 			}
 			return row.ID
@@ -446,7 +446,7 @@ func TestAnEmptyCarriedAnswerHandsTheNextEnrolmentNothing(t *testing.T) {
 		}, true},
 		{"ACME's row ended for good", func(t *testing.T, r rig) uuid.UUID {
 			row := r.enrol(r.acme, session, "acme-pod-1")
-			if err := r.svc.Revoke(context.Background(), r.acme, row.ID.String(), "launcher"); err != nil {
+			if err := r.svc.Revoke(context.Background(), r.acme, row.ID.String(), "launcher", nil); err != nil {
 				t.Fatalf("revoke %s: %v", row.ID, err)
 			}
 			return row.ID

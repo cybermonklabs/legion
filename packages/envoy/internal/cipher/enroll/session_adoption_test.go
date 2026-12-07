@@ -56,7 +56,7 @@ func endsOfTheBox() []endOfTheBox {
 		}},
 		{name: "its launcher revoked it", end: func(t *testing.T, svc *Service, cred Credential, enr Enrollment) {
 			t.Helper()
-			if err := svc.Revoke(context.Background(), cred, enr.ID.String(), "launcher"); err != nil {
+			if err := svc.Revoke(context.Background(), cred, enr.ID.String(), "launcher", nil); err != nil {
 				t.Fatalf("Revoke: %v", err)
 			}
 		}},
@@ -247,7 +247,7 @@ func TestAPendingRequestFiledBeforeTheMoveIsStillPendingUnderTheNewEnrollment(t 
 	cred, old := carryEnrollment(t, svc, issuer, key, "session", "asked-before-the-move")
 	request := insertPendingRequest(t, svc, old.ID)
 
-	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	_, moved := movedTo(t, svc, issuer, key, "session", "asked-before-the-move", "asked-before-the-move-2")
@@ -344,7 +344,7 @@ func TestTheAdoptionTrailNamesBothEnrollments(t *testing.T) {
 	session := "two-grants-move"
 	cred, old := carryEnrollment(t, svc, issuer, key, "session", session)
 	grants := []uuid.UUID{insertLiveGrant(t, svc, old.ID), insertLiveGrant(t, svc, old.ID)}
-	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	_, moved := movedTo(t, svc, issuer, key, "session", session, session+"-2")
@@ -392,7 +392,7 @@ func TestNothingIsAdoptedForAnEmptySessionID(t *testing.T) {
 				t.Fatalf("Create: %v", err)
 			}
 			grant := insertLiveGrant(t, svc, first.ID)
-			if err := svc.Revoke(ctx, cred, first.ID.String(), "launcher"); err != nil {
+			if err := svc.Revoke(ctx, cred, first.ID.String(), "launcher", nil); err != nil {
 				t.Fatalf("Revoke: %v", err)
 			}
 			if left := readCarryState(t, svc, first.ID); left.Dormant || left.LiveGrants != 0 {
@@ -428,7 +428,7 @@ func TestAnAdoptedPredecessorIsNoLongerDormantSoTheCarrySweepTakesNothing(t *tes
 	cred, old := carryEnrollment(t, svc, issuer, key, "session", session)
 	grant := insertLiveGrant(t, svc, old.ID)
 	request := insertPendingRequest(t, svc, old.ID)
-	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	_, moved := movedTo(t, svc, issuer, key, "session", session, session+"-2")

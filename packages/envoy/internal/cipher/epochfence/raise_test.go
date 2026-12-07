@@ -167,7 +167,7 @@ func (r *raiseRig) ask(t *testing.T, subject string, epoch epochfence.Epoch) ask
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := r.machine.Create(ctx, enrollment, signed, "")
+	request, err := r.machine.Create(ctx, enrollment, signed, "", nil)
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on %s", askedSecret, request, err, person)
 	}
@@ -695,7 +695,7 @@ func TestAStaleRequestCommitsNoReplayIdentifier(t *testing.T) {
 	r.raiseAt(t, requests.CreateFencePeeked, 5)
 
 	stale := at(4)
-	refused, err := r.machine.CreateWithEpoch(ctx, enrollment, signed, "", &stale)
+	refused, err := r.machine.Create(ctx, enrollment, signed, "", &stale)
 	var refusal *epochfence.Refusal
 	if !errors.As(err, &refusal) || *refusal != (epochfence.Refusal{Code: epochfence.StaleEpoch, Project: fencedProject, Sent: 4, Fence: 5}) {
 		t.Fatalf("the request at epoch 4, with the raise to 5 committed past its first fence read = %+v, %v; want STALE_EPOCH naming %s, epoch 4 and the fence's 5", refused, err, fencedProject)
@@ -705,7 +705,7 @@ func TestAStaleRequestCommitsNoReplayIdentifier(t *testing.T) {
 	}
 
 	current := at(5)
-	served, err := r.machine.CreateWithEpoch(ctx, enrollment, signed, "", &current)
+	served, err := r.machine.Create(ctx, enrollment, signed, "", &current)
 	if err != nil || served.State != "pending" {
 		t.Fatalf("the same request object sent again at epoch 5 = %+v, %v; want it pending on %s", served, err, person)
 	}
@@ -734,7 +734,7 @@ func TestAStaleAskALiveGrantAnswersEndsNothingBesideIt(t *testing.T) {
 	// The live grant of epoch 4: a request person approves, stamped with that epoch as a request
 	// made with a Legion-Epoch header stores it.
 	ownSigned, _ := signAsk(t, key, brokerAudience, "ACME-1 pays the contractors")
-	own, err := r.machine.Create(ctx, enrollment, ownSigned, "")
+	own, err := r.machine.Create(ctx, enrollment, ownSigned, "", nil)
 	if err != nil || own.State != "pending" || own.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on %s", askedSecret, own, err, person)
 	}
@@ -749,7 +749,7 @@ func TestAStaleAskALiveGrantAnswersEndsNothingBesideIt(t *testing.T) {
 	// object and its record are signed for that broker's address.
 	staleSigned, _ := signAsk(t, key, anotherBroker, "ACME-1 asked of the other broker")
 	r.machine.Audience = anotherBroker
-	stale, err := r.machine.Create(ctx, enrollment, staleSigned, "")
+	stale, err := r.machine.Create(ctx, enrollment, staleSigned, "", nil)
 	r.machine.Audience = brokerAudience
 	if err != nil || stale.State != "pending" || stale.RecordID == nil {
 		t.Fatalf("Create(%s) on %s = %+v, %v; want a pending request with a record", askedSecret, anotherBroker, stale, err)
@@ -758,7 +758,7 @@ func TestAStaleAskALiveGrantAnswersEndsNothingBesideIt(t *testing.T) {
 	signed, obj := signAsk(t, key, brokerAudience, "ACME-1 asks again")
 	r.raiseAt(t, requests.CreateGrantReused, 5)
 	epoch := at(4)
-	refused, err := r.machine.CreateWithEpoch(ctx, enrollment, signed, "", &epoch)
+	refused, err := r.machine.Create(ctx, enrollment, signed, "", &epoch)
 	var refusal *epochfence.Refusal
 	if !errors.As(err, &refusal) || *refusal != (epochfence.Refusal{Code: epochfence.StaleEpoch, Project: fencedProject, Sent: 4, Fence: 5}) {
 		t.Errorf("the request at epoch 4 that the grant of epoch 4 answered, with the raise to 5 committed before the ends beside it = request %q %s, %v; want STALE_EPOCH naming %s, epoch 4 and the fence's 5", refused.ID, refused.State, err, fencedProject)

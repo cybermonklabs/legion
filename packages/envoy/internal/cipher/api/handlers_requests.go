@@ -180,7 +180,7 @@ type createRequestResponse struct {
 // A Legion daemon's pod sends the epoch its daemon leads at in one Legion-Epoch field line
 // (readEpoch, 400 EPOCH_INPUT for a malformed one, before anything else is read). Under a launcher
 // login that proved a ServiceAccount, the request is fenced by that account's fence for the
-// project (requests.Machine.CreateWithEpoch): a lower epoch is 409 STALE_EPOCH, a higher one, or
+// project (requests.Machine.Create): a lower epoch is 409 STALE_EPOCH, a higher one, or
 // any where the account holds no fence row for the project, 409 EPOCH_NOT_RAISED
 // (writeEpochRefusal). Each is a refusal before any decision, as a malformed request's is: it
 // writes no row, its jti's included, mints no check token and reuses no grant, and the broker's
@@ -202,9 +202,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowedWithEpoch(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, epoch)
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, epoch)
 	} else {
-		req, err = s.deps.Machine.CreateWithEpoch(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), epoch)
+		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), epoch)
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
 		return

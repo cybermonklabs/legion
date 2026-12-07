@@ -30,7 +30,7 @@ func TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain(t *testing.
 			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
 		},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "", nil)
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}

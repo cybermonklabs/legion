@@ -76,7 +76,7 @@ func (r *rig) requestSignedElsewhere(t *testing.T, enrollmentID string, key *ecd
 	}
 	current := r.machine.Audience
 	r.machine.Audience = elsewhere
-	created, err := r.machine.Create(t.Context(), enrollmentID, compact, "")
+	created, err := r.machine.Create(t.Context(), enrollmentID, compact, "", nil)
 	r.machine.Audience = current
 	if err != nil || created.RecordID == nil || created.State != "pending" {
 		t.Fatalf("Create under %s = %+v, %v; want a pending request on a record", elsewhere, created, err)

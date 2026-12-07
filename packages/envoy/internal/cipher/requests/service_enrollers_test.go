@@ -42,14 +42,14 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 		m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
 		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-listed-"+t.Name())
 		const want = daemonKey + ": " + policy.ReasonRequesterNotListed
-		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, daemonKey), "")
+		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, daemonKey), "", nil)
 		if err != nil || denied.State != "denied" || denied.GrantID != nil {
 			t.Fatalf("Create(%s, the setting listing legion-daemon=legion-worker) = %+v, %v; want it denied with no grant: the pod asks as legion-worker, never as legion-daemon", daemonKey, denied, err)
 		}
 		if denied.Detail == nil || *denied.Detail != want {
 			t.Fatalf("the denied request's detail = %v, want %q", denied.Detail, want)
 		}
-		granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "")
+		granted, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "", nil)
 		if err != nil || granted.State != "granted" || granted.GrantID == nil {
 			t.Fatalf("Create(%s, the setting listing legion-daemon=legion-worker) = %+v, %v; want it granted at once to the pod that asks as legion-worker", workerKey, granted, err)
 		}
@@ -62,7 +62,7 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 		m.ServiceEnrollers = nil
 		pod, podKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-unset-"+t.Name())
 		const want = workerKey + ": " + policy.ReasonRequesterNotListed
-		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "")
+		denied, err := m.Create(ctx, pod, signRequestFor(t, m, podKey, anHour, workerKey), "", nil)
 		if err != nil || denied.State != "denied" || denied.GrantID != nil {
 			t.Fatalf("Create(%s, the setting unset) = %+v, %v; want it denied with no grant: the pod asks as no service", workerKey, denied, err)
 		}
@@ -101,7 +101,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 
 	unlisted, unlistedKey := newServiceEnrollment(t, m.Store, otherService, workerAccount, "pod-other-launcher")
 	const want = workerKey + ": " + policy.ReasonRequesterNotListed
-	denied, err := m.Create(ctx, unlisted, signRequestFor(t, m, unlistedKey, anHour, workerKey), "")
+	denied, err := m.Create(ctx, unlisted, signRequestFor(t, m, unlistedKey, anHour, workerKey), "", nil)
 	if err != nil || denied.State != "denied" || denied.GrantID != nil {
 		t.Fatalf("Create(%s, a pod other-launcher enrolled, the setting listing legion-daemon=legion-worker alone) = %+v, %v; want it denied with no grant: the pod asks as no service", workerKey, denied, err)
 	}
@@ -110,7 +110,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 	}
 
 	listed, listedKey := newServiceEnrollment(t, m.Store, daemonService, workerAccount, "pod-legion-daemon")
-	granted, err := m.Create(ctx, listed, signRequestFor(t, m, listedKey, anHour, workerKey), "")
+	granted, err := m.Create(ctx, listed, signRequestFor(t, m, listedKey, anHour, workerKey), "", nil)
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(%s, a pod legion-daemon enrolled) = %+v, %v; want it granted at once to the pod that asks as legion-worker", workerKey, granted, err)
 	}

@@ -79,7 +79,7 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 			return secrets.Minted{Value: value, Accounts: accounts, LeftOut: leftOut}, nil
 		},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "", nil)
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}

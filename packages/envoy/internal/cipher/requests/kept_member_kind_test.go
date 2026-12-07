@@ -132,7 +132,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	}
 	granted := func(t *testing.T, s session, name string) string {
 		t.Helper()
-		req, err := m.Create(ctx, s.id, signRequest(t, m, s.key, "needs "+name, name), "")
+		req, err := m.Create(ctx, s.id, signRequest(t, m, s.key, "needs "+name, name), "", nil)
 		if err != nil || req.State != "granted" || req.GrantID == nil {
 			t.Fatalf("Create(%s) = %+v, %v; want it granted at once", name, req, err)
 		}
@@ -159,7 +159,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	// The process before the outage reads ines and outsider, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	released(t, ines, inesGrant, "SHARED_TOKEN", "shared-token-v1", "while Dispatch answers")
-	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
+	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), "", nil); err != nil || req.State != "denied" {
 		t.Fatalf("Create(SHARED_FRESH) under %s while Dispatch answers = %+v, %v; want it denied, a restricted member's", outsider, req, err)
 	}
 
@@ -194,7 +194,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 			if len(release.Values) != 0 {
 				t.Fatalf("the refused release under %s released %v; want nothing", refused.person, release.Values)
 			}
-			_, err = m.Create(ctx, refused.s.id, signRequest(t, m, refused.s.key, "needs it while Dispatch is down", "SHARED_OTHER"), "")
+			_, err = m.Create(ctx, refused.s.id, signRequest(t, m, refused.s.key, "needs it while Dispatch is down", "SHARED_OTHER"), "", nil)
 			requireUncheckable(t, "Create(SHARED_OTHER) under "+refused.person, err, refused.person)
 			if n := requests(refused.s); n != before {
 				t.Fatalf("the refused ask under %s left %d requests, want %d", refused.person, n, before)

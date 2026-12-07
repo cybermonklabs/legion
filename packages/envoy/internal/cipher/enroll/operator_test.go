@@ -36,7 +36,7 @@ func TestEnrollmentOperatorIsThePersonAnEnrollmentActsFor(t *testing.T) {
 	}
 	want(session, aliceLogin, "live")
 	want(pod, "", "live")
-	if err := svc.Revoke(ctx, daemon, pod.ID.String(), "test"); err != nil {
+	if err := svc.Revoke(ctx, daemon, pod.ID.String(), "test", nil); err != nil {
 		t.Fatalf("Revoke(pod): %v", err)
 	}
 	want(pod, "", "once ended")

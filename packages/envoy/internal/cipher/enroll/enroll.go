@@ -2562,20 +2562,14 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 // already revoked — the guard that keeps the audit trail honest: without it a no-op call would
 // still write an "enrollment.revoked" audit row for an enrollment that never transitioned.
 //
-// Revoke is RevokeWithEpoch of a revoke that carries no Legion epoch.
-func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) error {
-	return s.RevokeWithEpoch(ctx, cred, id, by, nil)
-}
-
-// RevokeWithEpoch is Revoke of a launcher that sent a Legion epoch, its Legion-Epoch header
-// (epochfence.FromHeader), nil for none. Its transaction's first statement is the fence of epoch
-// under the account cred's subject proved (epochfence.Check, epochfence.Account), before the
-// ownership rules above: a lower epoch than the fence's is an *epochfence.Refusal of STALE_EPOCH,
-// a higher one, or any where the account holds no fence row for the project, one of
-// EPOCH_NOT_RAISED, and either ends nothing, so no revoke of a lower epoch commits after a raise
-// commits. Nil, and a credential with no subject or one that is no ServiceAccount, revoke as
-// Revoke does.
-func (s *Service) RevokeWithEpoch(ctx context.Context, cred Credential, id, by string, epoch *epochfence.Epoch) error {
+// epoch is the Legion epoch the launcher sent, its Legion-Epoch header (epochfence.FromHeader),
+// nil for none. The transaction's first statement is the fence of epoch under the account cred's
+// subject proved (epochfence.Check, epochfence.Account), before the ownership rules above: a lower
+// epoch than the fence's is an *epochfence.Refusal of STALE_EPOCH, a higher one, or any where the
+// account holds no fence row for the project, one of EPOCH_NOT_RAISED, and either ends nothing, so
+// no revoke of a lower epoch commits after a raise commits. Nil, and a credential with no subject
+// or one that is no ServiceAccount, are not fenced: the rules above alone decide the revoke.
+func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string, epoch *epochfence.Epoch) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err

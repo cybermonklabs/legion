@@ -47,7 +47,7 @@ func epochColumns(e *epochfence.Epoch) (*string, *int64) {
 
 // sameEpoch reports whether two requests were made at one Legion epoch: both at none, or both at
 // the same project and epoch. A live grant is handed back, and a pending request joined, only for
-// a request of the same epoch (CreateWithEpoch), so no grant serves two epochs.
+// a request of the same epoch (Create), so no grant serves two epochs.
 func sameEpoch(a, b *epochfence.Epoch) bool {
 	if a == nil || b == nil {
 		return a == b

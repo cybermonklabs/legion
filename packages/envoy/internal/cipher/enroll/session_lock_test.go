@@ -35,7 +35,7 @@ func TestAnAdoptionReadsItsPredecessorsUnderTheSessionsLock(t *testing.T) {
 			issuer, key := withPodVerifier(t, svc)
 			session := "session-lock-" + uuid.NewString()[:8]
 			cred, old := carryEnrollment(t, svc, issuer, key, "session", session)
-			if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher"); err != nil {
+			if err := svc.Revoke(ctx, cred, old.ID.String(), "launcher", nil); err != nil {
 				t.Fatalf("Revoke: %v", err)
 			}
 			carry := carryPrincipalOf(t, svc, old.ID)

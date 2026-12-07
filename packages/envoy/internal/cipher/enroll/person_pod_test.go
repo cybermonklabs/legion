@@ -407,7 +407,7 @@ func TestAPersonPodLoginEndsItsOwnPodAlone(t *testing.T) {
 				{"the pod of ada's second mapped account", batchPod.ID, ErrNotEnrollingCredential},
 				{"ada's box session", box.ID, ErrOperatorMismatch},
 			} {
-				if err := r.svc.Revoke(ctx, again, tc.id.String(), by); !errors.Is(err, tc.want) {
+				if err := r.svc.Revoke(ctx, again, tc.id.String(), by, nil); !errors.Is(err, tc.want) {
 					t.Errorf("Revoke(%s, enrollment %s) = %v; want %v", tc.name, tc.id, err, tc.want)
 				}
 				if r.revoked(t, tc.id.String()) {
@@ -416,7 +416,7 @@ func TestAPersonPodLoginEndsItsOwnPodAlone(t *testing.T) {
 			}
 			requireLiveGrant(t, r, "after the revoke of ada's box session", box.ID, grant)
 
-			if err := r.svc.Revoke(ctx, again, mine.ID.String(), by); err != nil {
+			if err := r.svc.Revoke(ctx, again, mine.ID.String(), by, nil); err != nil {
 				t.Fatalf("Revoke(its own pod's enrollment) = %v; want it ended", err)
 			}
 			if !r.revoked(t, mine.ID.String()) {
@@ -477,7 +477,7 @@ func TestAStalePersonPodLoginActsOnNothing(t *testing.T) {
 					name string
 					id   uuid.UUID
 				}{{"ada's box session", box.ID}, {"its own pod's enrollment", own.ID}} {
-					if err := r.svc.Revoke(ctx, cred, tc.id.String(), by); !errors.Is(err, ErrOperatorMismatch) {
+					if err := r.svc.Revoke(ctx, cred, tc.id.String(), by, nil); !errors.Is(err, ErrOperatorMismatch) {
 						t.Errorf("Revoke(%s, enrollment %s) under the stale login = %v; want ErrOperatorMismatch", tc.name, tc.id, err)
 					}
 					if r.revoked(t, tc.id.String()) {

@@ -179,7 +179,7 @@ var listsUnderTest = []listUnderTest{
 			return pod, signRequest(t, m, key, reason, "SHARED_KEY")
 		},
 		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-			req, err := m.Create(ctx, pod, object, "")
+			req, err := m.Create(ctx, pod, object, "", nil)
 			if err != nil || req.RecordID == nil {
 				return "", fmt.Errorf("Create(SHARED_KEY) = %+v, %v; want it pending", req, err)
 			}
@@ -203,7 +203,7 @@ var listsUnderTest = []listUnderTest{
 			return pod, signRequest(t, m, key, reason, "SERVICE_KEY")
 		},
 		create: func(ctx context.Context, m *Machine, pod, object string) (string, error) {
-			req, err := m.Create(ctx, pod, object, "")
+			req, err := m.Create(ctx, pod, object, "", nil)
 			if err != nil || req.GrantID == nil {
 				return "", fmt.Errorf("Create(SERVICE_KEY) = %+v, %v; want it granted at once", req, err)
 			}
@@ -720,11 +720,11 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 	t.Run("a row's own read on the pending list", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, key := privatePod(t, m)
-		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "")
+		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the vendor key", "SHARED_KEY"), "", nil)
 		if err != nil || plain.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(SHARED_KEY) = %+v, %v; want pending", plain, err)
 		}
-		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "")
+		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_HUMAN"), "", nil)
 		if err != nil || tagged.RecordID == nil {
 			t.Fatalf("PRIV's pod: Create(PRIV_HUMAN) = %+v, %v; want pending", tagged, err)
 		}
@@ -750,11 +750,11 @@ func TestAReadThatPanicsFailsItsRowClosedAndTheListGoesOn(t *testing.T) {
 	t.Run("a row's own read on the grant list", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		pod, key := privatePod(t, m)
-		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the service key", "SERVICE_KEY"), "")
+		plain, err := m.Create(t.Context(), pod, signRequest(t, m, key, "rotate the service key", "SERVICE_KEY"), "", nil)
 		if err != nil || plain.GrantID == nil {
 			t.Fatalf("PRIV's pod: Create(SERVICE_KEY) = %+v, %v; want it granted at once", plain, err)
 		}
-		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_KEY"), "")
+		tagged, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy", "PRIV_KEY"), "", nil)
 		if err != nil || tagged.GrantID == nil {
 			t.Fatalf("PRIV's pod: Create(PRIV_KEY) = %+v, %v; want it granted at once", tagged, err)
 		}

@@ -171,10 +171,10 @@ var fencedStoreWrites = []struct {
 			return "", err
 		}
 	}},
-	{"enroll.Service.RevokeWithEpoch", 1, func(t *testing.T, r *fenceRig) storeWrite {
+	{"enroll.Service.Revoke", 1, func(t *testing.T, r *fenceRig) storeWrite {
 		id := r.enrolled(t, "pod-uid-revoked").ID.String()
 		return func(ctx context.Context, e *epochfence.Epoch) (string, error) {
-			return "", r.enroll.RevokeWithEpoch(ctx, r.daemon, id, record.LauncherActor(r.daemon.ID.String()), e)
+			return "", r.enroll.Revoke(ctx, r.daemon, id, record.LauncherActor(r.daemon.ID.String()), e)
 		}
 	}},
 	{"oauthstore.Store.RegisterPodSession", 1, func(t *testing.T, r *fenceRig) storeWrite {
@@ -194,7 +194,7 @@ var fencedStoreWrites = []struct {
 	}},
 	// Its first read is the pool's (epochfence.Peek), which runs no hold; the read its
 	// transaction makes is held.
-	{"requests.Machine.CreateWithEpoch", 1, func(t *testing.T, r *fenceRig) storeWrite {
+	{"requests.Machine.Create", 1, func(t *testing.T, r *fenceRig) storeWrite {
 		enrollment, key := r.session(t, daemonSubject)
 		signed, err := record.Sign(key, brokerAudience, []record.AuthorizationDetail{{
 			Type: record.KindAgentSecret, Identifier: askedSecret, Actions: []string{"inject"},
@@ -203,7 +203,7 @@ var fencedStoreWrites = []struct {
 			t.Fatalf("sign the request object: %v", err)
 		}
 		return func(ctx context.Context, e *epochfence.Epoch) (string, error) {
-			request, err := r.machine.CreateWithEpoch(ctx, enrollment, signed, "", e)
+			request, err := r.machine.Create(ctx, enrollment, signed, "", e)
 			return request.ID, err
 		}
 	}},
@@ -220,7 +220,7 @@ var fencedStoreWrites = []struct {
 // commits while the write is held, and the write is refused EPOCH_NOT_RAISED. A write that commits
 // after the raise has committed fails either row.
 //
-// The named controls: move the check in enroll.Service.RevokeWithEpoch to a read on the pool before
+// The named controls: move the check in enroll.Service.Revoke to a read on the pool before
 // its transaction begins, and its row against a raise from 4 fails, since the raise waits for
 // nothing and the revoke commits after it; serve a write that reads no fence row, and each row
 // against the first raise fails, since the write commits after the raise.

@@ -113,15 +113,9 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // same way, since the record a person decides holds the signed object, which names neither the
 // profile nor the target.
 //
-// CreateNarrowed is CreateNarrowedWithEpoch of a request that carries no Legion epoch.
-func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing) (Request, error) {
-	return m.CreateNarrowedWithEpoch(ctx, enrollmentID, compactRequest, sessionID, narrowing, nil)
-}
-
-// CreateNarrowedWithEpoch is CreateNarrowed of a request a daemon made at a Legion epoch, its
-// Legion-Epoch header, nil for none: it is fenced, and stores its epoch, as CreateWithEpoch's
-// request is.
-func (m *Machine) CreateNarrowedWithEpoch(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, error) {
+// epoch is the Legion epoch a daemon made the request at, its Legion-Epoch header, nil for none:
+// the request is fenced, and stores its epoch, as Create's is.
+func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, error) {
 	if m.GitHubAppFieldOff {
 		return Request{}, ErrGitHubAppFieldRefused
 	}

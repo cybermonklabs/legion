@@ -134,7 +134,7 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 		{secret: "SERVICE_KEY", state: "denied"},
 	} {
 		t.Run(want.secret, func(t *testing.T) {
-			req, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", want.secret), "")
+			req, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", want.secret), "", nil)
 			if err != nil || req.State != want.state {
 				t.Fatalf("Create(%s's pod %s, %s) = %+v, %v; want %s", samisPod.person, pod, want.secret, req, err, want.state)
 			}
@@ -166,7 +166,7 @@ func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
-	granted, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "")
+	granted, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "", nil)
 	if err != nil || granted.State != "granted" || granted.GrantID == nil {
 		t.Fatalf("Create(%s's pod %s, %s) = %+v, %v; want it granted at once to the person the list names", samisPod.person, pod, personPodListed, granted, err)
 	}
@@ -185,7 +185,7 @@ func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 	} {
 		t.Run(who.name, func(t *testing.T) {
 			const want = personPodListed + ": " + policy.ReasonRequesterNotListed
-			denied, err := m.Create(ctx, who.enrollment, signRequestFor(t, m, who.key, anHour, personPodListed), "")
+			denied, err := m.Create(ctx, who.enrollment, signRequestFor(t, m, who.key, anHour, personPodListed), "", nil)
 			if err != nil || denied.State != "denied" || denied.GrantID != nil {
 				t.Fatalf("Create(%s %s, %s) = %+v, %v; want it denied with no grant", who.name, who.enrollment, personPodListed, denied, err)
 			}
@@ -228,27 +228,27 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 			ctx := context.Background()
 			m, pod, key := newPersonPodFixture(t)
 
-			auto, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+			auto, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
 			if err != nil || auto.State != "granted" || auto.GrantID == nil || auto.RecordID != nil {
 				t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want an automatic grant to %s's pod %s", auto, err, samisPod.person, pod)
 			}
 			autoGrant := *auto.GrantID
-			asked, err := m.Create(ctx, pod, signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "")
+			asked, err := m.Create(ctx, pod, signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "", nil)
 			if err != nil {
 				t.Fatalf("Create(DEEL_API_KEY): %v", err)
 			}
 			approvedGrant := approveAsPerson(t, m, asked)
-			listedAuto, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "")
+			listedAuto, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "", nil)
 			if err != nil || listedAuto.State != "granted" || listedAuto.GrantID == nil {
 				t.Fatalf("Create(%s) = %+v, %v; want an automatic grant to the person the list names", personPodListed, listedAuto, err)
 			}
-			listedAsked, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListedHuman), "")
+			listedAsked, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListedHuman), "", nil)
 			if err != nil {
 				t.Fatalf("Create(%s): %v", personPodListedHuman, err)
 			}
 			listedApproved := approveAsPerson(t, m, listedAsked)
 
-			reused, err := m.Create(ctx, pod, signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "")
+			reused, err := m.Create(ctx, pod, signRequest(t, m, key, "need it again", "AUTO_TOKEN"), "", nil)
 			if err != nil || reused.ID != auto.ID || reused.GrantID == nil || *reused.GrantID != autoGrant {
 				t.Fatalf("Create(AUTO_TOKEN) again before the change = %+v, %v; want request %s's live grant %s reused", reused, err, auto.ID, autoGrant)
 			}
@@ -259,7 +259,7 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 				t.Fatalf("the policy moved from version %s to %s; this case turns on the version standing still, so that the setting alone opens the re-check", version, now)
 			}
 
-			again, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "")
+			again, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "", nil)
 			if err != nil || again.State != "pending" || again.ID == auto.ID || again.GrantID != nil || again.Approver == nil || *again.Approver != samisPod.person {
 				t.Fatalf("Create(AUTO_TOKEN) after the change = %+v, %v; want a new request pending for %s, not request %s's grant %s reused", again, err, samisPod.person, auto.ID, autoGrant)
 			}
@@ -276,7 +276,7 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 				t.Fatalf("automatic grant %s: revoked_by %q with %d grant.revoked rows; want it refused but not ended", autoGrant, by, audits)
 			}
 
-			shared, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", personPodShared), "")
+			shared, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", personPodShared), "", nil)
 			if err != nil || shared.State != "granted" || shared.GrantID == nil {
 				t.Fatalf("Create(%s) after the change = %+v, %v; want it granted at once", personPodShared, shared, err)
 			}
@@ -304,7 +304,7 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 			}
 
 			if tc.moved {
-				alices, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "ALICE_KEY"), "")
+				alices, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "ALICE_KEY"), "", nil)
 				if err != nil || alices.State != "pending" || alices.GrantID != nil {
 					t.Fatalf("Create(ALICE_KEY) after the move to %s = %+v, %v; want it pending with no grant, as the pod does not act for %s", otherPerson, alices, err, otherPerson)
 				}
@@ -340,11 +340,11 @@ func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 	m, pod, key := newPersonPodFixture(t)
 	since := time.Now().Add(-time.Hour)
 
-	auto, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "")
+	auto, err := m.Create(ctx, pod, signRequest(t, m, key, "need it", "AUTO_TOKEN"), "", nil)
 	if err != nil || auto.State != "granted" || auto.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want an automatic grant", auto, err)
 	}
-	asked, err := m.Create(ctx, pod, signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "")
+	asked, err := m.Create(ctx, pod, signRequest(t, m, key, "ship it", "DEEL_API_KEY"), "", nil)
 	if err != nil {
 		t.Fatalf("Create(DEEL_API_KEY): %v", err)
 	}
@@ -360,7 +360,7 @@ func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
 	}
 
 	delete(m.PodOperators, samisPod.account)
-	after, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "")
+	after, err := m.Create(ctx, pod, signRequest(t, m, key, "need it after the change", "AUTO_TOKEN"), "", nil)
 	if err != nil || after.State != "pending" || after.ID == auto.ID || after.RecordID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) after the setting drops the account = %+v, %v; want a new request pending for %s, not request %s reused", after, err, samisPod.person, auto.ID)
 	}

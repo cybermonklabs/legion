@@ -53,7 +53,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 			m.Judge = func(p PendingRequest) { judged = append(judged, p) }
 			m.SignInOff = true
 
-			req, err := m.Create(ctx, enr, signRequest(t, m, key, tc.reason, tc.secret), "")
+			req, err := m.Create(ctx, enr, signRequest(t, m, key, tc.reason, tc.secret), "", nil)
 			if err != nil {
 				t.Fatalf("Create(%s): %v", tc.secret, err)
 			}
@@ -79,7 +79,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 			if reason == "" {
 				reason = "with a reason this time"
 			}
-			waiting, err := m.Create(ctx, enr, signRequest(t, m, key, reason, tc.secret), "")
+			waiting, err := m.Create(ctx, enr, signRequest(t, m, key, reason, tc.secret), "", nil)
 			if err != nil || waiting.State != "pending" || waiting.RecordID == nil {
 				t.Fatalf("Create(%s) with sign-in on = %+v, %v; want it to wait for its approver", tc.secret, waiting, err)
 			}
@@ -106,7 +106,7 @@ func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 		"the operator's own agent-tier secret": {enr, key, "AUTO_TOKEN", "auto-v1"},
 		"a service's own secret for its pod":   {pod, podKey, "SERVICE_KEY", "service-v1"},
 	} {
-		granted, err := m.Create(ctx, ask.enrollment, signRequest(t, m, ask.key, "", ask.secret), "")
+		granted, err := m.Create(ctx, ask.enrollment, signRequest(t, m, ask.key, "", ask.secret), "", nil)
 		if err != nil || granted.State != "granted" || granted.GrantID == nil || granted.Detail != nil {
 			t.Fatalf("%s: Create(%s) = %+v, %v; want it granted at once", name, ask.secret, granted, err)
 		}
@@ -115,7 +115,7 @@ func TestASignInOffBrokerGrantsWhatThePolicyGrantsAtOnce(t *testing.T) {
 		}
 	}
 
-	both, err := m.Create(ctx, enr, signRequest(t, m, key, "both of them", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	both, err := m.Create(ctx, enr, signRequest(t, m, key, "both of them", "AUTO_TOKEN", "DEEL_API_KEY"), "", nil)
 	if err != nil {
 		t.Fatalf("Create(AUTO_TOKEN, DEEL_API_KEY): %v", err)
 	}
@@ -146,15 +146,15 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	ctx := context.Background()
 	m, enr, key, approver := newFixture(t)
 	other, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-	owned, err := m.Create(ctx, enr, signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "")
+	owned, err := m.Create(ctx, enr, signRequest(t, m, key, "rotating the key", "DEEL_API_KEY"), "", nil)
 	if err != nil || owned.State != "pending" || owned.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want it pending", owned, err)
 	}
-	shared, err := m.Create(ctx, other, signRequest(t, m, otherKey, "reading the shared key", "SHARED_KEY"), "")
+	shared, err := m.Create(ctx, other, signRequest(t, m, otherKey, "reading the shared key", "SHARED_KEY"), "", nil)
 	if err != nil || shared.State != "pending" || shared.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", shared, err)
 	}
-	approved, err := m.Create(ctx, other, signRequest(t, m, otherKey, "approved before", "DEEL_API_KEY"), "")
+	approved, err := m.Create(ctx, other, signRequest(t, m, otherKey, "approved before", "DEEL_API_KEY"), "", nil)
 	if err != nil || approved.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY for the other box) = %+v, %v; want it pending", approved, err)
 	}
@@ -166,7 +166,7 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	// broker still serves its approval page, so this one's sweep must leave it alone.
 	third, thirdKey := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	m.Audience = anotherBroker
-	foreign, err := m.Create(ctx, third, signRequest(t, m, thirdKey, "asked of the other broker", "DEEL_API_KEY"), "")
+	foreign, err := m.Create(ctx, third, signRequest(t, m, thirdKey, "asked of the other broker", "DEEL_API_KEY"), "", nil)
 	m.Audience = testAudience
 	if err != nil || foreign.State != "pending" || foreign.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) for another broker = %+v, %v; want it pending", foreign, err)
@@ -246,7 +246,7 @@ func TestTheSweepOfASignInOffBrokerDeniesWhatAnEarlierRunLeftPending(t *testing.
 	// public URL, writes a request while this pod runs. This pod's next sweep denies it too, as
 	// operate.md says, since no bound a process takes can tell the overlap apart from a restart.
 	m.SignInOff = false
-	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "")
+	fresh, err := m.Create(ctx, enr, signRequest(t, m, key, "asked of a pod with sign-in on", "DEEL_API_KEY"), "", nil)
 	m.SignInOff = true
 	if err != nil || fresh.State != "pending" || fresh.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) on a pod with sign-in on = %+v, %v; want it pending", fresh, err)

@@ -216,9 +216,9 @@ func deniedFor(t *testing.T, what string, request Request, err error, name, reas
 func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), "")
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), "", nil)
 	deniedFor(t, "a request for PRIV_KEY from a session naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
-	request, err = m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "GONE_KEY"), "")
+	request, err = m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "GONE_KEY"), "", nil)
 	deniedFor(t, "a request for GONE_KEY, tagged with a project Dispatch does not hold", request, err, "GONE_KEY", policy.ReasonProjectNotNamed)
 	if strings.Contains(*request.Detail, policy.ReasonProjectMissing) {
 		t.Fatalf("the session was told %q; want project-not-named alone, so a refusal never says whether a project exists", *request.Detail)
@@ -259,7 +259,7 @@ func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
 		t.Fatal("the PRIV pod got no grant")
 	}
 	other, otherKey := newServiceEnrollment(t, m.Store, fixtureService, otherSubject, "pod-team-"+t.Name())
-	request, err := m.Create(t.Context(), other, signRequest(t, m, otherKey, "deploy", "PRIV_KEY"), "")
+	request, err := m.Create(t.Context(), other, signRequest(t, m, otherKey, "deploy", "PRIV_KEY"), "", nil)
 	deniedFor(t, "a request for PRIV_KEY from a pod mapped to TEAM", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 }
 
@@ -279,7 +279,7 @@ func TestAJobPodGetsNoSecretOfAPrivateProjectItsListNames(t *testing.T) {
 		t.Run(pod.list, func(t *testing.T) {
 			asked := &askLog{inner: dispatch}
 			m.Projects = asked
-			request, err := m.Create(t.Context(), pod.enrollmentID, signRequest(t, m, pod.key, "deploy", "PRIV_KEY"), "")
+			request, err := m.Create(t.Context(), pod.enrollmentID, signRequest(t, m, pod.key, "deploy", "PRIV_KEY"), "", nil)
 			deniedFor(t, "a request for PRIV_KEY from the pod of the job list "+pod.list, request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 			_, grantID := grantOf(t, m, pod.enrollmentID, pod.key, "deploy", "TEAM_SHARED")
 			if release, err := m.Values(t.Context(), grantID, pod.enrollmentID, ReleaseCall{}); err != nil || release.Values["TEAM_SHARED"] != "team-shared-v1" {
@@ -344,7 +344,7 @@ func TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed(t *testing.T) {
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	answerFrom(t, m, dispatchRows(privateTeam(fixtureOperator)))
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "TEAM_TOKEN"), "")
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "TEAM_TOKEN"), "", nil)
 	deniedFor(t, "asking again for TEAM_TOKEN after TEAM turned private", request, err, "TEAM_TOKEN", policy.ReasonProjectNotNamed)
 	if by, _ := endedForGood(t, m, grantID); by != GrantEndedActor {
 		t.Fatalf("grant %s revoked by %q, want %q: asking again ends the grant it would have reused", grantID, by, GrantEndedActor)
@@ -363,7 +363,7 @@ func TestK3OutageWithholdsOnlyTaggedSecrets(t *testing.T) {
 	_, tagged := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
 	dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 	dispatch.SetProjectsDown(true)
-	if request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), ""); !errors.Is(err, ErrProjectAccessUnavailable) {
+	if request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_KEY"), "", nil); !errors.Is(err, ErrProjectAccessUnavailable) {
 		t.Fatalf("a request for PRIV_KEY while Dispatch is down = %+v, %v; want ErrProjectAccessUnavailable", request, err)
 	}
 	if release, err := m.Values(t.Context(), tagged, enr, ReleaseCall{}); !errors.Is(err, ErrProjectAccessUnavailable) || release.Values != nil {
@@ -391,7 +391,7 @@ func TestOnlyAPersonWhoSeesTheProjectDecidesItsRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "", nil)
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v; want pending", request, err)
 	}
@@ -417,7 +417,7 @@ func TestOnlyAPersonWhoSeesTheProjectDismissesItsExpiredRequest(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	nameProjects(t, m, enr, privProject)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "", nil)
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v; want pending", request, err)
 	}
@@ -446,17 +446,17 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	privPod, privKey := everyonesPod(t, m, "pod-t-priv", privProject)
-	tagged, err := m.Create(t.Context(), privPod, signRequest(t, m, privKey, "read it", "PRIV_HUMAN"), "")
+	tagged, err := m.Create(t.Context(), privPod, signRequest(t, m, privKey, "read it", "PRIV_HUMAN"), "", nil)
 	if err != nil || tagged.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v", tagged, err)
 	}
 	plain, plainKey := everyonesPod(t, m, "pod-q-plain", "")
-	reasoned, err := m.Create(t.Context(), plain, signRequest(t, m, plainKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "")
+	reasoned, err := m.Create(t.Context(), plain, signRequest(t, m, plainKey, "PRIV-12: rotate the deploy key", "SHARED_KEY"), "", nil)
 	if err != nil || reasoned.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v", reasoned, err)
 	}
 	hashed, hashedKey := everyonesPod(t, m, "pod-h-hashed", "")
-	hashedReason, err := m.Create(t.Context(), hashed, signRequest(t, m, hashedKey, "SHA-256 of the PRIV-12 bundle", "SHARED_KEY"), "")
+	hashedReason, err := m.Create(t.Context(), hashed, signRequest(t, m, hashedKey, "SHA-256 of the PRIV-12 bundle", "SHARED_KEY"), "", nil)
 	if err != nil || hashedReason.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v", hashedReason, err)
 	}
@@ -510,12 +510,12 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 	plainService, plainServiceKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-g-plain-"+t.Name())
 	_, plainGrant := grantOf(t, m, plainService, plainServiceKey, "no issue named", "SERVICE_KEY")
 	keyedPod, keyedKey := everyonesPod(t, m, "pod-o-keyed", "")
-	keyed, err := m.Create(t.Context(), keyedPod, signRequest(t, m, keyedKey, "INFRA-12: rotate the deploy key", "SHARED_KEY"), "")
+	keyed, err := m.Create(t.Context(), keyedPod, signRequest(t, m, keyedKey, "INFRA-12: rotate the deploy key", "SHARED_KEY"), "", nil)
 	if err != nil || keyed.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY, INFRA-12) = %+v, %v; want pending", keyed, err)
 	}
 	plainPod, plainKey := everyonesPod(t, m, "pod-o-plain", "")
-	plain, err := m.Create(t.Context(), plainPod, signRequest(t, m, plainKey, "no issue named", "SHARED_KEY"), "")
+	plain, err := m.Create(t.Context(), plainPod, signRequest(t, m, plainKey, "no issue named", "SHARED_KEY"), "", nil)
 	if err != nil || plain.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY, no issue) = %+v, %v; want pending", plain, err)
 	}
@@ -618,7 +618,7 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 			if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
 				t.Fatalf("AirlockValues: %v", err)
 			}
-			pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, reason, "SHARED_KEY"), "")
+			pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, reason, "SHARED_KEY"), "", nil)
 			if err != nil || pending.RecordID == nil {
 				t.Fatalf("Create(SHARED_KEY) = %+v, %v", pending, err)
 			}
@@ -762,7 +762,7 @@ func TestNoK3CallRunsInsideATransaction(t *testing.T) {
 	if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
 		t.Fatalf("AirlockValues: %v", err)
 	}
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "")
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_HUMAN"), "", nil)
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) = %+v, %v", pending, err)
 	}

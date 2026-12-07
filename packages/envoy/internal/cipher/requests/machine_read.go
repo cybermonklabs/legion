@@ -1801,7 +1801,7 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
 // A grant is a candidate only for a request of the Legion epoch its own request was made at,
-// epoch here, both none included (sameEpoch, CreateWithEpoch): a grant of another epoch is passed
+// epoch here, both none included (sameEpoch, Create): a grant of another epoch is passed
 // over, as one of another target is, so no grant serves two epochs.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, bool, error) {
 	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)

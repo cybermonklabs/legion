@@ -79,7 +79,7 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("record.Sign: %v", err)
 			}
-			request, err := machine.Create(t.Context(), enrollmentID, compact, "")
+			request, err := machine.Create(t.Context(), enrollmentID, compact, "", nil)
 			if err != nil || request.GrantID == nil {
 				t.Fatalf("Create(%s) = %+v, %v; want a grant", c.asked, request, err)
 			}

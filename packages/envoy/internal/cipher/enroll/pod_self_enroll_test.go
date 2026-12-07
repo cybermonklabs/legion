@@ -450,7 +450,7 @@ func TestAReplacedLauncherPodEndsItsPredecessorsEnrollments(t *testing.T) {
 	if next.ID == first.ID {
 		t.Fatalf("the replacement launcher pod took credential %s over, want one of its own", first.ID)
 	}
-	if err := r.svc.Revoke(ctx, next, worker.ID.String(), "launcher:"+next.ID.String()); err != nil {
+	if err := r.svc.Revoke(ctx, next, worker.ID.String(), "launcher:"+next.ID.String(), nil); err != nil {
 		t.Fatalf("the replacement ends its predecessor's enrollment: %v", err)
 	}
 	if !r.revoked(t, worker.ID.String()) {
@@ -468,7 +468,7 @@ func TestALauncherStillEndsItsOwnEnrollments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(a worker pod) = %v", err)
 	}
-	if err := r.svc.Revoke(ctx, cred, worker.ID.String(), "launcher:"+cred.ID.String()); err != nil {
+	if err := r.svc.Revoke(ctx, cred, worker.ID.String(), "launcher:"+cred.ID.String(), nil); err != nil {
 		t.Fatalf("the launcher ends the pod it enrolled: %v", err)
 	}
 	if !r.revoked(t, worker.ID.String()) {
@@ -491,7 +491,7 @@ func TestASelfEnrolledPodEndsNoOtherPodsEnrollment(t *testing.T) {
 		t.Fatalf("Create(the first session pod's own enrollment) = %v", err)
 	}
 	second := r.login(t, selfAccount, "pod-uid-session-two")
-	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String(), nil); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("Revoke(another session pod's enrollment) = %v, want ErrNotEnrollingCredential", err)
 	}
 	if r.revoked(t, mine.ID.String()) {
@@ -523,7 +523,7 @@ func TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment(t *testing.T) {
 		t.Fatalf("Create(the second session pod's own enrollment) = %+v, %v", enr, err)
 	}
 
-	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String(), nil); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("Revoke(another session pod's enrollment) = %v, want ErrNotEnrollingCredential", err)
 	}
 	if r.revoked(t, mine.ID.String()) {
@@ -533,7 +533,7 @@ func TestAPodOfAnAccountInBothListsEndsNoOtherPodsEnrollment(t *testing.T) {
 		t.Fatalf("enrollments naming pod-uid-both-one = %d, want its one live enrollment", got)
 	}
 
-	if err := r.svc.Revoke(ctx, first, mine.ID.String(), "launcher:"+first.ID.String()); err != nil {
+	if err := r.svc.Revoke(ctx, first, mine.ID.String(), "launcher:"+first.ID.String(), nil); err != nil {
 		t.Fatalf("the pod ends the enrollment its own credential made: %v", err)
 	}
 	if !r.revoked(t, mine.ID.String()) {
@@ -568,7 +568,7 @@ func TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount(t *testing.
 	if second.ID != first.ID {
 		t.Fatalf("the second pod's credential = %s, want the first's %s: this schema holds one live credential per account, which is what makes this case reachable", second.ID, first.ID)
 	}
-	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+	if err := r.svc.Revoke(ctx, second, mine.ID.String(), "launcher:"+second.ID.String(), nil); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("Revoke(the first pod's enrollment, by the second pod's login) = %v, want ErrNotEnrollingCredential", err)
 	}
 	if r.revoked(t, mine.ID.String()) {
@@ -579,7 +579,7 @@ func TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount(t *testing.
 	if err != nil {
 		t.Fatalf("Create(the second session pod's own enrollment) = %v", err)
 	}
-	if err := r.svc.Revoke(ctx, second, theirs.ID.String(), "launcher:"+second.ID.String()); err != nil {
+	if err := r.svc.Revoke(ctx, second, theirs.ID.String(), "launcher:"+second.ID.String(), nil); err != nil {
 		t.Fatalf("the second pod ends its own enrollment: %v", err)
 	}
 
@@ -592,7 +592,7 @@ func TestOnTheShippedSchemaAPodEndsNoOtherPodsEnrollmentOfItsAccount(t *testing.
 	if again.ID != first.ID || again.PodUID != "pod-uid-shipped-one" {
 		t.Fatalf("the first pod's login after the takeover = %+v, want credential %s back on its own pod", again, first.ID)
 	}
-	if err := r.svc.Revoke(ctx, again, mine.ID.String(), "launcher:"+again.ID.String()); err != nil {
+	if err := r.svc.Revoke(ctx, again, mine.ID.String(), "launcher:"+again.ID.String(), nil); err != nil {
 		t.Fatalf("the first pod ends its own enrollment after the takeover: %v", err)
 	}
 	if !r.revoked(t, mine.ID.String()) {
@@ -616,7 +616,7 @@ func TestATokenLoginEndsNoEnrollmentOfAnotherServicesPods(t *testing.T) {
 		t.Fatalf("Create(the other service's pod) = %v", err)
 	}
 	ours := r.login(t, launcherAccount, "pod-uid-daemon")
-	if err := r.svc.Revoke(ctx, ours, pod.ID.String(), "launcher:"+ours.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+	if err := r.svc.Revoke(ctx, ours, pod.ID.String(), "launcher:"+ours.ID.String(), nil); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("Revoke(another service's pod) = %v, want ErrNotEnrollingCredential", err)
 	}
 	if r.revoked(t, pod.ID.String()) {

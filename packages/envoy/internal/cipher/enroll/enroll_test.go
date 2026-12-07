@@ -272,7 +272,7 @@ func TestRevokeThenLookupReportsNotLive(t *testing.T) {
 		t.Fatalf("Lookup(before revoke) = live=%v err=%v, want live=true", live, err)
 	}
 
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
@@ -288,7 +288,7 @@ func TestRevokeNonexistentEnrollmentReturnsErrNotLive(t *testing.T) {
 	ctx := context.Background()
 	id := uuid.New().String()
 
-	if err := svc.Revoke(ctx, Credential{}, id, "ada@example.com"); !errors.Is(err, ErrNotLive) {
+	if err := svc.Revoke(ctx, Credential{}, id, "ada@example.com", nil); !errors.Is(err, ErrNotLive) {
 		t.Fatalf("Revoke(nonexistent) = %v, want ErrNotLive", err)
 	}
 
@@ -312,10 +312,10 @@ func TestRevokeTwiceReturnsErrNotLive(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com", nil); err != nil {
 		t.Fatalf("Revoke(first): %v", err)
 	}
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com"); !errors.Is(err, ErrNotLive) {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com", nil); !errors.Is(err, ErrNotLive) {
 		t.Fatalf("Revoke(second) = %v, want ErrNotLive", err)
 	}
 
@@ -343,7 +343,7 @@ func TestRevokeRevokesLiveGrantsUnderEnrollment(t *testing.T) {
 
 	grantID := insertLiveGrant(t, svc, enr.ID)
 
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "ada@example.com", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
@@ -373,7 +373,7 @@ func TestRevokeRefusesWrongOperator(t *testing.T) {
 
 	credA := mintCredential(t, svc, str("alice@example.com"), nil, "alices-box")
 
-	if err := svc.Revoke(ctx, credA, enrB.ID.String(), "alice@example.com"); !errors.Is(err, ErrOperatorMismatch) {
+	if err := svc.Revoke(ctx, credA, enrB.ID.String(), "alice@example.com", nil); !errors.Is(err, ErrOperatorMismatch) {
 		t.Fatalf("Revoke(alice's credential, bob's enrollment) = %v, want ErrOperatorMismatch", err)
 	}
 
@@ -404,7 +404,7 @@ func TestOnlyTheCredentialThatEnrolledAPodEndsItsEnrollment(t *testing.T) {
 		"another service's credential":       mintCredential(t, svc, nil, str("other-service"), "elsewhere"),
 		"a second credential of the service": mintCredential(t, svc, nil, str("legion-daemon"), "cluster"),
 	} {
-		if err := svc.Revoke(ctx, other, enr.ID.String(), "launcher:other"); !errors.Is(err, ErrNotEnrollingCredential) {
+		if err := svc.Revoke(ctx, other, enr.ID.String(), "launcher:other", nil); !errors.Is(err, ErrNotEnrollingCredential) {
 			t.Fatalf("Revoke(%s, pod enrollment) = %v, want ErrNotEnrollingCredential", name, err)
 		}
 		if _, live, err := svc.Lookup(ctx, enr.ID.String()); err != nil || !live {
@@ -412,7 +412,7 @@ func TestOnlyTheCredentialThatEnrolledAPodEndsItsEnrollment(t *testing.T) {
 		}
 	}
 
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "legion-daemon"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "legion-daemon", nil); err != nil {
 		t.Fatalf("Revoke(the enrolling credential, pod enrollment) = %v, want nil", err)
 	}
 	if _, live, err := svc.Lookup(ctx, enr.ID.String()); err != nil || live {
@@ -438,7 +438,7 @@ func TestRevokeRefusesOperatorCredentialForPodEnrollment(t *testing.T) {
 
 	opCred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
 
-	if err := svc.Revoke(ctx, opCred, enr.ID.String(), "ada@example.com"); !errors.Is(err, ErrOperatorMismatch) {
+	if err := svc.Revoke(ctx, opCred, enr.ID.String(), "ada@example.com", nil); !errors.Is(err, ErrOperatorMismatch) {
 		t.Fatalf("Revoke(operator credential, pod enrollment) = %v, want ErrOperatorMismatch", err)
 	}
 	if _, live, err := svc.Lookup(ctx, enr.ID.String()); err != nil || !live {
@@ -564,7 +564,7 @@ func TestCreateRetriesWhenConflictingRowIsRevokedBeforeRecovery(t *testing.T) {
 		if hookCalls > 1 {
 			return // already revoked on the first call; nothing left to race against.
 		}
-		if err := svc.Revoke(ctx, cred, first.ID.String(), "race-test"); err != nil {
+		if err := svc.Revoke(ctx, cred, first.ID.String(), "race-test", nil); err != nil {
 			t.Fatalf("Revoke inside hook: %v", err)
 		}
 	}
@@ -632,7 +632,7 @@ func TestSessionID(t *testing.T) {
 		t.Fatalf("SessionID(noSession) = %q, %v, want empty, nil", got, err)
 	}
 
-	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String())); err != nil {
+	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String()), nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "" {
@@ -695,7 +695,7 @@ func TestRevokeCancelsPendingRequests(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	requestID := insertPendingRequest(t, svc, enr.ID)
-	if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test"); err != nil {
+	if err := svc.Revoke(ctx, cred, enr.ID.String(), "launcher:test", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	if state, by, audits, event := requestState(t, svc, requestID); state != "cancelled" || by != "launcher:test" || audits != 1 || event != "cancelled by launcher:test" {
@@ -879,7 +879,7 @@ func TestEachSlotOfAPodIsAnEnrollmentOfItsOwn(t *testing.T) {
 		t.Fatalf("Create(implementer-g1, a different key) = %v, want ErrAlreadyEnrolled", err)
 	}
 
-	if err := svc.Revoke(ctx, cred, implementerG1.String(), record.LauncherActor(cred.ID.String())); err != nil {
+	if err := svc.Revoke(ctx, cred, implementerG1.String(), record.LauncherActor(cred.ID.String()), nil); err != nil {
 		t.Fatalf("Revoke(implementer-g1): %v", err)
 	}
 	for id, slot := range ids {
@@ -996,7 +996,7 @@ func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
 	if enr, err := r.enrollSession(t, other, workerPodAccount, "pod-uid-worker-other", "worker-g2"); !errors.Is(err, ErrPodNotLaunched) {
 		t.Fatalf("Create(a worker pod under the other-launcher login) = %+v, %v; want ErrPodNotLaunched", enr, err)
 	}
-	if err := r.svc.Revoke(ctx, other, id, "launcher:"+other.ID.String()); !errors.Is(err, ErrNotEnrollingCredential) {
+	if err := r.svc.Revoke(ctx, other, id, "launcher:"+other.ID.String(), nil); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("Revoke(the daemon's worker pod, by the other-launcher login) = %v, want ErrNotEnrollingCredential", err)
 	}
 	if r.revoked(t, id) {
@@ -1007,7 +1007,7 @@ func TestADaemonLoginEndsTheWorkerPodsItEnrolled(t *testing.T) {
 	if second.ID == first.ID {
 		t.Fatalf("the second daemon pod's credential = %s, the first's: the row needs a credential of its own so the end goes through sameLauncher", second.ID)
 	}
-	if err := r.svc.Revoke(ctx, second, id, "launcher:"+second.ID.String()); err != nil {
+	if err := r.svc.Revoke(ctx, second, id, "launcher:"+second.ID.String(), nil); err != nil {
 		t.Fatalf("the second daemon pod ends the worker pod its predecessor enrolled: %v", err)
 	}
 	if !r.revoked(t, id) {

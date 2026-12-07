@@ -57,7 +57,7 @@ func TestATargetOfRepositoriesMintsATokenThatNamesExactlyThem(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(service.Requests())
-			request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.profile, row.locations...), "")
+			request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, row.profile, row.locations...), "", nil)
 			if err != nil || request.GrantID == nil {
 				t.Fatalf("Create(%s, target %v) = %+v, %v; want a grant at once", row.profile, row.locations, request, err)
 			}

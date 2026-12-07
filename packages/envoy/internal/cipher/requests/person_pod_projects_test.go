@@ -53,7 +53,7 @@ func TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt(t *te
 	}
 
 	other, unnamed, unnamedKey := personPodNaming(t, "pod-sami-none")
-	request, err := other.Create(t.Context(), unnamed, signRequest(t, other, unnamedKey, "read it", "PRIV_KEY"), "")
+	request, err := other.Create(t.Context(), unnamed, signRequest(t, other, unnamedKey, "read it", "PRIV_KEY"), "", nil)
 	deniedFor(t, "a request for PRIV_KEY from sami's pod naming no project", request, err, "PRIV_KEY", policy.ReasonProjectNotNamed)
 }
 

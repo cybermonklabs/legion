@@ -220,10 +220,10 @@ func TestOnlyAMachinesOwnCredentialEnrolsItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first machine's session enrollment: %v", err)
 	}
-	if err := svc.Revoke(ctx, credTwo, enrolled.ID.String(), "launcher:two"); !errors.Is(err, ErrNotEnrollingCredential) {
+	if err := svc.Revoke(ctx, credTwo, enrolled.ID.String(), "launcher:two", nil); !errors.Is(err, ErrNotEnrollingCredential) {
 		t.Fatalf("another machine's revoke of this one's session = %v, want ErrNotEnrollingCredential", err)
 	}
-	if err := svc.Revoke(ctx, credOne, enrolled.ID.String(), "launcher:one"); err != nil {
+	if err := svc.Revoke(ctx, credOne, enrolled.ID.String(), "launcher:one", nil); err != nil {
 		t.Fatalf("the machine's own revoke of its session: %v", err)
 	}
 }

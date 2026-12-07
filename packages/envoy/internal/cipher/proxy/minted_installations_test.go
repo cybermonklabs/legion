@@ -110,7 +110,7 @@ func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.Create(t.Context(), enrollmentID, signed, "")
+	request, err := m.Create(t.Context(), enrollmentID, signed, "", nil)
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant at once", request, err)
 	}

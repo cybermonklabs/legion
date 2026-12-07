@@ -113,7 +113,7 @@ func TestARequestRecordsEachNamesProfileDigest(t *testing.T) {
 	t.Parallel()
 	file := proxied("example", "AUTO_TOKEN")
 	m, enr, key := newAirlockFixture(t, file)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "")
+	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read both", "AUTO_TOKEN", "DEEL_API_KEY"), "", nil)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -135,12 +135,12 @@ func TestAChangedProfileEndsTheGrantsItAffects(t *testing.T) {
 	before := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "example"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	changed := policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": "github"}`, `{"name": "SHARED_KEY", "proxy": "slack"}`)
 	m, enr, key := newAirlockFixture(t, before)
-	moved, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the token", "AUTO_TOKEN"), "")
+	moved, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the token", "AUTO_TOKEN"), "", nil)
 	if err != nil || moved.GrantID == nil {
 		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want a grant", moved, err)
 	}
 	// SHARED_KEY is human tier, so its grant comes of an approval; its entry never moves.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "", nil)
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -188,7 +188,7 @@ func TestARequestApprovedAcrossAProfilesChangeIsReleasedUnderTheEntryItWasDecide
 	one, two, three := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY"), proxied("github", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "", nil)
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}
@@ -232,7 +232,7 @@ func TestAGrantDecidedUnderAnotherEntryEndsWhenTheVersionReturnsToTheRequests(t 
 	one, two := proxied("example", "SHARED_KEY"), proxied("slack", "SHARED_KEY")
 	m, enr, key := newAirlockFixture(t, one)
 	// SHARED_KEY is shared and human tier, so its grant comes of a person's approval.
-	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read the shared key", "SHARED_KEY"), "", nil)
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want pending", pending, err)
 	}

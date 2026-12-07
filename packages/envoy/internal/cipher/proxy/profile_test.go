@@ -243,7 +243,7 @@ func (pr *profileRig) grant(t *testing.T, name, target string) (grantID string, 
 }
 
 // grantAt is grant asked at the Legion epoch epoch, as a request a daemon sends with its
-// Legion-Epoch header (requests.Machine.CreateWithEpoch), nil for none.
+// Legion-Epoch header (requests.Machine.Create), nil for none.
 func (pr *profileRig) grantAt(t *testing.T, name, target string, epoch *epochfence.Epoch) (grantID string, released *requests.AirlockRelease) {
 	t.Helper()
 	m := pr.grants.machine.Load()
@@ -257,7 +257,7 @@ func (pr *profileRig) grantAt(t *testing.T, name, target string, epoch *epochfen
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.CreateWithEpoch(t.Context(), pr.enrollmentID, signed, "", epoch)
+	request, err := m.Create(t.Context(), pr.enrollmentID, signed, "", epoch)
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) at epoch %v = %+v, %v; want a grant at once", name, epoch, request, err)
 	}

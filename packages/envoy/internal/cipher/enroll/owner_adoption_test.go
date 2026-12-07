@@ -180,7 +180,7 @@ func TestTheNextPodOfAClaimTakesWhatTheLastOneLeft(t *testing.T) {
 	first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 	request := insertPendingRequest(t, r.svc, first.ID)
 
-	if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+	if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	if left := readCarryState(t, r.svc, first.ID); !left.Ended || !left.Dormant || left.Pending != 1 {
@@ -224,7 +224,7 @@ func TestAResumedSessionGetsItsOwnGrantBackAfterAnotherSessionOfThePersonEnrolle
 	issuer, key := withPodVerifier(t, svc)
 	cred, first := carryEnrollment(t, svc, issuer, key, "session", "ada-session-1")
 	grant := insertLiveGrant(t, svc, first.ID)
-	if err := svc.Revoke(ctx, cred, first.ID.String(), "launcher"); err != nil {
+	if err := svc.Revoke(ctx, cred, first.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
@@ -295,7 +295,7 @@ func TestAnEnrollmentWithNoOwnerKeepsTodaysRule(t *testing.T) {
 	}
 	grant := insertLiveGrant(t, r.svc, old.ID)
 	request := insertPendingRequest(t, r.svc, old.ID)
-	if err := r.svc.Revoke(ctx, launcher, old.ID.String(), "launcher"); err != nil {
+	if err := r.svc.Revoke(ctx, launcher, old.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
@@ -421,7 +421,7 @@ func TestTheNextPodOfAClaimIsWokenForTheRequestItTook(t *testing.T) {
 		t.Fatalf("name the asking session on request %s: %v", named, err)
 	}
 	unnamed := insertPendingRequest(t, r.svc, first.ID)
-	if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+	if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 
@@ -458,7 +458,7 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 			t.Fatalf("request %s hangs off %s before pod A ended, want pod A's %s: a live pod of the claim keeps what it holds", request, holder, first.ID)
 		}
 
-		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 			t.Fatalf("Revoke: %v", err)
 		}
 		if holder := requestHolder(t, r.svc, request); holder != next.ID {
@@ -506,7 +506,7 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 		grant := insertLiveGrant(t, r.svc, first.ID)
 		other := claimPod(t, r, launcher, implementerClaim, "implementer-session-1", "pod-uid-c")
-		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 			t.Fatalf("Revoke: %v", err)
 		}
 		if left := readCarryState(t, r.svc, first.ID); !left.Dormant || left.LiveGrants != 1 {
@@ -547,7 +547,7 @@ func TestTheSameClaimUnderAnotherServiceTakesNothing(t *testing.T) {
 	live := theirPod("other-planner-session-1", "pod-uid-other-a")
 	first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 	grant := insertLiveGrant(t, r.svc, first.ID)
-	if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+	if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	later := theirPod("other-planner-session-2", "pod-uid-other-b")
@@ -602,7 +602,7 @@ func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 		grant := insertLiveGrant(t, r.svc, first.ID)
 		request := insertPendingRequest(t, r.svc, first.ID)
-		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 			t.Fatalf("Revoke: %v", err)
 		}
 		if left := readCarryState(t, r.svc, first.ID); !left.Dormant || left.LiveGrants != 1 || left.Pending != 1 {
@@ -622,7 +622,7 @@ func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 		grant := insertLiveGrant(t, r.svc, first.ID)
 		request := insertPendingRequest(t, r.svc, first.ID)
-		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil); err != nil {
 			t.Fatalf("Revoke: %v", err)
 		}
 		later := claimPod(t, r, theirs, plannerClaim, "other-planner-session-2", "pod-uid-other-b")
@@ -656,7 +656,7 @@ func TestAMachinesGrantStaysWithItsSession(t *testing.T) {
 	first := session("machine-session-1", "machine-box-1")
 	grant := insertLiveGrant(t, r.svc, first.ID)
 	sibling := session("machine-session-2", "machine-box-2")
-	if err := r.svc.Revoke(ctx, machine, first.ID.String(), "launcher"); err != nil {
+	if err := r.svc.Revoke(ctx, machine, first.ID.String(), "launcher", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	if left := readCarryState(t, r.svc, first.ID); !left.Dormant || left.LiveGrants != 1 {
@@ -821,7 +821,7 @@ func TestAnEndOfAPodWaitsForAReleaseHoldingItsGrant(t *testing.T) {
 				t.Fatalf("hold grant %s for share, as a release's last check does: %v", grant, err)
 			}
 			ended := make(chan error, 1)
-			go func() { ended <- r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher") }()
+			go func() { ended <- r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher", nil) }()
 			pid := release.Conn().PgConn().PID()
 			var early error
 			waited := testwait.Until(t, "the end to wait behind the release, or answer", func() (bool, bool) {

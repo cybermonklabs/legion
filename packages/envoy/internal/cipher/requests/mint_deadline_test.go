@@ -86,7 +86,7 @@ func TestAMintUnderTheReleasesBoundStartsNoRetryItCannotFinish(t *testing.T) {
 	machine.Minters = map[string]Minter{
 		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "BOUNDED_LOGIN"), "")
+	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "BOUNDED_LOGIN"), "", nil)
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
 	}

@@ -261,7 +261,7 @@ func TestTheTimeNoBrokerServedIsGivenBackToTheLeasesItRanOut(t *testing.T) {
 	before := r.enroll(t, "box-ran-out-before")
 	revoked := r.enroll(t, "box-revoked")
 	capped := r.enroll(t, "box-capped")
-	if err := r.svc.Revoke(ctx, r.cred, revoked, "ada@example.com"); err != nil {
+	if err := r.svc.Revoke(ctx, r.cred, revoked, "ada@example.com", nil); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	r.exec(t, `update broker_serving set last_serving_at = now() - $1::interval`, outageGap)
