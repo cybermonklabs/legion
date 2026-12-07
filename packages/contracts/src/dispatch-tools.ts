@@ -1164,10 +1164,6 @@ const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
  *  it out of reach of the commands, an architecture source saved and never synced. */
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-/** The cross-field check of the two tools that add, list and remove a project's sources,
- *  `dispatch_architecture_source` and `dispatch_spec_source`: add names `repo` as owner/name
- *  (SOURCE_REPO_PATTERN) and a branch that is not blank, remove names `repo` alone, and list
- *  names neither. */
 const sourceActionValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { action, repo, branch } = value as {

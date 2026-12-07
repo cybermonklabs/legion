@@ -1322,8 +1322,7 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
-// it; `dispatch projects` marks each project that has it on. Each case drives `executeDispatchTool`
-// over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
+// it; `dispatch projects` marks each project that has it on.
 describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
   test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
     const { result, requests } = run(
@@ -1394,8 +1393,7 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
 
 // `dispatch spec-source --action list` reads `GET /api/v1/projects/{key}/spec-sources` and prints
 // each source as `repo@branch`, and `--action remove` sends `DELETE` of the source's path with no
-// body, since that route acts as the person the credential names. Each case drives
-// `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
+// body, since that route acts as the person the credential names.
 describe("dispatch spec-source list and remove", () => {
   test("list of a project that names none sends GET and says so", async () => {
     const { result, requests } = run(
@@ -1451,11 +1449,8 @@ describe("dispatch spec-source list and remove", () => {
   });
 });
 
-// `dispatch architecture-source --action add` saves a source with `PUT` of its path as the
-// session, `--action list` reads `GET /api/v1/projects/{key}/architecture-sources` and prints each
-// source with what its last import left, and `--action remove` sends `DELETE` of the source's path
-// with the actor alone, which that route requires. Each case drives `executeDispatchTool` over the
-// shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
+// `dispatch architecture-source --action remove` sends the actor alone, which the DELETE route
+// requires.
 describe("dispatch architecture-source add, list and remove", () => {
   /** The one refusal of a call whose fields do not fit its action: the message of the
    *  contract's shared `sourceActionValidation`. */

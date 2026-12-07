@@ -640,9 +640,6 @@ export function plansBody() {
   };
 }
 
-/** One architecture source as the architecture-source routes answer it: acme/infra of CORE on
- *  main, imported at commit abc1234 with three components and no error, with `fields` in place of
- *  its own where a case needs another source or another state of its import. */
 export function architectureSource(fields: Partial<ArchitectureSource> = {}) {
   return {
     project: "CORE",

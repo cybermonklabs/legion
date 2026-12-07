@@ -3,9 +3,6 @@ import { commandLine } from "../dispatch-command";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
-/** One architecture source as `dispatch architecture-source --action list` prints it: the
- *  repository and its branch, the commit its last import took or that none did, how many
- *  components it projects, and its last import's error where it has one. */
 function sourceLine(source: ArchitectureSource): string {
   const commit =
     source.last_commit === null ? "no commit imported" : `commit ${source.last_commit}`;
