@@ -2940,7 +2940,7 @@ The guide layout step in `tooling-checks` still runs the tests with Bun.
 
 Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the lint job to claim the
 build's go command, and no gate file is added for it, since no new Python file is: the Run is in
-.github/ci-gates/lint.go_notices.py, one of the job's two gates. So a change to the quality
+.github/ci-gates/lint.go_notices.py, one of the job's three gates. So a change to the quality
 command's own closure also runs the notices step and the release-path check. The tools module's
 unit tests run in the text-checks job and block like any test; the ones that need a real linter
 skip there (no step sets QUALITY_REQUIRE_TOOLS), since the report's own run on every pull request
@@ -3023,6 +3023,85 @@ the shared filter: it now also selects every file that sits beside the Go files 
 Dispatch's server builds from and every file they embed (cmd/dispatch/README.md among them), so a
 change to one of those, or to the configuration, also runs the notices step and the release-path
 check.
+
+## The Go daemon keeps its code rules
+
+The lint job's step "The Go daemon keeps its code rules" runs golangci-lint from packages/daemon
+over `./...`, every package of the module, with the configuration
+`packages/daemon/.golangci-rules.yml`. Four tests read the module's Go source to hold a rule that a
+linter can hold, and dispatch://INFRA-4333 moved each rule into that file and deleted the test:
+
+- placement: a test takes a temporary directory of its own from internal/testtmp. forbidigo
+  refuses os.TempDir and os.MkdirTemp in a test file, and an exclusion admits an os.MkdirTemp call
+  whose line opens its first argument with an empty string or with no string literal, the
+  placement the module's tests may use. internal/testtmp and roleTempDir of
+  internal/shim/socketpath_test.go keep a directory of their own on purpose.
+- classify: internal/classify, the pure decision package, imports sort, time, internal/phase and
+  internal/record alone. depguard refuses any other import.
+- clock: the Claude Code bridge, internal/claudebridge, waits only on its Config.Clock, which a
+  test moves. forbidigo refuses there the sleeps and the waits with a timeout of time, context,
+  syscall and golang.org/x/sys/unix, the timeout fields of net and net/http, and every deadline
+  method; exclusions admit the wall clock's own After and a deadline call with exactly
+  time.Now(), which unblocks at once.
+- scope: commitHooksKey, the key a commit scope lives under, and noCommitGrace, the outcome
+  read's mark, are named only by their owners in internal/store. forbidigo refuses every other
+  use.
+
+The transaction boundary test, internal/textcheck's TestNoTransactionOrStatementBypassesTheBoundary,
+stays a test: a linter cannot hold the whole of its rule, which follows a transaction body's
+context and reads a receiver by whether it implements pgx.Tx.
+
+Each place a rule admits is an exclusion of its own: its path, a text that names the use and,
+where the test admitted the use in one function or with one argument, a source that is that
+line's text, so a new use in that file fails the step as it would in any other. The configuration
+writes beside each rule what its test held that the rule does not: an admitted use is read by its
+line where the test read its function or its argument, a selector on a value of an unnamed type is
+not read, and the classify test's demand that the package keep importing time and
+internal/record is gone, since a linter refuses an import and cannot require one. A
+`//nolint` comment silences a finding, where no test admitted one. golangci-lint warns of an
+exclusion that no finding matches (`warn-unused`), which tells that the use it admitted is gone;
+two of the rules that give a forbidigo rule its files say beside them that they match nothing,
+and their warnings name no stale exclusion. Nothing in CI plants a use to show that a rule can
+still fail.
+
+The configuration sets `run.tests` to true, since the placement rule reads the test files, and
+`run.build-tags` to e2e, since it reads the e2e-tagged live proofs too, as the placement test
+did. Each other rule leaves the test files out by its own file list. On linux two test files stay
+unread, since no build there compiles them; the configuration names them.
+
+It is a step of the lint job, not a job of its own, for the reason the boundary step is
+(.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages): a lint check runs on every
+pull request and in every merge group, and the lint job already does, with Go set up.
+
+It runs under the typecheck filter: when that filter matched, or when `changes` did not succeed.
+The typecheck job's filter is computed from what its vet of the daemon module with `-tags e2e`
+reads, the module's packages and their tests, which is what golangci-lint loads with this
+configuration; so a change to a test file alone selects the step, as the placement rule needs,
+where go_notices, which leaves the test files out, would not. The lint job takes that filter as
+its input `typecheck`, beside `go_notices`. The step comes after the go-notices restore, since its
+go commands write the module cache that restore names
+(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+On a run where go_notices matched too, it reads the modules that entry holds; on a run where only
+typecheck matched, as on a change to test files alone or to a file under packages/daemon that is
+no Go or module file (the typecheck gate reads the whole directory), the restore did not run, and
+the step downloads the modules golangci-lint loads and builds golangci-lint itself.
+
+It reads golangci-lint's version from
+`tools/quality/internal/tools/golangci.go#GolangciVersion` and installs it as the boundary step
+does, from the same script lines, `.github/scripts/ci_job_reads.py#GOLANGCI_INSTALL`, into the
+directory the quality report runs that version from. The two steps run one after the other and
+both end before the report starts
+(.github/ci-notes/ci-job-lint.md#why-the-daemon-rules-step-runs-after-the-boundary-step-and-before-the-quality-report).
+
+Rule 4 of .github/scripts/check-ci-filters.sh needs a Run of a gate on the job to claim each go
+command a step starts. `.github/ci-gates/lint.typecheck.py#GATE`, a gate of the typecheck filter
+on the lint job, pins the step whole, to `.github/ci-gates/lint.typecheck.py#RULES_SCRIPT`, with
+one Run that stands for what golangci-lint loads: a vet (mode `vet`, tags `e2e`) of `./...` in
+packages/daemon, which compiles the packages and their tests and runs nothing, the typecheck
+job's own Run. The gate reads the configuration and the pin file too, so a change to either
+selects the step. The cost of the shared filter: the gate's reads join it, so a change to the
+configuration, to the pin file, to .github/workflows/ci-job-lint.yaml or to the gate file also
+runs the typecheck job; the Run adds no Go file to it.
 
 ## Why every Biome step prints every warning and error
 

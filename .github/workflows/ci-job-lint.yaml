@@ -25,10 +25,11 @@ name: CI job lint
 # none of those three fetches a commit. Before the five commands that run go: setup-go and the
 # go-notices restore, since each pooled command takes the PATH the steps before it left, and no go
 # command may write the module cache while the restore extracts into it. The quality report's
-# build, the boundary step (golangci-lint over Dispatch's server) and the worktree of HEAD the
-# report reads are plain steps after those five are queued, and run while they do. The boundary
-# step ends before the report is queued, since both install golangci-lint into one directory and
-# run it; the report reads that worktree and writes nothing in the checkout.
+# build, the boundary step (golangci-lint over Dispatch's server), the daemon rules step
+# (golangci-lint over the Go daemon) and the worktree of HEAD the report reads are plain steps
+# after those five are queued, and run while they do. The two golangci-lint steps run one after
+# the other and end before the report is queued, since all three install golangci-lint into one
+# directory and run it; the report reads that worktree and writes nothing in the checkout.
 # The report-only quality report runs in a second pool of its own, in
 # $RUNNER_TEMP/harness-pool/quality, a directory the job's pool does not read, with a wait of its
 # own under continue-on-error: it runs beside the required checks, and nothing it does, a failure,
@@ -49,14 +50,20 @@ on:
       changes-result:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.result`: the two notices steps, the
-          release-path check and the boundary step below run when `changes` did not succeed, as
-          they do in ci.yaml.
+          release-path check, the boundary step and the daemon rules step below run when
+          `changes` did not succeed, as they do in ci.yaml.
         type: string
         required: true
       go_notices:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps, the
           release-path check and the boundary step below run when that filter matched.
+        type: string
+        required: true
+      typecheck:
+        description: >-
+          `.github/workflows/ci.yaml#needs.changes.outputs.typecheck`: the daemon rules step below
+          runs when that filter matched.
         type: string
         required: true
 
@@ -521,6 +528,28 @@ jobs:
           [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
           GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
           "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...
+
+      # The Go daemon keeps the code rules a linter can hold, which tests that read its source held
+      # before: golangci-lint, at the version
+      # `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
+      # packages/daemon/.golangci-rules.yml over every package of the module, its tests and its
+      # e2e-tagged live proofs included, refuses a test that places a temporary directory of its own,
+      # an import of internal/classify beyond its four, a wall-clock wait in the Claude Code bridge,
+      # and a commit scope's key or the outcome read's mark named outside their owners, and this
+      # step blocks. It runs where the typecheck job runs, since it reads what that job's vet reads,
+      # and after the go-notices restore, since its go commands write the module cache that restore
+      # names. A plain step right after the boundary step and before the quality report is queued, so
+      # no two of the three golangci-lint runs of this job run at once.
+      # why: .github/ci-notes/ci.md#the-go-daemon-keeps-its-code-rules
+      # why: .github/ci-notes/ci-job-lint.md#why-the-daemon-rules-step-runs-after-the-boundary-step-and-before-the-quality-report
+      - name: The Go daemon keeps its code rules
+        if: inputs.changes-result != 'success' || inputs.typecheck == 'true'
+        working-directory: packages/daemon
+        run: |
+          version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+          GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+          "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-rules.yml ./...
 
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       # A plain step after the go-notices restore, which runs while the pool works: it writes only

@@ -2,9 +2,9 @@
 #
 # The lint job's quality report builds tools/quality/cmd/quality in its step QUALITY_BUILD_STEP, which
 # runs on every pull-request run and which no filter gates. Rule 4 of check-ci-filters.sh needs a Run
-# of a gate on job lint to claim that go command, and this file holds one of the job's two gates, so
-# the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
-# the notices step. The tools module's tests run in the text-checks job (text-checks.py).
+# of a gate on job lint to claim that go command, and this file holds one of the job's three gates,
+# so the Run is here: the go_notices filter gains the command's own closure, and a change to it also
+# runs the notices step. The tools module's tests run in the text-checks job (text-checks.py).
 #
 # The lint job's boundary step BOUNDARY_STEP runs under the notices step's condition, so its gate is
 # this filter too, and its go commands are claimed here: an exact entry, since its version read,

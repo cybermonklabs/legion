@@ -70,7 +70,8 @@ type Config struct {
 	// inboxFlushTimeout and flushTimeout, and a turn report's reportTimeout. Nil is the wall
 	// clock, which is what a pane's bridge runs on; a test gives a clock of its own, so a row reads
 	// the stop against those bounds by moving the clock, not by how long a loaded machine took.
-	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
+	// No other wall-clock wait is in the bridge (the clock rules of
+	// packages/daemon/.golangci-rules.yml).
 	Clock Clock
 }
 

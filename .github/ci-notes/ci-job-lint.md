@@ -21,11 +21,12 @@ since every command that runs `go` takes the PATH and cache they leave. The daem
 check and ShellCheck share one pooled command: the contract check runs only while `JOB_STATUS` is
 `success`, then ShellCheck whatever the contract check did, and the command fails when either
 failed. The citation check's test and check share one command (`&&`, so the check runs only when its
-test passes). The quality report's build, the boundary step and the report's worktree step stay
-plain steps after those five are queued, and the report runs in a second pool of its own
-(`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own `continue-on-error` wait after
-the job pool's wait, so it overlaps the required checks without entering their verdict. Both waits
-come before the quality-report upload and check-run post, and before "Keep the bun test reports".
+test passes). The quality report's build, the boundary step, the daemon rules step and the
+report's worktree step stay plain steps after those five are queued, and the report runs in a
+second pool of its own (`$RUNNER_TEMP/harness-pool/quality`, `--minutes 15`) with its own
+`continue-on-error` wait after the job pool's wait, so it overlaps the required checks without
+entering their verdict. Both waits come before the quality-report upload and check-run post, and
+before "Keep the bun test reports".
 
 ## Why the quality report reads a worktree of HEAD
 
@@ -65,6 +66,23 @@ behind another (`.github/scripts/harness-pool.sh`), so a pooled step could not b
 report. The cost falls on a pull request, where the report runs: the report starts later by the
 step's time, 63 to 86 seconds in main's merge-group runs 47610493585, 47610495976 and 47607816069.
 A merge group runs no report, and there the step only overlaps the pool.
+
+## Why the daemon rules step runs after the boundary step and before the quality report
+
+The daemon rules step, "The Go daemon keeps its code rules", installs golangci-lint into the
+directory the boundary step installs it into and the quality report runs it from, and runs it. So
+each reason the boundary step ends before the report starts (above) holds for it too: a report
+started during its install could delete or replace the binary it then runs, and a second
+golangci-lint run started while one holds `golangci-lint.lock` fails. The step is therefore a
+plain step after every pooled command is queued, right after the boundary step and before the
+worktree and report steps. A job runs its plain steps one at a time, so it starts once the
+boundary step has ended and ends before the report starts, and no two of the job's three
+golangci-lint runs overlap. Its install, after the boundary step's on a run where both run, builds
+the same version again and writes the binary over the one the boundary step ran and no longer
+runs; on a run where only the typecheck filter matched, the boundary step is skipped and this
+step's install is the job's first. The cost falls on a pull request, where the report runs: the
+report starts later by this step's time as well, which no run has measured yet. A merge group
+runs no report, and there the step only overlaps the pool.
 
 ## Why every buildx step skips the builder's teardown
 

@@ -1,0 +1,258 @@
+# golangci-lint's configuration for the code rules of this module that a linter can hold. The lint
+# job's step "The Go daemon keeps its code rules" (.github/workflows/ci-job-lint.yaml) runs it from
+# this directory, with the golangci-lint that GolangciVersion in
+# tools/quality/internal/tools/golangci.go pins:
+#
+#   golangci-lint run -c .golangci-rules.yml ./...
+#
+# Any finding fails the step, and with it the lint job (.github/ci-notes/ci.md, "The Go daemon
+# keeps its code rules"). The root .golangci.yml is the quality report's, which only reports; this
+# file is the one that blocks.
+#
+# Four rule sets, each moved here from a test that read the module's Go source
+# (dispatch://INFRA-4333):
+#
+#   placement  a test takes its temporary directory from internal/testtmp
+#              (internal/testtmp's TestNoTestFilePlacesATemporaryDirectoryOfItsOwn);
+#   classify   internal/classify imports sort, time, internal/phase and internal/record alone
+#              (internal/textcheck's TestClassifyImportsArePure);
+#   clock      the Claude Code bridge waits only on its Config.Clock
+#              (internal/claudebridge's TestTheBridgeWaitsOnlyOnItsClock);
+#   scope      a commit scope's key and the outcome read's mark are named only by their owners
+#              (internal/store's TestOnlyTransactOpensACommitScope,
+#              TestOnlyTheOutcomeReadWaivesTheCommitGrace and TestTheScopeGuardsListEveryPlantedUse).
+#
+# The transaction boundary (internal/textcheck's TestNoTransactionOrStatementBypassesTheBoundary)
+# stays a test: a linter cannot hold the whole of its rule, which follows a transaction body's
+# context and reads a receiver by whether it implements pgx.Tx.
+#
+# Each rule set says below what its test held that it no longer holds. Three things none of them
+# holds: a //nolint comment on a line silences a finding there, where no test admitted one; nothing
+# in CI shows any longer that a rule can fail, as each test's planted sources did, so a change that
+# leaves a rule matching nothing passes unseen unless it also leaves an exclusion below unused; and
+# a test named each offence with its function, where a finding names its file and line.
+#
+# Each rule names its own files here, not through the step's package patterns: the step loads every
+# package of the module with its tests, and a rule keeps to its files whatever the step loads.
+# depguard's rule has a files list. forbidigo has none, so the first exclusion rules below, each
+# matching one rule set's messages, drop that set's findings outside its files. After them, each
+# place a rule admits is excluded by its path, by a text that names the use, and, where the test
+# admitted the use in one function or with one argument, by a source that is the whole of its line
+# as written: a new such use in that file still fails the step, unless its line is that same text.
+# golangci-lint warns of an exclusion that no finding matches (warn-unused below): the pull request
+# that made it so deletes it, but for the file-list rules that say beside them that they match
+# nothing.
+version: "2"
+
+run:
+  # The exclusion paths below are relative to this file's directory, packages/daemon.
+  relative-path-mode: cfg
+  # The placement rule reads the test files, so the step loads them; the other rules leave them out
+  # by their own file lists.
+  tests: true
+  # The placement test parsed every _test.go file of the module whatever its build constraint.
+  # e2e is the tag of the live proofs in internal/daemon and internal/runtime/sandbox, which the
+  # typecheck job's `go vet -tags e2e ./...` compiles, so the step loads them too. On linux two test
+  # files stay unread, since no build there compiles them: internal/daemon/omphome_other_test.go
+  # (!linux && e2e) and internal/testnats/inprocess_hooked_test.go (odatrace). No file of the module
+  # but a test file carries the e2e tag, so the tag moves no other rule's files.
+  build-tags:
+    - e2e
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - forbidigo
+  settings:
+    depguard:
+      rules:
+        # classify: internal/classify, the pure decision package, gains no transport, clock,
+        # database or workflow dependency. internal/phase is allowed beside the record: it is the
+        # vocabulary of the phases themselves, a package of words that imports internal/claim alone,
+        # and a decision whose question is which phase an issue stands in (RoundWaitsOnMergeState)
+        # names the phase in that vocabulary rather than restating its spelling.
+        #
+        # Not held: the test also failed when the package stopped importing time or
+        # internal/record ("the classify package must retain its record and time contracts"). A
+        # linter refuses an import; it cannot require one.
+        classify-stays-pure:
+          # strict: an import is allowed only when an allow entry matches it. Each entry ends in $,
+          # so it allows that one package and none under it.
+          list-mode: strict
+          # The rule's files: the Go files of internal/classify itself (not of a directory under
+          # it, as the test's glob ../classify/*.go read), less the _test.go files.
+          files:
+            - "**/internal/classify/*.go"
+            - "!$test"
+          allow:
+            - sort$
+            - time$
+            - github.com/sjawhar/legion/daemon/internal/phase$
+            - github.com/sjawhar/legion/daemon/internal/record$
+    forbidigo:
+      # With type information forbidigo reads an identifier by what it denotes: a function or a
+      # package-level name as <package name>.<name>, and a selector on a value or a type as
+      # <package name>.<type>.<name>, a pointer taken off, beside the package's import path. So an
+      # import under another name, a dot import, a function value, a method value and a method
+      # expression are each read as the name they denote. A selector on a value of an unnamed type
+      # (an anonymous struct or interface) is read as nothing, so no rule below sees one.
+      analyze-types: true
+      # The placement test read every function of a test file, an Example's too.
+      exclude-godoc-examples: false
+      forbid:
+        # placement: os.TempDir reads TMPDIR without measuring anything, and os.MkdirTemp whose
+        # first argument is a string literal naming a directory writes there wherever the test
+        # runs and whatever TMPDIR says. os.MkdirTemp("", ...) and os.MkdirTemp(<a variable>, ...)
+        # are the placements this module's tests may use: an exclusion below admits them by their
+        # line. Refused where the test let it pass: os imported under another name (the test read
+        # the selector os. by its spelling) and os.TempDir taken as a value rather than called.
+        - pattern: ^os\.(TempDir|MkdirTemp)$
+          pkg: ^os$
+          msg: a test takes its temporary directory from testtmp.Dir or t.TempDir, and a socket path from testtmp.Socket, which measure it against what a unix socket path holds (docs/testing/unix-sockets-in-go-tests.md)
+        # clock: the bridge's waits run on its Config.Clock, so a row on a stopClock sees every
+        # bound that passes on it. A wall-clock wait such a row fails only by the state it leaves
+        # the bridge's goroutines in (TestTheBridgeEndsWithAnInboxClientConnected). These are the
+        # sleeps and the waits with a timeout of time, context, syscall and golang.org/x/sys/unix.
+        - pattern: ^time\.(Sleep|After|AfterFunc|NewTimer|NewTicker|Tick)$
+          pkg: ^time$
+          msg: the bridge waits only on its Config.Clock, which a test moves; this waits on the wall clock
+        - pattern: ^context\.(WithTimeout|WithDeadline|WithTimeoutCause|WithDeadlineCause)$
+          pkg: ^context$
+          msg: the bridge waits only on its Config.Clock, which a test moves; this waits on the wall clock
+        - pattern: ^(syscall|unix)\.(Nanosleep|ClockNanosleep|Select|Pselect|Poll|Ppoll|EpollWait|Pause)$
+          pkg: ^(syscall|golang\.org/x/sys/unix)$
+          msg: the bridge waits only on its Config.Clock, which a test moves; this waits on the wall clock
+        # clock: the timeout fields of net and net/http, which bound a call on the wall clock.
+        # A field read through a value is <type>.<field>; a field named as a composite literal's
+        # key is <package name>.<field>, with no type. The test refused every field of a struct of
+        # either package named Deadline or ending in Timeout. Not held: such a field of a type
+        # this pattern does not name, read through a value (Go 1.27's net and net/http hold none
+        # but net.DNSError's IsTimeout, which bounds nothing). Refused where the test let it pass:
+        # the variable http.ErrHandlerTimeout, whose name ends in Timeout.
+        - pattern: ^(http\.((Client|HTTP2Config|Server|Transport)\.)?[A-Za-z0-9_]*Timeout|net\.(Dialer\.)?(Timeout|Deadline))$
+          pkg: ^net(/http)?$
+          msg: the bridge waits only on its Config.Clock, which a test moves; this field bounds a call on the wall clock
+        # clock: a deadline method of any named type, called, taken as a value or named in a method
+        # expression. Only a call with exactly time.Now(), a deadline already passed, unblocks at
+        # once: a later time waits on the wall clock, the zero time.Time{} clears the deadline so
+        # the call waits without bound, and a method value can be called with anything. An
+        # exclusion below admits the time.Now() call by its line. Refused where the test let it
+        # pass: a struct field of that name, which the test told from a method.
+        - pattern: ^[A-Za-z0-9_]+\.[A-Za-z0-9_]+\.Set(Read|Write)?Deadline$
+          msg: the bridge waits only on its Config.Clock, which a test moves; a deadline is set only to exactly time.Now(), which unblocks at once
+        # scope: TransactWith is the one place a commit scope opens, so a hook can only wait on a
+        # commit whose outcome TransactWith reads. Every scope lives under commitHooksKey, whose
+        # type is the package's own, so a scope stored anywhere else names the key there. forbidigo
+        # does not read the name a type declaration declares, as the test did not.
+        - pattern: ^store\.commitHooksKey$
+          pkg: ^github\.com/sjawhar/legion/daemon/internal/store$
+          msg: a commit scope lives under commitHooksKey, which only TransactWith, scopeOf, readOutcome and ForConcurrentWorker name
+        # scope: only the outcome read gives its COMMIT and its rollback no grace.
+        - pattern: ^store\.noCommitGrace$
+          pkg: ^github\.com/sjawhar/legion/daemon/internal/store$
+          msg: noCommitGrace marks an outcome read, which only readOutcome sets and only commitContext reads
+  exclusions:
+    # The tests read every file, a generated one too.
+    generated: disable
+    # A file's exclusion names its path, a text that names the use (forbidigo's finding is "use of
+    # `<the selector as the source spells it>` forbidden because ...") and, where the rule admits one
+    # line, a source that is that line. An exclusion that no finding matches excludes what its file
+    # no longer holds: the pull request that made it so deletes it. The file-list rules first below
+    # are no such exclusion.
+    warn-unused: true
+    rules:
+      # placement's files: the module's _test.go files, less internal/testtmp's, the package where
+      # both shapes belong: Dir reads os.TempDir and makes the directory itself, naming /tmp when
+      # it falls back, so that no other test has to. internal/testtmp holds no test file now, so
+      # the second rule matches no finding and golangci-lint warns that it is unused; the warning
+      # names no stale exclusion.
+      - linters: [forbidigo]
+        text: a test takes its temporary directory from testtmp
+        path-except: _test\.go$
+      - linters: [forbidigo]
+        text: a test takes its temporary directory from testtmp
+        path: ^internal/testtmp/
+      # clock's files: internal/claudebridge's own files, not those of a directory under it, less
+      # the _test.go files. The test read each non-test file the package builds on this platform.
+      - linters: [forbidigo]
+        text: the bridge waits only on its Config\.Clock
+        path-except: ^internal/claudebridge/[^/]+$
+      - linters: [forbidigo]
+        text: the bridge waits only on its Config\.Clock
+        path: _test\.go$
+      # scope's files: internal/store's non-test files. The two types are the package's own, so no
+      # other package can name them. No test file names either now, so this rule matches no
+      # finding and golangci-lint warns that it is unused; the warning names no stale exclusion.
+      - linters: [forbidigo]
+        text: (a commit scope lives under commitHooksKey|noCommitGrace marks an outcome read)
+        path: _test\.go$
+
+      # placement admits: roleTempDir builds a deliberately long directory, as long as the TMPDIR
+      # a Legion role is told, so that its test proves a socket still binds where a role runs; a
+      # short one would take the proof away. The test left the whole file unread.
+      - path: ^internal/shim/socketpath_test\.go$
+        linters: [forbidigo]
+        text: a test takes its temporary directory from testtmp
+      # placement admits os.MkdirTemp whose first argument is "" or is no string literal: a line
+      # on which the call's parenthesis is followed by "" or by any character but a quote. Not
+      # held: the test read the call's first argument; this reads its line, so a second call on a
+      # line that holds an admitted one passes. Refused where the test let it pass: a first
+      # argument on a line of its own, one that starts with a string literal but is longer
+      # ("a" + x), an empty raw string, and os.MkdirTemp taken as a value.
+      - linters: [forbidigo]
+        text: ^use of `[^`]*MkdirTemp` forbidden because "a test takes its temporary directory from testtmp
+        source: MkdirTemp\((""|[^"`])
+
+      # clock admits the wall clock's After, where the bridge reads the wall clock. Not held: the
+      # test admitted every wait inside that method; this admits its one line as written today.
+      - path: ^internal/claudebridge/config\.go$
+        linters: [forbidigo]
+        text: ^use of `time\.After`
+        source: ^func \(wallClock\) After\(d time\.Duration\) <-chan time\.Time \{ return time\.After\(d\) \}$
+      # clock admits a deadline call with exactly time.Now() (inbox.go's two in the inbox's stop
+      # path). Not held: the test read the call's one argument by what it denotes; this reads the
+      # line, so every deadline use on a line that holds such a call passes, and a time imported
+      # under another name is refused.
+      - linters: [forbidigo]
+        text: ^use of `[^`]+\.Set(Read|Write)?Deadline` forbidden because "the bridge waits only on its Config\.Clock
+        source: \.Set(Read|Write)?Deadline\(time\.Now\(\)\)
+
+      # scope admits each owner's use, by its line. Not held: the test named the function and
+      # counted its uses; this admits each line by its text in its file, so a use on an identical
+      # line of that file passes.
+      #
+      # scopeOf reads the scope.
+      - path: ^internal/store/commit\.go$
+        linters: [forbidigo]
+        text: ^use of `commitHooksKey`
+        source: ^\s*scope, _ := ctx\.Value\(commitHooksKey\{\}\)\.\(\*commitScope\)$
+      # TransactWith stores the one scope that holds hooks.
+      - path: ^internal/store/commit\.go$
+        linters: [forbidigo]
+        text: ^use of `commitHooksKey`
+        source: ^\s*scoped := context\.WithValue\(ctx, commitHooksKey\{\}, scope\)$
+      # readOutcome stores none, so an outcome read never joins a transaction, and sets the mark.
+      - path: ^internal/store/commit\.go$
+        linters: [forbidigo]
+        text: ^use of `commitHooksKey`
+        source: ^\s*commitHooksKey\{\}, \(\*commitScope\)\(nil\)\)\)$
+      - path: ^internal/store/commit\.go$
+        linters: [forbidigo]
+        text: ^use of `noCommitGrace`
+        source: ^\s*reading := WithoutWriteBound\(context\.WithValue\(context\.WithValue\(ctx, noCommitGrace\{\}, true\),$
+      # commitContext reads the mark.
+      - path: ^internal/store/commit\.go$
+        linters: [forbidigo]
+        text: ^use of `noCommitGrace`
+        source: ^\s*if ctx\.Value\(noCommitGrace\{\}\) != nil \{$
+      # ForConcurrentWorker stores none, so a worker never joins a transaction.
+      - path: ^internal/store/pool\.go$
+        linters: [forbidigo]
+        text: ^use of `commitHooksKey`
+        source: ^\s*return context\.WithValue\(context\.WithValue\(ctx, holdingKey\{\}, &holding\{\}\), commitHooksKey\{\}, \(\*commitScope\)\(nil\)\)$
+
+issues:
+  # A capped list would name fewer of a change's findings than it holds.
+  max-issues-per-linter: 0
+  max-same-issues: 0

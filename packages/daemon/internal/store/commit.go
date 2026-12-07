@@ -204,8 +204,9 @@ func (begunError) WriteBegun() bool { return true }
 
 // commitHooksKey is the context key a TransactWith scope lives under. It is named only where a
 // scope is stored or read: TransactWith stores the one scope that holds hooks, scopeOf reads it,
-// and readOutcome and ForConcurrentWorker store none (TestOnlyTransactOpensACommitScope). Its type
-// is this package's own, so a scope stored anywhere else names it there.
+// and readOutcome and ForConcurrentWorker store none (the scope rules of
+// packages/daemon/.golangci-rules.yml). Its type is this package's own, so a scope stored anywhere
+// else names it there.
 type commitHooksKey struct{}
 
 // commitScope is one open transaction of TransactWith: the hooks its body registers, the
@@ -544,7 +545,7 @@ func (e *notCommittedError) Unwrap() error { return e.lost }
 
 // noCommitGrace marks the context of an outcome read: commitContext gives its COMMIT and its
 // rollback no grace, so the read's deadline is its hard end. readOutcome is the one place that
-// sets it (TestOnlyTheOutcomeReadWaivesTheCommitGrace).
+// sets it (the scope rules of packages/daemon/.golangci-rules.yml).
 type noCommitGrace struct{}
 
 // commitContext is ctx without its cancel, ended commitReplyBound after ctx ends, for the

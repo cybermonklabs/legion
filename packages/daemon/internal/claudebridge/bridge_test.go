@@ -47,7 +47,7 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 // clock, moved on to that timer's end, stays within ceiling, and never otherwise: each bound the
 // bridge takes runs its full length, one after the other, which is the most its stated bound
 // allows, and a hold of the bridge's on this clock that would pass the ceiling never ends. The
-// bridge has no wall-clock wait of its own to race the clock (TestTheBridgeWaitsOnlyOnItsClock).
+// bridge has no wall-clock wait of its own to race the clock (packages/daemon/.golangci-rules.yml).
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
@@ -1329,8 +1329,8 @@ func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
 // a machine that is merely slow, which moves no clock, does not. The row reads no wall time, by
 // design: a hold on the wall clock (a read deadline set seconds ahead, a sleep) ends on its own,
 // and the row cannot tell it from a slow machine without a wall-clock bound, which a loaded runner
-// would race. TestTheBridgeWaitsOnlyOnItsClock (clockwaits_test.go) is the row that fails such a
-// hold, by the package's types.
+// would race. The clock rules of packages/daemon/.golangci-rules.yml, which the lint job runs, fail
+// such a hold by the package's types.
 func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)
