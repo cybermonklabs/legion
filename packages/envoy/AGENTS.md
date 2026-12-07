@@ -15,6 +15,9 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 - `cmd/cipherd` and `internal/cipher`: the secrets broker, with its clients `cmd/cipher` and `cmd/cipher-helper`;
   `cmd/cipherd/README.md`, `cmd/cipher/README.md` and `docs/site/src/content/docs/broker/` at the repository root describe them.
 
+- `cmd/cipher-judge` with `internal/cipher/judge`: the broker's model judge, a program of its own that links no store and calls `cmd/cipherd` as the caller `judge`;
+  `cmd/cipher-judge/README.md` describes it.
+
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 

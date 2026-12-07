@@ -9,6 +9,7 @@ package api
 //ci:reads-set refgen_api readBrokerReference's cipher-refgen parses the broker's API package and the packages its routes and bodies name (readAPI, apiPage)
 //ci:reads packages/envoy/internal/cipher/config/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
 //ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
+//ci:reads packages/envoy/internal/cipher/judge/judgeconfig/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
 //ci:reads packages/envoy/internal/cipher/helper/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
 //ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
 //ci:reads packages/envoy/internal/cipher/proxy/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, checkRefusalWrites)

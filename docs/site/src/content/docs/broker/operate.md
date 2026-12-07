@@ -154,14 +154,18 @@ its people sign in sets `BROKER_SIGNIN=off` instead, and that broker approves no
 ([A broker that signs nobody in](#a-broker-that-signs-nobody-in)).
 
 A caller's **name** decides which of those routes its account reaches, so listing an account is
-not one authority but a choice between them. The broker knows three names: `dispatch`, which
+not one authority but a choice between them. The broker knows four names: `dispatch`, which
 reaches every route Dispatch's server calls — the approval, denial, revocation and listing
 routes, `POST /v1/oauth/revoke`, and `POST /v1/oauth/introspect`; `listener`, which reaches
 `POST /v1/oauth/introspect` alone, for a resource server such as the Envoy listener that reads
-one of the broker's access tokens back and relays nobody's decision; and `access-review`, which
+one of the broker's access tokens back and relays nobody's decision; `access-review`, which
 reaches `GET /v1/grant-log` alone, for the quarterly review that reads the broker's record of
-who asked for what and who said yes, and changes nothing in it. The grant log is no part of what
-`dispatch` and `listener` carry, and neither of them reaches it. A listed caller on a route its
+who asked for what and who said yes, and changes nothing in it; and `judge`, which reaches the
+model judge's three routes alone, `GET /v1/judge/held`, `POST /v1/judge/verdicts` and
+`GET /v1/judge/scopes`, for `cipher-judge`, which reads the requests the broker holds for it and
+posts a verdict on each ([Running the model judge](#running-the-model-judge)). The grant log is no
+part of what `dispatch`, `listener` and `judge` carry, and none of them reaches it; no name but
+`judge` reaches the judge's routes. A listed caller on a route its
 name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and the route, and an
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
@@ -197,30 +201,27 @@ other entry does: `BROKER_NATS_K8S_AUDIENCE` for a Kubernetes account and
 of no form refuses the start for its form,
 before any other check reads its kind or its account.
 
-Five settings turn the model judge on, which decides one narrow class of the requests that would
-otherwise wait for a person ([Concepts](/legion/broker/concepts/#the-model-judge)): the endpoint
-and the id of the model it asks, the audience of the Google identity token the broker presents to
-that endpoint, and the Dispatch it reads an issue from with the file holding the broker's own
-projected ServiceAccount token for it. They are all-or-none: with none of them set there is no
-judge, and every human-tier request waits for the person who decides it today, except on a broker
-with `BROKER_SIGNIN=off`, which denies every such request at once and takes no judge
-([A broker that signs nobody in](#a-broker-that-signs-nobody-in)); its `model judge state=off`
-boot line says so. A sixth setting names the protocol that endpoint speaks and has a default. A
-seventh, `BROKER_JUDGE_MODEL_ACCOUNT`, is optional: it names the Google service account whose
-identity token the judge presents, which the broker mints for that audience at IAM Service Account
-Credentials' `generateIdToken`, spending the access token the metadata server answers for the
-pod. It is for a pod that runs as a bare Workload Identity principal, whose metadata server
-answers an access token and no identity token. Unset, the judge presents the metadata server's
-identity token as before. The `model judge state=on` boot line names which: `identity=metadata`,
-or `identity=` and the account's email. The
-[configuration reference](/legion/broker/reference/config/) names each and gives its accepted
-values. `BROKER_JUDGE_TEST_SKIP_CHECKS` turns the judge's checks before the model off, as the
-local stack's negative control of them, and a production start — one whose store is no
-development store — is refused naming it. The broker reads the same Dispatch for
-one more thing: the assignee of the issue a Legion worker pod's claim names, whose Inbox alone lists
-that pod's request for a shared human-tier secret
-([Concepts](/legion/broker/concepts/#approvals)). With the judge's settings unset it reads no
-assignee, and such a request waits in every person's Inbox.
+The model judge, which decides one narrow class of the requests that would otherwise wait for a
+person ([Concepts](/legion/broker/concepts/#the-model-judge)), runs as `cipher-judge`, a program
+of its own that the image ships beside the broker
+([Running the model judge](#running-the-model-judge)). The broker holds a request for it only when
+`BROKER_API_ACCOUNTS` lists `cipher-judge`'s account as the caller `judge`. With no such entry
+there is no judge, and every human-tier request waits for the person who decides it today; the
+boot line `model judge state=off` says so, as it does on a broker with `BROKER_SIGNIN=off`, which
+denies every such request at once and refuses a `judge` entry
+([A broker that signs nobody in](#a-broker-that-signs-nobody-in)). With one it says
+`state=remote`. The broker refuses to start, naming the setting, while one of the judge's own
+settings is set in its environment: `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
+`BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_MODEL_ACCOUNT` and
+`BROKER_JUDGE_TEST_SKIP_CHECKS` are `cipher-judge`'s, and the
+[configuration reference](/legion/broker/reference/config/) lists them among the variables
+`cipher-judge` reads. `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE`, both or
+neither, are the broker's own: the Dispatch it reads the assignee of the issue a Legion worker
+pod's claim names from, whose Inbox alone lists that pod's request for a shared human-tier secret
+([Concepts](/legion/broker/concepts/#approvals)), and the file holding the broker's own projected
+ServiceAccount token for it. With them unset it reads no assignee, and such a request waits in
+every person's Inbox. `cipher-judge` reads its own Dispatch under the same two names, in its own
+environment.
 
 `BROKER_SECRETS_STORE` picks the secret store, by its name in the store registry: each store is one
 package built into the broker, and the three this release holds are `aws-secrets-manager`, the
@@ -1470,11 +1471,12 @@ first item alone, signing in by RDS IAM token or by password as that item says:
   (`BROKER_SECRETS_STORE`, `BROKER_SECRETS_PREFIX` and that store's key setting), which every
   process of the image that reads the broker's settings requires;
 - `BROKER_SIGNIN=off`, in place of the serving broker's sign-in: no subcommand signs anyone
-  in. `BROKER_SIGNIN=off` refuses to start beside any sign-in or judge setting, so leave unset the
-  four of the sign-in client, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`,
-  and the judge's six (`BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`,
-  `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_DISPATCH_URL` and
-  `BROKER_JUDGE_DISPATCH_TOKEN_FILE`), since a broker that signs no one in runs no judge.
+  in. `BROKER_SIGNIN=off` refuses to start beside any sign-in setting and beside a `judge` entry
+  of `BROKER_API_ACCOUNTS`, so leave unset the four of the sign-in client,
+  `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_DEVICE_AUDIENCE`, and list no `judge`
+  account, since a broker that signs no one in holds nothing for a judge. No broker takes the
+  model judge's own settings, which are `cipher-judge`'s
+  ([Running the model judge](#running-the-model-judge)).
 
 Take those from wherever your deployment keeps them, and run the subcommand wherever it lets you
 run a one-off process of the image: an exec into a broker pod,
@@ -1532,14 +1534,15 @@ naming it, `broker: fatal error="BROKER_SIGNIN must be off or unset, got \"disab
 beside any `BROKER_SIGNIN_*` setting refuses to start naming the ones set, since the deployment
 has asked for both: `BROKER_SIGNIN=off turns the broker's person sign-in off, and
 BROKER_SIGNIN_DOMAIN is set: set BROKER_SIGNIN=off or the sign-in settings, not both`. `off`
-beside the [model judge](/legion/broker/concepts/#the-model-judge)'s settings refuses too, since
+beside a `judge` entry of `BROKER_API_ACCOUNTS`, the caller of the
+[model judge](/legion/broker/concepts/#the-model-judge), refuses too, since
 the judge decides only a request that waits for a person. With `BROKER_SIGNIN` unset, a broker
 missing a sign-in setting refuses exactly as above, so a deployment that lost its sign-in settings
 never starts without its approval page.
 
 Moving between the two settings is a roll of the broker's pods, and while pods of both kinds
 share the database, a request a person would decide is refused unless it is approved on a pod
-with sign-in on, by a person or by that pod's model judge, before the sweep reaches it. A grant
+with sign-in on, by a person or by the model judge through such a pod, before the sweep reaches it. A grant
 approved that way stays when the switch is made, as any grant does. An `off` pod denies at once
 each such request it serves, and its sweep, within `BROKER_SWEEP_SECONDS`, denies each one a pod
 with sign-in on queued that is still pending. A pod cannot tell a request queued in the overlap
@@ -1549,8 +1552,9 @@ stop every pod of the old setting before the first pod of the new one starts.
 - **Turning sign-in on.** Set the four `BROKER_SIGNIN_*` settings, unset `BROKER_SIGNIN`, and
   roll the pods. A session denied during the roll reads `BROKER_SIGNIN=off` in its denial and asks
   again once the last `off` pod has stopped.
-- **Turning sign-in off.** Set `BROKER_SIGNIN=off`, unset every `BROKER_SIGNIN_*` setting and
-  the model judge's, and roll the pods. Every request still pending when the first `off` pod's
+- **Turning sign-in off.** Set `BROKER_SIGNIN=off`, unset every `BROKER_SIGNIN_*` setting, take
+  the caller `judge` out of `BROKER_API_ACCOUNTS`, and roll the pods; stop `cipher-judge`, which
+  no pod then holds a request for. Every request still pending when the first `off` pod's
   sweep reaches it, whether an earlier run or a pod still on sign-in queued it, is denied.
 
 ## Signing in to RDS by IAM token
@@ -1616,8 +1620,92 @@ to start while the removed `BROKER_DATABASE_PASSWORD` is set or the URL names it
 | Google Cloud (optional) | To let machines trade their Google identity tokens, `BROKER_GOOGLE_OIDC_AUDIENCE` names the audience of those tokens, and `BROKER_VM_SERVICES`, `BROKER_VM_PROJECTS`, `BROKER_VM_INSTANCES`, `BROKER_VM_EXCHANGE_ACCOUNTS` and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` describe each fleet. The broker fetches Google's discovery document at startup and refuses to start if it cannot. A key set of Google's that cannot be read once the broker serves is answered as the row above says. |
 | Envoy (optional) | With `BROKER_ENVOY_URL`, the broker tells a waiting agent session, best effort, when its pending request expires. It calls the listener with its own projected ServiceAccount token, which `BROKER_ENVOY_ACCOUNT_TOKEN_FILE` names and which it reads for each notice, so the listener must admit that account. The shared bearer `BROKER_ENVOY_TOKEN` is removed, and a broker started with it refuses to start. |
 | The Envoy hub's NATS auth service (optional) | With `BROKER_NATS_URLS`, the broker answers the authorization of each connection the Envoy hub sends it: a session presenting its broker access token and a proof of its key gets its own delivery channel, and a service presenting a platform token for `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, from an account `BROKER_NATS_SERVICES` lists, gets its kind's grant; an `edge-listener` entry's connection gets the edge listener's grant for the projects its entry lists. It connects to the hub as the user `BROKER_NATS_SEED_FILE` holds, signs with the account seed in `BROKER_NATS_ISSUER_SEED_FILE` and opens each request with the curve seed in `BROKER_NATS_XKEY_SEED_FILE`; each file is refused at startup unless it holds a seed of its kind. It places every client it admits, the operator and the hold's probe included, in the hub account `BROKER_NATS_ACCOUNT` names, `$G`, the global account, when unset; a hub that keeps JetStream in an account of its own names the account its clients sit in, never the account JetStream sits in (`JETSTREAM`, which refuses the start), and must declare that account before the broker names it, since the hub refuses every client placed in an account it does not have. A value that is neither `$G` nor one subject token of at most 64 letters, digits, `_` and `-`, or one that holds an nkey seed in any spelling (in either case, behind a prefix, or split by `-` or `_`), refuses the start, naming the setting and never the value. Every replica answers in one queue group, so a stopped replica delays no connection. With none of these set the broker runs no auth service. `BROKER_NATS_SERVICES` may list one `operator` entry, the deployment's one operator identity, whose grant follows the NATS writer hold's phase, and one `probe` entry, the hold's probe. The hold's row lives in this broker's Postgres, signed by the operator's Ed25519 key, whose public halves are `BROKER_NATS_HOLD_SIGNING_KEYS`, and only the operator writes it, through `/v1/nats-hold`. With `BROKER_NATS_HOLD_READ=true` (default `false`) the auth service reads the row at each decision on a pool of its own (`BROKER_NATS_HOLD_POOL_SIZE`, default 2) and, while no row that verifies can be read, refuses every client but the operator; the broker then needs the `operator` entry and the signing keys to start, and starts with no row, so the operator writes the first row (`POST /v1/nats-hold/restore`) before the setting is turned on. |
-| The model judge (optional) | Outbound HTTPS access to the model endpoint `BROKER_JUDGE_MODEL_URL` names, which the broker reaches with its machine's own Google identity token for `BROKER_JUDGE_MODEL_AUDIENCE`, and to the Dispatch `BROKER_JUDGE_DISPATCH_URL` names, which it reads with the projected ServiceAccount token in the file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names, read at call time and never at boot, so a rotation needs no restart. It reads one issue, that issue's spec document and the ask the reason cites there for the judge, and one issue's assignee for a Legion worker pod's request for a shared secret, through Dispatch's `/api/v1` routes, and writes nothing; each read names the broker in its `User-Agent` as `envoy-broker-judge/<commit>`, the commit its image was built from, so Dispatch's access log tells the judge's reads apart. With those settings unset the broker makes neither call and runs no judge ([Concepts](/legion/broker/concepts/#the-model-judge)). With `BROKER_JUDGE_MODEL_ACCOUNT` set, the token it presents to the model is that service account's, which it mints at IAM Service Account Credentials' `generateIdToken`, so it also needs outbound HTTPS to `iamcredentials.googleapis.com` on 443, and a read of the metadata server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`, plain HTTP on the node's own link) for the access token the mint spends; the broker's principal holds `roles/iam.serviceAccountOpenIdTokenCreator` on the account; and the account's project has the IAM Service Account Credentials API turned on. A mint that fails hands the request to its person, and the broker never falls back to the metadata server's identity token. |
-| Dispatch's project access (optional) | `BROKER_PROJECT_ACCESS_URL` names the Dispatch the broker asks about projects and people, through Dispatch's `GET /api/v1/access/projects/{key}` and `GET /api/v1/access/person` routes, and `BROKER_PROJECT_ACCESS_TOKEN_FILE` names the broker's own projected ServiceAccount token for Dispatch's audience, read at call time and never at boot. No Dispatch release serves those routes yet: leave both unset until the broker can reach one that does, since against one that does not, every trade naming a project, and every trade of a machine login's token, is refused `temporarily_unavailable`, every enrollment under a person's machine login or pod login, and every secret request, release and new airlock call of a person's session, is refused `503 MEMBER_KIND_UNCHECKABLE`, and every approval of one decides nothing (the approval page says it could not decide the request). Dispatch must list that account as one that may ask: until it does, Dispatch answers 403, every trade that asks it is refused `server_error`, saying Dispatch refused the broker's account, an enrollment under a person's machine login or pod login is refused `503 MEMBER_KIND_UNCHECKABLE` saying the same, a person's session enrollment under a sign-in is refused `503 PROJECTS_UNCHECKED` whether it names projects or not (where an outage enrolls one naming none), and every other question below is answered as Dispatch being unreachable; the trade and the enrollments are refused the same way while the broker cannot read the token file. While Dispatch answers a member kind the broker does not know, a trade naming no project is refused, so is a person's session enrollment under a sign-in naming none, and every enrollment under that person's machine login or pod login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`; a sign-in's enrollment naming projects asks only whether its person may see each. The two are set together or not at all. The same two settings build the hold of refused people: the broker asks Dispatch's person route whether Dispatch holds the person a credential names, and refuses a held person `403 MEMBERSHIP_HELD` on its session and machine-credential routes, its airlock and its approval page, and `membership_held` at its token endpoint, while it still serves a held person's refresh grant, lease renewal and the calls that only end access. It keeps each answer, so while Dispatch cannot be asked a person it last answered held stays held and everyone else is served, with one WARN line a minute per person and `broker_hold_unchecked_total{last_answer}`; a broker that cannot tell is `503 HOLD_UNCHECKABLE`, or `server_error` at its token endpoint. A Dispatch that answers no `held` field is handled as an older Dispatch: the broker serves each person on their last answer, logs one WARN line a minute for the deployment and counts none; a kept held answer stays held, a kept not-held answer is served, and a person of whom no answer is kept is served unless the deadline rule below requires one. `BROKER_HOLD_REQUIRES_DEADLINE` is `true` on the broker of a deployment whose Dispatch runs behind Identity-Aware Proxy (`DISPATCH_IDENTITY=iap`), and unset or `false` everywhere else. With it `true`, the hold serves Dispatch's answer that a person is not held only until the deadline Dispatch put on it (`not_held_until`), refuses an answer naming no deadline as one it cannot tell, refuses a person of whom it keeps no answer while Dispatch cannot be asked, and says in each refusal of a held person that the Workspace Directory, not a sign-in, ends the hold. The broker refuses to start with it `true` and `BROKER_PROJECT_ACCESS_URL` unset, since that broker holds nobody, and with a value strconv.ParseBool does not accept (`BROKER_HOLD_REQUIRES_DEADLINE must be true or false`); it accepts `1` and `t` as true and `0` and `f` as false. The broker asks: at the token exchange, whether a person may see a project a token names and what kind of member a person is; at every enrollment under a person's machine login or pod login, every secret request, every approval and every release of a person's session, and every airlock connection of its grants, what kind of member that person is; at a person's session enrollment, whether its person may see each project its `--projects` list names, and, for a session under a sign-in naming none, what kind of member its person is (a service's pod and a machine's own session ask nothing; a person's pod whose account `BROKER_POD_OPERATORS` no longer maps to that person, or maps to another, is still asked about as the person it was made for); at each release of a secret carrying a `dispatch-project` tag, and at each airlock connection of a grant holding one, whether that project is private and whether the credential's person may still see it; for a `project-channels` secret asked for by a credential that names a private project, which Slack channels that project's owner named; for the approval page, the pending lists and each decision, whether the signed-in person may see the projects a request touches (its secrets' tags, the projects of the credential that asked and of the one the request hangs off now, and the project of each issue key its reason names: at most 16 projects for a new request, which `400 REQUEST_INVALID` enforces when it is made, and every project, at most 80 in a reason of 400 characters, for a request made before that rule or by a broker with neither setting; the broker keeps at most 4,096 answers, and keeps no new one past that); and, for the model judge, what kind of member the session's person is and whether a request is a private project's, which the judge then leaves to a person: before the model, inside the 5 seconds its policy, project and issue reads share, and again, afresh, when its approval is written. A pending list or a grant list gives its questions at most 3 seconds from the moment it reads its rows, inside the 5 seconds Dispatch waits for it, and leaves out, with a log line naming it, a request or grant whose answers have not come by then; it reads up to 64 of the rows waiting on its reader at once and asks Dispatch at most 16 questions at once, a row waiting on another row's question taking none of them, so one project Dispatch does not answer costs the list only the rows that name it, unless they are the first 64 rows waiting on its reader that it reads: a row waiting on such a project keeps its place until the 3 seconds have run out, so the rows after those 64 start only then, and each is listed only where it asks Dispatch nothing or the broker already holds every answer it needs. While the pending list reads the requests that name someone else as responsible, for at most 2 seconds, those reads take one of the 64 places between them, so for that long 63 rows waiting on its reader are read at once, and a row behind 63 such rows starts when those reads end, inside the 3 seconds. Answers are kept 30 seconds, apart from that last question, which is always asked of Dispatch, and every question is asked before a database transaction begins. No decision rests on an answer older than 30 seconds: the questions are asked in turn, a request's projects 16 at a time and each once for a whole list, so when the later ones take long enough for an earlier answer to pass 30 seconds before the decision, the broker asks every question again, and refuses as though Dispatch could not be asked if the answers pass 30 seconds a second time. While Dispatch does not answer, the reads of one person's member kind in flight together share one call, and a read that failed is the answer to that person's next reads for 2 seconds after it came back. What that leaves is one call at a time for each person: a caller in the first 2 seconds of a call waits for it up to its own bound; a later one is answered at once from what the broker kept, as when Dispatch does not answer, so a Dispatch that answers in 2 to 10 seconds is read as down for that person's other reads; and the first caller after the failure's 2 seconds starts the next call. While Dispatch cannot be asked, a token naming no project is minted as before, but for a machine login's: a machine login's trade asks what kind of member the login's approver is, since a restricted member's machine login is held to one project, and it is refused `temporarily_unavailable`, a list naming no project included, unless the broker keeps Dispatch's last answer that the approver is a full member. An operator entry's token naming no project whose entry names a person asks that person's member kind afresh, never answered by a failure the broker kept, and each such mint logs a warning naming the account, the session and the person, so such mints stop as soon as Dispatch answers again; where the broker keeps Dispatch's last answer that the person is a full member, it logs instead, at most once a minute per person, that it serves them as one. Every trade naming a project, an operator entry's included, is refused `temporarily_unavailable`, and each trade naming a person is held to the hold above as well. The same setting holds a restricted member's agents to no secret at all: an enrollment under a machine login or a pod login whose person Dispatch calls a restricted member is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, and each secret request, each approval, each release and each call the airlock proxy carries asks again of the session's person, so a session such a person already had, enrolled while the setting was unset, is denied every secret `restricted-member`, an approval of a request it left pending is recorded as the policy's denial `restricted-member`, and its grants end at their next use, the airlock proxy refusing its next call `407 GRANT_NOT_LIVE` though it already holds the grant's values. While Dispatch cannot be asked, a person whose kept full member kind is no older than an hour (`projectaccess.KeptAnswerTTL`) is served at these checks, with one WARN line a minute and `broker_member_kind_unchecked_total{kept="full"}`; a restricted, missing, unreadable or stale kept kind refuses. A check with no serving full kind refuses: while the broker cannot learn from Dispatch whether a person is a restricted member, every enrollment under that person's machine login or pod login, every secret request of their sessions, every release of their grants and every new call the airlock proxy would carry for them is refused `503 MEMBER_KIND_UNCHECKABLE` naming the person and why, and every approval of one is refused (the approval page says it could not decide the request), with nothing written and nothing released; the caller asks again. What is logged depends on the path. The API port (enrollments, secret requests, releases) logs an error naming the person and the failure, and writes no line when the caller hung up first, which it counts as an answer the caller cancelled. The airlock proxy logs an error, or an INFO line when the caller hung up. The approval page writes no error, only its usual decision line, whose outcome says the request was unavailable. The model judge logs a warning that the request waits for its person, and hands it to that person. A person's sign-in on a machine is not held to the member-kind check at enrollment, since the broker checked its domain itself; its session is held to the list rule alone. With neither set the broker asks Dispatch nothing: it refuses every secret carrying a `dispatch-project` tag as `project-unchecked` and serves every other secret as before; a token naming no project and an operator entry's token are minted as before; a person's trade naming a project is refused, and so is a session enrollment naming projects (`503 PROJECTS_UNCHECKED`); every other enrollment and request is decided as before, a restricted member's included; and a new request or machine login whose reason names the issue keys of more than 16 projects is taken as before, since only a broker that asks Dispatch about a reason's projects refuses one (`400 REQUEST_INVALID`). The boot log's `project access check state=on` or `state=off` line says which. The same URL and token serve `GET /v1/project-repositories`, which asks Dispatch's `GET /api/v1/access/projects/{key}/repositories` on every call an edge listener makes and keeps no answer; with both unset, and whenever Dispatch's whole answer does not arrive within 2 seconds, that route answers `503 REPOSITORIES_UNKNOWN`. Each question above, and this route's, is its own call to that Dispatch, and every one of those calls goes through the same code (`internal/cipher/dispatchread`) with the same account token, so a token Dispatch refuses, or a token file the broker cannot read, is the broker's own credential failing for each of them alike: each question above is then answered as its sentence above says, and this route answers `503 REPOSITORIES_UNKNOWN`, with an error log line saying the broker's own account token was refused or could not be read. Every one of those calls names the broker in its `User-Agent`, the questions above as `envoy-broker-project-access/<commit>` and this route's as `envoy-broker-project-repositories/<commit>`, the commit its image was built from, and goes to Dispatch's `/api/v1` as the judge's reads do, so a Dispatch whose deployment has ended `/api/v1` answers each of them `410 API_V1_ENDED`. |
+| A Legion pod's issue assignee (optional) | `BROKER_JUDGE_DISPATCH_URL` names the Dispatch the broker reads the assignee of the issue a Legion worker pod's claim names from, when that pod asks for a shared human-tier secret, with the projected ServiceAccount token in the file `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names, read at call time and never at boot, so a rotation needs no restart: one `GET /api/v1/issues/{key}`, writing nothing, which names the broker in its `User-Agent` as `envoy-broker-assignees/<commit>`, the commit its image was built from. The two are set together or not at all; with both unset the broker reads no assignee, and such a request waits in every person's Inbox ([Concepts](/legion/broker/concepts/#approvals)). |
+| The model judge (optional) | `cipher-judge`, a process of its own of the same image ([Running the model judge](#running-the-model-judge)), which `BROKER_API_ACCOUNTS` lists as the caller `judge`: the broker makes no call for it, and answers its calls on the API port. `cipher-judge` needs outbound HTTPS to the broker's API (`JUDGE_BROKER_URL`), to the model endpoint `BROKER_JUDGE_MODEL_URL` names, which it reaches with its machine's own Google identity token for `BROKER_JUDGE_MODEL_AUDIENCE`, and to the Dispatch its own `BROKER_JUDGE_DISPATCH_URL` names, which it reads with the projected ServiceAccount token in the file its own `BROKER_JUDGE_DISPATCH_TOKEN_FILE` names, read at call time: the issue a reason names, that issue's spec, plan and answered asks, and the ask the reason cites, writing nothing, each read naming it in its `User-Agent` as `envoy-broker-judge/<commit>`, so Dispatch's access log tells the judge's reads apart. With no `judge` entry the broker holds nothing for a judge and every request a person decides waits for that person ([Concepts](/legion/broker/concepts/#the-model-judge)). With `BROKER_JUDGE_MODEL_ACCOUNT` set, the token `cipher-judge` presents to the model is that service account's, which it mints at IAM Service Account Credentials' `generateIdToken`, so it also needs outbound HTTPS to `iamcredentials.googleapis.com` on 443, and a read of the metadata server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`, plain HTTP on the node's own link) for the access token the mint spends; its principal holds `roles/iam.serviceAccountOpenIdTokenCreator` on the account; and the account's project has the IAM Service Account Credentials API turned on. A mint that fails hands the request to its person, and the judge never falls back to the metadata server's identity token. |
+| Dispatch's project access (optional) | `BROKER_PROJECT_ACCESS_URL` names the Dispatch the broker asks about projects and people, through Dispatch's `GET /api/v1/access/projects/{key}` and `GET /api/v1/access/person` routes, and `BROKER_PROJECT_ACCESS_TOKEN_FILE` names the broker's own projected ServiceAccount token for Dispatch's audience, read at call time and never at boot. No Dispatch release serves those routes yet: leave both unset until the broker can reach one that does, since against one that does not, every trade naming a project, and every trade of a machine login's token, is refused `temporarily_unavailable`, every enrollment under a person's machine login or pod login, and every secret request, release and new airlock call of a person's session, is refused `503 MEMBER_KIND_UNCHECKABLE`, and every approval of one decides nothing (the approval page says it could not decide the request). Dispatch must list that account as one that may ask: until it does, Dispatch answers 403, every trade that asks it is refused `server_error`, saying Dispatch refused the broker's account, an enrollment under a person's machine login or pod login is refused `503 MEMBER_KIND_UNCHECKABLE` saying the same, a person's session enrollment under a sign-in is refused `503 PROJECTS_UNCHECKED` whether it names projects or not (where an outage enrolls one naming none), and every other question below is answered as Dispatch being unreachable; the trade and the enrollments are refused the same way while the broker cannot read the token file. While Dispatch answers a member kind the broker does not know, a trade naming no project is refused, so is a person's session enrollment under a sign-in naming none, and every enrollment under that person's machine login or pod login and every secret request and release of their sessions is refused `503 MEMBER_KIND_UNCHECKABLE`; a sign-in's enrollment naming projects asks only whether its person may see each. The two are set together or not at all. The same two settings build the hold of refused people: the broker asks Dispatch's person route whether Dispatch holds the person a credential names, and refuses a held person `403 MEMBERSHIP_HELD` on its session and machine-credential routes, its airlock and its approval page, and `membership_held` at its token endpoint, while it still serves a held person's refresh grant, lease renewal and the calls that only end access. It keeps each answer, so while Dispatch cannot be asked a person it last answered held stays held and everyone else is served, with one WARN line a minute per person and `broker_hold_unchecked_total{last_answer}`; a broker that cannot tell is `503 HOLD_UNCHECKABLE`, or `server_error` at its token endpoint. A Dispatch that answers no `held` field is handled as an older Dispatch: the broker serves each person on their last answer, logs one WARN line a minute for the deployment and counts none; a kept held answer stays held, a kept not-held answer is served, and a person of whom no answer is kept is served unless the deadline rule below requires one. `BROKER_HOLD_REQUIRES_DEADLINE` is `true` on the broker of a deployment whose Dispatch runs behind Identity-Aware Proxy (`DISPATCH_IDENTITY=iap`), and unset or `false` everywhere else. With it `true`, the hold serves Dispatch's answer that a person is not held only until the deadline Dispatch put on it (`not_held_until`), refuses an answer naming no deadline as one it cannot tell, refuses a person of whom it keeps no answer while Dispatch cannot be asked, and says in each refusal of a held person that the Workspace Directory, not a sign-in, ends the hold. The broker refuses to start with it `true` and `BROKER_PROJECT_ACCESS_URL` unset, since that broker holds nobody, and with a value strconv.ParseBool does not accept (`BROKER_HOLD_REQUIRES_DEADLINE must be true or false`); it accepts `1` and `t` as true and `0` and `f` as false. The broker asks: at the token exchange, whether a person may see a project a token names and what kind of member a person is; at every enrollment under a person's machine login or pod login, every secret request, every approval and every release of a person's session, and every airlock connection of its grants, what kind of member that person is; at a person's session enrollment, whether its person may see each project its `--projects` list names, and, for a session under a sign-in naming none, what kind of member its person is (a service's pod and a machine's own session ask nothing; a person's pod whose account `BROKER_POD_OPERATORS` no longer maps to that person, or maps to another, is still asked about as the person it was made for); at each release of a secret carrying a `dispatch-project` tag, and at each airlock connection of a grant holding one, whether that project is private and whether the credential's person may still see it; for a `project-channels` secret asked for by a credential that names a private project, which Slack channels that project's owner named; for the approval page, the pending lists and each decision, whether the signed-in person may see the projects a request touches (its secrets' tags, the projects of the credential that asked and of the one the request hangs off now, and the project of each issue key its reason names: at most 16 projects for a new request, which `400 REQUEST_INVALID` enforces when it is made, and every project, at most 80 in a reason of 400 characters, for a request made before that rule or by a broker with neither setting; the broker keeps at most 4,096 answers, and keeps no new one past that); and, for the model judge, what kind of member the session's person is and whether a request is a private project's, which the judge then leaves to a person: when the broker answers the judge's held requests (`GET /v1/judge/held`), under one 5-second bound for each request, and again, afresh, when it commits the judge's approval. A pending list or a grant list gives its questions at most 3 seconds from the moment it reads its rows, inside the 5 seconds Dispatch waits for it, and leaves out, with a log line naming it, a request or grant whose answers have not come by then; it reads up to 64 of the rows waiting on its reader at once and asks Dispatch at most 16 questions at once, a row waiting on another row's question taking none of them, so one project Dispatch does not answer costs the list only the rows that name it, unless they are the first 64 rows waiting on its reader that it reads: a row waiting on such a project keeps its place until the 3 seconds have run out, so the rows after those 64 start only then, and each is listed only where it asks Dispatch nothing or the broker already holds every answer it needs. While the pending list reads the requests that name someone else as responsible, for at most 2 seconds, those reads take one of the 64 places between them, so for that long 63 rows waiting on its reader are read at once, and a row behind 63 such rows starts when those reads end, inside the 3 seconds. Answers are kept 30 seconds, apart from that last question, which is always asked of Dispatch, and every question is asked before a database transaction begins. No decision rests on an answer older than 30 seconds: the questions are asked in turn, a request's projects 16 at a time and each once for a whole list, so when the later ones take long enough for an earlier answer to pass 30 seconds before the decision, the broker asks every question again, and refuses as though Dispatch could not be asked if the answers pass 30 seconds a second time. While Dispatch does not answer, the reads of one person's member kind in flight together share one call, and a read that failed is the answer to that person's next reads for 2 seconds after it came back. What that leaves is one call at a time for each person: a caller in the first 2 seconds of a call waits for it up to its own bound; a later one is answered at once from what the broker kept, as when Dispatch does not answer, so a Dispatch that answers in 2 to 10 seconds is read as down for that person's other reads; and the first caller after the failure's 2 seconds starts the next call. While Dispatch cannot be asked, a token naming no project is minted as before, but for a machine login's: a machine login's trade asks what kind of member the login's approver is, since a restricted member's machine login is held to one project, and it is refused `temporarily_unavailable`, a list naming no project included, unless the broker keeps Dispatch's last answer that the approver is a full member. An operator entry's token naming no project whose entry names a person asks that person's member kind afresh, never answered by a failure the broker kept, and each such mint logs a warning naming the account, the session and the person, so such mints stop as soon as Dispatch answers again; where the broker keeps Dispatch's last answer that the person is a full member, it logs instead, at most once a minute per person, that it serves them as one. Every trade naming a project, an operator entry's included, is refused `temporarily_unavailable`, and each trade naming a person is held to the hold above as well. The same setting holds a restricted member's agents to no secret at all: an enrollment under a machine login or a pod login whose person Dispatch calls a restricted member is refused `403 RESTRICTED_MEMBER_ENROLLS_NOTHING`, and each secret request, each approval, each release and each call the airlock proxy carries asks again of the session's person, so a session such a person already had, enrolled while the setting was unset, is denied every secret `restricted-member`, an approval of a request it left pending is recorded as the policy's denial `restricted-member`, and its grants end at their next use, the airlock proxy refusing its next call `407 GRANT_NOT_LIVE` though it already holds the grant's values. While Dispatch cannot be asked, a person whose kept full member kind is no older than an hour (`projectaccess.KeptAnswerTTL`) is served at these checks, with one WARN line a minute and `broker_member_kind_unchecked_total{kept="full"}`; a restricted, missing, unreadable or stale kept kind refuses. A check with no serving full kind refuses: while the broker cannot learn from Dispatch whether a person is a restricted member, every enrollment under that person's machine login or pod login, every secret request of their sessions, every release of their grants and every new call the airlock proxy would carry for them is refused `503 MEMBER_KIND_UNCHECKABLE` naming the person and why, and every approval of one is refused (the approval page says it could not decide the request), with nothing written and nothing released; the caller asks again. What is logged depends on the path. The API port (enrollments, secret requests, releases) logs an error naming the person and the failure, and writes no line when the caller hung up first, which it counts as an answer the caller cancelled. The airlock proxy logs an error, or an INFO line when the caller hung up. The approval page writes no error, only its usual decision line, whose outcome says the request was unavailable. The broker takes no approval of the model judge's then: it hands the request to its person, and the request's `request.judged` row says why (`not_applied`). A person's sign-in on a machine is not held to the member-kind check at enrollment, since the broker checked its domain itself; its session is held to the list rule alone. With neither set the broker asks Dispatch nothing: it refuses every secret carrying a `dispatch-project` tag as `project-unchecked` and serves every other secret as before; a token naming no project and an operator entry's token are minted as before; a person's trade naming a project is refused, and so is a session enrollment naming projects (`503 PROJECTS_UNCHECKED`); every other enrollment and request is decided as before, a restricted member's included; and a new request or machine login whose reason names the issue keys of more than 16 projects is taken as before, since only a broker that asks Dispatch about a reason's projects refuses one (`400 REQUEST_INVALID`). The boot log's `project access check state=on` or `state=off` line says which. The same URL and token serve `GET /v1/project-repositories`, which asks Dispatch's `GET /api/v1/access/projects/{key}/repositories` on every call an edge listener makes and keeps no answer; with both unset, and whenever Dispatch's whole answer does not arrive within 2 seconds, that route answers `503 REPOSITORIES_UNKNOWN`. Each question above, and this route's, is its own call to that Dispatch, and every one of those calls goes through the same code (`internal/cipher/dispatchread`) with the same account token, so a token Dispatch refuses, or a token file the broker cannot read, is the broker's own credential failing for each of them alike: each question above is then answered as its sentence above says, and this route answers `503 REPOSITORIES_UNKNOWN`, with an error log line saying the broker's own account token was refused or could not be read. Every one of those calls names the broker in its `User-Agent`, the questions above as `envoy-broker-project-access/<commit>` and this route's as `envoy-broker-project-repositories/<commit>`, the commit its image was built from, and goes to Dispatch's `/api/v1` as the assignee read does, so a Dispatch whose deployment has ended `/api/v1` answers each of them `410 API_V1_ENDED`. |
+
+## Running the model judge
+
+The model judge is `cipher-judge`, which the image ships beside the broker at
+`/usr/local/bin/cipher-judge` and which runs as a process of its own, never inside a broker
+([Concepts](/legion/broker/concepts/#the-model-judge) says what it decides and why;
+`packages/envoy/cmd/cipher-judge/README.md` gives every setting, its subcommands and the forms of
+their files). It links no store: it reads the requests the brokers hold for it and posts a verdict
+on each through the broker's API, calling as the caller `judge`, and the broker commits each
+verdict itself. Run one replica: the judge's bounds, 8 model calls at once, 2 runs in flight for
+one requester and a queue of 16, are one process's, and a second process would decide each held
+request again. It reads its settings from its own environment, never the broker's: the model's,
+its own Dispatch pair, the broker's API (`JUDGE_BROKER_URL`), the file of its own projected
+ServiceAccount token of an audience `BROKER_K8S_OIDC_AUDIENCE` lists (`JUDGE_BROKER_TOKEN_FILE`),
+and, for `serve`, the admitted-keys file (`JUDGE_ADMITTED_FILE`), which names each key it may ask
+its model about. The
+[configuration reference](/legion/broker/reference/config/#variables-cipher-judge-reads) lists
+each.
+
+A key reaches the judge's model only once `cipher-judge replay` admits it. Run it with the same
+model settings and the token of the caller `access-review` (`JUDGE_REVIEW_TOKEN_FILE`), which reads
+the grant log:
+
+```sh
+cipher-judge replay --key <NAME> [--key <NAME> ...] [--cases <file>] \
+  --admitted admitted-keys.json --report replay-report.json
+```
+
+It decides again each person decision of the last 30 days on each key, runs the hostile set and
+the cases, writes nothing to the broker, and exits 0 when every key passed and 1 when one failed;
+the admitted-keys file names only the keys that passed, each with the digest of its guidance, the
+model and the judge's prompt digest. Put that file where `serve` reads it: `serve` reads it again
+before each poll once it changes, so a new file needs no restart. A key the file does not name,
+or names under other guidance, another model or another prompt, goes to its person with no model
+call, so a change of a key's `guidance` tag, of `BROKER_JUDGE_MODEL`, or of the prompt in a new
+image needs a new replay of that key; `cipher-judge prompt-digest` prints an image's prompt digest.
+
+To move a deployment's judge off the broker, with this release:
+
+1. Take `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`,
+   `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_MODEL_ACCOUNT` and `BROKER_JUDGE_TEST_SKIP_CHECKS`
+   out of the broker's environment before it rolls out: a broker of this release refuses to start
+   with any of them, naming it. Keep `BROKER_JUDGE_DISPATCH_URL` and
+   `BROKER_JUDGE_DISPATCH_TOKEN_FILE`, which the broker now reads for a Legion pod's assignee alone.
+2. Give `cipher-judge` a ServiceAccount of its own, its model settings, a Dispatch token of its
+   own, and an admitted-keys file from a replay, and start `cipher-judge serve`. Until the broker
+   lists its account, its polls are refused and logged at WARN, and it decides nothing.
+3. Add `judge=system:serviceaccount:<namespace>:<account>` to `BROKER_API_ACCOUNTS` and roll the
+   brokers. Each logs `model judge state=remote`, and `cipher-judge` logs `judge serving` once its
+   first poll is read.
+
+A broker that lists the caller `judge` holds each request the judge may decide for two minutes,
+so with `cipher-judge` stopped such a request reaches its person only when that hold ends. To run
+no judge, take the `judge` entry out of `BROKER_API_ACCOUNTS`, roll the brokers, then stop
+`cipher-judge`. Rolling the broker back past this release needs the same: an older broker refuses
+a `BROKER_API_ACCOUNTS` entry named `judge`, a caller it does not know, and runs its judge in its
+own process again only with the judge's settings back in its environment. Migration 0059's column
+`request_secrets.target_locations` stays, and an older broker neither reads nor writes it.
+
+`cipher-judge serve` logs `judge serving` with its model and prompt digest once its first poll is
+read, `broker judge: wrote a verdict` for each verdict the broker committed, and a WARN line for
+each poll the broker did not answer, made again a second later; it exits 2 on a setting or an
+admitted-keys file it refuses, and an ERROR line says when the file can no longer be read, which
+admits no key until it can. The broker logs `broker judge: committed a verdict` for each verdict it
+takes, and a line naming `SCOPE_CHANGED`, `VERDICT_ISSUE_MISMATCH` or `JUDGE_NOT_HOLDING` for each
+one it does not.
+
+Before rolling this release out, give each stored key the model judge decides a `target` tag:
+`github-repository`, `azure-resource-group`, `google-project` or `tailscale-device`.
+A profile inherits the tag from its source.
+The loader refuses any other value as `target-malformed`, and a judged key with none as
+`judge-scope-no-target`; `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ` are exempt by name.
+Write this tag through the secret store's own interface, since `secret create` and `secret retag`
+do not write it.
+Have sessions ask for each kinded judge key alone with `--target` naming its resource, on either
+the exec form or `agent-secrets request`.
+An absent target or a GitHub account without a repository goes to the key's person, with no model
+call.
+[The target forms and confined routes](/legion/broker/concepts/#a-judged-requests-target)
+describe which calls a judged grant can make.
+The airlock refuses unconfined calls before forwarding them, with `403 TARGET_NO_RESOURCE`,
+`TARGET_MISMATCH` or `ROUTE_NOT_CONFINED`, in addition to its existing host, path and allow-list
+checks.
 
 ## Moving the store to another prefix
 
@@ -1823,22 +1911,25 @@ gets one until the broker is rolled forward again.
   changes nothing. That holds for the machine login's token endpoint (`POST /v1/oauth/token`)
   too, whose DPoP proofs name `BROKER_PUBLIC_URL/v1/oauth/token`; at the broker's edge they name
   `BROKER_EDGE_URL/v1/oauth/token` instead ([The edge](#the-edge-device-login-from-outside-the-private-network)).
-- The model judge adds two outbound calls. The broker reads one Dispatch issue, that issue's spec
-  document and the ask the reason cites at `BROKER_JUDGE_DISPATCH_URL`, with its own projected
-  ServiceAccount token, and writes nothing there: no ask, no comment, no status. At the same
-  address and with the same token it reads the issue a Legion worker pod's claim names, for its
-  assignee alone, when that pod asks for a shared human-tier secret. It calls the model at
-  `BROKER_JUDGE_MODEL_URL`, presenting its machine's own Google identity token for
-  `BROKER_JUDGE_MODEL_AUDIENCE`. Each call carries the broker's own identity and no session's,
-  and neither carries a secret value: what reaches the model is the secret's name and rules, the
-  request's reason and the issue, as data to judge. With `BROKER_JUDGE_MODEL_ACCOUNT` set, the
-  token it presents to the model is that service account's, and minting it adds two calls: the
-  metadata server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`)
-  for the access token of the broker's own principal, and `generateIdToken` at
+- A Legion pod's assignee read adds one outbound call: the broker reads the issue a Legion worker
+  pod's claim names at `BROKER_JUDGE_DISPATCH_URL`, for its assignee alone, when that pod asks for
+  a shared human-tier secret, with its own projected ServiceAccount token, and writes nothing
+  there: no ask, no comment, no status.
+- The model judge's outbound calls are `cipher-judge`'s, never the broker's. It reads one Dispatch
+  issue, that issue's spec, plan and answered asks, and the ask the reason cites at its own
+  `BROKER_JUDGE_DISPATCH_URL`, with its own projected ServiceAccount token, and writes nothing
+  there. It calls the model at `BROKER_JUDGE_MODEL_URL`, presenting its machine's own Google
+  identity token for `BROKER_JUDGE_MODEL_AUDIENCE`, and the broker's API as the caller `judge`.
+  Each call carries the judge's own identity and no session's, and none carries a secret value:
+  what reaches the model is the secret's name, guidance and longest grant, the request's reason,
+  its target and the issue, as data to judge. With `BROKER_JUDGE_MODEL_ACCOUNT` set, the token it
+  presents to the model is that service account's, and minting it adds two calls: the metadata
+  server's token path (`/computeMetadata/v1/instance/service-accounts/default/token`) for the
+  access token of the judge's own principal, and `generateIdToken` at
   `iamcredentials.googleapis.com` on 443, which spends that token. That principal holds
   `roles/iam.serviceAccountOpenIdTokenCreator` on the account, and the account's project has the
   IAM Service Account Credentials API turned on. A mint that fails hands the request to its
-  person: the broker never falls back to the metadata server's identity token.
+  person: the judge never falls back to the metadata server's identity token.
 - A person approves a secret request in a browser at `BROKER_PUBLIC_URL`, which must therefore be
   an `https` address people's browsers reach: the page's two cookies, `__Host-broker-session` and
   `__Host-broker-signin`, are `Secure` and host-only. A decision is accepted only from a form on
@@ -1851,7 +1942,13 @@ gets one until the broker is rolled forward again.
   whichever approver that caller names, so whoever holds that account's token can decide those as
   anyone. It cannot decide a secret request. List Dispatch's own account under that name and
   nothing else, never one an agent's pod runs as. An account listed as `listener` reads tokens
-  back and decides nothing, which is the whole of what that name carries.
+  back and decides nothing, which is the whole of what that name carries. An account listed as
+  `judge` decides the requests the broker holds for the model judge, and nothing else: no other
+  request, no machine login, no revoke, no grant log. The broker commits its verdicts itself, a
+  grant only at the scope digest and policy revision the judge read and only where the grant's
+  reason names the request's own issue, so a stolen judge token grants at most a held request, for
+  the lifetime and the target that request signed. List `cipher-judge`'s own account under that
+  name and nothing else.
 - On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
   No process grants itself `approve`: only the person, as Dispatch's human caller, decides.
 
@@ -2653,7 +2750,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: policy revision identity=<RFC 8785 object>` | At INFO, when a pod first adopts a committed policy revision and each time its revision changes, never for a later validation of the same revision. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, its validation pair the one in force at the adoption; copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
 | `broker: policy head moved during load error=…` | At INFO, from the five-minute reload: the committed head moved after this load began listing, so this load committed nothing and the pod adopts the head at its catch-up or next load. It is no store failure, and the reload writes no `agent secret policy load failed; previous policy kept` line for it. |
 | `broker: reread secret deferred until the policy catches up name=… error=…` | At WARN, after `POST /v1/secrets/{name}/reread` answered `202`: the reread found this pod behind the committed head and could not adopt the head in this call, because its profile generation or configuration cannot reach the head or the head moved again during its catch-up load, so it changed nothing. The pod adopts the head at its next load that can reach it. |
-| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
+| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. A verdict of the model judge's that the broker could not apply for this reason hands the request to its person, and its `request.judged` row says why (`not_applied`). |
 | `broker: a second signal arrived while the broker was still starting up, so it is stopping without a drain: it had not begun serving when that signal was read` | At ERROR: two signals reached a process that had not finished booting, so it exited non-zero without draining. The line says what was true when the second signal was read, which is what the process can observe; a boot that bound its socket in the two statements after that read logs it too. The lines above it say how far the boot got. Expected only when someone or something stopped a pod twice during startup. |
 | `broker: signalled while starting up, before it had bound anything stage=…` | One signal reached the process before it bound its socket, so it finished the stage it was in and stopped cleanly, serving nothing and running no drain. `stage` is `the first policy load` or `the catch-up policy load`. |
 
@@ -3758,13 +3855,17 @@ request an older broker cancelled when its session ended carries no event on its
 login has no request, and its events alone say how it was decided.
 
 A decision the model judge made names `judge:<model id>` in the event's `actor` and in the
-request's `decided_by`, with no login beside it, and writes one `request.judged` row of its own.
-That row is there for every judge run that reached a verdict, the hand-overs to a person and the
-failed checks included, so it is where a request the judge did not take says why
-([Concepts](/legion/broker/concepts/#the-model-judge)). Its `verdict` is what became of the
-request (`granted`, `refused`, `handed to the person`, `not pending` or `unknown`), and its `calls`
-say what each judge key's model call did (`granted`, `denied`, or `failed` with its error), so a
-model that timed out reads `failed` beside a request handed to its person, never a deny:
+request's `decided_by`, with no login beside it, and writes one `request.judged` row of its own,
+which the broker writes for each verdict `cipher-judge` posts. That row is there for every judge
+run that reached a verdict, the hand-overs to a person, the failed checks and the bounds included,
+so it is where a request the judge did not take says why
+([Concepts](/legion/broker/concepts/#the-model-judge)). It names the model, the prompt digest, and
+the scope digest and policy revision the judge read. Its `verdict` is what became of the request
+(`granted`, `refused`, `handed to the person`, `not pending` or `unknown`), its `checks` each check
+the run made (`target`, `dispatch`, `admitted`, the broker's own `issue`, or the one `bound` of a
+request a bound of the judge process stopped, beside the six), and its `calls` what each judge
+key's model call did (`granted`, `denied`, `person`, or `failed` with its error), so a model that
+timed out reads `failed` beside a request handed to its person, never a deny:
 
 ```sql
 select at, actor, request_id, detail

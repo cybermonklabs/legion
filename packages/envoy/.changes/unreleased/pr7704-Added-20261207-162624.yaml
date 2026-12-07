@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  A request may name a target of four kinds, and a key the model judge decides declares which.
+  Beside a GitHub repository (`ACCOUNT/REPOSITORY`), `--target` takes the one location of an Azure
+  resource group (`https://management.azure.com/subscriptions/<subscription>/resourceGroups/<group>`),
+  a Google project (`https://cloudresourcemanager.googleapis.com/projects/<project>`) or a Tailscale
+  device (`https://api.tailscale.com/api/v2/device/<device>`), for a request of one name, on the
+  exec form and now on `agent-secrets request` too. A secret's new `target` tag declares the kind a
+  request for it names, `github-repository`, `azure-resource-group`, `google-project` or
+  `tailscale-device`, and a profile takes its source's. The policy load refuses a key whose tag is
+  no kind (`target-malformed`) and a key the judge decides that declares none
+  (`judge-scope-no-target`), but for `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ`, by name.
+  A request for a key that declares a kind takes a target of that kind alone (`400 TARGET_REFUSED`),
+  and the judge's new check `target` hands a request that names none, or GitHub's account form, to
+  its person with no model call. The airlock holds each call of a grant the judge decided to its
+  request's target: it carries a call only where its path names that one resource, on a route whose
+  path fixes every resource it affects (any call under the repository but a fork, a transfer, a
+  generate and a dispatch; reads of the group, the project or the device; a device's `DELETE`; and
+  Azure's token exchange), and refuses the rest `403 TARGET_NO_RESOURCE`, `TARGET_MISMATCH` or
+  `ROUTE_NOT_CONFINED`. Migration 0059 adds `request_secrets.target_locations`, which records a
+  target of the three new kinds for a release and a reuse; it rewrites no row, and the release
+  before it inserts as it did.
+time: 2026-12-07T16:26:24Z
+custom:
+    Issue: pr7704

@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  `envoy-broker` links no model code and runs no model judge of its own. It refuses to start while
+  `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`,
+  `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_MODEL_ACCOUNT` or `BROKER_JUDGE_TEST_SKIP_CHECKS` is
+  set, naming it: these are `cipher-judge`'s settings now. The broker holds a request for the judge
+  only when `BROKER_API_ACCOUNTS` names an account of the new caller `judge`, `cipher-judge`'s own;
+  with none, every request a person decides waits for that person from the start, and the boot line
+  `model judge` says `state=off`, where it says `state=remote` beside a `judge` entry.
+  `BROKER_SIGNIN=off` refuses a `judge` entry, as it refused the judge's settings.
+  `BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` stay the broker's, both or
+  neither, for the assignee of a Legion pod's issue alone; `cipher-judge` reads its Dispatch under
+  the same two names in its own environment, with a token of its own. To move a deployment's judge,
+  take the six settings out of the broker's environment before this release rolls out, run
+  `cipher-judge serve` with the model's settings, its Dispatch pair, `JUDGE_BROKER_URL`,
+  `JUDGE_BROKER_TOKEN_FILE` and an admitted-keys file `cipher-judge replay` wrote, and list its
+  ServiceAccount as `judge` in `BROKER_API_ACCOUNTS`. A key the admitted-keys file does not name
+  goes to its person.
+time: 2026-12-07T16:26:21Z
+custom:
+    Issue: pr7704

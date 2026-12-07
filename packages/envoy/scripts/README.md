@@ -545,7 +545,7 @@ DEV_BROKER_PROFILES_WITHOUT_NAMESPACES=1 scripts/github-profile-check.sh`. It ne
 later, jq, go and setsid, and a machine that
 lets this user bind port 443 of a loopback address, as a Legion pod does; elsewhere the stand-in
 cannot bind it and the run is `UNKNOWN`. It takes a few minutes once Go's build cache
-holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s six builds
+holds the stack's binaries; on a cold cache it waits for `dev-broker.sh`'s seven builds
 under a bound of their own, up to 30 minutes. The stack runs in a session of its own and
 is stopped as one process group, so a stop during the build ends that build with the
 stack.

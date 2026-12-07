@@ -19,20 +19,68 @@ import (
 
 // The settings cipher-judge reads. The model's, Dispatch's and the skip-checks switch's names are
 // the ones cipherd read at main (config.Config's Judge fields); the new ones carry the JUDGE_
-// prefix.
+// prefix. Each one's doc comment opens with its name, which the broker's configuration reference
+// (cmd/cipher-refgen, readJudgeConfig) lists it by.
 const (
-	ModelURLSetting          = "BROKER_JUDGE_MODEL_URL"
-	ModelSetting             = "BROKER_JUDGE_MODEL"
-	ModelProtocolSetting     = "BROKER_JUDGE_MODEL_PROTOCOL"
-	ModelAudienceSetting     = "BROKER_JUDGE_MODEL_AUDIENCE"
-	ModelAccountSetting      = "BROKER_JUDGE_MODEL_ACCOUNT"
-	DispatchURLSetting       = "BROKER_JUDGE_DISPATCH_URL"
+	// BROKER_JUDGE_MODEL_URL: the base URL cipher-judge calls its model at, an absolute http(s)
+	// URL. serve and replay both require it.
+	ModelURLSetting = "BROKER_JUDGE_MODEL_URL"
+	// BROKER_JUDGE_MODEL: the id of the model the judge asks, as the endpoint at
+	// BROKER_JUDGE_MODEL_URL names it. Every verdict, request.judged row and admitted-keys entry
+	// names it, and a decision of the judge's names judge:<model> as its actor. serve and replay
+	// both require it.
+	ModelSetting = "BROKER_JUDGE_MODEL"
+	// BROKER_JUDGE_MODEL_PROTOCOL: the wire protocol that endpoint speaks, one of
+	// anthropic-messages (the default, when it is unset), openai-responses, openai-chat and
+	// azure-anthropic; any other value refuses the start, naming the setting, the value and the
+	// four it takes.
+	ModelProtocolSetting = "BROKER_JUDGE_MODEL_PROTOCOL"
+	// BROKER_JUDGE_MODEL_AUDIENCE: the audience of the Google identity token cipher-judge
+	// presents to the endpoint at BROKER_JUDGE_MODEL_URL, minted for its machine's own identity,
+	// or for the service account BROKER_JUDGE_MODEL_ACCOUNT names when that is set. serve and
+	// replay both require it.
+	ModelAudienceSetting = "BROKER_JUDGE_MODEL_AUDIENCE"
+	// BROKER_JUDGE_MODEL_ACCOUNT: optional, the Google service account, by its email, whose
+	// identity token the judge presents to its model. With it set, cipher-judge mints that
+	// account's token for BROKER_JUDGE_MODEL_AUDIENCE at IAM Service Account Credentials'
+	// generateIdToken, spending the access token its metadata server answers for the pod, and
+	// never falls back to the metadata server's own identity token: a mint that fails hands the
+	// request to its person. Unset, the judge presents the metadata server's identity token. Its
+	// principal needs roles/iam.serviceAccountOpenIdTokenCreator on that account. Its value is one
+	// user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in
+	// lowercase, and a Google-managed service agent is refused.
+	ModelAccountSetting = "BROKER_JUDGE_MODEL_ACCOUNT"
+	// BROKER_JUDGE_DISPATCH_URL: the base URL of the Dispatch the judge reads a request's issue
+	// from, an absolute http(s) URL: the issue its reason names, with its spec, its plan and its
+	// recorded approvals, and the ask it cites, as data for the model. It writes nothing there.
+	// serve and replay both require it.
+	DispatchURLSetting = "BROKER_JUDGE_DISPATCH_URL"
+	// BROKER_JUDGE_DISPATCH_TOKEN_FILE: the file of the judge's own projected ServiceAccount token
+	// for the Dispatch at BROKER_JUDGE_DISPATCH_URL, read when the judge calls Dispatch and again
+	// once what it last read is 30 seconds old, so a rotation needs no restart. serve and replay
+	// both require it.
 	DispatchTokenFileSetting = "BROKER_JUDGE_DISPATCH_TOKEN_FILE"
-	SkipChecksSetting        = "BROKER_JUDGE_TEST_SKIP_CHECKS"
-	BrokerURLSetting         = "JUDGE_BROKER_URL"
-	BrokerTokenFileSetting   = "JUDGE_BROKER_TOKEN_FILE"
-	ReviewTokenFileSetting   = "JUDGE_REVIEW_TOKEN_FILE"
-	AdmittedFileSetting      = "JUDGE_ADMITTED_FILE"
+	// BROKER_JUDGE_TEST_SKIP_CHECKS: true or false, false when unset, and read by serve alone. With
+	// it true the judge still makes and records each of its checks before the model, and none of
+	// them holds a request back: the negative control of those checks, for the broker's local stack
+	// alone. serve exits 1 once a held answer says cipherd's secret store is no development store.
+	SkipChecksSetting = "BROKER_JUDGE_TEST_SKIP_CHECKS"
+	// JUDGE_BROKER_URL: the base URL of cipherd's API, an absolute http(s) URL: serve's GET
+	// /v1/judge/held and POST /v1/judge/verdicts and replay's GET /v1/judge/scopes, called as the
+	// caller judge, and replay's GET /v1/grant-log, called as the caller access-review. serve and
+	// replay both require it.
+	BrokerURLSetting = "JUDGE_BROKER_URL"
+	// JUDGE_BROKER_TOKEN_FILE: the file of the judge's own Kubernetes ServiceAccount token, which
+	// cipherd's BROKER_API_ACCOUNTS lists as the caller judge, read again once what it last read is
+	// 30 seconds old. serve and replay both require it.
+	BrokerTokenFileSetting = "JUDGE_BROKER_TOKEN_FILE"
+	// JUDGE_REVIEW_TOKEN_FILE: the file of the token of the caller access-review, the one caller
+	// that reads GET /v1/grant-log. replay requires it, and serve reads none.
+	ReviewTokenFileSetting = "JUDGE_REVIEW_TOKEN_FILE"
+	// JUDGE_ADMITTED_FILE: the admitted-keys file replay writes (--admitted), which names each key
+	// serve may ask the model about. serve requires it and refuses to start on a file it cannot
+	// read, and reads it again before each poll once its modification time moves; replay reads none.
+	AdmittedFileSetting = "JUDGE_ADMITTED_FILE"
 )
 
 // DefaultModelProtocol is the protocol of a model that BROKER_JUDGE_MODEL_PROTOCOL names none for.

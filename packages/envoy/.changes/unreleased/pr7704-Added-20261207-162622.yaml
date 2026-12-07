@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Three routes serve the new caller `judge` alone, whose one power no other caller holds.
+  `GET /v1/judge/held` answers the requests the model judge holds (pending, its two-minute hold not
+  over), 16 a page in record id order after `?after=`, or one with `?record=` (`404
+  JUDGE_NOT_HOLDING` once it is not held): each with its names, signed reason, requester, the
+  projects its credential names, target and lifetime, each key's tier, guidance and guidance digest,
+  longest judged grant and target kind, the facts of the judge's six checks, and the record's scope
+  digest and policy revision, and no secret value. `POST /v1/judge/verdicts` takes one run's
+  verdict and commits a grant or a refusal in the decision's own transaction only at the scope digest
+  and policy revision the judge read; otherwise that transaction hands the request to its person
+  with one `request.judged` row and answers `409 SCOPE_CHANGED`. A grant whose reason for a key
+  names another issue than the request's signed reason, or none, is handed over the same way
+  (`409 VERDICT_ISSUE_MISMATCH`), and a verdict for a record the judge no longer holds writes nothing
+  (`409 JUDGE_NOT_HOLDING`). `GET /v1/judge/scopes?name=` answers one judge-tier key's facts, and for
+  a profile its source, for `cipher-judge replay`; any other name is `404 NO_JUDGE_SCOPE`. A
+  `request.created` row now records the projects the requester's credential named (`projects`) and
+  its target's locations (`target_locations`), which a replay of it reads.
+time: 2026-12-07T16:26:22Z
+custom:
+    Issue: pr7704

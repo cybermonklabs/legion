@@ -293,6 +293,35 @@ For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTG
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.
 
+## The model judge
+
+The model judge runs as `cipher-judge`, a program of its own (`cmd/cipher-judge/README.md`), which the Envoy image ships beside `envoy-broker` at `/usr/local/bin/cipher-judge`.
+The broker links no model code: `go list -deps ./cmd/cipherd` names no model SDK, no `agentloop` and no package under `internal/cipher/judge`.
+It refuses to start while `BROKER_JUDGE_MODEL_URL`, `BROKER_JUDGE_MODEL`, `BROKER_JUDGE_MODEL_PROTOCOL`, `BROKER_JUDGE_MODEL_AUDIENCE`, `BROKER_JUDGE_MODEL_ACCOUNT` or `BROKER_JUDGE_TEST_SKIP_CHECKS` is set, naming the setting and saying to set it in `cipher-judge`'s environment instead.
+`BROKER_JUDGE_DISPATCH_URL` and `BROKER_JUDGE_DISPATCH_TOKEN_FILE` stay the broker's own, both or neither: the broker reads there the assignee of the issue a Legion worker pod's claim names (`internal/cipher/assignees`), and nothing for the judge.
+
+The broker holds a request for the judge only when `BROKER_API_ACCOUNTS` names an account of the caller `judge`, `cipher-judge`'s own Kubernetes ServiceAccount (`judge=system:serviceaccount:<namespace>:<account>`).
+Then a request each of whose keys that needs a decision is a judge key is on nobody's list for two minutes (`requests.judge_until`), while the judge decides it; without such an entry every request a person decides waits for that person from the start.
+The boot line `model judge` says which: `state=remote`, or `state=off` with the reason.
+`BROKER_SIGNIN=off` refuses a `judge` entry, since no request then waits for a person.
+The caller `judge` holds one power, `judgesRequests` (`internal/cipher/api/routes_table.go`), which no other caller holds, and which reaches three routes and nothing else:
+
+- `GET /v1/judge/held` answers the requests the judge holds now, 16 a page in record id order after `?after=`, or the one `?record=` names (`404 JUDGE_NOT_HOLDING` once it is not held): each with the facts of the judge's six checks, each key's tier, guidance, guidance digest, longest judged grant and target kind, the requester's projects, the target, and the record's scope digest and policy revision, and no secret value.
+  `test_store` says whether the broker's secret store is a development store, the one store beside which `cipher-judge` honours `BROKER_JUDGE_TEST_SKIP_CHECKS`.
+- `POST /v1/judge/verdicts` takes one run's verdict, and the broker stays the only writer of what it commits: a grant or a refusal commits in the decision's own transaction only at the scope digest and policy revision the judge read, and otherwise that transaction hands the request to its person with one `request.judged` row, `409 SCOPE_CHANGED`.
+  A grant whose reason for a key names another Dispatch issue than the request's signed reason, or none, is handed over the same way, `409 VERDICT_ISSUE_MISMATCH`.
+  The word `person`, a word outside `grant`, `deny` and `person`, and a hand-over before the model each hand the request to its person with one row, `200`; a verdict for a record the judge no longer holds writes nothing, `409 JUDGE_NOT_HOLDING`.
+  The broker logs `broker judge: committed a verdict` for each verdict it commits.
+- `GET /v1/judge/scopes?name=` answers one key's facts as the held answer gives them, and for a profile the stored secret it is made from, for a key of tier judge; any other name is `404 NO_JUDGE_SCOPE`.
+  `cipher-judge replay` reads it for each key it replays.
+
+Each `request.created` row records the projects the requester's credential named (`projects`) and the target's locations (`target_locations`), which a replay of the request reads.
+Migration 0059 adds the column `request_secrets.target_locations`: the one location of a target of a kind beyond GitHub's (an Azure resource group, a Google project or a Tailscale device), which a release answers as the grant's locations and a reuse compares, null for a GitHub target, for no target and for every row written before it.
+It is nullable with no default, so it rewrites no row, and the release before it, which writes none, inserts as it did.
+An older broker refuses a `BROKER_API_ACCOUNTS` entry named `judge`, a caller its table does not know, so take that entry out, and give the older broker its judge settings back if it is to run a judge, before rolling the broker back past this release.
+
+`packages/envoy/scripts/dev-airlock.sh` runs one `cipher-judge serve` beside its two brokers, which list it as the caller `judge`.
+
 ## Google groups
 
 A secret's `owner` tag, and any entry of its `requesters` tag, may name a Google group as `group:`

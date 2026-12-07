@@ -50,6 +50,7 @@ sequenceDiagram
     participant CLI as agent-secrets
     participant Helper as agent-secrets-helper
     participant Broker as Secrets Broker
+    participant Judge as cipher-judge
     participant GitHub
     participant Model as The judge's model
     participant Dispatch
@@ -70,12 +71,17 @@ sequenceDiagram
             Broker->>GitHub: revoke that token at once
             Broker-->>CLI: a profile GitHub refuses, or a cut that leaves nothing, is refused here, before the approval request
         end
-        alt every key is one whose judge tag lets the judge decide
+        alt the broker holds the request for the judge
             Broker-->>CLI: pending, held for the judge, with no page
             CLI->>Broker: GET /v1/requests/{id}?wait=N, held while pending
-            Broker->>Dispatch: the issue and the ask the reason points at, if any
-            Broker->>Model: the request, each key's guidance, and what Dispatch holds, as data to judge
-            Model-->>Broker: grant, or deny for good
+            Judge->>Broker: GET /v1/judge/held as the caller judge
+            Broker-->>Judge: held request, check facts, scope digest and policy revision; no value
+            Judge->>Dispatch: the named issue, its spec, plan and approvals, and the cited ask
+            Judge->>Model: this key's guidance, the request and target, and issue data
+            Model-->>Judge: grant, deny or person
+            Judge->>Broker: POST /v1/judge/verdicts with the scope digest and policy revision
+            Broker->>Broker: recheck the scope and policy, then commit the verdict
+            Broker-->>Judge: granted, refused or handed to the person
         else a person decides
             Broker-->>CLI: pending, the approver its record names, and its page on the broker
             CLI->>Broker: GET /v1/requests/{id}?wait=N, held while pending
