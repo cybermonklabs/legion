@@ -167,7 +167,9 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	// The newer build's window outlasts the run. Its room arms the owed settlement as it loads
 	// (docs' onLoadDocument), before the browser's edit below lands in that room; a window that
 	// ended before the edit would write the version from a room without the attribute, which
-	// carries nothing. The test settles it once the room holds the edit (settledVersion).
+	// carries the approval for the approver's answer given after it (docs' answerCase), not for
+	// the server-owned attributes this test proves. The test settles it once the room holds the
+	// edit (settledVersion).
 	newer, service := newerBuildDocuments(t, database, pastTheRun)
 	// The newer build's editor keeps the attribute on the live block, as the approved version
 	// shows it.
