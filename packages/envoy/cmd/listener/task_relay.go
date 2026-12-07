@@ -586,3 +586,30 @@ func (c taskCache) CompleteRead(kvwatch.Read) {
 	r.reading = false
 	r.seen = nil
 }
+
+// Unmarked names the keys the read has no evidence of, as kvwatch.Copy.Unmarked answers for a
+// copy: each key the relay holds a record of that the read has not delivered (seen), which
+// CompleteRead would drop now, and each key of stored, the keys the bucket's stream holds a message
+// on, that the relay holds no record of and the read has not delivered. The watcher reads each from
+// the stream's leader before CompleteRead drops any (kvwatch.Cache.Unmarked) and hands each record
+// the leader holds to Apply, which marks it seen, so a record is dropped only once the leader
+// answered that the bucket holds none for its key.
+func (c taskCache) Unmarked(stored []string) []string {
+	r := c.r
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var keys []string
+	for key := range r.records {
+		if _, ok := r.seen[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range stored {
+		_, held := r.records[key]
+		_, ok := r.seen[key]
+		if !held && !ok {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
