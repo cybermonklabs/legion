@@ -2,11 +2,9 @@ package main
 
 import (
 	"fmt"
-	"slices"
-	"strconv"
 	"strings"
-	"sync"
 
+	"github.com/jackc/pgx/v5"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
@@ -14,184 +12,87 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// Routine definitions are immutable between snapshots. Read bodies only if a call reaches one.
-type routineDefinition struct {
-	signature  string
-	references func() (routineReferences, error)
-}
-
-func newRoutine(stmt *pg.RawStmt, sql string) (string, *routineDefinition) {
-	fn := stmt.Stmt.GetCreateFunctionStmt()
-	if fn == nil || fn.IsProcedure {
-		return "", nil
+// typeText is arg as to_regprocedure reads an argument type: its qualified name and its array
+// bounds, without its typmods, which a function's identity does not hold. It is "" for a type the
+// statement names through a column (%TYPE).
+func typeText(arg *pg.TypeName) string {
+	if arg.GetPctType() {
+		return ""
 	}
-	name := qualifiedName(fn.Funcname)
-	if name.catalog != "" || name.schema != "public" || name.name == "" {
-		return "", nil
-	}
-	source := statementSource(stmt, sql)
-	return name.name, &routineDefinition{createSignature(fn), sync.OnceValues(func() (routineReferences, error) {
-		calls, sequences, err := catalogstore.ReadStoredSequenceCalls(stmt.Stmt, source)
-		return routineReferences{calls, sequences}, err
-	})}
-}
-
-// Function identity uses input types, not argument names, defaults, OUT fields, or typmods.
-func appendArgumentType(signature *strings.Builder, arg *pg.TypeName) {
+	var parts []string
 	for _, part := range arg.GetNames() {
-		signature.WriteString(strconv.Quote(part.GetString_().GetSval()))
+		parts = append(parts, part.GetString_().GetSval())
 	}
-	if len(arg.GetArrayBounds()) != 0 {
-		signature.WriteString("[]")
+	if len(parts) == 0 {
+		return ""
 	}
-	signature.WriteByte(';')
+	return pgx.Identifier(parts).Sanitize() + strings.Repeat("[]", len(arg.GetArrayBounds()))
 }
 
-// anySignature stands for the input argument types of a function that a statement names without
-// them. appendArgumentType ends each type with ';', so no signature it writes is anySignature.
-const anySignature = "*"
-
-// createSignature returns the input argument types of the function that fn creates.
-func createSignature(fn *pg.CreateFunctionStmt) string {
-	var signature strings.Builder
+// createArguments returns the input argument types of the function that fn creates.
+func createArguments(fn *pg.CreateFunctionStmt) []string {
+	args := []string{}
 	for _, node := range fn.Parameters {
 		arg := node.GetFunctionParameter()
 		switch arg.GetMode() {
 		case pg.FunctionParameterMode_FUNC_PARAM_OUT, pg.FunctionParameterMode_FUNC_PARAM_TABLE:
 			continue
 		}
-		appendArgumentType(&signature, arg.GetArgType())
+		args = append(args, typeText(arg.GetArgType()))
 	}
-	return signature.String()
+	return args
 }
 
-// argumentSignature returns the input argument types of the function that target names, or
-// anySignature where it names none.
-func argumentSignature(target *pg.ObjectWithArgs) string {
+// argumentTypes returns the input argument types of the function that target names, or nil where it
+// names none, or names one through a column.
+func argumentTypes(target *pg.ObjectWithArgs) *[]string {
 	if target.GetArgsUnspecified() {
-		return anySignature
+		return nil
 	}
-	var signature strings.Builder
+	args := []string{}
 	for _, arg := range target.GetObjargs() {
-		appendArgumentType(&signature, arg.GetTypeName())
+		text := typeText(arg.GetTypeName())
+		if text == "" {
+			return nil
+		}
+		args = append(args, text)
 	}
-	return signature.String()
+	return &args
 }
 
 // functionRename returns the function that a rename of a function names, its new name, and the input
 // argument types that the statement names.
-func functionRename(n *pg.RenameStmt) (from, to relation, signature string) {
+func functionRename(n *pg.RenameStmt) (from, to relation, args *[]string) {
 	target := n.Object.GetObjectWithArgs()
 	from = qualifiedName(target.GetObjname())
-	return from, inSchema(from, n.Newname), argumentSignature(target)
+	return from, inSchema(from, n.Newname), argumentTypes(target)
 }
 
 // functionMove returns the function that a schema change of a function names, its new name, and the
 // input argument types that the statement names.
-func functionMove(n *pg.AlterObjectSchemaStmt) (from, to relation, signature string) {
+func functionMove(n *pg.AlterObjectSchemaStmt) (from, to relation, args *[]string) {
 	target := n.Object.GetObjectWithArgs()
 	from = qualifiedName(target.GetObjname())
 	to = from
 	to.schema = n.Newschema
-	return from, to, argumentSignature(target)
+	return from, to, argumentTypes(target)
 }
 
-func (h *objectHistory) putRoutine(name string, definition *routineDefinition) {
-	if h.routines == nil {
-		h.routines = make(map[string][]*routineDefinition)
-	}
-	overloads := h.routines[name]
-	for i, existing := range overloads {
-		if existing.signature == definition.signature {
-			next := slices.Clone(overloads)
-			next[i] = definition
-			h.routines[name] = next
-			return
-		}
-	}
-	h.routines[name] = append(slices.Clip(overloads), definition)
-}
-
-func (h *objectHistory) takeRoutine(target *pg.ObjectWithArgs) *routineDefinition {
-	name := qualifiedName(target.GetObjname())
-	if name.catalog != "" || name.schema != "public" {
-		return nil
-	}
-	overloads := h.routines[name.name]
-	want := argumentSignature(target)
-	for i, definition := range overloads {
-		if want == anySignature && len(overloads) != 1 || want != anySignature && definition.signature != want {
-			continue
-		}
-		if len(overloads) == 1 {
-			delete(h.routines, name.name)
-		} else {
-			h.routines[name.name] = slices.Delete(slices.Clone(overloads), i, i+1)
-		}
-		return definition
-	}
-	return nil
-}
-
-func (h *objectHistory) renameRoutine(n *pg.RenameStmt) {
-	if !functionObject(n.RenameType) || n.RenameType == pg.ObjectType_OBJECT_PROCEDURE {
-		return
-	}
-	if definition := h.takeRoutine(n.Object.GetObjectWithArgs()); definition != nil {
-		h.putRoutine(n.Newname, definition)
-	}
-}
-
-func (h *objectHistory) moveRoutine(n *pg.AlterObjectSchemaStmt) {
-	if functionObject(n.ObjectType) && n.ObjectType != pg.ObjectType_OBJECT_PROCEDURE && n.Newschema != "public" {
-		h.takeRoutine(n.Object.GetObjectWithArgs())
-	}
-}
-
-func (h *objectHistory) dropRoutines(n *pg.DropStmt) {
-	if functionObject(n.RemoveType) && n.RemoveType != pg.ObjectType_OBJECT_PROCEDURE {
-		for _, target := range n.Objects {
-			h.takeRoutine(target.GetObjectWithArgs())
-		}
-	}
-}
-
-// applyRoutine is the one way a routine definition enters or leaves a history: it records stmt's
-// change to the public functions a call can reach. routine and definition are newRoutine's reading
-// of stmt, made once per statement so that every history the statement reaches shares one read of
-// the function's body.
-func (h *objectHistory) applyRoutine(stmt *pg.Node, routine string, definition *routineDefinition) {
-	if definition != nil {
-		h.putRoutine(routine, definition)
-		return
-	}
-	switch n := stmt.Node.(type) {
-	case *pg.Node_RenameStmt:
-		h.renameRoutine(n.RenameStmt)
-	case *pg.Node_AlterObjectSchemaStmt:
-		h.moveRoutine(n.AlterObjectSchemaStmt)
-	case *pg.Node_DropStmt:
-		h.dropRoutines(n.DropStmt)
-	}
-}
-
-// addDefinedFunctions adds to defined each public function overload, by name and input argument
-// types, that a statement of sql, or of a DO block in it, creates or replaces, renames a function to
-// or moves into public.
-func addDefinedFunctions(defined map[string]map[string]bool, parsed *pg.ParseResult, sql string) {
+// addDefinedFunctions adds to defined the name of each public function that a statement of sql, or
+// of a DO block in it, creates or replaces, renames a function to or moves into public.
+func addDefinedFunctions(defined map[string]bool, parsed *pg.ParseResult, sql string) {
 	for _, stmt := range parsed.Stmts {
 		var name relation
-		var signature string
 		switch n := stmt.Stmt.Node.(type) {
 		case *pg.Node_CreateFunctionStmt:
-			name, signature = qualifiedName(n.CreateFunctionStmt.Funcname), createSignature(n.CreateFunctionStmt)
+			name = qualifiedName(n.CreateFunctionStmt.Funcname)
 		case *pg.Node_RenameStmt:
 			if functionObject(n.RenameStmt.RenameType) {
-				_, name, signature = functionRename(n.RenameStmt)
+				_, name, _ = functionRename(n.RenameStmt)
 			}
 		case *pg.Node_AlterObjectSchemaStmt:
 			if functionObject(n.AlterObjectSchemaStmt.ObjectType) {
-				_, name, signature = functionMove(n.AlterObjectSchemaStmt)
+				_, name, _ = functionMove(n.AlterObjectSchemaStmt)
 			}
 		case *pg.Node_DoStmt:
 			// A block that cannot be read is refused in its own migration, unless the pull request
@@ -203,92 +104,289 @@ func addDefinedFunctions(defined map[string]map[string]bool, parsed *pg.ParseRes
 				return nil
 			}, func(protoreflect.Message) error { return nil })
 		}
-		if name.catalog == "" && name.schema == "public" && name.name != "" {
-			if defined[name.name] == nil {
-				defined[name.name] = make(map[string]bool)
-			}
-			defined[name.name][signature] = true
+		if name.catalog == "" && (name.schema == "" || name.schema == "public") && name.name != "" {
+			defined[name.name] = true
 		}
 	}
 }
 
-// createdFunction reports whether this migration created or replaced an overload of the public
-// function name, or gave one that name, and has not dropped or renamed it since.
-func (w *ownership) createdFunction(name sqltree.FunctionName) bool {
-	return name.MayBePublic() && len(w.createdFunctions[relation{schema: "public", name: name.Name}]) != 0
+// deferredCall is a call of a body the file stores, which the end of the file reads (checkDeferred):
+// under the search_path the body's function sets, where it sets one.
+type deferredCall struct {
+	name       sqltree.FunctionName
+	searchPath string
 }
 
-// readableRoutine refuses a call to a public function to which an added migration of the pull
-// request gives an overload that this migration has not itself created, replaced or given the name
-// by the time the call is read: before a call that runs as the migration runs, or anywhere in the
-// migration for a call in a stored body, which the end of the file reads. A call can reach any
-// overload, and another added migration may run before this one and give an overload a body that
-// the check cannot read here.
-func (w migrationJudge) readableRoutine(name sqltree.FunctionName) error {
-	if !name.MayBePublic() {
-		return nil
-	}
-	created := w.createdFunctions[relation{schema: "public", name: name.Name}]
-	for signature := range w.defined[name.Name] {
-		if !created[signature] {
-			return fmt.Errorf("cannot read the effects of function %s: an added migration of this pull request defines it", name)
+func (w *writeReader) deferCall(name sqltree.FunctionName) {
+	w.deferredCalls = append(w.deferredCalls, deferredCall{name: name, searchPath: w.bodyPath})
+}
+
+// checkDeferred reads each call of a body the file stores, once the file's statements have run. A
+// call of a public function that an added file after this one defines is refused: when the stored
+// body runs, the call may reach that later body, which the check cannot read here.
+func (w *writeReader) checkDeferred() error {
+	for _, call := range w.deferredCalls {
+		if call.name.MayBePublic() && w.later[call.name.Name] {
+			return fmt.Errorf("cannot read the effects of function %s: an added migration of this pull request defines it", call.name)
+		}
+		read := func() error {
+			routines, err := w.catalog.functions(call.name)
+			if err != nil {
+				return err
+			}
+			if len(routines) > 0 {
+				return w.readRoutines(call.name, routines, true)
+			}
+			if builtin, ok := sqltree.LookupBuiltin(call.name); ok {
+				_, err := sqltree.BuiltinCallRule(builtin)
+				return err
+			}
+			return fmt.Errorf("unresolved SQL function %s", call.name)
+		}
+		var err error
+		if call.searchPath != "" {
+			err = w.catalog.under(call.searchPath, read)
+		} else {
+			err = read()
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (w migrationJudge) checkRoutineSequences(name sqltree.FunctionName) error {
-	if err := w.readableRoutine(name); err != nil {
-		return err
-	}
-	found := false
-	for _, history := range [2]*objectHistory{w.history.base, w.history.head} {
-		if history == nil || len(history.routines[name.Name]) == 0 {
+// readRoutines judges the body of each function a call of name reaches, by the rules a statement of
+// the file is judged by: the call passes where every object the bodies change is the file owner's.
+// Each body's names resolve under the search_path its function sets, else the caller's. A refusal
+// names the function the file calls where wrap is set, as it is for every call but one a body the
+// check reads makes.
+func (w *writeReader) readRoutines(name sqltree.FunctionName, routines []routine, wrap bool) error {
+	for _, r := range routines {
+		if w.read[r.oid] {
 			continue
 		}
-		found = true
-		seen := make(map[*routineDefinition]bool)
-		queue := slices.Clone(history.routines[name.Name])
-		// The queue grows as each body adds the routines it calls.
-		for i := 0; i < len(queue); i++ {
-			definition := queue[i]
-			if seen[definition] {
-				continue
-			}
-			seen[definition] = true
-			references, err := definition.references()
-			if err != nil {
-				return fmt.Errorf("cannot read sequence effects of function %s: %w", name, err)
-			}
-			for _, sequence := range references.sequences {
-				if sequence.Target == nil {
-					return fmt.Errorf("function %s: cannot attribute %s sequence argument to one owner", name, sequence.Function)
-				}
-				if err := w.objectChange(sequence.Function+" on", sequenceObject, relationOf(sequence.Target)); err != nil {
-					return fmt.Errorf("%w (through function %s)", err, name)
-				}
-			}
-			for _, call := range references.calls {
-				kind, callees, _ := sqltree.ResolveFunction(call, history.routines, sqltree.LookupBuiltin)
-				switch kind {
-				case sqltree.CallRecorded:
-					if err := w.readableRoutine(call); err != nil {
-						return fmt.Errorf("%w (through function %s)", err, name)
-					}
-					queue = append(queue, callees...)
-				case sqltree.CallUnresolved:
-					return fmt.Errorf("cannot read sequence effects of function %s: unresolved function %s", name, call)
-				}
-			}
+		if w.read == nil {
+			w.read = map[uint32]bool{}
 		}
-	}
-	if !found {
-		return fmt.Errorf("cannot read sequence effects of function %s: no definition in the migration history", name)
+		w.read[r.oid] = true
+		if r.language != "sql" && r.language != "plpgsql" {
+			return fmt.Errorf("cannot read the effects of function %s: its body is in language %s", name, r.language)
+		}
+		definition, err := w.catalog.definition(r)
+		if err != nil {
+			return err
+		}
+		read := func() error {
+			parsed, err := pgquery.Parse(definition)
+			if err != nil {
+				return err
+			}
+			if len(parsed.Stmts) != 1 || parsed.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
+				return fmt.Errorf("expected one CREATE FUNCTION")
+			}
+			return w.readBody(parsed.Stmts[0].Stmt, definition, calledBody, "")
+		}
+		if r.searchPath != "" {
+			err = w.catalog.under(r.searchPath, read)
+		} else {
+			err = read()
+		}
+		if err != nil && wrap {
+			return fmt.Errorf("%w (through function %s)", err, name)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-type routineReferences struct {
-	calls     []sqltree.FunctionName
-	sequences []catalogstore.SequenceCall
+// functionSearchPath is the search_path a function's own SET option gives its body, or "" where it
+// sets none or takes the session's (FROM CURRENT).
+func functionSearchPath(fn *pg.CreateFunctionStmt) string {
+	for _, option := range fn.Options {
+		set := option.GetDefElem().GetArg().GetVariableSetStmt()
+		if option.GetDefElem().GetDefname() != "set" || set.GetName() != "search_path" || set.GetKind() != pg.VariableSetKind_VAR_SET_VALUE {
+			continue
+		}
+		var schemas []string
+		for _, arg := range set.GetArgs() {
+			if value := arg.GetAConst().GetSval(); value != nil {
+				schemas = append(schemas, pgx.Identifier{value.GetSval()}.Sanitize())
+			}
+		}
+		return strings.Join(schemas, ", ")
+	}
+	return ""
+}
+
+// readBody reads the body of a function, or of a DO block, in mode: its statements, each fragment of
+// PL/pgSQL, and, for a function, its parameters' defaults. Where its function sets a search_path
+// (searchPath), its names resolve under it. A body whose names the check cannot resolve before it
+// runs is refused (checkBodyOrder).
+func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searchPath string) error {
+	if err := checkBodyOrder(stmt, source); err != nil {
+		return w.report(stmt, fmt.Errorf("cannot read SQL body: %w", err))
+	}
+	outer := w.bodyPath
+	if mode == storedBody {
+		w.bodyPath = searchPath
+	}
+	defer func() { w.bodyPath = outer }()
+	read := func() error {
+		return catalogstore.WalkBody(stmt, source,
+			func(body string) error { return w.readSQL(body, mode) },
+			func(body protoreflect.Message) error { return w.walk(body, mode) })
+	}
+	var err error
+	if searchPath != "" {
+		err = w.catalog.under(searchPath, read)
+	} else {
+		err = read()
+	}
+	if err != nil {
+		return w.report(stmt, fmt.Errorf("cannot read SQL body: %w", err))
+	}
+	return nil
+}
+
+// checkBodyOrder refuses a body whose names the check cannot resolve before the body runs: one that
+// changes search_path (SET, RESET or set_config) and runs another command, one that renames, moves
+// or drops a relation that another of its commands names, and one that calls a function that it
+// defines itself. The check reads every name of a body before the body runs, and does not track the
+// order of a body's commands.
+func checkBodyOrder(stmt *pg.Node, source string) error {
+	type command struct {
+		pathChange bool
+		changed    []string // Relations a rename, a move or a drop changes, by their old and new names.
+		defined    []string // Functions it defines.
+		names      []string // Relations it names.
+		calls      []string // Functions it calls.
+	}
+	var commands []command
+	collect := func(tree protoreflect.Message) {
+		var c command
+		_ = sqltree.Walk(tree, func(m protoreflect.Message) error {
+			switch n := m.Interface().(type) {
+			case *pg.VariableSetStmt:
+				if n.Name == "search_path" || n.Kind == pg.VariableSetKind_VAR_RESET_ALL {
+					c.pathChange = true
+				}
+			case *pg.FuncCall:
+				name, _ := sqltree.CallName(n)
+				c.calls = append(c.calls, name.Name)
+				if name.Name == "set_config" && name.MayBePublic() {
+					if len(n.Args) == 0 || n.Args[0].GetAConst().GetSval().GetSval() == "search_path" || n.Args[0].GetAConst() == nil {
+						c.pathChange = true
+					}
+				}
+				if target := sqltree.RelationArgument(n); target != nil {
+					c.names = append(c.names, target.Relname)
+				}
+			case *pg.RangeVar:
+				c.names = append(c.names, n.Relname)
+			case *pg.RenameStmt:
+				if tableObject(n.RenameType) || n.RenameType == indexObject || n.RenameType == sequenceObject {
+					c.changed = append(c.changed, n.GetRelation().GetRelname(), n.Newname)
+				}
+			case *pg.AlterObjectSchemaStmt:
+				if tableObject(n.ObjectType) || n.ObjectType == indexObject || n.ObjectType == sequenceObject {
+					c.changed = append(c.changed, n.GetRelation().GetRelname())
+				}
+			case *pg.DropStmt:
+				if tableObject(n.RemoveType) || n.RemoveType == indexObject || n.RemoveType == sequenceObject {
+					for _, target := range n.Objects {
+						c.changed = append(c.changed, objectRelation(target, false).name)
+					}
+				}
+			case *pg.CreateFunctionStmt:
+				c.defined = append(c.defined, qualifiedName(n.Funcname).name)
+			}
+			return nil
+		})
+		commands = append(commands, c)
+	}
+	err := catalogstore.WalkBody(stmt, source, func(body string) error {
+		parsed, err := pgquery.Parse(body)
+		if err != nil {
+			return nil // The walk that reads the body refuses it.
+		}
+		for _, raw := range parsed.Stmts {
+			collect(raw.Stmt.ProtoReflect())
+		}
+		return nil
+	}, func(tree protoreflect.Message) error {
+		// A function's parameters, return type and options are not commands of its body.
+		if node, ok := tree.Interface().(*pg.Node); ok {
+			switch node.Node.(type) {
+			case *pg.Node_DefElem, *pg.Node_FunctionParameter, *pg.Node_String_, *pg.Node_TypeName:
+				return nil
+			}
+		}
+		if _, ok := tree.Interface().(*pg.TypeName); ok {
+			return nil
+		}
+		for _, item := range bodyStatements(tree) {
+			collect(item)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil // The walk that reads the body refuses it.
+	}
+	for i, c := range commands {
+		for j, other := range commands {
+			if i == j {
+				continue
+			}
+			if c.pathChange {
+				return fmt.Errorf("it changes search_path and runs another command, and the check resolves the body's names before it runs")
+			}
+			for _, name := range c.changed {
+				if name != "" && contains(other.names, name) {
+					return fmt.Errorf("it renames, moves or drops relation %q, which another of its commands names, and the check resolves the body's names before it runs", name)
+				}
+			}
+			for _, name := range c.defined {
+				if contains(other.calls, name) {
+					return fmt.Errorf("cannot read the effects of function %s: the body defines it before it calls it", name)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// bodyStatements is each statement of a SQL-standard body (BEGIN ATOMIC … END or RETURN), which
+// PostgreSQL holds as a list of statements, or the tree itself.
+func bodyStatements(tree protoreflect.Message) []protoreflect.Message {
+	node, ok := tree.Interface().(*pg.Node)
+	if !ok {
+		return []protoreflect.Message{tree}
+	}
+	list := node.GetList()
+	if list == nil {
+		return []protoreflect.Message{tree}
+	}
+	var statements []protoreflect.Message
+	for _, item := range list.Items {
+		if inner := item.GetList(); inner != nil {
+			for _, statement := range inner.Items {
+				statements = append(statements, statement.ProtoReflect())
+			}
+			continue
+		}
+		statements = append(statements, item.ProtoReflect())
+	}
+	return statements
+}
+
+func contains(names []string, name string) bool {
+	for _, n := range names {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }

@@ -5,14 +5,14 @@ import (
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 func viewObject(kind pg.ObjectType) bool {
 	return kind == pg.ObjectType_OBJECT_VIEW || kind == pg.ObjectType_OBJECT_MATVIEW
 }
 
-// registryKind is the kind under which the records and owner files name an object of kind, and
-// under which a migration remembers the objects it creates.
+// registryKind is the kind under which the records and owner files name an object of kind.
 func registryKind(kind pg.ObjectType) pg.ObjectType {
 	switch {
 	case kind == pg.ObjectType_OBJECT_FOREIGN_TABLE:
@@ -28,172 +28,165 @@ func registryKind(kind pg.ObjectType) pg.ObjectType {
 	}
 }
 
-// declaredOwner returns the owner that set names for an object of kind: the table record's owner, or
-// the owner file that lists the view, the free sequence, the type or domain, or the function. The
-// records and owner files name objects of public only.
-func declaredOwner(set *tables.Set, kind pg.ObjectType, name relation) string {
-	if set == nil || name.catalog != "" || name.schema != "public" {
+// declaredOwner returns the owner that set names for an object of kind named name: the table
+// record's owner, or the owner file that lists the view, the free sequence, the type or domain, or
+// the function.
+func declaredOwner(set *tables.Set, kind pg.ObjectType, name string) string {
+	if set == nil {
 		return ""
 	}
 	switch registryKind(kind) {
 	case pg.ObjectType_OBJECT_TABLE:
-		return set.Records[name.name].Owner
+		return set.Records[name].Owner
 	case pg.ObjectType_OBJECT_VIEW:
-		return set.ViewOwners[name.name]
+		return set.ViewOwners[name]
 	case sequenceObject:
-		return set.SequenceOwners[name.name]
+		return set.SequenceOwners[name]
 	case pg.ObjectType_OBJECT_TYPE:
-		return set.TypeOwners[name.name]
+		return set.TypeOwners[name]
 	case pg.ObjectType_OBJECT_FUNCTION:
-		return set.FunctionOwners[name.name]
+		return set.FunctionOwners[name]
 	default:
 		return ""
 	}
 }
 
-// declared returns the owner that the head names for an object of kind, else the one that the base
-// names, for an object that the pull request drops. The head wins where the two name different
-// owners: a change of owner is a change of a record or an owner file, which the reviewer reads.
-func (w *ownership) declared(kind pg.ObjectType, name relation) string {
+// declared returns the owner that the head names for an object of kind named name, else the one
+// that the base names. The head wins where the two name different owners: a change of owner is a
+// change of a record or an owner file, which the reviewer reads.
+func (w *writeReader) declared(kind pg.ObjectType, name string) string {
 	if owner := declaredOwner(w.headSet, kind, name); owner != "" {
 		return owner
 	}
 	return declaredOwner(w.baseSet, kind, name)
 }
 
-// ownerOf returns the owner of the type or domain, or the function, of kind named name: the
-// migration's owner for one that this migration created and has not dropped since, else the declared
-// owner.
-func (w *ownership) ownerOf(kind pg.ObjectType, name relation) string {
-	created := w.created[tableObjectName{registryKind(kind), name}]
-	if registryKind(kind) == pg.ObjectType_OBJECT_FUNCTION {
-		created = len(w.createdFunctions[name]) != 0
+// creatorOf returns the owner of an object of kind that a statement creates, or names as the new
+// name of a move, named name: the owner of the object that holds the name, else the owner whose
+// record or owner file names it in public, else the file's owner.
+func (w *writeReader) creatorOf(kind pg.ObjectType, name relation, held object) string {
+	switch {
+	case name.catalog != "" || name.name == "":
+		// A catalog-qualified name can be another name of an existing object, so it names no new one.
+		return ""
+	case held.found():
+		return held.owner
 	}
-	if created {
-		return w.owner
+	if name.schema == "" || name.schema == "public" {
+		if owner := w.declared(kind, name.name); owner != "" {
+			return owner
+		}
 	}
-	return w.declared(kind, name)
-}
-
-// creatorOf returns the owner of an object of kind that a statement creates or names as the new
-// name of a move: the owner of the name, or the migration's owner where no one holds it.
-func (w *ownership) creatorOf(kind pg.ObjectType, name relation) string {
-	owner := w.ownerOf(kind, name)
-	// A catalog-qualified name can be another name of an existing object, so it names no new one.
-	if owner == "" && name.catalog == "" && name.name != "" {
-		owner = w.owner
-	}
-	return owner
-}
-
-// remember records that this migration created an object of kind named name, or gave one that name.
-// A function is remembered with rememberFunction.
-func (w *ownership) remember(kind pg.ObjectType, name relation) {
-	if w.created == nil {
-		w.created = make(map[tableObjectName]bool)
-	}
-	w.created[tableObjectName{registryKind(kind), name}] = true
-}
-
-// forget records that this migration dropped the object of kind named name, or took the name from it.
-// A function is forgotten with forgetFunction.
-func (w *ownership) forget(kind pg.ObjectType, name relation) {
-	delete(w.created, tableObjectName{registryKind(kind), name})
-}
-
-// rememberFunction records that this migration created or replaced the overload of the function name
-// whose input argument types are signature, or gave that overload the name.
-func (w *ownership) rememberFunction(name relation, signature string) {
-	if w.createdFunctions == nil {
-		w.createdFunctions = make(map[relation]map[string]bool)
-	}
-	if w.createdFunctions[name] == nil {
-		w.createdFunctions[name] = make(map[string]bool)
-	}
-	w.createdFunctions[name][signature] = true
-}
-
-// forgetFunction records that this migration dropped the overload of the function name whose input
-// argument types are signature, or took the name from it; anySignature forgets every overload. The
-// other overloads stay the migration owner's.
-func (w *ownership) forgetFunction(name relation, signature string) {
-	if signature == anySignature {
-		delete(w.createdFunctions, name)
-		return
-	}
-	delete(w.createdFunctions[name], signature)
-	if len(w.createdFunctions[name]) == 0 {
-		delete(w.createdFunctions, name)
-	}
+	return w.owner
 }
 
 func (w *writeReader) checkListed(action string, kind pg.ObjectType, name relation, owner string) error {
 	return listedDiagnostic(w.checkOwner(action, objectKind(kind), name, owner), kind)
 }
 
-func listedDiagnostic(err error, kind pg.ObjectType) error {
-	if err != nil && kind == sequenceObject {
-		return fmt.Errorf("%w (sequence has no OWNED BY column)", err)
+// listed reads the type or domain, or the function, of kind named name.
+func (w *writeReader) listed(kind pg.ObjectType, name relation) (object, error) {
+	if name.catalog != "" {
+		return object{}, nil
 	}
-	return err
+	if functionObject(kind) {
+		return w.overloads(name)
+	}
+	return w.catalog.typ(name)
+}
+
+// overloads reads the functions of name, which a statement names without their arguments: their
+// owner where they all have one.
+func (w *writeReader) overloads(name relation) (object, error) {
+	routines, err := w.catalog.functions(sqltree.FunctionName{Schema: name.schema, Name: name.name})
+	if err != nil || len(routines) == 0 {
+		return object{}, err
+	}
+	o := routines[0].object
+	for _, r := range routines[1:] {
+		if r.owner != o.owner {
+			o.owner = ""
+		}
+	}
+	return o, nil
 }
 
 // changeListed checks a change to a type or domain, or a function, which the statement creates when
-// create is set. An object of a name that neither the head nor the base lists, and that this
-// migration did not create, is refused, unless the statement creates it: it is then the migration
-// owner's until the migration drops it.
+// create is set. An object the statement changes has the owner of its mark; one it creates the owner
+// creatorOf gives it.
 func (w *writeReader) changeListed(action string, kind pg.ObjectType, name relation, create bool) error {
-	owner := w.ownerOf(kind, name)
-	if create {
-		owner = w.creatorOf(kind, name)
-	}
-	if err := w.checkListed(action, kind, name, owner); err != nil {
+	held, err := w.listed(kind, name)
+	if err != nil {
 		return err
 	}
+	owner := held.owner
 	if create {
-		w.remember(kind, name)
+		owner = w.creatorOf(kind, name, held)
 	}
-	return nil
+	return w.checkListed(action, kind, name, owner)
 }
 
-// moveListed checks a rename or a schema change of a type or domain: the migration's owner must own
-// its old name and its new name.
+// moveListed checks a rename or a schema change of a type or domain: the file's owner must own it
+// and the owner of its new name.
 func (w *writeReader) moveListed(action string, kind pg.ObjectType, from, to relation) error {
 	if err := w.changeListed(action, kind, from, false); err != nil {
 		return err
 	}
-	return w.finishListedMove(action, kind, from, to)
-}
-
-// finishListedMove checks the new name of a move whose old name the migration's owner owns. A
-// relation takes its new name as createRelation says. A new name of a type or domain that no list
-// names is the migration owner's.
-func (w *writeReader) finishListedMove(action string, kind pg.ObjectType, from, to relation) error {
-	w.forget(kind, from)
-	if !typeObject(kind) {
-		_, err := w.createRelation(action, kind, to, createNew)
+	held, err := w.listed(kind, to)
+	if err != nil {
 		return err
 	}
-	if err := w.checkListed(action, kind, to, w.creatorOf(kind, to)); err != nil {
-		return err
-	}
-	w.remember(kind, to)
-	return nil
+	return w.checkListed(action, kind, to, w.creatorOf(kind, to, held))
 }
 
 // moveFunction checks a rename or a schema change of the overload of the function from whose input
-// argument types are signature: the migration's owner must own its old name and its new name.
-func (w *writeReader) moveFunction(action string, from, to relation, signature string) error {
+// argument types are args: the file's owner must own it and the owner of its new name.
+func (w *writeReader) moveFunction(action string, from, to relation, args *[]string) error {
 	const kind = pg.ObjectType_OBJECT_FUNCTION
-	if err := w.changeListed(action, kind, from, false); err != nil {
+	moved, err := w.function(from, args)
+	if err != nil {
 		return err
 	}
-	if err := w.checkListed(action, kind, to, w.creatorOf(kind, to)); err != nil {
+	if err := w.checkListed(action, kind, from, moved.owner); err != nil {
 		return err
 	}
-	w.forgetFunction(from, signature)
-	w.rememberFunction(to, signature)
-	return nil
+	held, err := w.function(to, args)
+	if err != nil {
+		return err
+	}
+	return w.checkListed(action, kind, to, w.creatorOf(kind, to, held))
+}
+
+// function reads the function name whose input argument types are args, or, for nil args, every
+// overload of name.
+func (w *writeReader) function(name relation, args *[]string) (object, error) {
+	if name.catalog != "" {
+		return object{}, nil
+	}
+	if args == nil {
+		return w.overloads(name)
+	}
+	return w.catalog.function(name, *args)
+}
+
+func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) error {
+	name := qualifiedName(target.GetObjname())
+	o, err := w.function(name, argumentTypes(target))
+	if err != nil {
+		return err
+	}
+	return w.checkListed(action, pg.ObjectType_OBJECT_FUNCTION, name, o.owner)
+}
+
+func (w *writeReader) createFunction(n *pg.CreateFunctionStmt) error {
+	const kind = pg.ObjectType_OBJECT_FUNCTION
+	name := qualifiedName(n.Funcname)
+	args := createArguments(n)
+	held, err := w.function(name, &args)
+	if err != nil {
+		return err
+	}
+	return w.checkListed(createAction(n.Replace), kind, name, w.creatorOf(kind, name, held))
 }
 
 func (w *writeReader) createView(n *pg.ViewStmt) error {
@@ -202,11 +195,11 @@ func (w *writeReader) createView(n *pg.ViewStmt) error {
 	if n.Replace {
 		mode = createOrReplace
 	}
-	_, err := w.createRelation(createAction(n.Replace), pg.ObjectType_OBJECT_VIEW, name, mode)
+	_, err := w.createRelation(createAction(n.Replace), pg.ObjectType_OBJECT_VIEW, name, mode, temporary(n.View))
 	// Only a view's owner rewrites the view: a refusal that names no owner, as for a catalog-qualified
-	// name or a view that the base and head histories give two owners, has no owner to ask.
-	if err != nil && n.Replace {
-		if held := w.relationAt(name); held.owner != "" && viewObject(held.kind) {
+	// name, has no owner to ask.
+	if err != nil && n.Replace && name.catalog == "" {
+		if held, readErr := w.catalog.relation(name, pg.ObjectType_OBJECT_VIEW); readErr == nil && held.owner != "" && held.owner != unowned && viewObject(held.kind) {
 			return fmt.Errorf("%w; the view's owner rewrites it in that migration", err)
 		}
 	}
@@ -219,19 +212,13 @@ func (w *writeReader) createTableAs(n *pg.CreateTableAsStmt) error {
 	if n.Objtype == pg.ObjectType_OBJECT_MATVIEW {
 		kind = n.Objtype
 	}
-	_, err := w.createRelation("create", kind, relationOf(n.Into.GetRel()), ifNotExistsMode(n.IfNotExists))
+	rel := n.Into.GetRel()
+	_, err := w.createRelation("create", kind, relationOf(rel), ifNotExistsMode(n.IfNotExists), temporary(rel))
 	return err
 }
 
 // createInto checks the table that SELECT INTO creates.
 func (w *writeReader) createInto(n *pg.IntoClause) error {
-	_, err := w.createRelation("create", pg.ObjectType_OBJECT_TABLE, relationOf(n.Rel), createNew)
+	_, err := w.createRelation("create", pg.ObjectType_OBJECT_TABLE, relationOf(n.Rel), createNew, temporary(n.Rel))
 	return err
-}
-
-func sequenceColumnChange(err error) error {
-	if err != nil {
-		return fmt.Errorf("%w (OWNED BY column)", err)
-	}
-	return nil
 }

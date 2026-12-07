@@ -1,0 +1,195 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+)
+
+// An object's owner is its mark: the PostgreSQL owner of the object, a role of the run
+// (scratchRun). PostgreSQL keeps an object's owner through a rename, a move to another schema and a
+// create or replace, so the mark follows the object and not its name, and an index and a sequence a
+// column owns take their table's.
+
+// markable lists the objects of the kinds that the records and the owner files name, outside
+// pg_catalog, information_schema and every extension's members: each table, view, materialized view,
+// sequence no column owns, composite type, function, type and domain. Each row is the object's
+// catalog, OID, kind (relkind, prokind or typtype), name, the name ALTER … OWNER TO reads, and its
+// owner's role. $1 is null for every such object, or the OIDs to read.
+const markable = `with
+	ns as (select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_toast_temp_'),
+	member as (select classid, objid from pg_catalog.pg_depend where deptype = 'e')
+	select 'pg_class', c.oid, c.relkind::text, c.relname::text, pg_catalog.format('%I.%I', n.nspname, c.relname), c.relowner
+	from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+	where c.relnamespace in (select oid from ns) and ($1::oid[] is null or c.oid = any ($1))
+		and (c.relkind in ('r', 'p', 'f', 'v', 'm', 'c') or c.relkind = 'S' and not exists (select from pg_catalog.pg_depend d
+			where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.objsubid = 0
+			and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')))
+		and not exists (select from member m where m.classid = 'pg_catalog.pg_class'::regclass and m.objid = c.oid)
+	union all
+	select 'pg_proc', p.oid, p.prokind::text, p.proname::text,
+		pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)), p.proowner
+	from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+	where p.pronamespace in (select oid from ns) and ($1::oid[] is null or p.oid = any ($1))
+		and not exists (select from member m where m.classid = 'pg_catalog.pg_proc'::regclass and m.objid = p.oid)
+	union all
+	select 'pg_type', t.oid, t.typtype::text, t.typname::text, pg_catalog.format('%I.%I', n.nspname, t.typname), t.typowner
+	from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+	where t.typnamespace in (select oid from ns) and ($1::oid[] is null or t.oid = any ($1))
+		and t.typtype in ('b', 'd', 'e', 'r') and not (t.typelem <> 0 and t.typlen = -1)
+		and not exists (select from member m where m.classid = 'pg_catalog.pg_type'::regclass and m.objid = t.oid)`
+
+// markableObject is one row of markable.
+type markableObject struct {
+	catalog, kind, name, qualified string
+	oid, owner                     uint32
+}
+
+// registry is the kind under which the records and owner files name the object.
+func (o markableObject) registry() string {
+	switch {
+	case o.catalog == "pg_proc":
+		return "function"
+	case o.catalog == "pg_type" || o.kind == "c":
+		return "type"
+	case o.kind == "v" || o.kind == "m":
+		return "view"
+	case o.kind == "S":
+		return "sequence"
+	}
+	return "table"
+}
+
+// alter is the statement that gives the object role's mark.
+func (o markableObject) alter(role string) string {
+	var kind string
+	switch o.catalog + " " + o.kind {
+	case "pg_class r", "pg_class p":
+		kind = "table"
+	case "pg_class f":
+		kind = "foreign table"
+	case "pg_class v":
+		kind = "view"
+	case "pg_class m":
+		kind = "materialized view"
+	case "pg_class S":
+		kind = "sequence"
+	case "pg_class c", "pg_type b", "pg_type e", "pg_type r":
+		kind = "type"
+	case "pg_type d":
+		kind = "domain"
+	case "pg_proc p":
+		kind = "procedure"
+	case "pg_proc a":
+		kind = "aggregate"
+	default:
+		kind = "function"
+	}
+	return "alter " + kind + " " + o.qualified + " owner to " + pgx.Identifier{role}.Sanitize()
+}
+
+func (s *session) markable(oids []uint32) ([]markableObject, error) {
+	var filter any
+	if oids != nil {
+		filter = oids
+	}
+	rows, err := s.q().Query(s.ctx, markable, filter)
+	if err != nil {
+		return nil, fmt.Errorf("read the objects to mark: %w", err)
+	}
+	var objects []markableObject
+	var o markableObject
+	_, err = pgx.ForEachRow(rows, []any{&o.catalog, &o.oid, &o.kind, &o.name, &o.qualified, &o.owner}, func() error {
+		objects = append(objects, o)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the objects to mark: %w", err)
+	}
+	return objects, nil
+}
+
+// entryOwner is the owner that set's record or owner file of kind names name for, or "".
+func entryOwner(set *tables.Set, kind, name string) string {
+	switch kind {
+	case "table":
+		return set.Records[name].Owner
+	case "view":
+		return set.ViewOwners[name]
+	case "sequence":
+		return set.SequenceOwners[name]
+	case "type":
+		return set.TypeOwners[name]
+	case "function":
+		return set.FunctionOwners[name]
+	}
+	return ""
+}
+
+// mark gives each of objects the mark of the owner that owner names for it, where it does not have
+// it yet. It answers whether it gave any.
+func (s *session) mark(objects []markableObject, owner func(markableObject) string) (bool, error) {
+	var statements []string
+	for _, o := range objects {
+		target := owner(o)
+		if s.run.roles[target] == "" {
+			target = unowned
+		}
+		if s.run.owner(o.owner) == target {
+			continue
+		}
+		statements = append(statements, o.alter(s.run.roles[target]))
+	}
+	if len(statements) == 0 {
+		return false, nil
+	}
+	if _, err := s.q().Exec(s.ctx, strings.Join(statements, ";\n"), pgx.QueryExecModeSimpleProtocol); err != nil {
+		return false, fmt.Errorf("give the objects their marks: %w", err)
+	}
+	return true, nil
+}
+
+// markBase gives each object of the base's database, before the first added file, the mark of the
+// head's record or owner-file entry of its kind and name, else the base's, else unowned. The records
+// and owner files name an object by its name alone, so an object the base set moved out of public
+// keeps the owner of its name.
+func (r *scratchRun) markBase(ctx context.Context, base, head *tables.Set) error {
+	s, err := r.openSession(ctx, false, "")
+	if err != nil {
+		return err
+	}
+	objects, err := s.markable(nil)
+	if err == nil {
+		_, err = s.mark(objects, func(o markableObject) string {
+			if owner := entryOwner(head, o.registry(), o.name); owner != "" {
+				return owner
+			}
+			return entryOwner(base, o.registry(), o.name)
+		})
+	}
+	return finishSession(s, err)
+}
+
+// finishSession commits s where err is nil, and answers err joined with what the finish failed with.
+func finishSession(s *session, err error) error {
+	if finishErr := s.finish(err == nil); err == nil {
+		return finishErr
+	}
+	return err
+}
+
+// createdObjects are the objects of the kinds the records name that found adds: each takes a mark
+// after the statement that created it (mark).
+func (s *session) createdObjects(found []change) ([]markableObject, error) {
+	var oids []uint32
+	for _, catalog := range []string{"pg_class", "pg_proc", "pg_type"} {
+		oids = append(oids, addedOIDs(found, catalog)...)
+	}
+	if len(oids) == 0 {
+		return nil, nil
+	}
+	return s.markable(oids)
+}

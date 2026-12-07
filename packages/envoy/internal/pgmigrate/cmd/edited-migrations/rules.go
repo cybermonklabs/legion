@@ -14,9 +14,13 @@ func (w *writeReader) createTable(n *pg.CreateStmt) error {
 			return err
 		}
 	}
-	_, err := w.createRelation("create", pg.ObjectType_OBJECT_TABLE, relationOf(n.Relation), ifNotExistsMode(n.IfNotExists))
+	_, err := w.createRelation("create", pg.ObjectType_OBJECT_TABLE, relationOf(n.Relation), ifNotExistsMode(n.IfNotExists), temporary(n.Relation))
 	return err
 }
+
+// temporary reports whether rel names a temporary relation, which PostgreSQL creates in the
+// session's temporary schema.
+func temporary(rel *pg.RangeVar) bool { return rel.GetRelpersistence() == "t" }
 
 func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 	table := relationOf(n.Relation)
@@ -74,14 +78,20 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 		action = "alter row-level security on"
 	}
 	switch {
-	case n.Objtype == indexObject:
-		return w.objectChange(action, indexObject, table)
+	case n.Objtype == indexObject || n.Objtype == sequenceObject:
+		return w.objectChange(action, n.Objtype, table)
 	case typeObject(n.Objtype):
 		return w.changeListed(action, n.Objtype, table, false)
-	case tableObject(n.Objtype), n.Objtype == sequenceObject:
-		owner := w.relationAt(table)
-		err := w.checkRelation(action, objectKind(n.Objtype), table, table, owner)
-		if err == nil && recurse && owner.kind == pg.ObjectType_OBJECT_TABLE && n.Relation.GetInh() {
+	case tableObject(n.Objtype):
+		if table.catalog != "" {
+			return w.checkOwner(action, objectKind(n.Objtype), table, "")
+		}
+		o, err := w.catalog.relation(table, n.Objtype)
+		if err != nil {
+			return err
+		}
+		err = w.checkRelation(action, objectKind(n.Objtype), table, table, o)
+		if err == nil && recurse && o.kind == pg.ObjectType_OBJECT_TABLE && n.Relation.GetInh() {
 			err = w.checkChildren("alter", "table", table, table, false)
 		}
 		return err
@@ -90,6 +100,8 @@ func (w *writeReader) alterTable(n *pg.AlterTableStmt) error {
 	}
 }
 
+// publication checks a publication of named tables, which belongs to their owner: the rule
+// attributes the publication's own row to the file's owner.
 func (w *writeReader) publication(name string, all bool, objects []*pg.Node) error {
 	if all || len(objects) == 0 {
 		return fmt.Errorf("cannot attribute publication %q to named tables", name)
@@ -104,7 +116,7 @@ func (w *writeReader) publication(name string, all bool, objects []*pg.Node) err
 		if rel := spec.GetPubtable().GetRelation(); rel != nil {
 			table = relationOf(rel)
 		} else if kind == pg.PublicationObjSpecType_PUBLICATIONOBJ_CONTINUATION && spec.GetName() != "" {
-			table = relation{schema: "public", name: spec.GetName()}
+			table = relation{name: spec.GetName()}
 		} else {
 			return fmt.Errorf("cannot read table of publication %q", name)
 		}
@@ -112,6 +124,7 @@ func (w *writeReader) publication(name string, all bool, objects []*pg.Node) err
 			return err
 		}
 	}
+	w.attribute(publicationKey(name))
 	return nil
 }
 
@@ -139,7 +152,7 @@ func typeObject(kind pg.ObjectType) bool {
 
 func nameTarget(target *pg.Node) relation {
 	if name := target.GetString_().GetSval(); name != "" {
-		return relation{schema: "public", name: name}
+		return relation{name: name}
 	}
 	if names := target.GetTypeName().GetNames(); len(names) != 0 {
 		return qualifiedName(names)
@@ -183,10 +196,6 @@ func (w *writeReader) namedChange(action string, kind pg.ObjectType, target *pg.
 	return noObjectRule(action, kind)
 }
 
-func (w *writeReader) functionChange(action string, target *pg.ObjectWithArgs) error {
-	return w.changeListed(action, pg.ObjectType_OBJECT_FUNCTION, qualifiedName(target.GetObjname()), false)
-}
-
 func (w *writeReader) grant(n *pg.GrantStmt) error {
 	if n.Behavior == pg.DropBehavior_DROP_CASCADE {
 		return fmt.Errorf("REVOKE CASCADE has no statically readable targets")
@@ -214,6 +223,10 @@ func (w *writeReader) grant(n *pg.GrantStmt) error {
 	return nil
 }
 
+// writeTargets checks each table a write names and each table its rows reach: an UPDATE, a DELETE,
+// and a MERGE that updates or deletes reach each inheritance child and partition of a table they
+// name without ONLY, and an INSERT, a COPY FROM and a MERGE that inserts reach each partition of a
+// partitioned table, where PostgreSQL routes their rows.
 func (w *writeReader) writeTargets(node proto.Message) error {
 	targets, readable := sqltree.WriteTargets(node)
 	if !readable {
@@ -223,6 +236,32 @@ func (w *writeReader) writeTargets(node proto.Message) error {
 		if err := w.write(target); err != nil {
 			return err
 		}
+	}
+	if len(targets) != 1 || targets[0] == nil {
+		return nil
+	}
+	inherited, routed := false, false
+	switch n := node.(type) {
+	case *pg.UpdateStmt, *pg.DeleteStmt:
+		inherited = true
+	case *pg.InsertStmt, *pg.CopyStmt:
+		routed = true
+	case *pg.MergeStmt:
+		for _, clause := range n.MergeWhenClauses {
+			switch clause.GetMergeWhenClause().GetCommandType() {
+			case pg.CmdType_CMD_UPDATE, pg.CmdType_CMD_DELETE:
+				inherited = true
+			case pg.CmdType_CMD_INSERT:
+				routed = true
+			}
+		}
+	}
+	table := relationOf(targets[0])
+	if inherited && targets[0].GetInh() {
+		return w.checkChildren("write", "table", table, table, false)
+	}
+	if inherited || routed {
+		return w.checkChildren("write", "table", table, table, true)
 	}
 	return nil
 }
@@ -287,9 +326,22 @@ func (w *writeReader) createIndex(n *pg.IndexStmt) error {
 	if err := w.tableChange(action, kind, target, table); err != nil {
 		return err
 	}
-	if n.IfNotExists && w.liveObject(indexObject, index) {
-		if err := w.objectChange(action, indexObject, index); err != nil {
+	if n.IfNotExists && index.name != "" {
+		// The statement leaves an index of its name in the table's schema as it is: a change of it.
+		o, err := w.catalog.relation(table, 0)
+		if err != nil {
 			return err
+		}
+		if o.found() {
+			held, err := w.catalog.inSchema(o.name.schema, index.name)
+			if err != nil {
+				return err
+			}
+			if held.found() {
+				if err := w.checkHeld(action, index, held); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if n.Relation.GetInh() {
@@ -300,15 +352,30 @@ func (w *writeReader) createIndex(n *pg.IndexStmt) error {
 
 func (w *writeReader) createSequence(n *pg.CreateSeqStmt) error {
 	name := relationOf(n.Sequence)
-	creates, err := w.createRelation("create", sequenceObject, name, ifNotExistsMode(n.IfNotExists))
+	creates, err := w.createRelation("create", sequenceObject, name, ifNotExistsMode(n.IfNotExists), temporary(n.Sequence))
 	if err != nil || !creates {
 		return err
 	}
 	if table := ownedBy(n.Options); table.name != "" {
-		w.forget(sequenceObject, name) // The sequence belongs to its table.
 		return sequenceColumnChange(w.tableChange("create", "sequence", name, table))
 	}
 	return nil
+}
+
+func ownedBy(options []*pg.Node) relation {
+	table, _ := sequenceOwnership(options)
+	return table
+}
+
+// sequenceOwnership reads the table of an OWNED BY option, and whether there is one: OWNED BY NONE
+// has no table.
+func sequenceOwnership(options []*pg.Node) (relation, bool) {
+	for _, option := range options {
+		if def := option.GetDefElem(); def.GetDefname() == "owned_by" {
+			return objectRelation(def.Arg, true), true
+		}
+	}
+	return relation{}, false
 }
 
 func (w *writeReader) alterSequence(n *pg.AlterSeqStmt) error {
@@ -317,26 +384,56 @@ func (w *writeReader) alterSequence(n *pg.AlterSeqStmt) error {
 		return err
 	}
 	if table, ownership := sequenceOwnership(n.Options); table.name != "" {
-		if err := w.tableChange("alter ownership of", "sequence", name, table); err != nil {
-			return sequenceColumnChange(err)
-		}
-		w.forget(sequenceObject, name) // The sequence now belongs to its table.
+		return sequenceColumnChange(w.tableChange("alter ownership of", "sequence", name, table))
 	} else if ownership {
-		// OWNED BY NONE makes the sequence free, so it takes its name as a new free sequence does.
-		_, err := w.createRelation("remove OWNED BY from", sequenceObject, name, createNew)
-		return err
+		// OWNED BY NONE makes the sequence free: it is then the owner's whose owner file names it.
+		o, err := w.catalog.relation(name, sequenceObject)
+		if err != nil {
+			return err
+		}
+		if o.name.schema == "public" {
+			if owner := w.declared(sequenceObject, o.name.name); owner != "" {
+				return listedDiagnostic(w.checkOwner("remove OWNED BY from", "sequence", name, owner), sequenceObject)
+			}
+		}
 	}
 	return nil
 }
 
-func (w *writeReader) createFunction(n *pg.CreateFunctionStmt) error {
-	const kind = pg.ObjectType_OBJECT_FUNCTION
-	name := qualifiedName(n.Funcname)
-	if err := w.checkListed(createAction(n.Replace), kind, name, w.creatorOf(kind, name)); err != nil {
+func sequenceColumnChange(err error) error {
+	if err != nil {
+		return fmt.Errorf("%w (OWNED BY column)", err)
+	}
+	return nil
+}
+
+func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
+	table, trigger := relationOf(n.Relation), relation{name: n.Trigname}
+	action := createAction(n.Replace)
+	if n.Replace {
+		previous, err := w.priorTrigger(table, trigger)
+		if err != nil {
+			return err
+		}
+		if previous.found() {
+			if err := w.triggerChange(action, trigger, table, previous); err != nil {
+				return err
+			}
+		}
+	}
+	function, err := w.triggerFunction(qualifiedName(n.Funcname))
+	if err != nil {
 		return err
 	}
-	w.rememberFunction(name, createSignature(n))
-	return nil
+	return w.triggerChange(action, trigger, table, function)
+}
+
+// triggerFunction reads the function a trigger runs, which takes no arguments.
+func (w *writeReader) triggerFunction(name relation) (object, error) {
+	if name.catalog != "" {
+		return object{}, nil
+	}
+	return w.catalog.function(name, nil)
 }
 
 // createAction names the action of a CREATE statement, or of CREATE OR REPLACE when replace is set.
@@ -345,19 +442,6 @@ func createAction(replace bool) string {
 		return "create or replace"
 	}
 	return "create"
-}
-
-func (w *writeReader) createTrigger(n *pg.CreateTrigStmt) error {
-	table, trigger := relationOf(n.Relation), relation{name: n.Trigname}
-	action := createAction(n.Replace)
-	if n.Replace {
-		if previous := w.priorTrigger(table, trigger); previous.name != "" {
-			if err := w.triggerChange(action, trigger, table, previous); err != nil {
-				return err
-			}
-		}
-	}
-	return w.triggerChange(action, trigger, table, qualifiedName(n.Funcname))
 }
 
 func (w *writeReader) createRule(n *pg.RuleStmt) error {
@@ -397,19 +481,19 @@ func (w *writeReader) rename(n *pg.RenameStmt) error {
 	from := relationOf(n.Relation)
 	switch {
 	case n.RenameType == indexObject || n.RenameType == sequenceObject:
-		return w.moveIndexOrSequence("rename", n.RenameType, from, inSchema(from, n.Newname))
+		return w.moveIndexOrSequence("rename", n.RenameType, from, func(o object) relation { return inSchema(o.name, n.Newname) })
 	case n.RenameType == pg.ObjectType_OBJECT_SCHEMA:
 		return w.platformChange("rename", "schema", n.Subname)
 	case typeObject(n.RenameType):
 		name := nameTarget(n.Object)
 		return w.moveListed("rename", n.RenameType, name, inSchema(name, n.Newname))
 	case functionObject(n.RenameType):
-		from, to, signature := functionRename(n)
-		return w.moveFunction("rename", from, to, signature)
+		from, to, args := functionRename(n)
+		return w.moveFunction("rename", from, to, args)
 	case n.RelationType == pg.ObjectType_OBJECT_TYPE:
 		return w.changeListed("rename attribute of", pg.ObjectType_OBJECT_TYPE, from, false)
 	case tableObject(n.RenameType) && n.Relation != nil:
-		return w.moveRelation("rename", n.RenameType, from, inSchema(from, n.Newname))
+		return w.moveRelation("rename", n.RenameType, from, func(o object) relation { return inSchema(o.name, n.Newname) })
 	case tableMember(n.RenameType) && n.Relation != nil:
 		return w.tableChange("rename", objectKind(n.RenameType), relation{name: n.Subname}, from)
 	}
@@ -418,57 +502,64 @@ func (w *writeReader) rename(n *pg.RenameStmt) error {
 
 func (w *writeReader) setSchema(n *pg.AlterObjectSchemaStmt) error {
 	if functionObject(n.ObjectType) {
-		from, to, signature := functionMove(n)
-		return w.moveFunction("set schema of", from, to, signature)
+		from, to, args := functionMove(n)
+		return w.moveFunction("set schema of", from, to, args)
 	}
-	from := relationOf(n.Relation)
-	if typeObject(n.ObjectType) {
-		from = nameTarget(n.Object)
-	}
-	to := from
-	to.schema = n.Newschema
+	moved := func(o object) relation { return relation{schema: n.Newschema, name: o.name.name} }
 	switch {
 	case typeObject(n.ObjectType):
+		from := nameTarget(n.Object)
+		to := from
+		to.schema = n.Newschema
 		return w.moveListed("set schema of", n.ObjectType, from, to)
 	case n.ObjectType == sequenceObject:
-		return w.moveIndexOrSequence("set schema of", sequenceObject, from, to)
+		return w.moveIndexOrSequence("set schema of", sequenceObject, relationOf(n.Relation), moved)
 	case tableObject(n.ObjectType):
-		return w.moveRelation("set schema of", n.ObjectType, from, to)
+		return w.moveRelation("set schema of", n.ObjectType, relationOf(n.Relation), moved)
 	}
 	return w.alterObject("set schema of", n.ObjectType, n.Relation, n.Object)
 }
 
 // moveRelation checks a rename or a schema change of the relation from, which the statement names as
 // kind: a view or a free sequence as a change of it, and a table, or a relation of no known kind, as
-// a write of it. The relation takes its new name as finishListedMove says.
-func (w *writeReader) moveRelation(action string, kind pg.ObjectType, from, to relation) error {
-	owner := w.relationAt(from)
-	moved := owner.kind
-	if moved == 0 && viewObject(kind) {
+// a write of it. The relation's new name, which to gives, is then checked as a new name is
+// (createRelation).
+func (w *writeReader) moveRelation(action string, kind pg.ObjectType, from relation, to func(object) relation) error {
+	if from.catalog != "" {
+		return w.checkOwner(action, objectKind(kind), from, "")
+	}
+	o, err := w.catalog.relation(from, kind)
+	if err != nil {
+		return err
+	}
+	moved := o.kind
+	if !o.found() && viewObject(kind) {
 		moved = kind // The refusal names the view that the statement names.
 	}
-	var err error
 	if viewObject(moved) || moved == sequenceObject {
-		err = w.checkRelation(action, objectKind(moved), from, from, owner)
+		err = w.checkRelation(action, objectKind(moved), from, from, o)
 	} else {
 		moved, err = pg.ObjectType_OBJECT_TABLE, w.check(from)
 	}
 	if err != nil {
 		return err
 	}
-	return w.finishListedMove(action, moved, from, to)
+	_, err = w.createRelation(action, moved, to(o), createNew, false)
+	return err
 }
 
-// moveIndexOrSequence checks a rename or a schema change of an index or sequence. A free sequence
-// takes its new name as finishListedMove says.
-func (w *writeReader) moveIndexOrSequence(action string, kind pg.ObjectType, from, to relation) error {
+// moveIndexOrSequence checks a rename or a schema change of an index or sequence. A free sequence's
+// new name is then checked as a new name is (createRelation).
+func (w *writeReader) moveIndexOrSequence(action string, kind pg.ObjectType, from relation, to func(object) relation) error {
 	if err := w.objectChange(action, kind, from); err != nil {
 		return err
 	}
-	if kind == sequenceObject && w.relationAt(from).kind == sequenceObject {
-		return w.finishListedMove(action, sequenceObject, from, to)
+	o, err := w.catalog.relation(from, kind)
+	if err != nil || !o.freeSequence() {
+		return err
 	}
-	return nil
+	_, err = w.createRelation(action, sequenceObject, to(o), createNew, false)
+	return err
 }
 
 func (w *writeReader) alterExtensionContents(n *pg.AlterExtensionContentsStmt) error {
@@ -495,20 +586,15 @@ func (w *writeReader) drop(n *pg.DropStmt) error {
 			}
 		case n.RemoveType == pg.ObjectType_OBJECT_TRIGGER:
 			table, trigger := memberTarget(target)
-			err = w.triggerChange("drop", trigger, table, w.priorTrigger(table, trigger))
+			var function object
+			if function, err = w.priorTrigger(table, trigger); err == nil {
+				err = w.triggerChange("drop", trigger, table, function)
+			}
 		default:
 			err = w.namedChange("drop", n.RemoveType, target)
 		}
 		if err != nil {
 			return err
-		}
-		if functionObject(n.RemoveType) {
-			target := target.GetObjectWithArgs()
-			w.forgetFunction(qualifiedName(target.GetObjname()), argumentSignature(target))
-		} else if typeObject(n.RemoveType) {
-			w.forget(n.RemoveType, nameTarget(target))
-		} else {
-			w.forget(n.RemoveType, objectRelation(target, false))
 		}
 	}
 	return nil

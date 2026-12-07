@@ -20,10 +20,16 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
-
+// Each statement kind, ALTER TABLE subtype and called function of the shipped migrations and of the
+// migrated schema's function bodies has a rule. The rules read no database here (grammarCatalog):
+// every object they read is the file's owner's, so each refusal is of a kind, a subtype or a call
+// with no rule, or of a reach the rules cannot read.
 func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 	migrations, err := pgmigrate.Load(os.DirFS("../../../../../.."), testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := tables.Load(os.DirFS("../../../../../.."))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +37,7 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 		name, sql string
 		parsed    *pg.ParseResult
 	}
-	functions := loadTestRecords(t).FunctionWrites()
+	functions := set.FunctionWrites()
 	var sources []source
 	parse := func(name, sql string) {
 		parsed, err := pgquery.Parse(sql)
@@ -44,7 +50,7 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 		for _, stmt := range parsed.Stmts {
 			if fn := stmt.Stmt.GetCreateFunctionStmt(); fn != nil {
 				name := qualifiedName(fn.Funcname)
-				if _, known := functions[name.name]; !known && name.catalog == "" && name.schema == "public" {
+				if _, known := functions[name.name]; !known && name.catalog == "" && (name.schema == "" || name.schema == "public") {
 					functions[name.name] = nil
 				}
 			}
@@ -84,7 +90,7 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 			}
 		}
 		empty := &tables.Set{}
-		w := writeReader{ownership: &ownership{baseSet: empty, headSet: empty}, ownerJudge: grammarJudge{}, functions: functions}
+		w := writeReader{owner: grammarOwner, baseSet: empty, headSet: empty, catalog: grammarCatalog{functions}}
 		w.report = func(node protoreflect.ProtoMessage, err error) error {
 			if kind := sqltree.StatementKind(node); kind != "" {
 				kinds[kind] = true
@@ -120,18 +126,55 @@ func TestTheOwnerRulesCoverShippedSQL(t *testing.T) {
 	t.Logf("%d migrations, %d installed function bodies: %d statement kinds, %d ALTER TABLE subtypes, %d called names, %d volatile built-ins: %v", len(migrations), liveSources, len(kinds), len(subtypes), len(calls), len(volatile), names)
 }
 
-type grammarJudge struct{}
+// grammarOwner owns every object the grammar test reads. It is platform, the owner of a schema, an
+// extension and an event trigger, so the platform rules pass too.
+const grammarOwner = "platform"
 
-func (grammarJudge) check(relation) error                               { return nil }
-func (grammarJudge) checkOwner(string, string, relation, string) error  { return nil }
-func (grammarJudge) objectChange(string, pg.ObjectType, relation) error { return nil }
-func (grammarJudge) liveObject(pg.ObjectType, relation) bool            { return false }
-func (grammarJudge) checkChildren(string, string, relation, relation, bool) error {
-	return nil
+// grammarCatalog is a catalog of no database: each name resolves to an object of grammarOwner of the
+// kind the statement names, and each schema function that a record or a shipped migration names to
+// a body that changes nothing.
+type grammarCatalog struct{ known map[string][]string }
+
+func (grammarCatalog) relation(name relation, want pg.ObjectType) (object, error) {
+	o := object{kind: registryKind(want), name: name, owner: grammarOwner}
+	switch want {
+	case 0:
+		o.kind = pg.ObjectType_OBJECT_TABLE
+	case indexObject:
+		o.table = &object{kind: pg.ObjectType_OBJECT_TABLE, owner: grammarOwner}
+	case pg.ObjectType_OBJECT_VIEW, pg.ObjectType_OBJECT_MATVIEW:
+		o.kind = want
+	}
+	return o, nil
 }
 
-func (grammarJudge) createRelation(string, pg.ObjectType, relation, createMode) (bool, error) {
-	return true, nil
+func (grammarCatalog) createTarget(relation, bool) (string, object, error) {
+	return "public", object{}, nil
 }
 
-func (grammarJudge) checkRoutineSequences(sqltree.FunctionName) error { return nil }
+func (grammarCatalog) inSchema(string, string) (object, error) { return object{}, nil }
+
+func (grammarCatalog) children(object, bool) ([]object, error) { return nil, nil }
+
+func (grammarCatalog) typ(name relation) (object, error) {
+	return object{kind: pg.ObjectType_OBJECT_TYPE, name: name, owner: grammarOwner}, nil
+}
+
+func (grammarCatalog) function(name relation, _ []string) (object, error) {
+	return object{kind: pg.ObjectType_OBJECT_FUNCTION, name: name, owner: grammarOwner}, nil
+}
+
+func (c grammarCatalog) functions(name sqltree.FunctionName) ([]routine, error) {
+	if _, known := c.known[name.Name]; !known || !name.MayBePublic() {
+		return nil, nil
+	}
+	return []routine{{object: object{oid: 1, kind: pg.ObjectType_OBJECT_FUNCTION, name: relation{name: name.Name}, owner: grammarOwner}, language: "sql"}}, nil
+}
+
+func (grammarCatalog) definition(routine) (string, error) {
+	return "create function grammar_body() returns void language sql as $$ select $$", nil
+}
+
+func (grammarCatalog) trigger(object, string) (object, bool, error) { return object{}, false, nil }
+
+func (grammarCatalog) under(_ string, read func() error) error { return read() }

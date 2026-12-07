@@ -1,0 +1,372 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+)
+
+// TestMain points the owner check at the server DISPATCH_TEST_DATABASE_URL names, as storetest's
+// tests are, and closes its connections once the tests end.
+func TestMain(m *testing.M) {
+	if url := os.Getenv(storetest.DatabaseURLEnv); url != "" {
+		scratch.configure(url)
+	}
+	os.Exit(storetest.Run(func() int {
+		defer scratch.close()
+		return m.Run()
+	}))
+}
+
+// requireScratch skips t where no Postgres server is given.
+func requireScratch(t testing.TB) {
+	t.Helper()
+	if scratch.url == "" {
+		t.Skip(storetest.DatabaseURLEnv + " must name a Postgres server whose role is a superuser: the owner check runs added migrations there")
+	}
+}
+
+// adminQuery answers one integer that query reads on the scratch server's postgres database.
+func adminQuery(t *testing.T, query string, args ...any) int {
+	t.Helper()
+	admin, err := scratch.databaseURL("postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(context.Background(), admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	var n int
+	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A run that adds a judged Dispatch migration needs a Postgres server, and says so where it has
+// none; a run whose added migrations are all admitted needs none. The test swaps the package's
+// server, so it runs alone.
+func TestTheCheckNeedsAServerOnlyForAJudgedFile(t *testing.T) {
+	records := loadTestRecords(t)
+	saved := scratch
+	scratch = &scratchServer{}
+	defer func() { scratch = saved }()
+	judged := checkAddedMigrations(testDir, nil, nil, loadTestMigrations(t, map[string]string{testFile: "-- owner: issues\nselect 1;"}), records, records, nil)
+	if judged.err == nil || !strings.Contains(judged.err.Error(), "pass --postgres <url>") {
+		t.Errorf("err = %v, want one naming --postgres", judged.err)
+	}
+	admitted := checkAddedMigrations(testDir, nil, nil, loadTestMigrations(t, map[string]string{testFile: "create table scratch (id int);"}), records, records,
+		map[string]bool{testDir + "/" + testFile: true})
+	if admitted.err != nil || len(admitted.admitted) != 1 || len(admitted.refusals) != 0 {
+		t.Errorf("admitted = %v, refusals = %v, err = %v, want the file admitted with no server", admitted.admitted, admitted.refusals, admitted.err)
+	}
+}
+
+// A run's database copy and roles end with the run: after a pass, a refusal by a rule, a refusal by
+// PostgreSQL and a refused admitted file. The test counts the server's runs, so it runs alone.
+func TestARunLeavesNoDatabaseOrRole(t *testing.T) {
+	records := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": ownershipFixtureSQL})
+	const databases = `select count(*)::int from pg_catalog.pg_database where starts_with(datname, 'em_run_')`
+	const roles = `select count(*)::int from pg_catalog.pg_roles where rolname ~ '^em_[0-9a-f]{8}_'`
+	before := [2]int{adminQuery(t, databases), adminQuery(t, roles)}
+	const second = "20000000000002_second.up.sql"
+	for _, files := range []map[string]string{
+		{testFile: "-- owner: issues\nalter table issues add column scratch int;"},
+		{testFile: "-- owner: issues\nalter table events add column scratch int;"},
+		{testFile: "-- owner: issues\nalter table issues add column id int;"},
+		{testFile: "alter table no_such_table add column id int;", second: "-- owner: issues\nselect 1;"},
+	} {
+		fixture{base: history, baseRecords: records, headRecords: records, files: files, admitted: map[string]bool{testFile: !strings.HasPrefix(files[testFile], "--")}}.check(t)
+	}
+	if after := [2]int{adminQuery(t, databases), adminQuery(t, roles)}; after != before {
+		t.Errorf("run databases and roles = %v after the runs, %v before", after, before)
+	}
+}
+
+// A template is named by the digest of its set and built once: a set that extends it is built from
+// it, and the first set's template stays.
+func TestATemplateIsBuiltOnceForItsSet(t *testing.T) {
+	requireScratch(t)
+	ctx := context.Background()
+	first := loadTestMigrations(t, map[string]string{"0001_a.up.sql": "create table template_a (id int);"})
+	both := loadTestMigrations(t, map[string]string{"0001_a.up.sql": "create table template_a (id int);", "0002_b.up.sql": "create table template_b (id int);"})
+	name, err := scratch.template(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := scratch.template(ctx, first)
+	if err != nil || again != name {
+		t.Fatalf("template again = %q, %v; want %q", again, err, name)
+	}
+	extended, err := scratch.template(ctx, both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if extended == name || adminQuery(t, "select count(*)::int from pg_catalog.pg_database where datname = any ($1)", []string{name, extended}) != 2 {
+		t.Fatalf("templates %s and %s are not both on the server", name, extended)
+	}
+	run, err := scratch.newRun(ctx, extended, []string{"issues"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := run.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	conn, err := pgx.Connect(ctx, run.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	var tables, versions int
+	if err := conn.QueryRow(ctx, `select (select count(*)::int from pg_catalog.pg_class where relname in ('template_a', 'template_b')),
+		(select count(*)::int from schema_migrations)`).Scan(&tables, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 2 || versions != 2 {
+		t.Errorf("the extended template holds %d of its 2 tables and records %d of its 2 versions", tables, versions)
+	}
+}
+
+// The backstop reads the definition catalogs before and after a statement and refuses each change
+// to another owner's object that no rule attributed to the file's owner: here statements that no
+// rule judged, run straight on a file's session.
+func TestTheBackstopRefusesAChangeNoRuleAttributes(t *testing.T) {
+	records := loadTestRecords(t)
+	ctx := context.Background()
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": ownershipFixtureSQL +
+		" create function issues_search() returns trigger language plpgsql as $$ begin return new; end $$;"})
+	template, err := scratch.template(ctx, history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, sql string
+		attribute bool
+		refusal   string
+	}{
+		{"own column", "alter table issues add column scratch int", false, ""},
+		{"another owner's column", "alter table events add column scratch int", false, `column scratch of table events (pg_attribute `},
+		{"a comment on another owner's table", "comment on table events is 'x'", false, `table events (pg_description `},
+		{"a trigger on another owner's table", "create trigger scratch after insert on events execute function issues_search()", false, `trigger scratch on table events (pg_trigger `},
+		{"a trigger a rule attributes", "create trigger scratch after insert on events execute function issues_search()", true, ""},
+		{"a schema", "create schema scratch", false, `schema scratch (pg_namespace `},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(records.Owners)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := run.close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			if err := run.markBase(ctx, records, records); err != nil {
+				t.Fatal(err)
+			}
+			s, err := run.openSession(ctx, false, run.roles["issues"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.finish(false) }()
+			before, err := s.snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, catalog := range []string{"pg_namespace", "pg_class", "pg_attribute", "pg_constraint", "pg_proc", "pg_type"} {
+				if !hasRowOf(before, catalog) {
+					t.Errorf("the snapshot reads no row of %s", catalog)
+				}
+			}
+			if err := s.exec(row.sql); err != nil {
+				t.Fatal(err)
+			}
+			after, err := s.snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			attributed := map[string]bool{}
+			if row.attribute {
+				events, err := s.relation(relation{name: "events"}, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				attributed[triggerKey(events.oid, "scratch")] = true
+			}
+			err = s.backstop(1, changes(before, after), "issues", attributed)
+			switch {
+			case row.refusal == "" && err != nil:
+				t.Fatalf("backstop: %v", err)
+			case row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal)):
+				t.Fatalf("backstop = %v, want a refusal naming %q", err, row.refusal)
+			}
+		})
+	}
+}
+
+func hasRowOf(snap snapshot, catalog string) bool {
+	for key := range snap {
+		if strings.HasPrefix(key, catalog+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// After the last file, the head's records and owner files match the database in both directions,
+// and each object's mark is its record's owner. An admitted file's tables need no record.
+func TestTheHeadRecordsMatchTheDatabaseAfterTheLastFile(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": "create table issues (id int);"})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues"})
+	withScratch := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "scratch": "issues"})
+	withGhost := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "ghost": "issues"})
+	withView := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues"})
+	withView.ViewOwners["scratch_view"] = "issues"
+	for _, row := range []struct {
+		name     string
+		head     *tables.Set
+		files    map[string]string
+		admitted map[string]bool
+		records  []string
+	}{
+		{"the records match", records, map[string]string{testFile: "-- owner: issues\nselect 1;"}, nil, nil},
+		{"a new table and its record", withScratch, map[string]string{testFile: "-- owner: issues\ncreate table scratch (id int);"}, nil, nil},
+		{"a new table and no record", records, map[string]string{testFile: "-- owner: issues\ncreate table scratch (id int);"}, nil,
+			[]string{"tables without records: scratch"}},
+		{"a record and no table", withGhost, map[string]string{testFile: "-- owner: issues\nselect 1;"}, nil,
+			[]string{"records without tables: ghost"}},
+		{"a new view and its owner file", withView, map[string]string{testFile: "-- owner: issues\ncreate view scratch_view as select id from issues;"}, nil, nil},
+		{"a new view and no owner file", records, map[string]string{testFile: "-- owner: issues\ncreate view scratch_view as select id from issues;"}, nil,
+			[]string{"views without owner files: scratch_view"}},
+		{"an admitted file's table", records, map[string]string{testFile: "create table scratch (id int);"}, map[string]bool{testFile: true}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			result := fixture{base: base, baseRecords: records, headRecords: row.head, files: row.files, admitted: row.admitted}.check(t)
+			if len(result.refusals) != 0 {
+				t.Fatalf("refusals = %v", result.refusals)
+			}
+			var got []string
+			for _, err := range result.records {
+				got = append(got, err.Error())
+			}
+			if strings.Join(got, "\n") != strings.Join(row.records, "\n") {
+				t.Fatalf("records = %q, want %q", got, row.records)
+			}
+		})
+	}
+	t.Run("a mark that is not its record's owner", func(t *testing.T) {
+		ctx := context.Background()
+		template, err := scratch.template(ctx, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(all.Owners)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := run.close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		if err := run.markBase(ctx, records, records); err != nil {
+			t.Fatal(err)
+		}
+		moved := recordSet(all, map[string]string{versionTable: "platform", "issues": "deploys"})
+		got, err := run.checkRecords(ctx, moved, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `table "issues" is marked "issues", and its entry names "deploys"`; len(got) != 1 || got[0].Error() != want {
+			t.Fatalf("records = %v, want %q", got, want)
+		}
+	})
+}
+
+// An owner change does not run, so the mark stays the record's; one among other subcommands runs
+// them and gives the relation its mark back.
+func TestAnOwnerChangeKeepsTheMark(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	base := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": "create table issues (id int);"})
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues"})
+	for _, sql := range []string{
+		"alter table issues owner to current_user;",
+		"alter table issues owner to current_user, add column scratch int;",
+	} {
+		result := fixture{base: base, baseRecords: records, headRecords: records, files: map[string]string{testFile: "-- owner: issues\n" + sql}}.check(t)
+		if len(result.refusals) != 0 || len(result.records) != 0 {
+			t.Errorf("%s: refusals = %v, records = %v", sql, result.refusals, result.records)
+		}
+	}
+}
+
+// A body's names resolve before it runs, under the search_path in effect where PostgreSQL resolves
+// them: a called function's own search_path among them. A body that changes search_path, or renames,
+// moves or drops a relation that another of its commands names, is refused.
+func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
+	t.Parallel()
+	all := loadTestRecords(t)
+	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `
+		create schema archive;
+		create table issues (id int);
+		create table events (id int);
+		create table archive.archive_rows (id int);
+		create function archive_rows_clear() returns void language sql set search_path = archive as $$ delete from archive_rows $$;`})
+	// archive_rows resolves only under the function's own search_path, archive.
+	records := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "archive_rows": "issues"})
+	records.FunctionOwners["archive_rows_clear"] = "issues"
+	platformRows := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "archive_rows": "platform"})
+	platformRows.FunctionOwners["archive_rows_clear"] = "issues"
+	checkRows(t, []fileRow{
+		{"a block that sets search_path before a write", history, records, records,
+			"-- owner: issues\ndo $$ begin set local search_path = archive; delete from issues; end $$;", "it changes search_path and runs another command"},
+		{"a block that swaps two tables' names before a write", history, records, records,
+			"-- owner: issues\ndo $$ begin alter table issues rename to swap; alter table events rename to issues; alter table swap rename to events; delete from issues; end $$;",
+			"which another of its commands names"},
+		{"a block that drops a table it checks for", history, records, records,
+			"-- owner: issues\ndo $$ begin if exists (select from pg_catalog.pg_class where relname = 'issues') then drop table issues; end if; end $$;", ""},
+		{"a block that defines and calls a function", history, records, records,
+			"-- owner: issues\ndo $$ begin create function scratch_fn() returns int language sql as 'select 1'; perform scratch_fn(); end $$;",
+			"the body defines it before it calls it"},
+		{"a called function's write resolves under its search_path", history, records, records,
+			"-- owner: issues\nselect archive_rows_clear();", ""},
+		{"a called function's write under its search_path reaches another owner's table", history, platformRows, platformRows,
+			"-- owner: issues\nselect archive_rows_clear();", `owner "issues" cannot write or alter table "archive_rows", owned by "platform"`},
+	})
+}
+
+// A write reaches each table its rows reach: an update, a delete, or a merge that updates or deletes
+// reaches each inheritance child of a table it names without ONLY, and an insert each partition.
+func TestAWriteReachesEachTableItsRowsReach(t *testing.T) {
+	t.Parallel()
+	records := loadTestRecords(t)
+	inheritance := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int); create table events () inherits (issues);`})
+	partitions := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int) partition by range (id); create table events partition of issues for values from (1) to (10);`})
+	reach := `owner "issues" cannot write table "issues", owned by "platform"; put it in a migration of its own whose ` + "`-- owner:`" + ` line names platform (on table "events")`
+	checkRows(t, []fileRow{
+		{"update reaches an inheritance child", inheritance, records, records, "-- owner: issues\nupdate issues set id = 1;", reach},
+		{"update of the parent only", inheritance, records, records, "-- owner: issues\nupdate only issues set id = 1;", ""},
+		{"delete reaches an inheritance child", inheritance, records, records, "-- owner: issues\ndelete from issues;", reach},
+		{"merge that updates reaches an inheritance child", inheritance, records, records,
+			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when matched then update set id = 2;", reach},
+		{"merge that only inserts into an inheritance parent", inheritance, records, records,
+			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when not matched then insert values (s.id);", ""},
+		{"insert into an inheritance parent", inheritance, records, records, "-- owner: issues\ninsert into issues values (1);", ""},
+		{"insert reaches a partition", partitions, records, records, "-- owner: issues\ninsert into issues values (1);", reach},
+	})
+}

@@ -11,9 +11,12 @@
 // --added writes repository-relative paths for Squawk, excluding any migration admitted by
 // --admit-pr and --admit-files. The list accepts one repository-relative path per
 // nonempty line. --contract-tags writes only distinct release tags to stdout, one
-// per line, and moves the check report to stderr.
+// per line, and moves the check report to stderr. --postgres names a Postgres server whose role is a
+// superuser: the owner check runs the added migrations there, on a copy of the base's migrations
+// (checkAddedMigrations). A run whose head adds a Dispatch migration that is judged needs it; any
+// other run needs no server.
 //
-//	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
+//	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit> [--postgres <url>]
 //
 // The base is the commit the change is merged onto: its merge base with main, or, in CI, the first
 // parent of the commit the run checked out, or the bypass run's migration-base. The command reads
@@ -48,7 +51,9 @@ var stores = []struct{ name, dir, former string }{
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	status := run(os.Args[1:], os.Stdout, os.Stderr)
+	scratch.close()
+	os.Exit(status)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -59,12 +64,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	contractTags := flags.Bool("contract-tags", false, "print the distinct contract release tags")
 	admitPR := flags.Uint("admit-pr", 0, "number of a pull request CI found opened before the lint")
 	admitFiles := flags.String("admit-files", "", "file listing the migrations added by the qualifying pull request")
+	postgres := flags.String("postgres", "", "URL of a Postgres server whose role is a superuser, where added Dispatch migrations run")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--added <file>] [--contract-tags] [--admit-pr <number> --admit-files <file>]")
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--added <file>] [--contract-tags] [--admit-pr <number> --admit-files <file>] [--postgres <url>]")
 		return 2
+	}
+	if *postgres != "" {
+		scratch.configure(*postgres)
 	}
 	if (*admitPR != 0) != (*admitFiles != "") {
 		fmt.Fprintln(stderr, "edited-migrations: --admit-pr and --admit-files must be used together")
@@ -114,8 +123,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			added = checkAddedMigrations(store.dir, baseSet, head, newFiles, baseRecords, records, admitted)
+			if added.err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: check the added Dispatch migrations: %v\n", added.err)
+				return 2
+			}
 			added.report(report, *admitPR)
-			failed = failed || len(added.refusals) != 0
+			failed = failed || len(added.refusals) != 0 || len(added.records) != 0
 		}
 	}
 	if failed {

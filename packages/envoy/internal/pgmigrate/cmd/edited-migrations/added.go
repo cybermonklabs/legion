@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/version"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 
+	"github.com/jackc/pgx/v5"
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -38,60 +41,265 @@ func migrationsAddedTo(base, head []pgmigrate.Migration) []pgmigrate.Migration {
 type addedMigrations struct {
 	paths, tags, admitted []string
 	refusals              []error
+	// records are the refusals of the head's records and owner files against the database the added
+	// files left (checkRecords).
+	records []error
+	// err is why the check could not be taken.
+	err error
 }
 
-// pullRequest is what every added migration of a pull request is judged against alike: the base's
-// and the head's records and owner files, the tables that each owned function writes, and the public
-// function overloads that the pull request's added migrations define (addDefinedFunctions).
-type pullRequest struct {
-	base, head *tables.Set
-	functions  map[string][]string
-	defined    map[string]map[string]bool
+// addedFile is one added migration: its owner and contract tags, as its comments give them, its
+// parse, and why it is refused, where it is.
+type addedFile struct {
+	path      string
+	migration pgmigrate.Migration
+	admitted  bool
+	owner     string
+	tags      []string
+	parsed    *pg.ParseResult
+	err       error
 }
 
-func checkAddedMigrations(dir string, baseHistory, headHistory, migrations []pgmigrate.Migration, base, head *tables.Set, admitted map[string]bool) addedMigrations {
+// checkAddedMigrations judges migrations, the files the head adds over the base, in version order.
+// It reads each file's owner line and contract lines, and, where a file is judged, runs the files on
+// a scratch database of the server scratch names: a copy of the base's set, baseSet, each object of
+// it marked with its owner (markBase). Each judged file runs on its own connection, in the
+// transaction mode of its first line, one statement at a time: a later file sees what an earlier one
+// made. A file of admitted, a pull request's opened before the lint, runs in its place unjudged. The
+// head's set is not read: the added files run on the base's.
+func checkAddedMigrations(dir string, baseSet, _ []pgmigrate.Migration, migrations []pgmigrate.Migration, base, head *tables.Set, admitted map[string]bool) addedMigrations {
 	var result addedMigrations
-	readHistory := sync.OnceValues(func() (objectHistories, error) {
-		return readObjectHistories(baseHistory, headHistory, migrations)
-	})
-	// Each added file is judged alone on a copy of the shipped migrations' histories: nothing that one
-	// added file does reaches the judgment of another. Every file reads alike one fact of the pull
-	// request: the public function overloads that its added files, admitted ones too, define.
-	pull := pullRequest{base: base, head: head, functions: head.FunctionWrites(), defined: make(map[string]map[string]bool)}
-	parsed := make([]*pg.ParseResult, len(migrations))
+	files := make([]addedFile, len(migrations))
+	definitions := make([]map[string]bool, len(migrations))
+	judged := false
 	for i, migration := range migrations {
-		// A file that does not parse is refused below, or fails where it runs if it is admitted.
-		if tree, err := pgquery.Parse(migration.SQL); err == nil {
-			parsed[i] = tree
-			addDefinedFunctions(pull.defined, tree, migration.SQL)
+		f := &files[i]
+		f.path, f.migration = path.Join(dir, migration.Name), migration
+		f.admitted = admitted[f.path]
+		definitions[i] = map[string]bool{}
+		parsed, parseErr := pgquery.Parse(migration.SQL)
+		if parseErr == nil {
+			f.parsed = parsed
+			addDefinedFunctions(definitions[i], parsed, migration.SQL)
 		}
-	}
-	for i, migration := range migrations {
-		file := path.Join(dir, migration.Name)
-		var tags []string
-		var err error
-		if admitted[file] {
-			tags, err = readContracts(migration.SQL)
-		} else {
-			var objects objectHistories
-			if objects, err = readHistory(); err == nil {
-				tags, err = checkAddedMigration(migration, parsed[i], pull, objects.clone())
-			}
-		}
-		if err != nil {
-			result.refusals = append(result.refusals, fmt.Errorf("%s: %w", file, err))
+		if f.admitted {
+			f.tags, f.err = readContracts(migration.SQL)
 			continue
 		}
-		if admitted[file] {
-			result.admitted = append(result.admitted, file)
-		} else {
-			result.paths = append(result.paths, file)
+		if f.owner, f.err = ownerLine(migration, head); f.err == nil {
+			f.tags, f.err = readContracts(migration.SQL)
 		}
-		result.tags = append(result.tags, tags...)
+		if f.err == nil && parseErr != nil {
+			f.err = fmt.Errorf("parse SQL: %w", parseErr)
+		}
+		judged = judged || f.err == nil
+	}
+	if judged {
+		if result.records, result.err = runAddedFiles(context.Background(), files, definitions, baseSet, base, head); result.err != nil {
+			return result
+		}
+	}
+	for _, f := range files {
+		switch {
+		case f.err != nil:
+			result.refusals = append(result.refusals, fmt.Errorf("%s: %w", f.path, f.err))
+			continue
+		case f.admitted:
+			result.admitted = append(result.admitted, f.path)
+		default:
+			result.paths = append(result.paths, f.path)
+		}
+		result.tags = append(result.tags, f.tags...)
 	}
 	slices.Sort(result.tags)
 	result.tags = slices.Compact(result.tags)
 	return result
+}
+
+// ownerLine reads a file's owner: line 1, or line 2 after the non-transactional marker, is
+// -- owner: <owner ID>, and head has an owner file of that ID.
+func ownerLine(migration pgmigrate.Migration, head *tables.Set) (string, error) {
+	header, line := migration.SQL, 1
+	if migration.NonTransactional {
+		_, header, _ = strings.Cut(header, "\n")
+		line++
+	}
+	header, _, _ = strings.Cut(header, "\n")
+	owner, ok := strings.CutPrefix(strings.TrimSuffix(header, "\r"), "-- owner: ")
+	if !ok || owner == "" {
+		return "", fmt.Errorf("line %d must be -- owner: <owner ID>", line)
+	}
+	if _, known := head.Owners[owner]; !known {
+		return "", fmt.Errorf("line %d names unknown owner %q", line, owner)
+	}
+	return owner, nil
+}
+
+// runAddedFiles runs files on a run of the scratch server: it copies the template of baseSet, marks
+// its objects, runs each file that no refusal stopped before it ran, in version order, sets each
+// one's refusal, and checks the head's records against what they left. definitions holds the names
+// of the public functions each file defines. An error is why the check could not be taken; the run's
+// database and roles are dropped in any case.
+func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[string]bool, baseSet []pgmigrate.Migration, base, head *tables.Set) (records []error, err error) {
+	template, err := scratch.template(ctx, baseSet)
+	if err != nil {
+		return nil, fmt.Errorf("make the scratch database's template: %w", err)
+	}
+	run, err := scratch.newRun(ctx, template, slices.Collect(maps.Keys(head.Owners)))
+	if err != nil {
+		return nil, fmt.Errorf("make the scratch database: %w", err)
+	}
+	defer func() {
+		if closeErr := run.close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("drop the scratch database: %w", closeErr))
+		}
+	}()
+	if err := run.markBase(ctx, base, head); err != nil {
+		return nil, fmt.Errorf("mark the base's objects: %w", err)
+	}
+	created := map[[2]string]bool{}
+	for i := range files {
+		f := &files[i]
+		switch {
+		case f.err != nil:
+		case f.admitted:
+			f.err = run.runAdmitted(ctx, f.migration, head, created)
+		default:
+			later := map[string]bool{}
+			for _, defined := range definitions[i+1:] {
+				maps.Copy(later, defined)
+			}
+			f.err = run.judge(ctx, *f, base, head, later)
+		}
+	}
+	return run.checkRecords(ctx, head, created)
+}
+
+// judge runs a judged file on its own connection, as its owner's role: before each statement the
+// rules read what it changes (writeReader), the statement runs, each object it created takes its
+// mark, and the backstop refuses each change to an object of another owner that no rule attributed
+// to the file's owner. An error PostgreSQL raises refuses the file with its message. A statement
+// that changes an owner alone does not run, so the marks stay the records'.
+func (r *scratchRun) judge(ctx context.Context, f addedFile, base, head *tables.Set, later map[string]bool) (err error) {
+	s, err := r.openSession(ctx, f.migration.NonTransactional, r.roles[f.owner])
+	if err != nil {
+		return err
+	}
+	defer func() { err = finishSession(s, err) }()
+	w := &writeReader{owner: f.owner, baseSet: base, headSet: head, catalog: s, later: later, report: ruleError}
+	before, err := s.snapshot()
+	if err != nil {
+		return err
+	}
+	for i, stmt := range f.parsed.Stmts {
+		w.attributed, w.read = nil, nil
+		if err := w.judgeStatement(stmt, f.migration.SQL); err != nil {
+			return err
+		}
+		skip, mixed := ownerChange(stmt)
+		if skip {
+			continue
+		}
+		var restore object
+		if mixed != nil {
+			if restore, err = s.relation(relationOf(mixed.Relation), 0); err != nil {
+				return err
+			}
+		}
+		if err := s.exec(statementSource(stmt, f.migration.SQL)); err != nil {
+			return postgresRefusal(i+1, err)
+		}
+		if role := r.roles[restore.owner]; restore.found() && restore.table == nil && role != "" {
+			if err := s.exec("alter table " + restore.name.quoted() + " owner to " + pgx.Identifier{role}.Sanitize()); err != nil {
+				return fmt.Errorf("give %s its mark back: %w", restore.name, err)
+			}
+		}
+		after, err := s.snapshot()
+		if err != nil {
+			return err
+		}
+		found := changes(before, after)
+		objects, err := s.createdObjects(found)
+		if err != nil {
+			return err
+		}
+		if marked, err := s.mark(objects, func(markableObject) string { return f.owner }); err != nil {
+			return err
+		} else if marked {
+			if after, err = s.snapshot(); err != nil {
+				return err
+			}
+		}
+		if err := s.backstop(i+1, found, f.owner, w.attributed); err != nil {
+			return err
+		}
+		before = after
+	}
+	if err := w.checkDeferred(); err != nil {
+		return fmt.Errorf("cannot read SQL body: %w", err)
+	}
+	return nil
+}
+
+// ownerChange reports whether stmt changes an owner alone, as ALTER … OWNER TO does, so it does not
+// run, or an ALTER TABLE that changes an owner among other subcommands, which runs and then gives
+// its relation its mark back.
+func ownerChange(stmt *pg.RawStmt) (alone bool, mixed *pg.AlterTableStmt) {
+	switch n := stmt.Stmt.Node.(type) {
+	case *pg.Node_AlterOwnerStmt:
+		return true, nil
+	case *pg.Node_AlterTableStmt:
+		owners := 0
+		for _, cmd := range n.AlterTableStmt.Cmds {
+			if cmd.GetAlterTableCmd().GetSubtype() == pg.AlterTableType_AT_ChangeOwner {
+				owners++
+			}
+		}
+		switch owners {
+		case 0:
+		case len(n.AlterTableStmt.Cmds):
+			return true, nil
+		default:
+			return false, n.AlterTableStmt
+		}
+	}
+	return false, nil
+}
+
+// runAdmitted runs an admitted file whole, as Dispatch's runner would, unjudged. Each object it
+// creates takes the mark of the head's record or owner-file entry of its kind and name, else
+// unowned, and is added to created by kind and name.
+func (r *scratchRun) runAdmitted(ctx context.Context, migration pgmigrate.Migration, head *tables.Set, created map[[2]string]bool) (err error) {
+	s, err := r.openSession(ctx, migration.NonTransactional, "")
+	if err != nil {
+		return err
+	}
+	defer func() { err = finishSession(s, err) }()
+	before, err := s.snapshot()
+	if err != nil {
+		return err
+	}
+	if migration.NonTransactional {
+		err = pgmigrate.ExecNonTransactional(ctx, s.conn, migration, nil)
+	} else {
+		err = pgmigrate.Exec(ctx, s.tx, migration, nil)
+	}
+	if err != nil {
+		return fmt.Errorf("PostgreSQL refused the admitted file: %w", err)
+	}
+	after, err := s.snapshot()
+	if err != nil {
+		return err
+	}
+	objects, err := s.createdObjects(changes(before, after))
+	if err != nil {
+		return err
+	}
+	for _, o := range objects {
+		created[[2]string{o.registry(), o.name}] = true
+	}
+	_, err = s.mark(objects, func(o markableObject) string { return entryOwner(head, o.registry(), o.name) })
+	return err
 }
 
 func (a addedMigrations) report(out io.Writer, pr uint) {
@@ -100,6 +308,9 @@ func (a addedMigrations) report(out io.Writer, pr uint) {
 	}
 	for _, err := range a.refusals {
 		fmt.Fprintf(out, "edited-migrations: %v\n", err)
+	}
+	for _, err := range a.records {
+		fmt.Fprintf(out, "edited-migrations: records: %v\n", err)
 	}
 }
 
@@ -121,39 +332,6 @@ func (a addedMigrations) write(addedFile string, printTags bool, stdout io.Write
 		}
 	}
 	return nil
-}
-
-// checkAddedMigration judges migration, whose parse tree is parsed, or nil for one that it parses
-// itself, against what pull holds.
-func checkAddedMigration(migration pgmigrate.Migration, parsed *pg.ParseResult, pull pullRequest, history objectHistories) ([]string, error) {
-	header, line := migration.SQL, 1
-	if migration.NonTransactional {
-		_, header, _ = strings.Cut(header, "\n")
-		line++
-	}
-	header, _, _ = strings.Cut(header, "\n")
-	owner, ok := strings.CutPrefix(strings.TrimSuffix(header, "\r"), "-- owner: ")
-	if !ok || owner == "" {
-		return nil, fmt.Errorf("line %d must be -- owner: <owner ID>", line)
-	}
-	if _, known := pull.head.Owners[owner]; !known {
-		return nil, fmt.Errorf("line %d names unknown owner %q", line, owner)
-	}
-	tags, err := readContracts(migration.SQL)
-	if err != nil {
-		return nil, err
-	}
-	if parsed == nil {
-		if parsed, err = pgquery.Parse(migration.SQL); err != nil {
-			return nil, fmt.Errorf("parse SQL: %w", err)
-		}
-	}
-	state := &ownership{owner: owner, baseSet: pull.base, headSet: pull.head, defined: pull.defined, history: history}
-	reader := writeReader{ownership: state, ownerJudge: migrationJudge{state}, functions: pull.functions, report: ruleError}
-	if err := reader.readParsedSQL(migration.SQL, parsed, migrationFile); err != nil {
-		return nil, err
-	}
-	return tags, nil
 }
 
 func readContracts(sql string) ([]string, error) {

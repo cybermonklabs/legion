@@ -1,8 +1,9 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/** The view owner test judges shipped view statements in migration order.
+//ci:reads packages/envoy/internal/dispatch/store/migrations/** The view owner test runs shipped view statements on the shipped migrations before them.
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +12,10 @@ import (
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
+// Each shipped statement that creates or replaces graph_edges passes under graph, the owner its
+// owner file names, and is refused under issues, naming the view and both owners. Each runs on the
+// shipped migrations before its own, after its own migration's statements before it, which run as
+// an admitted file.
 func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
@@ -18,41 +23,62 @@ func TestTheOwnerOfEveryShippedGraphEdgesViewChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history := newObjectHistory()
-	pull := pullRequest{base: records, head: records, functions: records.FunctionWrites()}
-	count := 0
-	for _, migration := range migrations {
+	const statementFile = "20000000000002_view.up.sql"
+	var names []string
+	var fixtures []fixture
+	var bases [][]pgmigrate.Migration
+	for i, migration := range migrations {
 		parsed, err := pgquery.Parse(migration.SQL)
 		if err != nil {
 			t.Fatalf("%s: %v", migration.Name, err)
 		}
 		for index, stmt := range parsed.Stmts {
-			if view := stmt.Stmt.GetViewStmt(); view == nil || relationOf(view.View) != (relation{schema: "public", name: "graph_edges"}) {
+			view := stmt.Stmt.GetViewStmt()
+			if view == nil || view.View.GetRelname() != "graph_edges" || view.View.GetSchemaname() != "" && view.View.GetSchemaname() != "public" {
 				continue
 			}
-			count++
-			sql := statementSource(stmt, migration.SQL)
-			// A function declared earlier in the file is visible to the view, as are the file's
-			// earlier routine renames and drops. Relation bindings still come from before the migration.
-			withRoutines := history.clone()
-			for _, earlier := range parsed.Stmts[:index] {
-				routine, definition := newRoutine(earlier, migration.SQL)
-				withRoutines.applyRoutine(earlier.Stmt, routine, definition)
+			if len(bases) == 0 || len(bases[len(bases)-1]) != i {
+				bases = append(bases, migrations[:i])
 			}
-			before := objectHistories{withRoutines, withRoutines}
-			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: graph\n" + sql}, nil, pull, before.clone()); err != nil {
-				t.Errorf("%s under graph: %v", migration.Name, err)
+			// The statements' own comments stay behind: a replaces line names the shipped file.
+			var earlier []string
+			for _, before := range parsed.Stmts[:index] {
+				earlier = append(earlier, pgmigrate.WithoutComments(statementSource(before, migration.SQL))+";")
 			}
-			if _, err := checkAddedMigration(pgmigrate.Migration{SQL: "-- owner: issues\n" + sql}, nil, pull, before.clone()); err == nil ||
-				!strings.Contains(err.Error(), `owner "issues" cannot`) || !strings.Contains(err.Error(), `view "graph_edges", owned by "graph"`) {
-				t.Errorf("%s under issues: got %v, want a refusal naming graph_edges and both owners", migration.Name, err)
+			for _, owner := range []string{"graph", "issues"} {
+				files := map[string]string{statementFile: "-- owner: " + owner + "\n" + pgmigrate.WithoutComments(statementSource(stmt, migration.SQL)) + ";"}
+				admitted := map[string]bool{}
+				if len(earlier) > 0 {
+					files[testFile], admitted[testFile] = strings.Join(earlier, "\n"), true
+				}
+				names = append(names, migration.Name+" under "+owner)
+				fixtures = append(fixtures, fixture{base: migrations[:i], baseRecords: records, headRecords: records, files: files, admitted: admitted})
 			}
 		}
-		// Both judges see only the history before this migration, even when it holds multiple statements.
-		applyStatements(parsed, migration.SQL, history)
 	}
-	if count == 0 {
+	if len(fixtures) == 0 {
 		t.Fatal("no shipped graph_edges view statements")
 	}
-	t.Logf("judged %d shipped graph_edges view statements under graph and issues", count)
+	// Each base is a prefix of the next: built in order, each template is built from the one before.
+	for _, base := range bases {
+		if _, err := scratch.template(context.Background(), base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, result := range checkEach(t, fixtures) {
+		t.Run(names[i], func(t *testing.T) {
+			var refusal string
+			for _, err := range result.refusals {
+				refusal += err.Error()
+			}
+			if strings.HasSuffix(names[i], "under graph") {
+				if refusal != "" {
+					t.Errorf("refused under graph: %s", refusal)
+				}
+			} else if !strings.Contains(refusal, statementFile+`: owner "issues" cannot`) || !strings.Contains(refusal, `view "graph_edges", owned by "graph"`) {
+				t.Errorf("under issues: got %q, want a refusal naming graph_edges and both owners", refusal)
+			}
+		})
+	}
+	t.Logf("judged %d shipped graph_edges view statements under graph and issues, on %d bases", len(fixtures)/2, len(bases))
 }
