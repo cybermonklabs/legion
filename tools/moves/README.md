@@ -48,6 +48,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   "destinations": ["packages/envoy/internal/dispatch/modules/asks"],
   "non_go_targets": [".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"],
   "symbols": {"internal/dispatch/asks": "internal/dispatch/modules/asks"},
+  "symbols_scope": "module",
   "reads": ["packages/envoy/**"],
   "writes": ["packages/envoy", ".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", "packages/dispatch/e2e/acceptance/root-deletes.txt"]
 }
@@ -68,8 +69,30 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `unscanned-module` for a file it cannot read to its end, and `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again.
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
-  `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
   It never changes the text inside a relative specifier of a TypeScript or JavaScript file: only the specifier rewrite does.
+
+- `symbols` is for references written relative to a module, as in `.github/go-legs.yaml`.
+  Without `symbols_scope`, a key is rewritten at every match at a path boundary in every target, whichever module the text is about.
+  With `"symbols_scope": "module"`, a key is rewritten only in text relative to the sources' module: the directory of the nearest `go.mod` at or above the sources.
+  Source paths and import paths are rewritten everywhere as before; only the `symbols` keys are scoped.
+  In a `.yaml` or `.yml` target whose top-level keys name module directories, a key is rewritten only in the section of the sources' module, from its top-level key to the next top-level line; the lines above the first key and every other section are left alone.
+  In this legs file, a scoped map that moves `packages/envoy/internal/redact` to `packages/envoy/redact`, with `"symbols": {"internal/redact": "redact"}`, rewrites only the last line, the envoy section's, to `- redact`, and leaves the daemon section's line as it is:
+
+  ```yaml
+  packages/daemon:
+    daemon-go:
+      1:
+        - internal/redact
+  packages/envoy:
+    envoy-go:
+      1:
+        - internal/redact
+  ```
+
+  In every target, a key that follows a module directory and a `/` belongs to that module, the longest such directory counting: a scoped envoy map leaves `internal/redact` in `'packages/daemon/internal/redact/**'` alone.
+  A scoped map is refused (`symbols-scope`) where a source sits in no module, where its sources sit in two or more modules, and where a source is a module's root, whose `go.mod` moves with it.
+  A `symbols_scope` other than `module`, or one on a map with no `symbols`, is refused.
+  A build older than the field refuses a map that has it as an unknown field: build `legion-carry` from `main` ("Build `legion-carry`", above).
 
 - `reads` and `writes` are paths or globs (`**` matches any number of segments); a path with no glob character means itself and everything under it.
   A `file_rename` reads for their specifiers the TypeScript and JavaScript files `reads` selects, and every moved file whatever `reads` says.
@@ -182,7 +205,7 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
 2. Make the moved files with the map: `legion-carry apply <id>`, then commit what it left (`git commit`, or `jj describe` and `jj new`).
 
 3. Commit nothing else: the head must be exactly the map applied to its merge base.
-   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and in `symbols` for a module-relative name);
+   A generated file whose text names a moved path is rewritten by the map itself (list it in `non_go_targets`, and a module-relative name in `symbols`, with `"symbols_scope": "module"` where another module's text names the same path);
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).

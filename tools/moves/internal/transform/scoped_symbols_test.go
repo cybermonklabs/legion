@@ -1,0 +1,243 @@
+package transform_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
+)
+
+// twoModuleLegs is a legs file shaped like .github/go-legs.yaml: a header comment, then one
+// section per module, each listing its packages by module-relative path.
+const twoModuleLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
+# in exactly one leg.
+packages/daemon:
+  daemon-go:
+    1:
+      - internal/redact
+      - internal/clock
+      - internal/clock/clocktest
+    2:
+      - internal/store
+packages/envoy:
+  envoy-go:
+    1:
+      - internal/redact
+      - internal/clock
+      - internal/clock/clocktest
+    2:
+      - internal/dispatch
+`
+
+const twoModuleDocsPages = `name: docs-pages
+on:
+  pull_request:
+    paths:
+      - 'packages/daemon/internal/redact/**'
+      - 'packages/envoy/internal/redact/**'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+`
+
+const twoModuleLegsScript = `def legs(packages):
+    packages.remove("internal/clock")
+    return packages + ["packages/daemon/internal/clock"]
+`
+
+// twoModuleFiles is a tree of two modules, packages/daemon and packages/envoy, each holding
+// internal/redact, internal/clock and internal/clock/clocktest, with three non-Go files that name
+// those packages.
+func twoModuleFiles() map[string]string {
+	files := map[string]string{
+		".github/go-legs.yaml":              twoModuleLegs,
+		".github/workflows/docs-pages.yaml": twoModuleDocsPages,
+		".github/scripts/legs.py":           twoModuleLegsScript,
+	}
+	for _, module := range []string{"daemon", "envoy"} {
+		root := "packages/" + module
+		files[root+"/go.mod"] = "module example.com/" + module + "\n\ngo 1.27\n"
+		files[root+"/internal/redact/redact.go"] = "package redact\n"
+		files[root+"/internal/clock/clock.go"] = "package clock\n"
+		files[root+"/internal/clock/clocktest/clocktest.go"] = "package clocktest\n"
+	}
+	return files
+}
+
+// envoyScopedMap moves envoy's internal/redact and internal/clock up a level, with its symbols
+// written relative to the envoy module and scoped to it.
+func envoyScopedMap() manifest.Manifest {
+	targets := []string{".github/go-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py"}
+	return manifest.Manifest{
+		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
+		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},
+		Destinations: []string{"packages/envoy/redact", "packages/envoy/clock"},
+		NonGoTargets: targets,
+		Symbols:      map[string]string{"internal/redact": "redact", "internal/clock": "clock"},
+		SymbolsScope: manifest.ScopeModule,
+		Writes:       append([]string{"packages/envoy"}, targets...),
+	}
+}
+
+// sameLines fails the test where got differs from want, naming each line of file that differs:
+// its number, what it holds and what it should hold.
+func sameLines(t *testing.T, file, got, want string) {
+	t.Helper()
+	gotLines, wantLines := strings.Split(got, "\n"), strings.Split(want, "\n")
+	differs := false
+	for i := range max(len(gotLines), len(wantLines)) {
+		var g, w string
+		if i < len(gotLines) {
+			g = gotLines[i]
+		}
+		if i < len(wantLines) {
+			w = wantLines[i]
+		}
+		if g != w {
+			t.Errorf("line %d of %s is %q, want %q", i+1, file, g, w)
+			differs = true
+		}
+	}
+	if differs {
+		t.Fatalf("%s reads\n%s", file, got)
+	}
+}
+
+// A map whose symbols are scoped to its module rewrites a symbols key only in that module's text:
+// in the legs file's envoy section and nowhere in its daemon section or header, under
+// packages/envoy and not under packages/daemon in a workflow's paths, and in a script where no
+// module's directory comes before it. Its second application changes nothing.
+func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	r, dir, tree := repo(t, twoModuleFiles())
+	m := envoyScopedMap()
+	got, err := transform.Apply(ctx, r, tree, m)
+	if err != nil {
+		t.Fatalf("Apply = %v, want the moved tree", err)
+	}
+
+	rows := []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		{"go-legs: the envoy section is rewritten and the daemon section and the header are not", func(t *testing.T) {
+			want := strings.Replace(twoModuleLegs, `  envoy-go:
+    1:
+      - internal/redact
+      - internal/clock
+      - internal/clock/clocktest
+`, `  envoy-go:
+    1:
+      - redact
+      - clock
+      - clock/clocktest
+`, 1)
+			sameLines(t, ".github/go-legs.yaml", testrepo.Show(t, dir, got, ".github/go-legs.yaml"), strings.TrimSuffix(want, "\n"))
+		}},
+		{"docs-pages: the envoy path is rewritten and the daemon path is not", func(t *testing.T) {
+			want := strings.Replace(twoModuleDocsPages, "'packages/envoy/internal/redact/**'", "'packages/envoy/redact/**'", 1)
+			sameLines(t, ".github/workflows/docs-pages.yaml", testrepo.Show(t, dir, got, ".github/workflows/docs-pages.yaml"), strings.TrimSuffix(want, "\n"))
+		}},
+		{"other text: a module-relative name is rewritten and the daemon's path is not", func(t *testing.T) {
+			want := strings.Replace(twoModuleLegsScript, `remove("internal/clock")`, `remove("clock")`, 1)
+			sameLines(t, ".github/scripts/legs.py", testrepo.Show(t, dir, got, ".github/scripts/legs.py"), strings.TrimSuffix(want, "\n"))
+		}},
+		{"second application: the map applied to its own result gives the same tree", func(t *testing.T) {
+			again, err := transform.Apply(ctx, r, got, m)
+			if err != nil || again != got {
+				t.Fatalf("the map applied to its own result gave %s, %v; want the same tree %s", again, err, got)
+			}
+		}},
+	}
+	if len(rows) == 0 {
+		t.Fatal("the table holds no row")
+	}
+	ran := map[string]int{}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			ran[row.name]++
+			row.check(t)
+		})
+	}
+	for _, row := range rows {
+		if ran[row.name] != 1 {
+			t.Errorf("row %q ran %d times, want once", row.name, ran[row.name])
+		}
+	}
+}
+
+// A map whose symbols are scoped to its module is refused (symbols-scope), naming the map, where
+// its sources sit in two modules, where a source sits in no module, and where a source is a
+// module's root, whose go.mod would move with it.
+func TestRenameRefusesASymbolsScopeWithNoOneModule(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	scoped := func(sources, destinations []string) manifest.Manifest {
+		m := envoyScopedMap()
+		m.Sources, m.Destinations = sources, destinations
+		m.Writes = append(append(m.Writes, sources...), destinations...)
+		return m
+	}
+	noModule := twoModuleFiles()
+	noModule["tools/lint/lint.go"] = "package lint\n"
+
+	rows := []struct {
+		name  string
+		files map[string]string
+		m     manifest.Manifest
+		names []string
+	}{
+		{
+			name:  "sources in two modules",
+			files: twoModuleFiles(),
+			m:     scoped([]string{"packages/daemon/internal/redact", "packages/envoy/internal/redact"}, []string{"packages/daemon/redact", "packages/envoy/redact"}),
+			names: []string{"packages/daemon", "packages/envoy"},
+		},
+		{
+			name:  "a source in no module",
+			files: noModule,
+			m:     scoped([]string{"tools/lint"}, []string{"tools/check"}),
+			names: []string{"tools/lint"},
+		},
+		{
+			name:  "a source that is a module's root",
+			files: twoModuleFiles(),
+			m:     scoped([]string{"packages/envoy"}, []string{"packages/relay"}),
+			names: []string{"packages/envoy"},
+		},
+	}
+	if len(rows) == 0 {
+		t.Fatal("the table holds no row")
+	}
+	ran := map[string]int{}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			ran[row.name]++
+			r, _, tree := repo(t, row.files)
+			got, err := transform.Apply(ctx, r, tree, row.m)
+			var refusal *refuse.Refusal
+			if !errors.As(err, &refusal) {
+				t.Fatalf("Apply = %s, %v; want a symbols-scope refusal", got, err)
+			}
+			if refusal.Kind != "symbols-scope" || refusal.Subject != row.m.ID || strings.TrimSpace(refusal.Next) == "" {
+				t.Fatalf("Apply refused [%s] %s with Next %q, want [symbols-scope] %s with a Next line", refusal.Kind, refusal.Subject, refusal.Next, row.m.ID)
+			}
+			for _, name := range row.names {
+				if !strings.Contains(refusal.Reason, refuse.Path(name)) {
+					t.Errorf("the reason %q does not name %s", refusal.Reason, refuse.Path(name))
+				}
+			}
+		})
+	}
+	for _, row := range rows {
+		if ran[row.name] != 1 {
+			t.Errorf("row %q ran %d times, want once", row.name, ran[row.name])
+		}
+	}
+}
