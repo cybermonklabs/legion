@@ -24,6 +24,10 @@ Every test target declares its non-source reads in `data` (a Bun target copies i
 CI runs every test that may be sandboxed under linux-sandbox, and nowhere else (`.bazelrc`'s `test:ci --strategy=TestRunner=linux-sandbox,local`; "Every Bazel test runs under linux-sandbox, and the host go reads a full module cache" below): the file system is read-only there but for the test's own directories (`$TEST_TMPDIR`, an empty `/tmp`) and the job's Go build cache, and the test reaches the network unless it carries `block-network`.
 A Go test that runs the host go in the checkout (`testcheckout`, `cmdtest`) runs there too: its go reads the module cache the job filled (`.github/actions/setup-bazel`'s `go-modules`) with `GOPROXY=off`, so it names a module the cache lacks rather than download it.
 A target that cannot run sandboxed carries `tags = ["no-sandbox"]` (and `requires-network` where it pulls), with a comment that names what the sandbox refuses it, and still lists all inputs in `data`.
+
+A test that must hold an address off loopback in the closed network namespace `block-network` gives it, which holds `127.0.0.1/8` and `::1` alone, is the one case for `requires-fakeroot`: it goes in a `go_test_part` of its own, tagged `block-network` and `requires-fakeroot`, whose `of` skips it, so every other test of its package keeps its user.
+With that tag linux-sandbox runs the part as root of the sandbox's own user namespace, which owns the network namespace, so the test may add the address over netlink, as `//packages/envoy/infra/gcp:gcp_listener_test` adds `192.0.2.1/24` (`packages/envoy/infra/gcp/clusteredhub_listener_address_linux_test.go`).
+
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:

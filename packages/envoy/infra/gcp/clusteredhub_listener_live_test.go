@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -216,28 +217,46 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 // pod's own address: the listener binds every interface, and only an address that is not loopback
 // shows that a request reaching it from outside the pod is served on the Host fence alone. A
 // machine with no such address fails the test naming the problem, since a skip here would leave
-// the binding the component renders untested.
+// the binding the component renders untested. Under Bazel (TEST_SRCDIR) such a machine is the
+// closed network namespace of block-network, so there addSandboxIPv4 first gives the namespace
+// one, and where it cannot, the failure names its error too.
 func nonLoopbackIPv4(t *testing.T) string {
 	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-	examined := 0
-	for _, addr := range addrs {
-		ipnet, ok := addr.(*net.IPNet)
-		if !ok {
-			continue
+	scan := func() (string, int, []net.Addr) {
+		addrs, err := net.InterfaceAddrs()
+		require.NoError(t, err)
+		examined := 0
+		for _, addr := range addrs {
+			ipnet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil {
+				continue
+			}
+			examined++
+			if ip.IsLoopback() {
+				continue
+			}
+			return ip.String(), examined, addrs
 		}
-		ip := ipnet.IP.To4()
-		if ip == nil {
-			continue
-		}
-		examined++
-		if ip.IsLoopback() {
-			continue
-		}
-		return ip.String()
+		return "", examined, addrs
 	}
-	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, so nothing here can reach a listener the way a pod's clients do: %v", examined, addrs)
+	ip, examined, addrs := scan()
+	if ip != "" {
+		return ip
+	}
+	problem := ""
+	if os.Getenv("TEST_SRCDIR") != "" {
+		if err := addSandboxIPv4(); err != nil {
+			problem = "; " + err.Error()
+		}
+		if ip, examined, addrs = scan(); ip != "" {
+			return ip
+		}
+	}
+	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, so nothing here can reach a listener the way a pod's clients do: %v%s", examined, addrs, problem)
 	return ""
 }
 
