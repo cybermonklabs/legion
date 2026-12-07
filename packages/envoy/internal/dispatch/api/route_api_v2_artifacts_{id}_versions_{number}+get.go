@@ -13,7 +13,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, " +
-			"so no upload runs as a script, with Content-Disposition: attachment naming the artifact's name, " +
+			"so no upload runs as a script (a browser may still reuse unasked, for up to a year, a copy it stored " +
+			"under a JavaScript type from an earlier release, but not a download=true copy, which it asks for " +
+			"again), with Content-Disposition: attachment naming the artifact's name, " +
 			"-v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: private, " +
 			"max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that " +
 			"name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in " +

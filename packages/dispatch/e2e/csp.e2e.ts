@@ -204,8 +204,8 @@ function directivesOf(policy: string): Map<string, string[]> {
 
 // `@firefox` and `@webkit`: each engine sends its own CSP report, to the `report-uri` of a
 // report-only policy as an `application/csp-report` body, for a script element whose source the
-// policy does not allow, so the row is kept in each engine (the clause above each project in
-// `playwright.config.ts`).
+// policy does not allow, so the row is kept in each engine (its clause in the paragraphs of
+// `webkit` and `firefox` in `e2e/README.md`, "The Playwright configuration").
 test("a script from an origin the page's policy does not allow is reported and counted @firefox @webkit", async ({
   browser,
 }) => {

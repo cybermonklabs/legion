@@ -246,7 +246,7 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 ## Frames and the page policy
 
 Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy in report-only mode, and every file it serves carries `nosniff`.
-The report-only policy allows Dispatch's own scripts alone: `'self'`, and its one inline script by the script's SHA-256, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
+The report-only policy allows Dispatch's own scripts alone: `'self'`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
 It blocks nothing: a browser sends each thing the policy would refuse to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
 A later change enforces the policy once the reports show what Dispatch's own pages need.
 
