@@ -124,7 +124,9 @@ describe("followTranscript", () => {
       await turnsUntil(() => lines.length === 1, "the first whole line", {
         each: () => jest.advanceTimersByTime(20),
       })
-      await follower.caughtUp
+      const caughtUp = Promise.withResolvers<void>()
+      follower.onCaughtUp(caughtUp.resolve)
+      await caughtUp.promise
       // The line still being written waits for its newline, however many polls pass.
       jest.advanceTimersByTime(60)
       await turn()
@@ -147,7 +149,9 @@ describe("followTranscript", () => {
     jest.useFakeTimers()
     const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
     try {
-      await follower.caughtUp
+      const caughtUp = Promise.withResolvers<void>()
+      follower.onCaughtUp(caughtUp.resolve)
+      await caughtUp.promise
       follower.stop()
       // The stop cleared the poll: no timer is left to read the file again.
       expect(jest.getTimerCount()).toBe(0)
@@ -158,6 +162,68 @@ describe("followTranscript", () => {
       expect(lines).toEqual(['{"a":1}'])
     } finally {
       jest.useRealTimers()
+    }
+  })
+
+  test("cancels readiness observers without affecting a later read or other observers", async () => {
+    const path = join(directory, "cancelled-readiness.jsonl")
+    const events: string[] = []
+    const follower = followTranscript(path, (line) => events.push(line), { pollMs: 20 })
+    try {
+      const cancel = follower.onCaughtUp(() => events.push("cancelled"))
+      follower.onCaughtUp(() => events.push("ready"))
+      cancel()
+      cancel()
+      expect(follower.caughtUp).toBe(false)
+      expect(events).toEqual([])
+
+      writeFileSync(path, "first\nsecond\n")
+      const caughtUp = Promise.withResolvers<void>()
+      follower.onCaughtUp(caughtUp.resolve)
+      await caughtUp.promise
+      expect(events).toEqual(["first", "second", "ready"])
+      expect(follower.caughtUp).toBe(true)
+
+      const cancelReady = follower.onCaughtUp(() => events.push("already ready"))
+      expect(events).toEqual(["first", "second", "ready", "already ready"])
+      cancelReady()
+      follower.stop()
+      expect(events).toEqual(["first", "second", "ready", "already ready"])
+    } finally {
+      follower.stop()
+    }
+  })
+
+  test("releases pending readiness observers once when stopped before the file exists", () => {
+    const events: string[] = []
+    const follower = followTranscript(join(directory, "stopped-before-readiness.jsonl"), (line) =>
+      events.push(line),
+    )
+    const cancel = follower.onCaughtUp(() => events.push("cancelled"))
+    follower.onCaughtUp(() => events.push("stopped"))
+    cancel()
+    follower.stop()
+    follower.stop()
+    expect(events).toEqual(["stopped"])
+    follower.onCaughtUp(() => events.push("already stopped"))
+    expect(events).toEqual(["stopped", "already stopped"])
+  })
+
+  test("stopping during replay releases readiness observers and skips the remaining lines", async () => {
+    const path = join(directory, "stopped-during-read.jsonl")
+    writeFileSync(path, "first\nsecond\n")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => {
+      lines.push(line)
+      follower.stop()
+    })
+    try {
+      const caughtUp = Promise.withResolvers<void>()
+      follower.onCaughtUp(caughtUp.resolve)
+      await caughtUp.promise
+      expect(lines).toEqual(["first"])
+    } finally {
+      follower.stop()
     }
   })
 })
