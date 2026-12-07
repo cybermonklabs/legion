@@ -53,7 +53,8 @@ legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url 
 legion restart
 legion review-read
 legion review-read diff
-legion review-read file
+legion review-read file	--base bool
+legion review-read ls	--base bool
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
 legion start	--config string

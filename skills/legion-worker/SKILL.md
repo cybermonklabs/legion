@@ -15,7 +15,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
    A record beats your memory.
 
 2. Outside review, commit only your phase's paths: `jj -R "$LEGION_WORKSPACE" split -m "<message>" <paths…>`.
-   Before handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore only your unneeded copies.
+   Outside review, before handoff, run `jj -R "$LEGION_WORKSPACE" status` and remove or restore only your unneeded copies.
 
 3. For review evidence, use `legion review-read file <path>` and `legion review-read diff`.
    Use the working copy only for context; do not run `jj status`, commit, or clean it.

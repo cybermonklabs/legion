@@ -199,12 +199,12 @@ func (store *reviewObjectStore) importChanges(ctx context.Context, before, after
 	return nil
 }
 
-// parseTree is the entries of the verified tree oid, counted against the diff's bound.
+// parseTree is the entries of the verified tree oid, counted against the read's bound.
 func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]reviewEntry, error) {
 	entries := make(map[string]reviewEntry)
 	for len(tree) != 0 {
 		if store.entries++; store.entries > reviewLimits.treeEntries {
-			return nil, reviewTooLarge("the tree entries this diff compares", int64(reviewLimits.treeEntries), "entries")
+			return nil, reviewTooLarge("the tree entries this read parses", int64(reviewLimits.treeEntries), "entries")
 		}
 		name, mode, objectID, rest, err := nextReviewEntry(tree)
 		if err != nil {

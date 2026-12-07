@@ -15,7 +15,8 @@ package api
 // shim starts in a directory of its own that holds no repository (`/tmp/legion-review` in a pod,
 // `<state_dir>/reviewer/<issue>` under tmux), so its agent loads no project configuration of the
 // workspace. The reviewer reads the recorded head with `legion review-read file <path>` and
-// `legion review-read diff [previous-head]`, which verify every object they read from the
+// `legion review-read diff [previous-head]`, and the base tip's rules with `legion review-read file
+// --base <path>` and `legion review-read ls --base`, which verify every object they read from the
 // workspace's shared object store and read none of its Git configuration. Every role's role-init
 // still covers `/legion/reviews`, where a pod of the earlier entry kept the reviewer's clone.
 const reviewSharedWorkspaceContract = 20261201103851

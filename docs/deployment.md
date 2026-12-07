@@ -1482,6 +1482,7 @@ If the daemon's workspace Git is a wrapper, the review uses the first compiled G
 If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
 
 The reviewer uses `legion review-read file <path>` and `legion review-read diff` for evidence.
+It reads the rules it applies at the pull request's base tip with `legion review-read file --base <path>` and lists that commit's paths with `legion review-read ls --base`, and fetches no base branch.
 The commands verify the Git objects they read.
 They do not load workspace Git configuration or run its programs.
 The working copy provides context only.

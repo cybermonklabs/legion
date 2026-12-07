@@ -6475,7 +6475,7 @@ A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v1
 `LEGION_WORKSPACE` names that workspace, and reads leave its checkout unchanged.
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 It fetches each commit by its full ID with the reviewer's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
-`legion review-read file` and `legion review-read diff` verify the objects they read without loading the workspace's Git configuration.
+`legion review-read file`, `legion review-read diff` and `legion review-read ls` verify the objects they read without loading the workspace's Git configuration.
 Before sending a task or merge-forward message after the recorded head moves, the daemon starts another reviewer generation in the same session.
 The daemon also checks for a changed recorded head when the reviewer's own turn ends.
 The next generation uses the daemon's record, which can lag GitHub after a push.

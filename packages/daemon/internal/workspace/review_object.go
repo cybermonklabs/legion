@@ -28,14 +28,15 @@ var reviewStagingRoot = "/tmp"
 
 // reviewBounds is what one review read may hold or do before it refuses. The reader asks Git for
 // an object's size before it asks for its bytes, reads at most objectBytes through one command, and
-// stops Git's rendered patch as it reaches patchBytes. A sibling role that rewrites the shared store
-// between the object commands makes the read fail; it cannot change what the read verifies.
+// stops Git's rendered patch or listing as it reaches patchBytes. A sibling role that rewrites the
+// shared store between the object commands makes the read fail; it cannot change what the read
+// verifies.
 type reviewBounds struct {
 	objectBytes int64 // the largest object, and the most object bytes one command reads
 	readBytes   int64 // the object bytes one read verifies, in all
 	readObjects int   // the objects one read verifies, including cached ancestry headers
-	treeEntries int   // the tree entries one diff compares
-	patchBytes  int64 // the rendered diff
+	treeEntries int   // the tree entries one diff compares or one listing reads
+	patchBytes  int64 // the rendered diff or listing
 	textBytes   int64 // a larger file diffs as binary
 }
 

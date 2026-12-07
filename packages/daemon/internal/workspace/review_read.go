@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -12,12 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// ReadReviewFile returns the verified blob at name in the recorded review head, read from the
-// shared object store of the workspace dir with the Git executable git, each Git started with start
-// (reviewReaderRunner).
-func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, head, name string) ([]byte, error) {
-	if !reviewround.IsHead(head) {
-		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", head)
+// ReadReviewFile returns the verified blob at name in commit, the recorded review head or its base
+// tip, read from the shared object store of the workspace dir with the Git executable git, each Git
+// started with start (reviewReaderRunner).
+func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, commit, name string) ([]byte, error) {
+	if !reviewround.IsHead(commit) {
+		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 		return nil, fmt.Errorf("invalid review file path %q: name a file by its slash-separated path from the repository root, with no empty, \".\" or \"..\" element", name)
@@ -32,7 +33,7 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, head
 	}
 	defer store.close()
 
-	tree, err := store.rootTree(ctx, head)
+	tree, err := store.rootTree(ctx, commit)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +58,66 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, head
 		}
 		tree, name = oid, rest
 	}
+}
+
+// ReadReviewPaths lists every path of the tree of commit, the recorded review head or its base tip,
+// one a line, as `git ls-tree -r --name-only` prints them: each file, and each submodule by its
+// path. Each tree is verified into the read's own object store (importTree), and Git lists them from
+// there, its output stopped at reviewLimits.patchBytes. It reads the shared object store of the
+// workspace dir with the Git executable git, each Git started with start (reviewReaderRunner).
+func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
+	if !reviewround.IsHead(commit) {
+		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
+	}
+	run, err := reviewReaderRunner(start, git)
+	if err != nil {
+		return nil, err
+	}
+	store, err := openReviewObjectStore(ctx, run, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer store.close()
+
+	root, err := store.rootTree(ctx, commit)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.importTree(ctx, root); err != nil {
+		return nil, err
+	}
+	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "ls-tree", "-r", "--name-only", root)
+	if errors.Is(err, errCommandStdoutTooLarge) {
+		return nil, reviewTooLarge("the rendered listing's bytes", reviewLimits.patchBytes, "bytes")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list the verified tree: %w", err)
+	}
+	return result.stdoutBytes, nil
+}
+
+// importTree verifies, into the read's own object store, the tree root and every tree under it, a
+// level at a time, each tree once wherever it repeats; their entries count against the bound a
+// diff's do (parseTree).
+func (store *reviewObjectStore) importTree(ctx context.Context, root string) error {
+	level, walked := []string{root}, map[string]bool{root: true}
+	for len(level) != 0 {
+		var next []string
+		if err := store.readEach(ctx, "tree", level, true, func(i int, data []byte) error {
+			entries, err := store.parseTree(level[i], data)
+			for _, entry := range entries {
+				if entry.mode == reviewTreeMode && !walked[entry.oid] {
+					walked[entry.oid] = true
+					next = append(next, entry.oid)
+				}
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		level = next
+	}
+	return nil
 }
 
 func (store *reviewObjectStore) rootTree(ctx context.Context, head string) (string, error) {

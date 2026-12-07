@@ -181,6 +181,51 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 	}
 }
 
+func TestReviewPathsListTheVerifiedTreeNotTheWorkingCopy(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	head := f.commit("record", map[string]string{
+		"README.md": "readme\n", ".github/PULL_REQUEST_TEMPLATE.md": "template\n", "a.txt": "a\n", "a/b.txt": "b\n",
+		"docs/one/same.md": "same\n", "docs/two/same.md": "same\n",
+	})
+	f.checkout(head)
+	if err := os.WriteFile(filepath.Join(f.ws.Dir, "untracked.md"), []byte("untracked\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.ws.Dir, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	want := f.fixture.Out(f.ws.Clone, f.git, "ls-tree", "-r", "--name-only", head)
+	if !strings.Contains(want, "\nREADME.md\n") || !strings.Contains(want, "docs/one/same.md\ndocs/two/same.md\n") || strings.Contains(want, "untracked") {
+		t.Fatalf("control: Git's listing of the head is %q, want README.md, both copies of one tree and no untracked file", want)
+	}
+	got, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head)
+	if err != nil || string(got) != want {
+		t.Fatalf("review listing = %q, %v; want Git's listing of the recorded tree %q", got, err, want)
+	}
+
+	// The object of the head's .github tree now holds the bytes of its a tree: ordinary Git lists
+	// the forged tree's file, and the reader refuses the tree, whose bytes are not its ID's.
+	loose := func(oid string) string { return filepath.Join(f.ws.Clone, ".git", "objects", oid[:2], oid[2:]) }
+	forged := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":.github")
+	other, err := os.ReadFile(loose(f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":a")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose(forged), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(loose(forged), other, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ordinary := f.fixture.Out(f.ws.Clone, f.git, "ls-tree", "-r", "--name-only", head); !strings.Contains(ordinary, ".github/b.txt\n") {
+		t.Fatalf("control: Git's listing over the forged tree is %q, want the forged .github/b.txt", ordinary)
+	}
+	if got, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head); err == nil || !strings.Contains(err.Error(), forged) || !strings.Contains(err.Error(), "do not match its object ID") {
+		t.Fatalf("review listing over the forged tree %s = %q, %v; want a refusal naming it", forged, got, err)
+	}
+}
+
 func TestReviewDiffIgnoresWorkspaceDisplaySettings(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
@@ -362,6 +407,10 @@ func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	listing, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head)
+	if err != nil || string(listing) != "notes.txt\n" {
+		t.Fatalf("review listing = %q, %v; want notes.txt", listing, err)
+	}
 	t.Run("a patch at its bound", func(t *testing.T) {
 		setReviewLimits(t, func(limits *reviewBounds) { limits.patchBytes = int64(len(control.Patch)) })
 		got, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, "")
@@ -370,6 +419,13 @@ func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
 		}
 		if !bytes.Equal(got.Patch, control.Patch) {
 			t.Fatal("patch at its bound changed")
+		}
+	})
+	t.Run("a listing at its bound", func(t *testing.T) {
+		setReviewLimits(t, func(limits *reviewBounds) { limits.patchBytes = int64(len(listing)) })
+		got, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head)
+		if err != nil || !bytes.Equal(got, listing) {
+			t.Fatalf("listing at its bound = %q, %v", got, err)
 		}
 	})
 	for _, tc := range []struct {
@@ -390,6 +446,14 @@ func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
 			_, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, base, head, "")
 			return err
 		}, "the rendered diff's bytes"},
+		{"a listing past the tree entry bound", func(l *reviewBounds) { l.treeEntries = 0 }, func() error {
+			_, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head)
+			return err
+		}, "the tree entries"},
+		{"a listing larger than its bound", func(l *reviewBounds) { l.patchBytes = int64(len(listing) - 1) }, func() error {
+			_, err := ReadReviewPaths(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, head)
+			return err
+		}, "the rendered listing's bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setReviewLimits(t, tc.change)
