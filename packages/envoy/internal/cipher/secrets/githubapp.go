@@ -220,8 +220,10 @@ const accessTokensResponseLimit = mintResponseLimit + githubname.MaxNarrowedRepo
 // refusal is err, GitHub's answer to the token request for owner, unless it is the 422 GitHub
 // gives a token request it cannot serve: that is the caller's scope (ErrMintNarrowingRefused),
 // named by what it likely got wrong, the repositories it names or else the permissions it asks
-// for (asked), since GitHub's own text is never quoted. A 422 that is a rate limit is no verdict
-// on the scope, and stays the upstream's.
+// for (asked), since GitHub's own text is never quoted. githubrate.ClassifyLimit, which reads
+// GitHub's answers (answerLimit), finds no rate limit in a 422, whatever headers or words it
+// carries, so a 422 is always the scope's; an answer read as a rate limit would be no verdict on
+// the scope, and would stay the upstream's.
 func refusal(err error, appID, owner string, repositories []string, asked map[string]string) error {
 	var status *mintStatusError
 	if !errors.As(err, &status) || status.code != http.StatusUnprocessableEntity || status.rateLimited {

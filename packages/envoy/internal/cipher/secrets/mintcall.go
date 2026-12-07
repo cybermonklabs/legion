@@ -1,7 +1,6 @@
 package secrets
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
@@ -37,9 +37,9 @@ const mintResponseLimit = 1 << 20
 type mintStatusError struct {
 	what, who string
 	code      int
-	// rateLimited is an answer that says it is a rate limit (rateLimited).
+	// rateLimited is an answer that says it is a rate limit (answerLimit).
 	rateLimited bool
-	// wait is the wait the answer asks for before the next attempt, when waitNamed (serverWait).
+	// wait is the wait the answer asks for before the next attempt, when waitNamed (answerLimit).
 	wait      time.Duration
 	waitNamed bool
 }
@@ -60,7 +60,7 @@ func (e *mintStatusError) Unwrap() error {
 
 // refused reports whether the answer is the upstream refusing the request: a status
 // oauthrefusal.Refuses (any 4xx but 408 and 429, the rule the module reads a token endpoint's
-// refusal by) that is no rate limit, which GitHub can also answer with a 403 (rateLimited).
+// refusal by) that is no rate limit, which GitHub can also answer with a 403 (answerLimit).
 func (e *mintStatusError) refused() bool {
 	return oauthrefusal.Refuses(e.code) && !e.rateLimited
 }
@@ -125,25 +125,43 @@ func answeredStatus(err error) int {
 	return 0
 }
 
-// rateLimited reports whether response, whose body is body, says it is a rate limit, without
-// quoting either: a 429; GitHub's X-RateLimit-Remaining of 0, which its primary rate limit's 403
-// or 429 carries; or a body naming a rate limit, as GitHub's secondary rate limit does ("rate limit")
-// and Google's usage limits do (the reasons rateLimitExceeded and userRateLimitExceeded,
-// RATE_LIMIT_EXCEEDED). Google sends no X-RateLimit-Remaining, so only the status and the body
-// reach a Google answer.
-func rateLimited(response *http.Response, body []byte) bool {
-	if response.StatusCode == http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
-		return true
+// answerLimit reads an answer of a status the call did not want by who answered it (mintCall's
+// who): whether it is a rate limit, and the wait it names before the next attempt, read against
+// now, and whether it names one. GitHub's answer, to any of the three GitHub calls, is read by
+// githubrate.ClassifyLimit, the one classifier of GitHub's limits that every GitHub client of the
+// module shares: a limit of either kind, primary or secondary, is a rate limit, and its wait is
+// the one ClassifyLimit gives, named, and held to serverwait.MaxWait as every wait the mint reads
+// is. A GitHub answer that is no limit is GitHub refusing the request or failing it, and its wait
+// is serverWait's, such as a 503's Retry-After. Any other upstream's answer, Google's or
+// Anthropic's, is a rate limit by that upstream's own reasons (upstreamRateLimited), and its wait
+// is serverWait's.
+func answerLimit(who string, response *http.Response, body []byte, now time.Time) (limited bool, wait time.Duration, named bool) {
+	if who == "GitHub" {
+		kind, limitWait := githubrate.ClassifyLimit(response.StatusCode, response.Header, body, now)
+		if kind != githubrate.NoLimit {
+			return true, min(limitWait, serverwait.MaxWait), true
+		}
+	} else {
+		limited = upstreamRateLimited(response.StatusCode, body)
 	}
-	lower := bytes.ToLower(body)
-	return bytes.Contains(lower, []byte("rate limit")) || bytes.Contains(lower, []byte("ratelimit")) || bytes.Contains(lower, []byte("rate_limit"))
+	wait, named = serverWait(response.Header, limited, now)
+	return limited, wait, named
+}
+
+// upstreamRateLimited reports whether an answer of an upstream other than GitHub, of status with
+// body, says it is a rate limit, without quoting either: a 429, or a body naming a rate limit in
+// any case as Google names its usage limits' reasons (rateLimitExceeded and
+// userRateLimitExceeded, RATE_LIMIT_EXCEEDED). It reads no header: the rate-limit headers and
+// words of GitHub's answers are githubrate.ClassifyLimit's to read (answerLimit).
+func upstreamRateLimited(status int, body []byte) bool {
+	return status == http.StatusTooManyRequests || githubrate.ContainsFold(body, "ratelimit") || githubrate.ContainsFold(body, "rate_limit")
 }
 
 // serverWait is the wait an answer names before the next request, read against now through
-// serverwait.Read, and whether it names one; else, for a rate limit, rateLimitedWait, the one
-// minute GitHub asks for when it names none; and for any other answer no wait at all. A wait of an
-// hour is far past mintWaitBudget, so it ends the call (mintRetry.again) as any wait past the
-// budget does.
+// serverwait.Read, and whether it names one; else, for a rate limit, rateLimitedWait; and for any
+// other answer no wait at all. It reads every answer but a GitHub rate limit, whose wait is
+// githubrate.ClassifyLimit's (answerLimit). A wait of an hour is far past mintWaitBudget, so it
+// ends the call (mintRetry.again) as any wait past the budget does.
 func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Duration, bool) {
 	if wait, named := serverwait.Read(header, now); named {
 		return wait, true
@@ -212,17 +230,17 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 
 // mintAttempt is one attempt of a mintCall, under mintAttemptTimeout within the request's own
 // context. A later attempt reads its body from the request's GetBody. A status other than want
-// carries the wait the answer names, read against now (serverWait). A call that failed says
-// whether its request may have reached the upstream (mintTransportError.sent): it did not where
-// the error says so (beforeConnection), or, for a client whose transport this package owns
-// (tracesConnections), where that transport reported to the attempt's trace that it went to get a
-// connection (GetConn) and never reported one (GotConn). net/http's own path reports both, and
-// GotConn before it writes a byte, on HTTP/1 and HTTP/2, so a call it failed before then - a proxy
-// that refused the tunnel, a handshake that failed - sent nothing, whatever the error's type. Any
-// other transport, of whatever type, owes the trace nothing, and one that forwards some hooks and
-// not others would make that reading wrong, so such a call is read by its error alone. The trace's
-// report of the write is not read: it can call a request the upstream received whole failed, or
-// come after Do has returned.
+// says whether it is a rate limit and carries the wait the answer names, read against now, each by
+// who answered (answerLimit). A call that failed says whether its request may have reached the
+// upstream (mintTransportError.sent): it did not where the error says so (beforeConnection), or,
+// for a client whose transport this package owns (tracesConnections), where that transport
+// reported to the attempt's trace that it went to get a connection (GetConn) and never reported
+// one (GotConn). net/http's own path reports both, and GotConn before it writes a byte, on HTTP/1
+// and HTTP/2, so a call it failed before then - a proxy that refused the tunnel, a handshake that
+// failed - sent nothing, whatever the error's type. Any other transport, of whatever type, owes
+// the trace nothing, and one that forwards some hooks and not others would make that reading
+// wrong, so such a call is read by its error alone. The trace's report of the write is not read:
+// it can call a request the upstream received whole failed, or come after Do has returned.
 func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(request.Context(), mintAttemptTimeout)
 	defer cancel()
@@ -253,8 +271,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, now fu
 		return body[:limit], &mintOversizeError{what: what, who: who, limit: limit, status: response.StatusCode}
 	}
 	if response.StatusCode != want {
-		limited := rateLimited(response, body)
-		wait, named := serverWait(response.Header, limited, now())
+		limited, wait, named := answerLimit(who, response, body, now())
 		return body, &mintStatusError{what: what, who: who, code: response.StatusCode, rateLimited: limited, wait: wait, waitNamed: named}
 	}
 	return body, nil
@@ -327,7 +344,7 @@ func classify(ctx context.Context, err error) (outcome string, retry bool) {
 		case status.rateLimited:
 			return attemptRateLimited, true
 		case oauthrefusal.Outage(status.code):
-			// Every 429 is rateLimited (rateLimited), so this is a 5xx or a 408.
+			// Every 429 is a rate limit (answerLimit), so this is a 5xx or a 408.
 			return attemptUpstream, true
 		case status.refused():
 			return attemptRefused, false

@@ -751,12 +751,13 @@ func TestGitHubsRefusalOfAProfilesTokenNamesTheLikelyCause(t *testing.T) {
 	}
 }
 
-// TestGitHubAppMintKeepsARateLimited422Upstream: a 422 GitHub answers because the App is rate
-// limited (X-RateLimit-Remaining: 0, or a secondary-rate-limit message) is no verdict on the
-// scope, so it stays the upstream class an operator watches, not the caller's scope, and its
-// error names neither the repositories as a likely cause nor GitHub's own text. Neither names a
-// wait, which counts as a minute, so the Retry ends the mint at its one token request.
-func TestGitHubAppMintKeepsARateLimited422Upstream(t *testing.T) {
+// TestGitHubAppMintReadsA422AsTheScopesRefusalWhateverItsRateLimitSignals: a 422 to a profile's
+// token request is GitHub refusing the scope, whatever rate-limit signals it carries
+// (X-RateLimit-Remaining: 0, or a secondary-rate-limit message): githubrate.ClassifyLimit, which
+// the mint reads GitHub's answers by, finds a limit in a 403 or a 429 alone. So it is the caller's
+// scope (class narrowing), and its error names the repository as the likely cause and never
+// GitHub's own text, after its one token request and no wait.
+func TestGitHubAppMintReadsA422AsTheScopesRefusalWhateverItsRateLimitSignals(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
@@ -782,11 +783,11 @@ func TestGitHubAppMintKeepsARateLimited422Upstream(t *testing.T) {
 			})
 			github.take()
 			_, err := app.Mint(t.Context(), secrets.MintRequest{Value: value, GitHub: scope})
-			if secrets.MintErrorClass(err) != "upstream" || !strings.Contains(err.Error(), "rate limit") || strings.Contains(err.Error(), "proofs") || strings.Contains(err.Error(), "few minutes") {
-				t.Fatalf("Mint = %v (class %s), want class upstream naming the rate limit, not the scope or GitHub's text", err, secrets.MintErrorClass(err))
+			if secrets.MintErrorClass(err) != "narrowing" || !errors.Is(err, secrets.ErrMintNarrowingRefused) || !strings.Contains(err.Error(), "proofs") || strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("Mint = %v (class %s), want class narrowing naming the repository, not GitHub's text", err, secrets.MintErrorClass(err))
 			}
 			if _, tokens := github.take(); len(tokens) != 1 || secrets.MintAttempts(err) != 1 {
-				t.Fatalf("Mint made %d token requests (%d attempts); want one, since a rate limit naming no wait ends the mint", len(tokens), secrets.MintAttempts(err))
+				t.Fatalf("Mint made %d token requests (%d attempts); want one, since a refusal is not asked again", len(tokens), secrets.MintAttempts(err))
 			}
 		})
 	}
