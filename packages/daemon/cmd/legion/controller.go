@@ -609,29 +609,24 @@ func removeDirs(created []string) {
 	}
 }
 
-// repositorySkillDirs are the directories of a repository, each relative to its root with `/`
-// between its elements, under which Oh My Pi finds the repository's skills: its own and Claude
-// Code's.
-var repositorySkillDirs = [...]string{".omp/skills", ".claude/skills"}
-
 // writeRepositorySkills writes files, the skills of the controller's project's default repository
 // the daemon answered (api.ControllerSecretResponse.RepositorySkills), into dir, the controller's
 // working directory, at the paths they have in that repository, a file git holds executable 0700
 // and any other 0600, once it has removed what an earlier start wrote under those two directories
-// (repositorySkillDirs). So the controller's Oh My Pi, which works no checkout, finds in its own
-// directory exactly the skills the repository holds, where it finds a checkout's, each with the
-// reference files beside its SKILL.md. A path under neither directory, or one that is not in its
-// clean form, is refused, naming it.
+// (api.RepositorySkillDirs). So the controller's Oh My Pi, which works no checkout, finds in its
+// own directory exactly the skills the repository holds, where it finds a checkout's, each with
+// the reference files beside its SKILL.md. A path under neither directory, or one that is not in
+// its clean form, is refused, naming it.
 func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
-	for _, skills := range repositorySkillDirs {
+	for _, skills := range api.RepositorySkillDirs {
 		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(skills))); err != nil {
 			return fmt.Errorf("remove the skills an earlier controller start wrote under %s: %w", skills, err)
 		}
 	}
 	for _, file := range files {
-		under := slices.ContainsFunc(repositorySkillDirs[:], func(skills string) bool { return strings.HasPrefix(file.Path, skills+"/") })
+		under := slices.ContainsFunc(api.RepositorySkillDirs[:], func(skills string) bool { return strings.HasPrefix(file.Path, skills+"/") })
 		if !under || path.Clean(file.Path) != file.Path {
-			return fmt.Errorf("the daemon answered a repository skill file at %q, which is no clean path under %s", file.Path, strings.Join(repositorySkillDirs[:], " or "))
+			return fmt.Errorf("the daemon answered a repository skill file at %q, which is no clean path under %s", file.Path, strings.Join(api.RepositorySkillDirs[:], " or "))
 		}
 		target := filepath.Join(dir, filepath.FromSlash(file.Path))
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {

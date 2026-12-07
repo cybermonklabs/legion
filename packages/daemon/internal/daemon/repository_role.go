@@ -33,7 +33,7 @@ func repositoryRolePath(role claim.Role) string {
 // worker's from its issue's repository at the default branch the issue's record names (read), and
 // the controller's from its project's default repository at that repository's default branch
 // (controller), with the skills that repository holds for an agent's harness at the same commit
-// (repositorySkillDirs), since the controller works no checkout to find them in. Each read asks
+// (api.RepositorySkillDirs), since the controller works no checkout to find them in. Each read asks
 // GitHub, as the implement App with a read token for the owner GitHub holds the repository under
 // now (repositories.serving), first for the commit the branch stands at
 // (/git/ref/heads/<branch>), and then for the file's own bytes at that commit
@@ -74,8 +74,9 @@ type repositoryRoles struct {
 // file GitHub answered 404 for; the role a launch composes of it (prompts.ParseRepositoryRole); the
 // commit of the branch it was read at, "" for the answer of a project with no default repository,
 // which read nothing; and, for the controller's alone, the files of its repository's skill
-// directories at that commit, with each blob it read by its sha, which a later read of the same
-// blob takes rather than asking GitHub again.
+// directories at that commit and each blob it read, by its sha: a later read at the same commit
+// takes those files rather than asking GitHub again, and a read at another commit takes each blob
+// of a sha it holds.
 type roleFile struct {
 	text   string
 	role   prompts.RepositoryRole
@@ -88,11 +89,6 @@ type roleFile struct {
 // of its project's default repository and that repository's default branch come before any read
 // of a file, so the copy a failure of one of those falls back to is not one repository's.
 const controllerRoleKey = "the controller"
-
-// repositorySkillDirs are the directories under which a repository keeps its skills for an
-// agent's harness, each in its `skills/`: Oh My Pi's and Claude Code's, where a role on a checkout
-// finds them.
-var repositorySkillDirs = [...]string{".omp", ".claude"}
 
 // newRepositoryRoles is the reader of role files under githubAPI, GitHub's REST root ("" is
 // https://api.github.com), minting through tokens for the repository repos serves each one under,
@@ -121,7 +117,7 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 // kept from an earlier read where GitHub's read fails (fallBack).
 func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	key := roleFileKey(repo, role)
-	file, err := r.fetch(ctx, repo, branch, role, r.keptFile(key).blobs)
+	file, err := r.fetch(ctx, repo, branch, role)
 	switch {
 	case err == nil:
 		r.keep(key, file)
@@ -206,8 +202,9 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 // commit first (/git/ref/heads/<branch>, as ghbranch reads a branch's head), then the file at it,
 // with no text for a file GitHub answers 404 for, read as a launch composes it
 // (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the controller, its
-// repository's skills at the same commit (fetchSkills), taking each blob held in blobs.
-func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role, blobs map[string][]byte) (roleFile, error) {
+// repository's skills at the same commit: those of the copy readFile keeps where that copy was read
+// at the commit, else GitHub's (fetchSkills), taking each blob that copy holds.
+func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	served := r.repos.serving(repo)
 	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
@@ -241,7 +238,10 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 		file.text = text
 	}
 	if role == claim.RoleController {
-		if file.skills, file.blobs, err = r.fetchSkills(ctx, github, repo, commit, blobs); err != nil {
+		kept := r.keptFile(roleFileKey(repo, role))
+		if kept.commit == commit {
+			file.skills, file.blobs = kept.skills, kept.blobs
+		} else if file.skills, file.blobs, err = r.fetchSkills(ctx, github, repo, commit, kept.blobs); err != nil {
 			return roleFile{}, err
 		}
 	}
@@ -276,14 +276,15 @@ const (
 	gitExecutableMode = "100755"
 )
 
-// fetchSkills is every file under the `skills/` of each of repo's skill directories
-// (repositorySkillDirs) at commit, by its path in repo, read as a checkout holds it: the commit's
-// tree first, then each directory's tree and its `skills/` tree whole (/git/trees/<sha>?recursive=1),
-// then each file's blob, raw (/git/blobs/<sha>), but where blobs holds it by its sha already. A
-// repository with neither directory costs the one read of the commit's tree. A symbolic link or a
-// submodule under `skills/` is no file a checkout's harness reads as a skill's, so it is left out,
-// and the daemon logs one WARN naming it. A tree GitHub lists only in part fails the read, as does
-// any call GitHub refuses.
+// fetchSkills is every file under each of repo's skill directories (api.RepositorySkillDirs) at
+// commit, by its path in repo, read as a checkout holds it: the commit's tree first, then the tree
+// of the harness's directory each skill directory is in (`.omp`, `.claude`) and the skill
+// directory's own tree whole (/git/trees/<sha>?recursive=1), then each file's blob, raw
+// (/git/blobs/<sha>), but where blobs holds it by its sha already. A repository with neither
+// harness directory costs the one read of the commit's tree. A symbolic link or a submodule under a
+// skill directory is no file a checkout's harness reads as a skill's, so it is left out, and the
+// daemon logs one WARN naming it. A tree GitHub lists only in part fails the read, as does any call
+// GitHub refuses.
 func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, commit string,
 	blobs map[string][]byte) ([]api.RepositorySkillFile, map[string][]byte, error) {
 	tree := func(sha, what string, recursive bool) (gitTree, error) {
@@ -306,25 +307,26 @@ func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Cli
 	}
 	var files []api.RepositorySkillFile
 	read := map[string][]byte{}
-	for _, dir := range repositorySkillDirs {
-		harness, held := root.subtree(dir)
+	for _, dir := range api.RepositorySkillDirs {
+		harnessDir, skillsDir, _ := strings.Cut(dir, "/")
+		harness, held := root.subtree(harnessDir)
 		if !held {
 			continue
 		}
-		holder, err := tree(harness, dir, false)
+		holder, err := tree(harness, harnessDir, false)
 		if err != nil {
 			return nil, nil, err
 		}
-		skills, held := holder.subtree("skills")
+		skills, held := holder.subtree(skillsDir)
 		if !held {
 			continue
 		}
-		listed, err := tree(skills, dir+"/skills", true)
+		listed, err := tree(skills, dir, true)
 		if err != nil {
 			return nil, nil, err
 		}
 		for _, entry := range listed.Tree {
-			path := dir + "/skills/" + entry.Path
+			path := dir + "/" + entry.Path
 			switch {
 			case entry.Type == "tree":
 				continue

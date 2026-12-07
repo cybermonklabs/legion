@@ -91,7 +91,7 @@
 // extension holds its start text, and a session with the default tools in a terminal offers `ask`.
 package daemon
 
-//ci:reads packages/pi-shared/src/role-skills.json newRoleProfileExpectations reads each role's row of the skill table
+//ci:reads packages/pi-shared/src/role-skills.json roleSkillRows reads each role's row of the skill table
 //ci:reads packages/pi-shared/src/legacy-skills.json newRoleProfileExpectations reads the legacy Legion skill catalog
 //ci:reads packages/pi-shared/src/role-profile.ts newRoleProfileExpectations reads LEGACY_ONLY_AGENTS
 //ci:reads skills/** newRoleProfileExpectations reads each Legion skill's front matter and the reviewer's structure audit
@@ -2302,38 +2302,19 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 	t.Helper()
 	e := &roleProfileExpectations{hidden: map[string]bool{}}
 	shared := filepath.Join(root, "packages", "pi-shared", "src")
-	var table map[string]json.RawMessage
-	readJSON(t, filepath.Join(shared, "role-skills.json"), &table)
-	e.rows = map[string]map[string][]string{}
-	for row, raw := range table {
-		if row == "//" {
-			continue
-		}
-		var sources map[string][]string
-		if err := json.Unmarshal(raw, &sources); err != nil {
-			t.Fatalf("the role skill table's row %s: %v", row, err)
-		}
-		e.rows[row] = sources
-	}
+	e.rows = roleSkillRows(t, root)
 	readJSON(t, filepath.Join(shared, "legacy-skills.json"), &e.legacy)
 	var err error
 	if e.legacyOnly, err = constStrings(filepath.Join(shared, "role-profile.ts"), "LEGACY_ONLY_AGENTS"); err != nil {
 		t.Fatal(err)
 	}
-	// Every skill of every row and of the legacy catalog, and whether its SKILL.md hides it: a
-	// Legion skill's from the repository's skills/, a community package's from the release
-	// pi-legion bundles under its own node_modules (`bun install` puts it there).
-	skillFile := func(source, name string) string {
-		if source == "legion" {
-			return filepath.Join(root, "skills", name, "SKILL.md")
-		}
-		return filepath.Join(root, "packages", "pi-legion", "node_modules", source, "skills", name, "SKILL.md")
-	}
+	// Every skill of every row and of the legacy catalog, and whether its SKILL.md hides it
+	// (roleProfileSkillFile).
 	mark := func(source, name string) {
 		if slices.Contains(e.ours, name) {
 			return
 		}
-		hidden, err := skillHidden(skillFile(source, name))
+		hidden, err := skillHidden(roleProfileSkillFile(root, source, name))
 		if err != nil {
 			t.Fatalf("read the %s skill %s (a community package's needs `bun install` at the checkout): %v", source, name, err)
 		}
@@ -2409,6 +2390,41 @@ func readJSON(t *testing.T, path string, into any) {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
+}
+
+// roleSkillRows are the rows of the role skill table at root (pi-shared's role-skills.json), each
+// row's skills by their source, the table's "//" note left out.
+func roleSkillRows(t *testing.T, root string) map[string]map[string][]string {
+	t.Helper()
+	var table map[string]json.RawMessage
+	readJSON(t, filepath.Join(root, "packages", "pi-shared", "src", "role-skills.json"), &table)
+	rows := map[string]map[string][]string{}
+	for row, raw := range table {
+		if row == "//" {
+			continue
+		}
+		var sources map[string][]string
+		if err := json.Unmarshal(raw, &sources); err != nil {
+			t.Fatalf("the role skill table's row %s: %v", row, err)
+		}
+		rows[row] = sources
+	}
+	return rows
+}
+
+// roleProfileSkillDir is where root holds the skills of source: Legion's own in skills/, and a
+// community package's in the release pi-legion bundles under its own node_modules (`bun install`
+// puts it there).
+func roleProfileSkillDir(root, source string) string {
+	if source == "legion" {
+		return filepath.Join(root, "skills")
+	}
+	return filepath.Join(root, "packages", "pi-legion", "node_modules", source, "skills")
+}
+
+// roleProfileSkillFile is the SKILL.md of source's skill name at root (roleProfileSkillDir).
+func roleProfileSkillFile(root, source, name string) string {
+	return filepath.Join(roleProfileSkillDir(root, source), name, "SKILL.md")
 }
 
 // ompRow is the skills of Legion's and the community packages' that an Oh My Pi launch of row

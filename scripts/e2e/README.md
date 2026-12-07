@@ -1282,7 +1282,7 @@ Each workspace is git's own clone of the public repository, which holds none of 
 `--control hidden-skill` removes `thermonuclear-code-quality` from the catalog the reviewer reads, so its load fails;
 `--control skill-without-reference` serves each repository skill's `SKILL.md` with no `references/marker.md`, so the controller's read of it fails;
 `--control legion-role-file-omitted` serves the `rebuilt-legion-role-files` leg none of Legion's own role files, so its repository guidance is missing.
-Every other control builds the driver from a scratch copy of the checkout with one change (`control_mutation` in the script):
+Every other control builds the driver from a scratch copy of the checkout with one change (`control_mutation` in [`lib/role-profile-controls.sh`](#librole-profile-controlssh)):
 
 - `unread-setting`: the loader (`internal/config/stage3.go`) reads `role_profile` and drops it, so the rebuilt project gets today's roles.
 
@@ -1329,44 +1329,20 @@ go -C "$root/packages/envoy" build -o "$bundle/envoy-listener" ./cmd/listener ||
 go -C "$root/packages/daemon" build -o "$bundle/legion" ./cmd/legion || exit 1
 go -C "$root/packages/daemon" test -c -tags e2e -o "$bundle/driver" ./internal/daemon || exit 1
 
-# Each control that builds its own driver changes one file of a scratch tree, as the script's
-# control_mutation does: mutate CONTROL FILE SED MARK COUNT, after which COUNT lines hold MARK.
-mutate() {
-  copy=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-$1.XXXXXXXX") || return 1
-  (set -o pipefail; tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy |
-    tar -C "$copy" -xf -) || return 1
-  sed -i "$3" "$copy/$2" || return 1
-  [ "$(grep -cF -- "$4" "$copy/$2")" = "$5" ] || { echo "$1: $2 holds no line the control changes" >&2; return 1; }
-  go -C "$copy/packages/daemon" test -c -tags e2e -o "$bundle/driver-$1" ./internal/daemon || return 1
-  rm -rf "$copy"
-}
-mutate unread-setting packages/daemon/internal/config/stage3.go \
-  's|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|' \
-  '_ = word // the negative control' 1 || exit 1
-mutate unread-role-file packages/daemon/internal/daemon/specs.go \
-  's#^\tif s\.roleProfile != config\.RoleProfileRebuilt {$#\tif true || s.roleProfile != config.RoleProfileRebuilt { // the negative control: no launch reads its repository role file#' \
-  '// the negative control: no launch reads its repository role file' 1 || exit 1
-mutate role-file-first packages/daemon/internal/runtime/systemprompt.go \
-  's#^\t\tfragments = append(fragments, RepositoryRolePreamble+"\\n\\n"+strings\.TrimRight(parts\.RepositoryRole, "\\n"))$#\t\tfragments = append([]string{RepositoryRolePreamble + "\\n\\n" + strings.TrimRight(parts.RepositoryRole, "\\n")}, fragments...) // the negative control: the repository text before the role text#' \
-  '// the negative control: the repository text before the role text' 1 || exit 1
-mutate precedence-reversed packages/daemon/internal/runtime/systemprompt.go \
-  "s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#" \
-  '// the negative control: the precedence reversed' 1 || exit 1
-mutate replace-keeps-role-text packages/daemon/internal/daemon/specs.go \
-  's#^\tif mode == prompts\.Replace {$#\tif false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#' \
-  '// the negative control: replace keeps the role text' 2 || exit 1
-mutate replace-drops-working-with-legion packages/daemon/internal/prompts/sections.go \
-  's#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#' \
-  '/* the negative control: replace keeps no Working with Legion section */' 1 || exit 1
-mutate overlay-differs packages/daemon/internal/prompts/repository_role.go \
-  's#{"overlay": Overlay, "replace": Replace}$#{"overlay": Replace, "replace": Replace} // the negative control: overlay reads as replace#' \
-  '// the negative control: overlay reads as replace' 1 || exit 1
-mutate unread-controller-skills packages/daemon/internal/daemon/repository_role.go \
-  's#^\tif role == claim\.RoleController {$#\tif false \&\& role == claim.RoleController { // the negative control: the controller is given no repository skill#' \
-  '// the negative control: the controller is given no repository skill' 1 || exit 1
-mutate guidance-in-generic-prompt packages/daemon/internal/prompts/roles/implementer.md \
-  '$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#' \
-  '- **CI lanes (the negative control).**' 1 || exit 1
+# Each control that builds its own driver builds it from one scratch copy of the checkout's Go
+# workspace, changing one file of it and putting that file back after, so each build after the
+# first takes Go's build cache of every package its change does not reach
+# (lib/role-profile-controls.sh).
+. "$root/scripts/e2e/lib/role-profile-controls.sh"
+note() { printf '   %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
+copy_control_tree "$root" "$tree"
+for control in unread-setting unread-role-file role-file-first precedence-reversed replace-keeps-role-text \
+  replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt; do
+  build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
+done
+rm -rf "$tree"
 printf 'Bundle: %s\n' "$bundle"
 ```
 
@@ -7167,6 +7143,24 @@ repository_head "$repository"     # sets default_branch and review_head
 The caller defines `fail`, which exits.
 `repository_head REPOSITORY` sets `default_branch`, the branch `https://github.com/REPOSITORY`'s `HEAD` names, and `review_head`, the commit that `HEAD` is at, from one `git ls-remote --symref`.
 It fails the run when `ls-remote` fails, or when its answer names no branch or no full commit id.
+
+## lib/role-profile-controls.sh
+
+The negative controls of [`role-profile-tmux.sh`](#role-profile-tmuxsh) whose driver is built from a changed copy of the checkout:
+the script sources it, and so does its bundle recipe, which builds every such driver.
+
+```sh
+. "$root/scripts/e2e/lib/role-profile-controls.sh"     # sourced, never run
+control_mutation CONTROL                       # sets mutation_file, mutation_sed, mutation_mark and mutation_count
+copy_control_tree ROOT TREE                    # the checkout's Go workspace into TREE
+build_control_driver ROOT TREE CONTROL OUT     # CONTROL's driver into OUT
+```
+
+The caller defines `note` and `fail`, which exits.
+`control_mutation CONTROL` sets the one change `CONTROL`'s driver is built with, and fails for a control that runs the proof's own driver: the `sed` script `mutation_sed` rewrites `mutation_file`, below the checkout, after which `mutation_count` of its lines hold `mutation_mark`.
+`copy_control_tree ROOT TREE` copies `go.work`, `go.work.sum`, `packages/daemon` and `packages/envoy` of the checkout `ROOT` into `TREE`, an empty directory, with no `node_modules`.
+`build_control_driver ROOT TREE CONTROL OUT` makes `CONTROL`'s change to `TREE`'s copy of its file and notes it, fails where other than `mutation_count` lines then hold `mutation_mark`, builds the daemon package's `-tags e2e` test binary from `TREE` into `OUT`, and puts `ROOT`'s file back.
+So every control's build reads one `TREE`, and Go's build cache, whose key holds each package's directory for a build without `-trimpath`, gives each build after the first every package its change does not reach.
 
 ## lib/live-daemon-proof.sh
 

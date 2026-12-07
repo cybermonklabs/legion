@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type RepositorySkillFile, RepositorySkills } from "./repository-skills";
@@ -96,4 +96,23 @@ test("a later write names its own directories, and dispose removes every directo
   skills.dispose();
   for (const dir of [...first, ...second]) expect(existsSync(dir)).toBeFalse();
   expect(skills.paths()).toEqual([]);
+});
+
+test("a write of the last write's files writes nothing, and one after dispose writes them again", () => {
+  const parent = path.join(work, "same");
+  const skills = new RepositorySkills(parent);
+  try {
+    skills.write(FILES);
+    const first = skills.paths();
+    // The same files in new objects, each file git holds as not executable saying so outright.
+    skills.write(FILES.map((file) => ({ ...file, executable: file.executable === true })));
+    expect(skills.paths()).toEqual(first);
+    expect(readdirSync(parent)).toHaveLength(1);
+    skills.dispose();
+    skills.write(FILES);
+    expect(skills.paths()).toHaveLength(2);
+    for (const dir of skills.paths()) expect(existsSync(dir)).toBeTrue();
+  } finally {
+    skills.dispose();
+  }
 });

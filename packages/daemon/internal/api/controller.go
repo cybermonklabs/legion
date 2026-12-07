@@ -86,6 +86,11 @@ type RepositorySkillFile struct {
 	Executable bool   `json:"executable,omitempty"`
 }
 
+// RepositorySkillDirs are the directories of a repository, each relative to its root with `/`
+// between its elements, under which an agent's harness on a checkout finds the repository's
+// skills: Oh My Pi's own and Claude Code's. Each RepositorySkillFile's path is under one of them.
+var RepositorySkillDirs = [...]string{".omp/skills", ".claude/skills"}
+
 // ControllerRepository is what the daemon read for the controller of its project's default
 // repository, at the commit that repository's default branch stood at: the controller's repository
 // role file, front matter included, "" for none, and the files of the repository's skill
@@ -253,7 +258,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 	if s.roleProfile == config.RoleProfileRebuilt && s.controllerRepository != nil {
 		read, err := s.controllerRepository(r.Context())
 		if err != nil {
-			s.log.Warn("api: refused a controller secret: the controller's repository role file could not be read", "error", err)
+			s.log.Warn("api: refused a controller secret: the controller's repository role file or its skills could not be read", "error", err)
 			s.refuse(w, r, http.StatusServiceUnavailable, "controller secret failed: "+err.Error())
 			return
 		}

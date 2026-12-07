@@ -507,8 +507,9 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	if role, err := files.controller(ctx); err != nil || role != (prompts.RepositoryRole{Mode: prompts.Replace, Text: "# Controller\n"}) {
 		t.Fatalf("controller = %+v, %v; want the file's mode and its text after the front matter", role, err)
 	}
-	if _, again := github.treesAndBlobsRead(); len(again) != len(want) {
-		t.Fatalf("a second read asked GitHub the blobs %q, want no blob it read before asked again", again[len(want):])
+	if againTrees, again := github.treesAndBlobsRead(); len(againTrees) != len(trees) || len(again) != len(want) {
+		t.Fatalf("a second read at the same commit asked GitHub the trees %q and the blobs %q, want no tree or blob it read before asked again",
+			againTrees[len(trees):], again[len(want):])
 	}
 
 	github.moveBranch("trunk", movedHead)

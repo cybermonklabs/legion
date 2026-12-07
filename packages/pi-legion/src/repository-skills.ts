@@ -21,7 +21,7 @@ export type RepositorySkillFile = NonNullable<
 
 /** The directories of a repository, with `/` between their elements, under which Oh My Pi finds
  *  the repository's skills: its own and Claude Code's. */
-export const REPOSITORY_SKILL_DIRS = [".omp/skills", ".claude/skills"] as const;
+const REPOSITORY_SKILL_DIRS = [".omp/skills", ".claude/skills"] as const;
 
 /** The skill directory `file` is under, or undefined for a path under neither or not in its clean
  *  form (`..`, `.`, an empty element, a leading `/`), which no checkout's skill has. */
@@ -32,16 +32,33 @@ function skillDirOf(file: string): string | undefined {
   );
 }
 
+/** Whether `a` and `b` hold the same files in the same order, each of the same path, content and
+ *  mode. */
+function sameFiles(a: readonly RepositorySkillFile[], b: readonly RepositorySkillFile[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((file, i) => {
+    const other = b[i];
+    return (
+      other !== undefined &&
+      file.path === other.path &&
+      file.content === other.content &&
+      (file.executable === true) === (other.executable === true)
+    );
+  });
+}
+
 /**
- * The repository skills of one process: each `write` lays its files out in a private directory of
- * its own below `parent` (the system's temporary directory), and `paths` names the skill
- * directories of the last one. An earlier write's directory stays until `dispose`, since a session
- * offered its skills may still read them; the extension calls `dispose` as the process exits.
+ * The repository skills of one process: a `write` of files other than the last write's lays them
+ * out in a private directory of its own below `parent` (the system's temporary directory), and
+ * `paths` names the skill directories of the last one; a write of the same files keeps them where
+ * they are. An earlier write's directory stays until `dispose`, since a session offered its skills
+ * may still read them; the extension calls `dispose` as the process exits.
  */
 export class RepositorySkills {
   readonly #parent: string;
   readonly #made: string[] = [];
   #paths: readonly string[] = [];
+  #written: readonly RepositorySkillFile[] | undefined;
 
   constructor(parent: string = tmpdir()) {
     this.#parent = parent;
@@ -51,7 +68,8 @@ export class RepositorySkills {
    *  where git holds it executable and 0600 otherwise, and makes that directory's skill
    *  directories the ones `paths` names. No file names none. A path under neither of
    *  `REPOSITORY_SKILL_DIRS`, or not in its clean form, is refused, naming it, before anything is
-   *  written, and `paths` names what it named before. */
+   *  written, and `paths` names what it named before. A write of the files the last write wrote,
+   *  with no `dispose` between them, writes nothing, and `paths` names what it named before. */
   write(files: readonly RepositorySkillFile[]): void {
     const dirs = new Set<string>();
     for (const file of files) {
@@ -63,8 +81,10 @@ export class RepositorySkills {
       }
       dirs.add(dir);
     }
+    if (this.#written !== undefined && sameFiles(files, this.#written)) return;
     if (files.length === 0) {
       this.#paths = [];
+      this.#written = files;
       return;
     }
     mkdirSync(this.#parent, { recursive: true });
@@ -80,6 +100,7 @@ export class RepositorySkills {
     this.#paths = REPOSITORY_SKILL_DIRS.filter((dir) => dirs.has(dir)).map((dir) =>
       path.join(root, ...dir.split("/"))
     );
+    this.#written = files;
   }
 
   /** The skill directories of the last write, each holding one directory per skill: what the
@@ -88,10 +109,11 @@ export class RepositorySkills {
     return this.#paths;
   }
 
-  /** Removes every directory a write made. */
+  /** Removes every directory a write made, so a later write writes its files again. */
   dispose(): void {
     for (const root of this.#made) rmSync(root, { recursive: true, force: true });
     this.#made.length = 0;
     this.#paths = [];
+    this.#written = undefined;
   }
 }

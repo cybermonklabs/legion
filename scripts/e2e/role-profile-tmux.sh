@@ -49,8 +49,8 @@
 #   pinned one.
 # - LIVE_RIG_PREBUILT optionally names a directory built from this checkout in a build Job:
 #   envoy-listener, legion and driver, or driver-<control> for a --control whose driver is built
-#   from a changed copy of the checkout (control_mutation, below). Missing files refuse the run;
-#   such a control never takes the normal driver.
+#   from a changed copy of the checkout (control_mutation, lib/role-profile-controls.sh). Missing
+#   files refuse the run; such a control never takes the normal driver.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   the transcripts, every build's log, the driver's output, every captured request, each leg's
 #   daemon log and diffs against main, each copy of the scratch repository, and report.json.
@@ -123,76 +123,17 @@ case $control in
     ;;
 esac
 
-# control_mutation sets the one change a negative control's driver is built with, in a scratch
-# copy of the checkout, and fails for a control that runs the proof's own driver: mutation_file,
-# below the checkout, is rewritten by the sed script mutation_sed, after which mutation_count of
-# its lines hold mutation_mark. scripts/e2e/README.md's bundle recipe makes the same changes.
-control_mutation() {
-  case $1 in
-    unread-setting)
-      mutation_file=packages/daemon/internal/config/stage3.go
-      mutation_sed='s|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|'
-      mutation_mark='_ = word // the negative control'
-      mutation_count=1
-      ;;
-    unread-role-file)
-      mutation_file=packages/daemon/internal/daemon/specs.go
-      mutation_sed='s#^\tif s\.roleProfile != config\.RoleProfileRebuilt {$#\tif true || s.roleProfile != config.RoleProfileRebuilt { // the negative control: no launch reads its repository role file#'
-      mutation_mark='// the negative control: no launch reads its repository role file'
-      mutation_count=1
-      ;;
-    role-file-first)
-      mutation_file=packages/daemon/internal/runtime/systemprompt.go
-      mutation_sed='s#^\t\tfragments = append(fragments, RepositoryRolePreamble+"\\n\\n"+strings\.TrimRight(parts\.RepositoryRole, "\\n"))$#\t\tfragments = append([]string{RepositoryRolePreamble + "\\n\\n" + strings.TrimRight(parts.RepositoryRole, "\\n")}, fragments...) // the negative control: the repository text before the role text#'
-      mutation_mark='// the negative control: the repository text before the role text'
-      mutation_count=1
-      ;;
-    precedence-reversed)
-      mutation_file=packages/daemon/internal/runtime/systemprompt.go
-      mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"
-      mutation_mark='// the negative control: the precedence reversed'
-      mutation_count=1
-      ;;
-    replace-keeps-role-text)
-      mutation_file=packages/daemon/internal/daemon/specs.go
-      mutation_sed='s#^\tif mode == prompts\.Replace {$#\tif false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
-      mutation_mark='// the negative control: replace keeps the role text'
-      mutation_count=2
-      ;;
-    replace-drops-working-with-legion)
-      mutation_file=packages/daemon/internal/prompts/sections.go
-      mutation_sed='s#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#'
-      mutation_mark='/* the negative control: replace keeps no Working with Legion section */'
-      mutation_count=1
-      ;;
-    overlay-differs)
-      mutation_file=packages/daemon/internal/prompts/repository_role.go
-      mutation_sed='s#{"overlay": Overlay, "replace": Replace}$#{"overlay": Replace, "replace": Replace} // the negative control: overlay reads as replace#'
-      mutation_mark='// the negative control: overlay reads as replace'
-      mutation_count=1
-      ;;
-    unread-controller-skills)
-      mutation_file=packages/daemon/internal/daemon/repository_role.go
-      mutation_sed='s#^\tif role == claim\.RoleController {$#\tif false \&\& role == claim.RoleController { // the negative control: the controller is given no repository skill#'
-      mutation_mark='// the negative control: the controller is given no repository skill'
-      mutation_count=1
-      ;;
-    guidance-in-generic-prompt)
-      mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
-      mutation_mark='- **CI lanes (the negative control).**'
-      mutation_count=1
-      ;;
-    *) return 1 ;;
-  esac
-}
-
 # lib/live-daemon-proof.sh holds the run the driver gets (live_daemon_proof), which this script
 # calls in a subshell of its own, and the helpers its checks share.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/repository-head.sh
 . "$root/scripts/e2e/lib/repository-head.sh"
+# lib/role-profile-controls.sh holds the change of each control whose driver is built from a
+# scratch copy of the checkout (control_mutation) and that driver's build (build_control_driver),
+# which scripts/e2e/README.md's bundle recipe runs too.
+# shellcheck source-path=SCRIPTDIR source=lib/role-profile-controls.sh
+. "$root/scripts/e2e/lib/role-profile-controls.sh"
 
 evidence=${ROLE_PROFILE_TMUX_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-role-profile-tmux-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
@@ -367,13 +308,8 @@ elif control_mutation "$control"; then
   # The negative control's driver: a scratch copy of the checkout with the one change the control
   # names (control_mutation), so the daemon it boots is that change's.
   mkdir "$prep/mutated"
-  tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$prep/mutated" -xf -
-  mutated=$prep/mutated/$mutation_file
-  sed -i "$mutation_sed" "$mutated"
-  [ "$(grep -cF -- "$mutation_mark" "$mutated")" = "$mutation_count" ] ||
-    fail "the scratch copy's $mutation_file holds no line the $control control changes ($mutation_count lines must hold '$mutation_mark')"
-  note "the $control control's change: $(diff "$root/$mutation_file" "$mutated" | tr '\n' ' ')"
-  go -C "$prep/mutated/packages/daemon" test -c -tags e2e -o "$driver" ./internal/daemon || fail "the negative control's driver did not build"
+  copy_control_tree "$root" "$prep/mutated"
+  build_control_driver "$root" "$prep/mutated" "$control" "$driver"
 else
   build_daemon_driver "$driver" || fail "the driver did not build"
 fi

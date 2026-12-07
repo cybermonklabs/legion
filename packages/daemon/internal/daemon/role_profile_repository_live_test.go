@@ -43,6 +43,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -936,41 +937,29 @@ func readLegionRoleFile(text string, ships func(string) bool) roleProfileRoleFil
 	return m
 }
 
-// roleProfileShips is whether a skill of a name ships to Legion's roles: one of Legion's own
-// (skills/<name>/SKILL.md) or one of a package that pi-legion bundles under its node_modules, each a
-// source the role skill table names. A package that `bun install` has not installed fails the
-// test, naming it.
+// roleProfileShips is whether a skill of a name ships to Legion's roles: one of Legion's own or one
+// of a package that pi-legion bundles under its node_modules, each a source the role skill table
+// names (roleSkillRows, roleProfileSkillFile). A package that `bun install` has not installed fails
+// the test, naming it.
 func roleProfileShips(t *testing.T, root string) func(string) bool {
 	t.Helper()
-	var table map[string]json.RawMessage
-	readJSON(t, filepath.Join(root, "packages", "pi-shared", "src", "role-skills.json"), &table)
-	dirs := []string{filepath.Join(root, "skills")}
-	for row, raw := range table {
-		if row == "//" {
-			continue
-		}
-		var sources map[string][]string
-		if err := json.Unmarshal(raw, &sources); err != nil {
-			t.Fatalf("the role skill table's row %s: %v", row, err)
-		}
-		for source := range sources {
-			dir := filepath.Join(root, "packages", "pi-legion", "node_modules", source, "skills")
-			if source == "legion" || slices.Contains(dirs, dir) {
+	sources := []string{"legion"}
+	for _, row := range roleSkillRows(t, root) {
+		for source := range row {
+			if slices.Contains(sources, source) {
 				continue
 			}
-			if _, err := os.Stat(dir); err != nil {
+			if _, err := os.Stat(roleProfileSkillDir(root, source)); err != nil {
 				t.Fatalf("the skill package %s that the role skill table names is not installed (`bun install` at %s): %v", source, root, err)
 			}
-			dirs = append(dirs, dir)
+			sources = append(sources, source)
 		}
 	}
 	return func(name string) bool {
-		for _, dir := range dirs {
-			if _, err := os.Stat(filepath.Join(dir, name, "SKILL.md")); err == nil {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(sources, func(source string) bool {
+			_, err := os.Stat(roleProfileSkillFile(root, source, name))
+			return err == nil
+		})
 	}
 }
 
@@ -1085,14 +1074,14 @@ func TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs(t *testing.T) 
 		}
 		want := listed("/git/trees/" + commit + query)
 		got, held := store.listing(root, recursive)
-		if !held || !slices.EqualFunc(got, want, func(a, b map[string]string) bool { return fmt.Sprint(a) == fmt.Sprint(b) }) {
+		if !held || !slices.EqualFunc(got, want, maps.Equal[map[string]string]) {
 			t.Fatalf("the store's root tree (recursive %t) lists %v; git's commit %s lists %v", recursive, got, commit, want)
 		}
 		for _, entry := range want {
 			switch entry["type"] {
 			case "tree":
 				tree, _ := store.listing(entry["sha"], recursive)
-				if gitTree := listed("/git/trees/" + entry["sha"] + query); !slices.EqualFunc(tree, gitTree, func(a, b map[string]string) bool { return fmt.Sprint(a) == fmt.Sprint(b) }) {
+				if gitTree := listed("/git/trees/" + entry["sha"] + query); !slices.EqualFunc(tree, gitTree, maps.Equal[map[string]string]) {
 					t.Fatalf("the store's tree %s (%s, recursive %t) lists %v; git's lists %v", entry["sha"], entry["path"], recursive, tree, gitTree)
 				}
 			case "blob":
