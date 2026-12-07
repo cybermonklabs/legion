@@ -215,7 +215,7 @@ EOF
 chmod +x "${fake_bin_dir}/psql"
 
 # --- Fake curl: dev-stack.sh curls its own broker's health and pod-session route, its own
-# listener's health and its own Dispatch's route index; record the exact command line (which names
+# listener's /readyz and its own Dispatch's route index; record the exact command line (which names
 # the port dev-stack.sh read from each process's own log) to the instance's own
 # DEV_STACK_TEST_CURL_CALL_FILE and answer success at once, so no readiness loop ever opens a
 # socket. The one exception is a port listed in DEV_STACK_TEST_UNSERVED_FILE, which a server stub
@@ -1033,8 +1033,8 @@ assert_instance_ready() {
   # could wait on a port nothing serves any longer (e7).
   grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[broker]}/healthz" "$curl_call_file" ||
     fail "$label did not check its own broker's health at port ${process_port[broker]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[broker]}" "$curl_call_file")"
-  grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[listener]}/healthz" "$curl_call_file" ||
-    fail "$label did not check its own listener's health at port ${process_port[listener]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[listener]}" "$curl_call_file")"
+  grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[listener]}/readyz" "$curl_call_file" ||
+    fail "$label did not check its own listener's /readyz at port ${process_port[listener]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[listener]}" "$curl_call_file")"
   grep -qxF -e "-sf --max-time ${readiness_default} http://127.0.0.1:${process_port[dispatch]}/api/v1" "$curl_call_file" ||
     fail "$label did not read its own Dispatch's route index at port ${process_port[dispatch]} with a ${readiness_default} s bound; it asked that port at $(calls_at_port "${process_port[dispatch]}" "$curl_call_file")"
 
@@ -1377,7 +1377,7 @@ collect_started() {
 # here (DEV_STACK_READINESS_REQUEST_SECONDS), which the row reads back from the request; every ready
 # row checks the default 5 s.
 for server in listener dispatch; do
-  asked_path=/healthz
+  asked_path=/readyz
   [[ "$server" == listener ]] || asked_path=/api/v1
   label="the run whose $server exited after it reported its address"
   : >"$unserved_file"
@@ -1416,9 +1416,10 @@ for _ in $(seq 1 150); do
   [[ -s "${unserved_file}.asked" ]] && break
   sleep 0.1
 done
-[[ -s "${unserved_file}.asked" ]] || fail "$label never sent it a health check, so the row tested nothing"
-grep -qxF -e "-sf --max-time 1 http://127.0.0.1:$(head -n1 "${unserved_file}.asked")/healthz" "$curl_calls1" ||
-  fail "$label asked its listener without the 1 s bound it was given"
+[[ -s "${unserved_file}.asked" ]] || fail "$label never sent it a readiness request, so the row tested nothing"
+asked_port="$(head -n1 "${unserved_file}.asked")"
+grep -qxF -e "-sf --max-time 1 http://127.0.0.1:${asked_port}/readyz" "$curl_calls1" ||
+  fail "$label asked its listener at $(calls_at_port "$asked_port" "$curl_calls1"), not at /readyz with the 1 s bound it was given"
 silent_work_dir="$(work_dir_of "$log1")"
 kill -TERM "${instance_pid[1]}"
 wait_for_exit 1 15 "$label"
@@ -1430,7 +1431,7 @@ assert_everything_stopped "$label"
 assert_databases_dropped "$label" "$psql_calls1" "$(suffix_of "$silent_work_dir")"
 : >"$unserved_file"
 : >"${unserved_file}.asked"
-printf 'PASS: SIGTERM to a run whose health check was outstanding at a listener that answers nothing stopped it with 143 inside 15 s, every process stopped and both databases dropped\n'
+printf 'PASS: SIGTERM to a run whose readiness request was outstanding at a listener that answers nothing stopped it with 143 inside 15 s, every process stopped and both databases dropped\n'
 
 # (e9a) A process of the stack that ignores SIGTERM, as a server stuck in its shutdown does: the
 # stop gives each process its grace after its SIGTERM, 2 s here (DEV_STACK_STOP_GRACE_SECONDS),

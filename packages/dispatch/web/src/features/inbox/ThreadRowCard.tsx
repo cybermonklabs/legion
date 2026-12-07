@@ -1,26 +1,22 @@
-import { inboxThreadRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  borderDefault,
-  card,
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
 import { Timestamp } from "../refs/Timestamp";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
-import { rowPriority, rowType } from "./list-row";
-import { RowKindIcon, RowPriorityTag } from "./RowMarks";
+import { rowApprovalGate, rowPriority, rowType } from "./list-row";
+import { RowApprovalMark, RowKindIcon, RowPriorityTag } from "./RowMarks";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -28,13 +24,12 @@ import { ThreadTitle } from "./ThreadTitle";
  * A Reply or an Agent row as a card: the layout below the reading pane's width, and the one the
  * drawer shows at every width.
  *
- * It draws the head - the kind icon, the title and the time of the last write, then the priority
- * tag and the whole issue key and title - then the thread itself, exactly as the reading pane
- * draws it and collapsed the same way (`ThreadBody`), and the three controls a thread row offers:
+ * It draws the title and the time of the last write, then the approval mark, priority and owner.
+ * The thread itself is drawn as in the reading pane (`ThreadBody`), followed by the row's controls:
  * **Open**, **Mark read**, and the **Dismiss** that takes the row out of the Inbox - **Move to
  * Inbox** in the Dismissed view - which the list it is drawn in provides (`DismissControl`). A
  * thread anchored in a document shows the text it is anchored to rather than the document: a card
- * is no place to open one.
+ * is no place to open one. Mark read is held while its write is out (`heldPress`).
  */
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
@@ -75,6 +70,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         </span>
       </div>
       <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
+        <RowApprovalMark gate={rowApprovalGate(row)} />
         <RowPriorityTag priority={rowPriority(row)} />
         <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
       </div>
@@ -82,17 +78,16 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` names the thread's root, never the reply: an anchored root
             redirects to its document, and a comment's thread opens as it lands. */}
-        <Link
+        <WorkspaceLink
           className={`font-medium ${linkText} ${linkHoverText}`}
           data-inbox-owner=""
           to={thread.ref}
         >
           Open
-        </Link>
+        </WorkspaceLink>
         <button
           className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
-          disabled={markRead.isPending}
-          onClick={() => markRead.mutate(thread)}
+          {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
           type="button"
         >
           {markRead.isPending ? "Marking read…" : "Mark read"}

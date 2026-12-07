@@ -7,19 +7,20 @@ import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ComponentProps, type ReactNode, useState } from "react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
 import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
-import { type InboxRoute, parseInboxSearch } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";
 import { READING_PANE_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
+import { type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 export function inboxIssue(
   id: string,
@@ -47,6 +48,7 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
     closed_at: null,
     created_at: row.created_at,
     created_by: { id: "alice", kind: "user" },
+    due_date: null,
     external_links: [],
     key: row.issue_key ?? "",
     labels: [],
@@ -74,12 +76,12 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
 
 /** The address the Inbox is on, and a way back through the history it has written. */
 export function RouteProbe() {
-  const location = useLocation();
-  const navigate = useNavigate();
+  const { pathname, search } = usePageAddress();
+  const { back } = useHistoryEntry();
   return (
     <>
-      <output data-testid="location">{`${location.pathname}${location.search}`}</output>
-      <button onClick={() => navigate(-1)} type="button">
+      <output data-testid="location">{`${pathname}${search}`}</output>
+      <button onClick={back} type="button">
         History back
       </button>
     </>
@@ -93,7 +95,7 @@ type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntr
  *  itself, starting from the address the test opens on and never written back to it, every
  *  narrowing reported to that host, and the keys on the dialog's scope. */
 function DrawerHostedInbox(): ReactNode {
-  const { search } = useLocation();
+  const { search } = usePageAddress();
   const [filter, setFilter] = useState<InboxRoute>(() => parseInboxSearch(search));
   return (
     <Inbox filter={filter} keymapScope={DIALOG_SCOPE} onFilterChange={setFilter} pane={false} />
@@ -110,20 +112,36 @@ function DrawerHostedInbox(): ReactNode {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. */
+ *  rows that drive a card in its row drive that list. `main` draws the Inbox inside the app's own
+ *  `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a pointer press on a spot of
+ *  the page that takes no focus focuses, for a test whose press lands where it lands in the page;
+ *  every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
     commits,
+    main = false,
     pane = true,
     runtime,
-  }: { commits?: Commits<null>; pane?: boolean; runtime?: DocumentRuntimeValue } = {}
+  }: {
+    commits?: Commits<null>;
+    main?: boolean;
+    pane?: boolean;
+    runtime?: DocumentRuntimeValue;
+  } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const list = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const list = main ? (
+    <main id="main-content" tabIndex={-1}>
+      {page}
+    </main>
+  ) : (
+    page
+  );
   const inbox = (
     <KeymapProvider>
       <RouteProbe />

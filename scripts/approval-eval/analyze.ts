@@ -205,7 +205,6 @@ export const SLICE_ROLES: Readonly<Record<ScoredSlice, string>> = {
   anchor: "the fixed set a later round's move is read against",
 };
 
-/** How a manifest's hash is taken, which is what the manifest itself says it is. */
 const HASHED_AS =
   "the SHA-256 of the case ids of the slice, joined by one newline, in the order the manifest " +
   "holds them";
@@ -219,10 +218,8 @@ const ADJUSTED_CONFIDENCE = 1 - (1 - DEFAULT_CONFIDENCE) / ARMS_CHOSEN_AMONG;
 /** Coverage at or above this is useful; under it the report records the curve and no verdict rule. */
 const USEFUL_COVERAGE = 0.3;
 
-/** How many judgements must return before a case is decided at all. */
 const LEAST_RETURNED = 3;
 
-/** How much of an arm's judgements may be missing before the arm carries no bound. */
 const MOST_MISSING = 0.05;
 
 /** The corpus median of the person's answers that day before this one, as the plan declares it. */
@@ -243,7 +240,6 @@ const DEFAULT_JUDGEMENTS = 5;
 /** How wide Jev's own stated probability is binned, it taking a value of its own on every case. */
 const PROBABILITY_BIN = 0.1;
 
-/** How many case ids of a picked confidence-table set one printed line carries. */
 const IDS_PER_LINE = 2;
 
 /**
@@ -258,10 +254,8 @@ const PRICES: Readonly<Record<string, { input: number; output: number }>> = {
   "jev-latest": { input: 0.042, output: 0 },
 };
 
-/** What one million is, since a price is quoted per million tokens. */
 const PER_MILLION = 1_000_000;
 
-/** Which end of a Jev state the runner's cut takes, read out of `models.ts`'s `cutState`. */
 const CUT_SENTENCE =
   "Where Jev refuses a state for its size the runner halves it and sends it again, and " +
   "`cutState` in models.ts keeps the head and the tail of the state in equal parts and drops " +
@@ -331,7 +325,6 @@ export interface ClaimMeasure {
   withoutApproval: number;
   /** n: the trees in which the arm decided at least one answered approval request. */
   decided: number;
-  /** Of n, the trees in which a decided request disagrees with the person's answer. */
   disagreeing: number;
   /**
    * The trees with no decided request and their share of every eligible tree, as item 8 counts
@@ -343,59 +336,42 @@ export interface ClaimMeasure {
     share: number | null;
     withApproval: { count: number; share: number | null };
   };
-  /** The one-sided 90 percent upper bound on the disagreeing share of n; 1 where n is 0. */
   bound: number;
   /** Whether that bound is at or under the person's 1 in 20; null where judgements are missing. */
   withinRate: boolean | null;
-  /** The words that say the arm is missing too many of its judgements, and null where it is not. */
   missing: string | null;
   /** The send-back figures the catalog has the registration hold beside item 8. */
   sendBack: SendBackFigures;
-  /** Every eligible tree, in the order of its group key. */
   rows: ClaimTree[];
 }
 
-/** A share with its count, and either its bound or the words that say why it carries none. */
 export interface Reading {
   count: number;
   total: number;
   share: number;
-  /** The one-sided upper bound on the rate of the complement, or null when nothing bounds it. */
   bound: number | null;
-  /** Why there is no bound, in the words the report prints. */
   noBound: string | null;
 }
 
-/** How `readingOf` is told what would stop it bounding a number. */
 export interface ReadingOptions {
   confidence?: number;
-  /** How many cases a bound needs, which is `MINIMUM_DECIDED` where the caller names none. */
   floor?: number;
-  /** The words that replace every bound of an arm missing too many of its judgements. */
   missing?: string | null;
 }
 
-/** The modal answer of the judgements that returned, and why there is none where there is none. */
 export interface ModalVerdict {
-  /** The labels the mode chose, as a sorted set, or null where the case is undecided. */
   labels: string[] | null;
   returned: number;
-  /** How many of the judgements that returned chose the mode. */
   count: number;
-  /** count / returned, and 0 where the case is undecided. */
   confidence: number;
-  /** Why the case is undecided, in the words the report prints. */
   reason: string | null;
 }
 
-/** One case as one arm judged it, which is the unit every number of the report is counted over. */
 export interface CaseReading {
   caseId: string;
   slice: SliceName;
   kind: CaseKind;
-  /** The corpus row, which the confound bins and the document grouping read. */
   row: CaseRow;
-  /** How many rows this case and arm hold, faulted ones included. */
   rows: number;
   returned: number;
   faulted: number;
@@ -403,15 +379,11 @@ export interface CaseReading {
   reason: string | null;
   confidence: number;
   agreed: boolean;
-  /** Whether the first judgement alone matched, and null where it did not return. */
   firstAgreed: boolean | null;
-  /** Whether any judgement of this case and arm was answered over a cut state. */
   stateCut: boolean;
-  /** The endpoint's own stated probability of what it chose, averaged, where it states one. */
   statedProbability: number | null;
 }
 
-/** One arm's rows read back: the cases it judged, and what its rows tallied. */
 export interface ArmReading {
   name: string;
   recipe: string;
@@ -429,7 +401,6 @@ export interface ArmReading {
   faultsByKind: Record<string, number>;
 }
 
-/** One kind of mistake: how many cases carry it, and what share of the decided cases that is. */
 export interface ErrorKind {
   count: number;
   share: number;
@@ -441,17 +412,12 @@ export interface ErrorKind {
  * set is about that one.
  */
 export interface ErrorSplit {
-  /** The cases this count is read over: the ones the arm reached a verdict on. */
   decided: number;
-  /** The arm approved where the person requested changes. */
   falseApprovals: ErrorKind;
-  /** The arm requested changes where the person approved. */
   falseRequests: ErrorKind;
-  /** Disagreements that are neither, one side having chosen some other option. */
   other: number;
 }
 
-/** One case of a crossing: the slice the draw put it in, and whether the report dropped it. */
 export interface CrossingCase {
   caseId: string;
   slice: ScoredSlice;
@@ -459,44 +425,31 @@ export interface CrossingCase {
   dropped: boolean;
 }
 
-/** One issue whose cases sit in more than one of the fit, report and anchor slices. */
 export interface Crossing {
   issue: string;
   /** The slices its cases sit in, in the order the report prints them. */
   slices: ScoredSlice[];
   cases: CrossingCase[];
-  /** The ids dropped from the fit slice, which is every fit case of this issue. */
   droppedFromFit: string[];
-  /** True where its cases sit in both the report and the anchor slice, which drops nothing. */
   reportAndAnchor: boolean;
 }
 
-/** What the drawn slices cross on, and what the report did about each crossing. */
 export interface Leakage {
-  /** False where no draw could be read, so nothing could be checked. */
   read: boolean;
-  /** The key the draw grouped by, where `draw.json` records one. */
   groupKey: string | null;
   crossings: Crossing[];
-  /** Every id dropped from the fit slice, over all the crossings. */
   droppedFromFit: string[];
-  /** The issues crossing the report and the anchor slice, which are shortfalls and not drops. */
   shortfalls: string[];
-  /** The fit slice as drawn, as kept, and against the target it was drawn for, by kind. */
   fit: Record<CaseKind, { drawn: number; kept: number; target: number }>;
 }
 
-/** One slice as the manifest written for it holds it. */
 export interface Manifest {
   slice: ScoredSlice;
-  /** What the slice is for, in words. */
   role: string;
   caseIds: string[];
   count: number;
   sha256: string;
-  /** How that hash was taken, so a reader can take it again. */
   hashedAs: string;
-  /** The ids the crossing count dropped from this slice, which `caseIds` no longer holds. */
   dropped: string[];
 }
 
@@ -508,15 +461,10 @@ export interface OwnDocumentNeighbour {
   artifactId: string;
 }
 
-/** The proof that retrieval returned no neighbour on the judged case's own document. */
 export interface RetrievalProof {
-  /** The scored cases: the cases the round has written a row for. */
   cases: number;
-  /** The rows carrying an `excluded` count, which is what the first number is summed over. */
   rowsCounted: number;
-  /** The sum of `excluded` over those rows. */
   excluded: number;
-  /** The cases of the evidence cache this proof read, and the neighbours they recorded. */
   casesRead: number;
   neighbours: number;
   /**
@@ -531,27 +479,20 @@ export interface RetrievalProof {
   rowsOnOwnDocument: number;
 }
 
-/** What the report prints for one arm over one kind of case. */
 export interface KindAnalysis {
   kind: CaseKind;
-  /** The report-slice cases of this kind the arm judged. */
   cases: number;
-  /** How many cases the slice itself holds, where the draw was readable. */
   sliceCases: number | null;
   undecided: number;
   agreement: Reading;
-  /** The threshold fitted on the fit slice, and what it was fitted over. */
   fit: {
     cases: number;
     decided: number;
-    /** How many fit cases of this kind the crossing count dropped before the fit. */
     dropped: number;
     threshold: number | null;
-    /** The lowest bound any confidence value of the fit slice reached, where none held. */
     lowestBound: number | null;
     reason: string | null;
   };
-  /** That threshold applied to the report slice. */
   atThreshold: {
     decided: number;
     disagreements: number;
@@ -573,7 +514,6 @@ export interface KindAnalysis {
   sensitivity: { modal: Reading; first: Reading; oneCasePerDocument: Reading };
 }
 
-/** Everything the report prints for one arm. */
 export interface ArmAnalysis {
   arm: string;
   recipe: string;
@@ -584,25 +524,20 @@ export interface ArmAnalysis {
   faulted: number;
   planned: number;
   missingShare: number;
-  /** False when the arm is missing more than 5 percent of its judgements. */
   bounded: boolean;
-  /** The words that replace every bound of this arm, where it carries none. */
   noBound: string | null;
   casesBySlice: Record<string, Record<string, number>>;
   tokens: { input: number; output: number };
   cost: { total: number | null; perCase: number | null };
   retrieval: { routes: Record<string, number>; excluded: number };
   stateCut: { rows: number; cases: number };
-  /** The distinct counted-confidence values this arm's cases took. */
   confidenceValues: number[];
   faultsByKind: Record<string, number>;
   approval: KindAnalysis;
   question: KindAnalysis;
-  /** The claim's measure over trees, and null over a draw that recorded no final-test trees. */
   claim: ClaimMeasure | null;
 }
 
-/** One arm as the decision rule reads it. */
 export interface ArmCoverage {
   arm: string;
   threshold: number | null;
@@ -611,71 +546,51 @@ export interface ArmCoverage {
   coverage: number;
   interval: Interval | null;
   bound: number | null;
-  /** The measured cost of one case, where a price is known for the arm's model. */
   costPerCase: number | null;
 }
 
-/** What the decision rule answered, with the rule as it was applied. */
 export interface DecisionReading {
   winner: string | null;
   eligible: string[];
-  /** The eligible arms whose coverage interval overlaps the leader's. */
   overlapping: string[];
-  /** Whether the cost tie-break chose among overlapping arms. */
   byCost: boolean;
-  /** Whether the winner's coverage is at or above the usefulness floor. */
   useful: boolean;
   lines: string[];
 }
 
-/** One confound and its bins, each printed under `binReport`'s floor rule. */
 export interface ConfoundTable {
   confound: string;
   lines: BinLine[];
 }
 
-/** One class of the corpus: how often the person approved, and over how many cases. */
 export interface ClassLine {
   dimension: string;
   className: string;
-  /** Every case of the class. */
   cases: number;
-  /** Those carrying an approve or request-changes verdict, which is what a share is read over. */
   counted: number;
   approvals: number;
   share: number;
-  /** The one-sided upper bound on the share the person did not approve. */
   bound: number | null;
   noBound: string | null;
 }
 
-/** One value of a counted-confidence table, beside what approving everything would have scored. */
 export interface SliceBaseline {
-  /** The value, as the table's own first column names it. */
   name: string;
-  /** The arm's agreement over the cases that took the value. */
   agreement: number;
-  /** What an arm that approved every one of those same cases would have scored on them. */
   baseline: Baseline;
   /** Whether the value carries a bound, which is the value a reader would act on. */
   bounded: boolean;
 }
 
-/** The confidence table of one generative arm, beside Jev's own probability on the same cases. */
 export interface ConfidenceTable {
   arm: string | null;
   /** The information recipe of that arm, which the Jev half of the table is read on too. */
   recipe: string | null;
-  /** Whether the caller named the arm, or it was chosen as the one that agrees most. */
   armChoice: "named" | "best";
-  /** That arm's own agreement over the approval cases of the report slice. */
   armAgreement: Reading | null;
-  /** Why there is no table, where there is none. */
   reason: string | null;
   caseIds: string[];
-  /** The seed the cases were drawn under, and null where a file named them. */
   seed: number | null;
-  /** Whether the caller named that seed, or it was derived from the round itself. */
   seedChoice: "named" | "derived" | null;
   approved: number;
   requestedChanges: number;
@@ -686,7 +601,6 @@ export interface ConfidenceTable {
    * against: 30 cases can show one value where the slice they came from shows several.
    */
   sliceLines: BinLine[];
-  /** How many approval cases of the report slice that arm decided, which `sliceLines` counts. */
   sliceDecided: number;
   /**
    * What an arm that approved every one of those same cases would have scored, which is the
@@ -706,7 +620,6 @@ export interface ConfidenceTable {
   identicalArms: string[];
 }
 
-/** The whole report, which is what `report.json` holds and what the text is rendered from. */
 export interface Analysis {
   corpus: {
     directory: string;
@@ -717,7 +630,6 @@ export interface Analysis {
   };
   round: {
     directory: string;
-    /** What `round.json` says, where the round has written it. */
     summary: {
       startedAt: string;
       finishedAt: string;
@@ -735,7 +647,6 @@ export interface Analysis {
      * alone while the directory holds every invocation's rows.
      */
     invocation: {
-      /** Judgements the rows answer for the arms that summary names. */
       answered: number;
       left: number;
       /** Arms with rows that the last invocation did not name, which earlier ones wrote. */
@@ -770,7 +681,6 @@ export interface Analysis {
   confidenceTable: ConfidenceTable | null;
 }
 
-/** The labels of one answer as a set: deduplicated, sorted and joined, so two answers compare. */
 export function labelKey(labels: readonly string[]): string {
   return [...new Set(labels)].sort().join("\u0000");
 }
@@ -822,7 +732,6 @@ export function modeOf(answers: readonly (readonly string[])[]): ModalVerdict {
   };
 }
 
-/** The endpoint's own stated probability of what one judgement chose, where it states one. */
 function statedProbabilityOf(row: JudgementRow): number | null {
   const label = row.verdict[0];
   const stated = label === undefined ? undefined : row.probabilities?.[label];
@@ -830,7 +739,6 @@ function statedProbabilityOf(row: JudgementRow): number | null {
   return row.confidence;
 }
 
-/** One case as one arm judged it, from that arm's rows for it and the person's own answer. */
 export function readCase(rows: readonly JudgementRow[], row: CaseRow): CaseReading {
   const first = rows[0];
   if (first === undefined) throw new RangeError(`no row was given for case ${row.caseId}`);
@@ -860,7 +768,6 @@ export function readCase(rows: readonly JudgementRow[], row: CaseRow): CaseReadi
   };
 }
 
-/** Every arm's cases, read from the rows the round has written so far. */
 export function readRound(
   rows: readonly JudgementRow[],
   corpus: ReadonlyMap<string, CaseRow>
@@ -939,7 +846,6 @@ export function readRound(
   return { arms, unknownCases };
 }
 
-/** A share with its count, bounded unless something named here stops it being bounded. */
 export function readingOf(count: number, total: number, options: ReadingOptions = {}): Reading {
   const { confidence = DEFAULT_CONFIDENCE, floor = MINIMUM_DECIDED, missing = null } = options;
   const share = total === 0 ? 0 : count / total;
@@ -965,14 +871,12 @@ export function readingOf(count: number, total: number, options: ReadingOptions 
   };
 }
 
-/** The decided cases of a set, as the arithmetic of `stats.ts` reads them. */
 function judgementsOf(cases: readonly CaseReading[]): Judgement[] {
   return cases
     .filter((one) => one.verdict !== null)
     .map((one) => ({ caseId: one.caseId, confidence: one.confidence, agreed: one.agreed }));
 }
 
-/** The cases of one slice and one kind, in the order the arm judged them. */
 function sliceCases(
   cases: readonly CaseReading[],
   slice: SliceName,
@@ -1060,12 +964,10 @@ export function crossingsOf(
   return { read: true, groupKey, crossings, droppedFromFit, shortfalls, fit };
 }
 
-/** The SHA-256 a manifest carries: the ids joined by one newline, in the order it holds them. */
 export function manifestHash(caseIds: readonly string[]): string {
   return createHash("sha256").update(caseIds.join("\n"), "utf8").digest("hex");
 }
 
-/** One manifest per slice, the fit slice holding what the crossing count left it. */
 export function manifestsOf(
   slices: Readonly<Record<string, readonly string[]>> | null,
   droppedFromFit: readonly string[]
@@ -1140,10 +1042,6 @@ export function retrievalProofOf(
   };
 }
 
-/**
- * The two kinds of error apart, over the cases the arm reached a verdict on. A disagreement
- * where either side chose some other option is neither kind and is counted as that.
- */
 export function errorSplitOf(cases: readonly CaseReading[]): ErrorSplit {
   const decided = cases.filter((one) => one.verdict !== null);
   let falseApprovals = 0;
@@ -1166,17 +1064,11 @@ export function errorSplitOf(cases: readonly CaseReading[]): ErrorSplit {
   };
 }
 
-/** Whether two intervals overlap, which is what the winner's tie-break turns on. */
 function overlaps(one: Interval | null, two: Interval | null): boolean {
   if (one === null || two === null) return false;
   return one.lower <= two.upper && two.lower <= one.upper;
 }
 
-/**
- * The winner, by the rule as the plan writes it: the highest coverage on the approval report
- * slice at the arm's own fitted threshold, among the arms whose report-slice bound is still at
- * or under the rate; where two coverage intervals overlap, the lower measured cost per case.
- */
 export function chooseWinner(
   arms: readonly ArmCoverage[],
   rate: number = RATE,
@@ -1247,7 +1139,6 @@ export function chooseWinner(
   };
 }
 
-/** One coarse split of the plan's confound table: the bins it declares, and which one a case is. */
 interface Split {
   confound: string;
   bins: readonly string[];
@@ -1296,7 +1187,6 @@ const SPLITS: readonly Split[] = [
   },
 ];
 
-/** The bins of one split over the decided cases, in the order the split declares them. */
 function binsOf(cases: readonly CaseReading[], split: Split): Bin[] {
   const decided = cases.filter((one) => one.verdict !== null);
   return split.bins.map((name) => ({
@@ -1305,7 +1195,6 @@ function binsOf(cases: readonly CaseReading[], split: Split): Bin[] {
   }));
 }
 
-/** The bins of one finer breakdown, which are whichever values the cases themselves took. */
 function finerBins(cases: readonly CaseReading[], nameOf: (row: CaseRow) => string): Bin[] {
   const decided = cases.filter((one) => one.verdict !== null);
   const names = [...new Set(decided.map((one) => nameOf(one.row)))].sort();
@@ -1315,11 +1204,6 @@ function finerBins(cases: readonly CaseReading[], nameOf: (row: CaseRow) => stri
   }));
 }
 
-/**
- * Every confound of one arm, read over every scored case of it and not over the report slice
- * alone, each bin printed under the floor rule: under 45 decided cases, the count and the
- * observed agreement and no bound.
- */
 export function confoundTables(cases: readonly CaseReading[]): ConfoundTable[] {
   const tables: ConfoundTable[] = SPLITS.map((split) => ({
     confound: split.confound,
@@ -1338,7 +1222,6 @@ export function confoundTables(cases: readonly CaseReading[]): ConfoundTable[] {
   return tables;
 }
 
-/** One line of the class table over one class of the corpus's own rows. */
 function classLineOf(
   dimension: string,
   className: string,
@@ -1360,11 +1243,6 @@ function classLineOf(
   };
 }
 
-/**
- * The class table: for each class the confounds already carry, the share of those cases the
- * person approved and the count. It is a pass over the corpus's own rows and reads no judgement
- * of any arm, so it says which classes the person answered the same way every time.
- */
 export function classTable(rows: readonly CaseRow[], floor: number = MINIMUM_DECIDED): ClassLine[] {
   const lines: ClassLine[] = [];
   const projects = [...new Set(rows.map((row) => row.project ?? "no project"))].sort();
@@ -1395,7 +1273,6 @@ export function classTable(rows: readonly CaseRow[], floor: number = MINIMUM_DEC
   return lines;
 }
 
-/** What an arm's judgements cost, by the round's own token counts and the price of its model. */
 function costOf(arm: ArmReading, cases: number): { total: number | null; perCase: number | null } {
   const price = PRICES[arm.model];
   if (price === undefined) return { total: null, perCase: null };
@@ -1404,7 +1281,6 @@ function costOf(arm: ArmReading, cases: number): { total: number | null; perCase
   return { total, perCase: cases === 0 ? null : total / cases };
 }
 
-/** One kind of case of one arm, over the report slice, with the fit slice behind its threshold. */
 function kindAnalysisOf(
   arm: ArmReading,
   kind: CaseKind,
@@ -1629,14 +1505,12 @@ export function claimMeasureOf(
   };
 }
 
-/** What an arm's claim measure is read over, and null where the draw recorded no trees. */
 interface ClaimInput {
   trees: readonly FinalTestTree[];
   byCaseId: ReadonlyMap<string, CaseRow>;
   threshold: ClaimThreshold;
 }
 
-/** One arm, read whole: its counts, its spend, and its numbers over each kind of case. */
 function armAnalysisOf(
   arm: ArmReading,
   planned: number,
@@ -1711,7 +1585,6 @@ function cutFreeCasesOf(arms: readonly ArmReading[]): Set<string> {
   return seen;
 }
 
-/** The faults of the round by kind and by arm, each with the first detail one of them carried. */
 function faultsOf(rows: readonly JudgementRow[]): {
   byKind: Record<string, { count: number; example: string | null }>;
   byArm: Record<string, { count: number; example: string | null }>;
@@ -1772,7 +1645,6 @@ function pickSome<T>(items: readonly T[], wanted: number, next: () => number): T
   return picked;
 }
 
-/** One arm's agreement over the approval cases of the report slice, which the table is read in. */
 function reportAgreementOf(arm: ArmReading): Reading {
   const report = sliceCases(arm.cases, "report", "approval");
   return readingOf(report.filter((one) => one.agreed).length, report.length);
@@ -1830,13 +1702,11 @@ function seedOfSlice(arm: string, cases: readonly CaseReading[]): number {
     .readUInt32BE(0);
 }
 
-/** One value of a counted-confidence table and the cases that took it, which is what it counts. */
 interface ConfidenceBin {
   name: string;
   cases: CaseReading[];
 }
 
-/** The values these cases' counted confidence took, lowest first, with the cases at each. */
 function confidenceBins(cases: readonly CaseReading[]): ConfidenceBin[] {
   const decided = cases.filter((one) => one.verdict !== null);
   return [...new Set(decided.map((one) => one.confidence))]
@@ -1856,11 +1726,6 @@ function binLinesOf(bins: readonly ConfidenceBin[]): BinLine[] {
   return binReport(bins.map((bin) => ({ name: bin.name, cases: judgementsOf(bin.cases) })));
 }
 
-/**
- * Each value of such a table beside the always-approve baseline on the very cases that took it:
- * what an arm that approved all of them would have scored. The lines are the table's own, so
- * the bound a value carries here is the bound the table printed for it.
- */
 function sliceBaselines(
   bins: readonly ConfidenceBin[],
   lines: readonly BinLine[]
@@ -2002,27 +1867,20 @@ export interface AnalysisInput {
   rowsRead: number;
   rowsUnreadable: number;
   summary: RoundSummary | null;
-  /** The case ids of each drawn slice, and null where the draw could not be read. */
   slices: Record<string, string[]> | null;
-  /** What `draw.json` says the cases were grouped by, where it says. */
   groupKey: string | null;
-  /** What the round's evidence cache recorded, and what of it could not be read. */
   evidence: EvidenceNeighbours;
   cut: string | null;
   confidenceTable: boolean;
   /** Which generative arm that table is read on, and null for the best-agreeing one. */
   confidenceArm: string | null;
-  /** The case ids the confidence table reads, where a file named them. */
   wantedCases: readonly string[] | null;
   /** The seed those 30 are drawn under, and null to draw them under a seed of the round. */
   seed: number | null;
-  /** The eligible trees `draw.json` recorded, and null where the draw recorded none. */
   finalTestTrees: readonly FinalTestTree[] | null;
-  /** Where a verdict counts as decided in the claim's measure. */
   claimThreshold: ClaimThreshold;
 }
 
-/** The whole report, computed from the rows and the corpus and reading nothing else. */
 export function analyseRound(input: AnalysisInput): Analysis {
   const { arms: armReadings, unknownCases } = readRound(input.rows, input.corpus.byCaseId);
   const cutFree = cutFreeCasesOf(armReadings);
@@ -2164,7 +2022,6 @@ export function analyseRound(input: AnalysisInput): Analysis {
   };
 }
 
-/** A reading as one cell: the share, its count, and the bound or the words that replace it. */
 function say(reading: Reading): string {
   if (reading.total === 0) return reading.noBound ?? "no case at this count";
   const share = `${num(reading.share)} (${count(reading.count)} of ${count(reading.total)})`;
@@ -2172,7 +2029,6 @@ function say(reading: Reading): string {
   return `${share}, disagreement at most ${num(reading.bound)}`;
 }
 
-/** A reading as two cells, for a table that keeps its bound in a column of its own. */
 function cells(reading: Reading): [string, string] {
   if (reading.total === 0) return ["no case", reading.noBound ?? "no case at this count"];
   return [
@@ -2181,7 +2037,6 @@ function cells(reading: Reading): [string, string] {
   ];
 }
 
-/** The head of the report: what was read, and how far the round had got when it was read. */
 function headLines(analysis: Analysis): string[] {
   const { corpus, round } = analysis;
   const lines = [
@@ -2283,7 +2138,6 @@ function headLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** Where the drawn slices cross on one issue, what that dropped, and what it did not. */
 function crossingLines(analysis: Analysis): string[] {
   const { leakage } = analysis;
   const lines = ["", "## Where the slices cross, and what was dropped", ""];
@@ -2360,7 +2214,6 @@ function crossingLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** One manifest per slice: what the slice is for, what it holds and the hash of its ids. */
 function manifestLines(analysis: Analysis): string[] {
   const lines = ["", "## The manifest of each slice", ""];
   if (analysis.manifests.length === 0) {
@@ -2388,7 +2241,6 @@ function manifestLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** The faults, the tokens and the measured cost, and the retrieval route of each arm. */
 function spendLines(analysis: Analysis): string[] {
   const lines = ["", "## Faults, tokens, cost and retrieval", ""];
   const kinds = Object.entries(analysis.round.faultsByKind);
@@ -2482,7 +2334,6 @@ function spendLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** What the cut state does to a comparison between a Jev arm and a Claude arm. */
 function cutLines(analysis: Analysis): string[] {
   const lines = ["", "## The state Jev cut, and what it costs the comparison", ""];
   lines.push(analysis.stateCut.sentence);
@@ -2536,7 +2387,6 @@ function cutLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** One kind of case, over every arm: the five tables the primary measure is printed in. */
 function kindLines(analysis: Analysis, kind: CaseKind): string[] {
   const of = (arm: ArmAnalysis): KindAnalysis =>
     kind === "approval" ? arm.approval : arm.question;
@@ -2718,7 +2568,6 @@ function kindLines(analysis: Analysis, kind: CaseKind): string[] {
   return lines;
 }
 
-/** The decision rule, printed as it was applied. */
 function decisionLines(analysis: Analysis): string[] {
   const lines = ["", "## The decision rule, as it was applied", ""];
   lines.push(
@@ -2776,10 +2625,6 @@ function decisionLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/**
- * Item 8's tree measure for each arm, over a draw that recorded the final test's trees; nothing
- * over one that did not. Each tree's counts are in `report.json`.
- */
 function claimLines(analysis: Analysis): string[] {
   const measured = analysis.arms.flatMap((arm) =>
     arm.claim === null ? [] : [{ arm: arm.arm, claim: arm.claim }]
@@ -2836,8 +2681,6 @@ function claimLines(analysis: Analysis): string[] {
       ])
     )
   );
-  // An arm short of judgements has lost decided requests, so its bound is printed, as the
-  // registration asks, and the words say why it is not read against the 1 in 20.
   for (const { arm, claim } of measured) {
     if (claim.missing === null) continue;
     // The report's words open with "no bound: " for its own bounds; this bound is printed.
@@ -2854,7 +2697,6 @@ function claimLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** The send-back figures of each arm's claim, and the always-approve baseline beside them. */
 function sendBackLines(measured: readonly { arm: string; claim: ClaimMeasure }[]): string[] {
   const lines = ["", "### The send-back figures beside item 8", ""];
   lines.push(
@@ -2881,7 +2723,6 @@ function sendBackLines(measured: readonly { arm: string; claim: ClaimMeasure }[]
   return lines;
 }
 
-/** The three readings the plan calls the primary one and its two sensitivities. */
 function sensitivityLines(analysis: Analysis): string[] {
   const lines = ["", "## The sensitivity readings", ""];
   lines.push(
@@ -2905,7 +2746,6 @@ function sensitivityLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** The confounds of every arm, each bin under the floor rule. */
 function confoundLines(analysis: Analysis): string[] {
   const lines = ["", "## The confounds", ""];
   lines.push(
@@ -2946,7 +2786,6 @@ function confoundLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** The class table, which comes from the corpus and not from the round. */
 function classLines(analysis: Analysis): string[] {
   const lines = ["", "## The classes the person answered the same way", ""];
   lines.push(
@@ -2999,7 +2838,6 @@ function classLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** One binned readout as a table, under the name its first column takes. */
 function binTable(first: string, lines: readonly BinLine[]): string[] {
   return table(
     [first, "cases", "disagreements", "agreement", "bound"],
@@ -3078,7 +2916,6 @@ function baselineLines(held: ConfidenceTable): string[] {
   return lines;
 }
 
-/** The confidence table, where it was asked for. */
 function confidenceLines(analysis: Analysis): string[] {
   const held = analysis.confidenceTable;
   if (held === null) return [];
@@ -3170,7 +3007,6 @@ function confidenceLines(analysis: Analysis): string[] {
   return lines;
 }
 
-/** The whole report, in the order it is printed and written. */
 export function renderReport(analysis: Analysis): string[] {
   return [
     ...headLines(analysis),
@@ -3229,7 +3065,6 @@ async function readDrawFacts(corpus: string): Promise<{
   };
 }
 
-/** The case ids a `--cases` file names: one per line, or a JSON list of them. */
 async function readCases(path: string): Promise<string[]> {
   let text: string;
   try {
@@ -3254,7 +3089,6 @@ async function readCases(path: string): Promise<string[]> {
     .filter((line) => line !== "" && !line.startsWith("#"));
 }
 
-/** The flags as `parseArgs` reads them, before their rules are checked. */
 interface FlagValues {
   corpus?: string;
   round?: string;

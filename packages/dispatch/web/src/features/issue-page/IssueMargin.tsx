@@ -3,23 +3,21 @@ import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } 
 import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
-import {
-  projectsQuery,
-  type ReferenceTargetsAnswer,
-  referenceTargetsQuery,
-} from "../../api/queries";
+import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
   pageAvatar,
   pageFailedText,
   pageHeaderControl,
-  pageInkText,
   pageLabelChip,
-  pageQuietText,
   pageRowHoverBg,
 } from "../../theme/classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
+import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
 import {
@@ -34,9 +32,10 @@ import { stateForIssue } from "../issue/pins";
 import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
+import { buildIssuePath } from "../refs/page-routes";
 import { listedEdges, ReferencedBy } from "../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../refs/reference-target";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { focusOnDocument } from "../shell/roving";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
@@ -48,6 +47,7 @@ import {
   useTitlesRetry,
 } from "./details-error";
 import {
+  CALENDAR_PAGE,
   CIRCLED_DOT,
   FLAG,
   GRID_SQUARE,
@@ -75,13 +75,17 @@ import { IssueClaimControl } from "./IssueClaimControl";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
-import { statusGlyph, statusTone } from "./issue-status";
 import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, FILE_WORDS, issueStatusWord, PROGRESS_NOUNS } from "./page-words";
+import {
+  CONTROL_LABELS,
+  DUE_DATE_REFUSALS,
+  FILE_WORDS,
+  issueStatusWord,
+  PROGRESS_NOUNS,
+} from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { StatusGlyph } from "./StatusGlyph";
 import { firstUsable } from "./usable-control";
 import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -449,6 +453,37 @@ export function IssueMarginPanel({
       {...repoWriteRetry}
     />
   );
+  // The Due date row's control hands its refused or stopped write to the row to say
+  // (`sayFailure`), as the Repository row's does, with Retry's focus handed on in the same way: to
+  // the row's box, drawn while a write is out, else the text the row draws in its place, else
+  // Development's heading. A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is
+  // said in the page's own sentence (`DUE_DATE_REFUSALS`), with no Retry, which would send the
+  // same day to the same refusal; every other refusal in Dispatch's words, with the control's
+  // Retry. On a closed issue the line has no Retry, since Dispatch refuses every due date of a
+  // closed issue (`ISSUE_CLOSED`), and a pick the reader stopped says the issue is closed instead.
+  const dueDateValue = useRef<HTMLDivElement>(null);
+  const dueDateWriteRetry = useRetryHandOff(() =>
+    firstUsable(
+      dueDateValue.current?.querySelector<HTMLElement>("input"),
+      ...(dueDateValue.current?.querySelectorAll<HTMLElement>("button") ?? []),
+      developmentHeading.current
+    )
+  );
+  const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
+    <DetailsErrorLine
+      message={
+        failure.words === undefined
+          ? (closedStoppedNote(
+              { isClosed, stopped: failure.stopped },
+              `the due date of ${issue.key}`,
+              "due date"
+            ) ?? failure.message)
+          : DUE_DATE_REFUSALS[failure.words]
+      }
+      onRetry={isClosed ? undefined : failure.retry}
+      {...dueDateWriteRetry}
+    />
+  );
   // Referenced by's line stands while its read stands failed (`standsFailed`), as each line of
   // Details' own does - `ReferencedBy` draws it so where it is handed `retried` - so its Retry
   // goes with it once the read the press sent answers. Where the reader's press of Retry took it
@@ -476,19 +511,10 @@ export function IssueMarginPanel({
   // The status as the header draws it: the one being saved while any caller's write of it is
   // in flight, so the page never says two statuses at once.
   const status = writes.pendingStatus ?? issue.status;
-  // The project's gated steps, for a top-level issue. The events that change a project refresh
-  // its read (`api/event-refresh.ts`), so a window focus past the app's staleness reads it again
-  // only while its last read failed.
-  const projects = useQuery({
-    ...projectsQuery(),
-    ...EVENT_FRESH,
-    enabled: issue.parent === null,
-  });
-  const gated = gatedStepEntries(
-    projects.data?.find((candidate) => candidate.key === issue.project),
-    issue
-  );
-  const approvalEntries = gated.some((entry) => entry.document?.id === issue.primary_artifact_id)
+  const gated = gatedStepEntries(issue);
+  const approvalEntries = gated.some(
+    (entry) => entry.step === "spec" || entry.document?.id === issue.primary_artifact_id
+  )
     ? gated
     : [{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" as const }, ...gated];
   const pullRequests = (issue.external_links ?? []).filter((link) => link.kind === "github_pr");
@@ -556,6 +582,7 @@ export function IssueMarginPanel({
           <IssueLabels
             chipClassName={`rounded-md border px-[7px] text-xs leading-[18px] font-medium ${pageLabelChip}`}
             disabled={isClosed}
+            externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
             labels={labels}
             onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
@@ -631,6 +658,17 @@ export function IssueMarginPanel({
               ) ?? writes.parentError}
             </p>
           ) : null}
+        </Row>
+        {/* The day the issue is due, beside the issues it waits on: the row draws the day, or
+            None, as text whose press opens the date box, and on a closed issue the text alone. */}
+        <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
+          <DueDateControl
+            disabled={isClosed}
+            dueDate={issue.due_date}
+            inRow
+            issueKey={issue.key}
+            sayFailure={sayDueDateFailure}
+          />
         </Row>
         <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl

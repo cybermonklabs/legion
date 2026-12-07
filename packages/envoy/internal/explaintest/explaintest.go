@@ -8,25 +8,28 @@
 // and the nodes under it hit and read, the position of the node it is directly under, the name of
 // the subplan it begins (a CTE's plan is `CTE <name>`) and the output list a VERBOSE plan prints
 // of it (Nodes), with each node's children and subtree read from those positions (Children,
-// Subtree), and each bitmap heap scan with the bitmap it reads its rows through
-// (BitmapHeapScans). It also answers, from the catalog, the first key column of a named index and
-// whether a scan's condition names it, which is what tells a read served by an index from one
-// that reads the whole index and filters it, and it holds a whole plan to that
+// Subtree), each bitmap heap scan with the bitmap it reads its rows through (BitmapHeapScans),
+// each scan with the relation it reads, a Bitmap Index Scan's being its bitmap heap scan's, and
+// the rows it read of it (ScanReads), and the scans of one relation no index condition keys
+// (ScansWithoutIndexCondOf). It also answers, from the catalog, the first key column of a named
+// index and whether a scan's condition names it, which is what tells a read served by an index
+// from one that reads the whole index and filters it, and it holds a whole plan to that
 // (RequireIndexKeyed) and builds the generic plan a prepared statement settles on, which is the
 // plan an index is lost in, explained (GenericPlan) or run and measured (AnalyzedGenericPlan),
 // runs a statement with sequential scans off and measures the plan it read its rows by
 // (AnalyzedPlan), measures the plan made for a statement's values under the caller's own settings
-// (AnalyzedPlanUnder), and writes a plan's shape for a test's log (Outline). A test that holds
-// such a plan to a check it writes itself holds the same check to failing a control's plan
-// (RequireControlFails). For a statement over a batch of rows (batch.go) it runs the statement a
-// writer sent, after the statements it sent first, under each plan-cache mode (ExplainAfter), and
-// holds the analyzed plan to reading the batch once and each named table by a probe of one row's
-// key (UnprobedReads, RequireEachRowProbedOnce), with a control that must fail it
-// (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's own
-// settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
-// dispatch/api, dispatch/refs, dispatch/graphstore, dispatch/sessionanswers, dispatch/delivery and
-// cipher/requests each pin a plan with these
-// checks, so they live here once rather than as a second (or third) hand copy of the same
+// (AnalyzedPlanUnder), writes a plan's shape for a test's log (Outline), and logs that shape with
+// the shared buffers the plan's top node hit and read and each index scan's condition (LogPlan). A
+// test that holds such a plan to a check it writes itself holds the same check to failing a
+// control's plan (RequireControlFails). For a statement over a batch of rows (batch.go) it runs
+// the statement a writer sent, after the statements it sent first, under each plan-cache mode
+// (ExplainAfter), and holds the analyzed plan to reading the batch once and each named table by a
+// probe of one row's key (UnprobedReads, RequireEachRowProbedOnce), with a control that must fail
+// it (RequireTheCheckFails), and it runs any statement under a plan-cache mode with the planner's
+// own settings and explains it with the shared buffers each node hit and read (ExplainBuffered).
+// RequireStatementReadsListOnce holds a statement's plan with its values and its generic plan to
+// reading once the list the statement is given. The plan tests of many packages hold their plans
+// to these checks, so they live here once rather than as a second (or third) hand copy of the same
 // recursive walk; it is an ordinary package rather than a _test.go file because Go cannot share
 // test-only code across packages (see internal/stacktest's identical reasoning).
 package explaintest
@@ -42,7 +45,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // indexScanTypes is every plan node that reads a relation through an index, and so every node
@@ -234,13 +237,70 @@ func ScansWithoutIndexCond(t testing.TB, planJSON json.RawMessage) []string {
 	t.Helper()
 	var unkeyed []string
 	for _, node := range planNodes(t, planJSON) {
-		unkeyedScan := node.NodeType == "Seq Scan" ||
-			(slices.Contains(indexScanTypes, node.NodeType) && node.IndexCond == nil)
-		if unkeyedScan {
+		if unkeyedScan(node) {
 			unkeyed = append(unkeyed, describeScan(node.NodeType, node.RelationName, node.IndexName))
 		}
 	}
 	return unkeyed
+}
+
+// ScansWithoutIndexCondOf is ScansWithoutIndexCond narrowed to the scans of relation, a "Bitmap
+// Index Scan" read as a scan of the relation its bitmap heap scan reads (scanRelation). A Bitmap
+// Index Scan names its index and no relation, so a check that matched each node's own relation
+// against relation would pass over every one of them, an unkeyed one too: a partial index whose
+// predicate is the read's own condition is read whole in just such a scan, with no "Index Cond"
+// (testdata/bitmap_or_scan_reads.json).
+func ScansWithoutIndexCondOf(t testing.TB, planJSON json.RawMessage, relation string) []string {
+	t.Helper()
+	nodes := planNodes(t, planJSON)
+	var unkeyed []string
+	for at, node := range nodes {
+		if unkeyedScan(node) && scanRelation(nodes, at) == relation {
+			unkeyed = append(unkeyed, describeScan(node.NodeType, node.RelationName, node.IndexName))
+		}
+	}
+	return unkeyed
+}
+
+// unkeyedScan reports whether node reads what it scans with no index condition keying the read:
+// it is a "Seq Scan", or an index scan carrying no "Index Cond".
+func unkeyedScan(node planNode) bool {
+	return node.NodeType == "Seq Scan" || (slices.Contains(indexScanTypes, node.NodeType) && node.IndexCond == nil)
+}
+
+// scanRelation is the relation the node at position at of nodes, planNodes' walk, reads: the one
+// it names, or, for a "Bitmap Index Scan", which names only its index, the one named by the
+// "Bitmap Heap Scan" its bitmap feeds (bitmapHeapScanOf). It is empty for a node that reads no
+// relation.
+func scanRelation(nodes []planNode, at int) string {
+	if nodes[at].NodeType != "Bitmap Index Scan" {
+		return nodes[at].RelationName
+	}
+	heap := bitmapHeapScanOf(nodes, at)
+	if heap < 0 {
+		return ""
+	}
+	return nodes[heap].RelationName
+}
+
+// bitmapHeapScanOf is the position in nodes, planNodes' walk, of the "Bitmap Heap Scan" whose
+// bitmap the "Bitmap Index Scan" at position at feeds, directly or through the "BitmapAnd" and
+// "BitmapOr" nodes that combine it with other bitmaps, and -1 where it feeds none. A scan's bitmap
+// is its one child of parent relationship Outer, and a BitmapAnd or BitmapOr holds the bitmaps it
+// combines as its children of parent relationship Member, so the index scan climbs Member children
+// to an Outer child of a Bitmap Heap Scan (BitmapHeapScans).
+func bitmapHeapScanOf(nodes []planNode, at int) int {
+	for at >= 0 && nodes[at].ParentRelationship == "Member" {
+		at = nodes[at].parent
+	}
+	if at < 0 || nodes[at].ParentRelationship != "Outer" {
+		return -1
+	}
+	heap := nodes[at].parent
+	if heap < 0 || nodes[heap].NodeType != "Bitmap Heap Scan" {
+		return -1
+	}
+	return heap
 }
 
 // Scan is one node of a plan that reads a relation: which relation, through which index (empty
@@ -271,6 +331,46 @@ func Scans(t testing.TB, planJSON json.RawMessage) []Scan {
 		})
 	}
 	return scans
+}
+
+// ScanRead is one node of an analyzed plan that reads a relation (ScanReads): the node, the
+// relation it reads, and RowsRead, the rows it read of it, Loops × (Rows + RowsRemovedByFilter +
+// RowsRemovedByIndexRecheck): every row it answered and every row its Filter or a bitmap heap
+// scan's recheck removed, over every time it ran. A scan that answers a handful of rows can read
+// thousands and filter them away, so a read held to reading only the rows it answers for is held
+// to a bound on RowsRead rather than on Rows.
+type ScanRead struct {
+	Node     Node
+	Relation string
+	RowsRead float64
+}
+
+// String names the read as a test's log cites it: the node, the rows it read and their relation.
+func (r ScanRead) String() string {
+	return fmt.Sprintf("%s read %.0f rows of %s", r.Node, r.RowsRead, r.Relation)
+}
+
+// ScanReads is every node of planJSON — one "Plan" node of `EXPLAIN (ANALYZE, FORMAT JSON)`'s
+// top-level array — that reads a relation, at any depth, in the order the walk meets them, each
+// with the rows it read (ScanRead): every node that names a relation, as Scans reads them, and
+// every "Bitmap Index Scan", read as a read of the relation its bitmap heap scan reads
+// (scanRelation), so a bound on a relation's reads holds the index half of a bitmap scan of it
+// too.
+func ScanReads(t testing.TB, planJSON json.RawMessage) []ScanRead {
+	t.Helper()
+	nodes := planNodes(t, planJSON)
+	var reads []ScanRead
+	for at, node := range nodes {
+		relation := scanRelation(nodes, at)
+		if relation == "" {
+			continue
+		}
+		reads = append(reads, ScanRead{
+			Node: node.asNode(), Relation: relation,
+			RowsRead: node.ActualLoops * (node.ActualRows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck),
+		})
+	}
+	return reads
 }
 
 // Node is one node of a plan, whatever that node reads: its type, the relation, index and CTE
@@ -381,6 +481,87 @@ func Subtree(nodes []Node, root int) []int {
 	return subtree
 }
 
+// requireListReadOnce holds plan, one "Plan" node of `EXPLAIN (FORMAT JSON)`'s top-level array,
+// to reading the list its statement is given once, and fails t naming subject, the statement and
+// the plan under test, and printing the plan's Outline where it does not. A list is an array the
+// statement takes as a parameter and reads as rows: a "Function Scan" of unnest (one of
+// `unnest($1)` names the function, and one of `unnest($1, $2)`, of several arrays, names none).
+// The plan reads it once where
+//   - no scan of it, nor any read of a table, runs under a SubPlan, which runs once for each row
+//     that tests it, as `not in (select … from <the list>)` does;
+//   - no scan of it is on the inner side of a nested loop, which runs that side again for each
+//     row of its outer one;
+//   - the statement filters by it as a SetOp Except over it, which reads each side once, or as a
+//     hash or merge anti-join over it.
+//
+// A statement that tests each row against the array itself, as `<> all($1)` or `not (… =
+// any($1))` do, reads no list at all, and so filters by it as neither.
+func requireListReadOnce(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	nodes := planNodes(t, plan)
+	var lists []int
+	for i, node := range nodes {
+		if node.NodeType == "Function Scan" && (node.FunctionName == "" || node.FunctionName == "unnest") {
+			lists = append(lists, i)
+		}
+	}
+	for i, node := range nodes {
+		if node.subplan != "" && (slices.Contains(lists, i) || node.RelationName != "") {
+			t.Errorf("%s: %s runs under %s, once for each row that tests it:\n%s", subject, outlineName(node), node.subplan, Outline(t, plan))
+		}
+	}
+	filtered := false
+	for top, node := range nodes {
+		except := node.NodeType == "SetOp" && node.Command == "Except"
+		anti := (node.NodeType == "Hash Join" || node.NodeType == "Merge Join") && (node.JoinType == "Anti" || node.JoinType == "Right Anti")
+		for _, list := range lists {
+			side := childOn(nodes, list, top)
+			if side < 0 {
+				continue
+			}
+			if node.NodeType == "Nested Loop" && nodes[side].ParentRelationship == "Inner" {
+				t.Errorf("%s: %s is on the inner side of a nested loop, which runs it again for each row of the outer one:\n%s",
+					subject, outlineName(nodes[list]), Outline(t, plan))
+			}
+			filtered = filtered || except || anti
+		}
+	}
+	if !filtered {
+		t.Errorf("%s: the statement filters by its list as neither a SetOp Except over it nor a hash or merge anti-join (it reads %d scans of a list):\n%s",
+			subject, len(lists), Outline(t, plan))
+	}
+}
+
+// childOn is the child of nodes[top] that nodes[i] is under, i itself where it is that child, or
+// -1 where it is not under top.
+func childOn(nodes []planNode, i, top int) int {
+	for ; i >= 0; i = nodes[i].parent {
+		if nodes[i].parent == top {
+			return i
+		}
+	}
+	return -1
+}
+
+// RequireStatementReadsListOnce explains statement in tx, which its caller set up as the write
+// that runs it does, twice: with arguments, and under the generic plan a statement pgx caches can
+// settle on after its fifth run (GenericPlan, prepared with parameters and explained with
+// literals). It holds each plan to reading its list once (requireListReadOnce), naming name, and
+// logs both plans' Outline.
+func RequireStatementReadsListOnce(t testing.TB, ctx context.Context, tx pgx.Tx, name, statement string, arguments []any,
+	parameters, literals []string) {
+	t.Helper()
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain %s: %v", name, err)
+	}
+	valued := OnePlan(t, raw)
+	generic := GenericPlan(t, ctx, tx, pgx.Identifier{name}.Sanitize(), statement, parameters, literals)
+	requireListReadOnce(t, valued, name+" with the values")
+	requireListReadOnce(t, generic, name+" under the generic plan")
+	t.Logf("%s, with the values:\n%s\nunder the generic plan:\n%s", name, Outline(t, valued), Outline(t, generic))
+}
+
 // Outline is plan's nodes, one a line, each indented under the node it is directly under: its
 // side of that node, its type, its kind of join or set operation, what it reads under which name,
 // and the subplan it runs under. It is what a test logs of a plan it judges by its shape, and
@@ -401,9 +582,24 @@ func Outline(t testing.TB, plan json.RawMessage) string {
 	return strings.Join(lines, "\n")
 }
 
-// outlineName names node as Outline cites it: its type, its kind of join or set operation, the
-// relation, function or CTE it reads and the name the statement gives that, and the subplan it
-// runs under.
+// LogPlan logs plan under label for a test that judges it: the shared buffers its top node, and so
+// the whole statement, hit and read and their total, its Outline, and each index scan with its
+// condition (IndexScans).
+func LogPlan(t testing.TB, label string, plan json.RawMessage) {
+	t.Helper()
+	top := planNodes(t, plan)[0]
+	var scans []string
+	for _, scan := range IndexScans(t, plan) {
+		scans = append(scans, fmt.Sprintf("%s: %s", scan, cmp.Or(scan.Cond, "no index condition")))
+	}
+	hit, read := top.SharedHitBlocks, top.SharedReadBlocks
+	t.Logf("%s: top-node shared buffers hit=%.0f read=%.0f total=%.0f\n%s\n%s",
+		label, hit, read, hit+read, Outline(t, plan), strings.Join(scans, "\n"))
+}
+
+// outlineName names node as Outline and requireListReadOnce cite it: its type, its kind of join
+// or set operation, the relation, function or CTE it reads and the name the statement gives that,
+// and the subplan it runs under.
 func outlineName(node planNode) string {
 	name := node.NodeType
 	if node.JoinType != "" {
@@ -479,14 +675,8 @@ func BitmapHeapScans(t testing.TB, planJSON json.RawMessage, relation string) []
 		if node.NodeType != "Bitmap Index Scan" {
 			continue
 		}
-		top := position
-		for nodes[top].ParentRelationship == "Member" {
-			top = nodes[top].parent
-		}
-		if nodes[top].ParentRelationship == "Outer" {
-			if at, ok := scanAt[nodes[top].parent]; ok {
-				scans[at].BitmapIndexScans = append(scans[at].BitmapIndexScans, node.asNode())
-			}
+		if at, ok := scanAt[bitmapHeapScanOf(nodes, position)]; ok {
+			scans[at].BitmapIndexScans = append(scans[at].BitmapIndexScans, node.asNode())
 		}
 	}
 	return scans
@@ -615,6 +805,14 @@ func (k *IndexKeys) RequireIndexKeyed(t testing.TB, plan json.RawMessage, index,
 	}
 }
 
+// Session is what GenericPlan and AnalyzedGenericPlan need of their connection: a way to open a
+// transaction, and to run a statement outside the one it opens. Both a *pgxpool.Conn and a pgx.Tx
+// are one.
+type Session interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
 // GenericPlan is the plan Postgres builds for statement without knowing the values it will be
 // executed with, the plan a prepared statement settles on. It is the plan at risk: an index
 // whose eligibility depends on the bound value is lost there, and a fixture small enough for a
@@ -626,10 +824,14 @@ func (k *IndexKeys) RequireIndexKeyed(t testing.TB, plan json.RawMessage, index,
 // the planner can hash or merge a whole relation into needs those two off as well. The prepared
 // statement outlives the transaction that explains it and is deallocated by name on connection,
 // the one connection that holds it.
+//
+// connection is a pooled connection, or a transaction its caller holds open: Begin on a
+// transaction is a savepoint of it, so the plan is read under the settings that transaction set
+// as well as settings, and the forced mode then lasts to that transaction's end.
 func GenericPlan(
 	t testing.TB,
 	ctx context.Context,
-	connection *pgxpool.Conn,
+	connection Session,
 	name, statement string,
 	parameters, literals []string,
 	settings ...string,
@@ -647,7 +849,7 @@ func GenericPlan(
 func AnalyzedGenericPlan(
 	t testing.TB,
 	ctx context.Context,
-	connection *pgxpool.Conn,
+	connection Session,
 	name, statement string,
 	parameters, literals []string,
 	settings ...string,
@@ -737,7 +939,7 @@ func RequireControlFails(t testing.TB, subject, control, cannotTell string, plan
 func explainGenericPlan(
 	t testing.TB,
 	ctx context.Context,
-	connection *pgxpool.Conn,
+	connection Session,
 	options string,
 	commit bool,
 	name, statement string,

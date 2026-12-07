@@ -45,13 +45,17 @@ import (
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
 // natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions the hub runs, into its own temporary directory, and a tool that does not install
-// fails the test. The chart is the vendored archive, so no test reaches the chart repository.
+// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
+// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
+// repository.
 //
 // The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
 // (values.yaml: container.image.tag 2.15.1-alpine, reloader.image.tag 0.24.0,
-// promExporter.image.tag 0.20.2), the versions the hub's pinned images hold.
+// promExporter.image.tag 0.20.2). So these tests run nats-server 2.15.1, the chart's default and
+// the release packages/envoy/go.mod links; a deployment's natsImage may pin a later 2.15 release in
+// its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
+// of the rendered authorization, not by these.
 const (
 	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
@@ -59,8 +63,7 @@ const (
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
 
 	// clusteredHubChartSHA256 is the SHA-256 the chart index
-	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1, whose
-	// archive is vendored in testdata.
+	// (https://nats-io.github.io/k8s/helm/charts/index.yaml) publishes for nats 2.15.1.
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
@@ -179,10 +182,7 @@ func newLiveHubKeys(t *testing.T) liveHubKeys {
 	return keys
 }
 
-// renderClusteredHubArgs renders the hub's chart for args, whose users hold keys: it runs the hub
-// under the mocks for args, writes the values its chart registration holds to a file, and runs helm
-// template on the vendored archive of the chart and version the registration names, under its
-// release name and namespace, after checking the archive's SHA-256.
+// renderClusteredHubArgs uses the same registered inputs as the Kubernetes provider.
 func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredNatsHubArgs) *clusteredHubRender {
 	t.Helper()
 	settings, err := gcp.ResolveClusteredNatsHub(args)
@@ -191,7 +191,8 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 	m := runClusteredHub(t, args)
 	chart := m.One(t, chartType)
 	release, namespace := chart.Inputs["name"].StringValue(), chart.Inputs["namespace"].StringValue()
-	archive := filepath.Join("testdata", chart.Inputs["chart"].StringValue()+"-"+chart.Inputs["version"].StringValue()+".tgz")
+	archive := chart.Inputs["chart"].StringValue()
+	require.True(t, filepath.IsAbs(archive), "the Kubernetes provider needs an absolute path to the bundled chart")
 	require.Equal(t, clusteredHubChartSHA256, fileSHA256(t, archive), "%s is the archive the chart index publishes", archive)
 
 	r := &clusteredHubRender{
@@ -276,26 +277,6 @@ func (r *clusteredHubRender) container(t *testing.T, name string) map[string]any
 	return podContainer(t, dig(t, r.one(t, "StatefulSet", r.release), "spec", "template").(map[string]any), name)
 }
 
-// dig is the value at path in v, each step a key of an object or an index of an array, failing
-// the test when a step is missing.
-func dig(t *testing.T, v any, path ...any) any {
-	t.Helper()
-	for i, step := range path {
-		switch key := step.(type) {
-		case string:
-			object, ok := v.(map[string]any)
-			require.True(t, ok, "%v is an object", path[:i])
-			v, ok = object[key]
-			require.True(t, ok, "%v is set", path[:i+1])
-		case int:
-			array, ok := v.([]any)
-			require.True(t, ok && key < len(array), "%v has an item %d", path[:i], key)
-			v = array[key]
-		}
-	}
-	return v
-}
-
 // stringMap is v, a YAML object of strings, as a map of strings.
 func stringMap(t *testing.T, v any) map[string]string {
 	t.Helper()
@@ -328,6 +309,7 @@ func stringList(t *testing.T, v any) []string {
 // that includes it, clusters and runs JetStream within the store size; the budget; and the client
 // Service, on the nats port alone. No nats-box Deployment and no test Pod.
 func TestClusteredNatsHubChart(t *testing.T) {
+	t.Parallel()
 	r := renderClusteredHub(t)
 	s := r.settings
 	t.Logf("chart archive %s sha256 %s", r.archive, clusteredHubChartSHA256)
@@ -441,6 +423,7 @@ type hubServer struct {
 	// through a proxy.
 	routeURLs []string
 	proc      *cmdtest.Process
+	reloader  *cmdtest.Process
 }
 
 // newHubServer is a server named name of the pods r renders, on natsConf and r's auth.conf, as the
@@ -626,6 +609,7 @@ func autobindReuseOff(path string) error {
 // setting it cannot read. The absent row fails when a missing file is an error, as it was before;
 // the 1 and unreadable rows fail when the check accepts whatever it reads.
 func TestTheReservationsCheckReadsAMissingAutobindSettingAsZero(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	setting := func(name, value string) string {
 		path := filepath.Join(dir, name)
@@ -670,6 +654,7 @@ func reservePort(t *testing.T) int {
 // when the reservation leaves IPV6_V6ONLY on, the server rows when it drops SO_REUSEADDR or
 // listens, and the dial too when it listens.
 func TestReservedPortTakesAServerAndNoOtherBind(t *testing.T) {
+	t.Parallel()
 	port := reservePorts(t, 1)[0]
 	for _, other := range []struct {
 		name   string
@@ -679,10 +664,7 @@ func TestReservedPortTakesAServerAndNoOtherBind(t *testing.T) {
 		{"127.0.0.1", syscall.AF_INET, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}},
 		{"::", syscall.AF_INET6, &syscall.SockaddrInet6{Port: port}},
 	} {
-		fd, err := syscall.Socket(other.family, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
-		require.NoError(t, err)
-		err = syscall.Bind(fd, other.addr)
-		_ = syscall.Close(fd)
+		err := bindWithoutReuse(t, other.family, other.addr)
 		require.ErrorIs(t, err, syscall.EADDRINUSE, "a bind of %s:%d without SO_REUSEADDR beside the reservation", other.name, port)
 	}
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
@@ -697,6 +679,20 @@ func TestReservedPortTakesAServerAndNoOtherBind(t *testing.T) {
 		require.NoError(t, listener.Close())
 	}
 	t.Logf("reserved port %d: binds without SO_REUSEADDR refused on 127.0.0.1 and ::, a dial refused, and a Go listener bound it twice", port)
+}
+
+// bindWithoutReuse attempts a plain bind without letting a concurrent fork inherit the socket.
+func bindWithoutReuse(t *testing.T, family int, addr syscall.Sockaddr) error {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socket(family, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+	require.NoError(t, err)
+	defer syscall.Close(fd)
+	return syscall.Bind(fd, addr)
 }
 
 // reservePortsOn returns n TCP ports the kernel chose on host, an IPv4 address, each reserved as
@@ -728,6 +724,7 @@ func reservePortsOn(t *testing.T, host string, n int) []int {
 // server's exit. The every-address row fails when the reservation is on another address, the
 // server rows when it drops SO_REUSEADDR or listens, and the dial too when it listens.
 func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
+	t.Parallel()
 	host := testport.LoopbackIP().String()
 	port := reservePortsOn(t, host, 1)[0]
 	at := func(ip net.IP) *syscall.SockaddrInet4 {
@@ -742,10 +739,7 @@ func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 		{host, at(net.ParseIP(host))},
 		{"0.0.0.0", at(net.IPv4zero)},
 	} {
-		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
-		require.NoError(t, err)
-		err = syscall.Bind(fd, other.addr)
-		_ = syscall.Close(fd)
+		err := bindWithoutReuse(t, syscall.AF_INET, other.addr)
 		require.ErrorIs(t, err, syscall.EADDRINUSE, "a bind of %s:%d without SO_REUSEADDR beside the reservation", other.name, port)
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(port))
@@ -805,7 +799,10 @@ func (s *hubServer) monitorJSON(path string, into any) error {
 	return getJSON("http://"+net.JoinHostPort(s.host, strconv.Itoa(s.monitor))+path, into)
 }
 
-var monitorClient = &http.Client{Timeout: 2 * time.Second}
+var monitorClient = &http.Client{
+	Transport: http.DefaultTransport.(*http.Transport).Clone(),
+	Timeout:   2 * time.Second,
+}
 
 func getJSON(url string, into any) error {
 	resp, err := monitorClient.Get(url)
@@ -997,13 +994,6 @@ func writeAtomically(t *testing.T, path, text string) {
 	require.NoError(t, os.Rename(tmp, path))
 }
 
-// promSeries is one series of an exporter's scrape.
-type promSeries struct {
-	name   string
-	labels map[string]string
-	value  float64
-}
-
 var promLabel = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)
 
 // scrape reads every series the exporter on port serves.
@@ -1119,6 +1109,7 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 // no reconnect, while a session-user change is refused by every server's reload and takes effect
 // only on a restart, which is why the hub rolls its pods for one.
 func TestClusteredNatsHubCluster(t *testing.T) {
+	t.Parallel()
 	r := renderClusteredHub(t)
 	bin := t.TempDir()
 	tools := installTools(t, bin,
@@ -1568,15 +1559,34 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// (d) The reloader, with the chart's arguments, beside each server: a users change applies
 	// with no restart and no reconnect.
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
-	pids := make([]int, len(servers))
-	for i, s := range servers {
-		pids[i] = s.proc.Cmd.Process.Pid
+	startReloader := func(s *hubServer) *cmdtest.Process {
+		t.Helper()
+		pid := s.proc.Cmd.Process.Pid
 		// The chart's arguments with the pid file's emptyDir, /var/run/nats/, and the
 		// ConfigMap's mount, /etc/nats-config/, replaced by the server's directory.
 		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
 		p := startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		p.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pids[i]))
-		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pids[i])
+		p.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
+		return p
+	}
+	pids := make([]int, len(servers))
+	for i, s := range servers {
+		pids[i] = s.proc.Cmd.Process.Pid
+		s.reloader = startReloader(s)
+	}
+	restartPod := func(s *hubServer) {
+		t.Helper()
+		// An annotation change rolls the pod's reloader too. nack v0.24.0's reload rereads the
+		// PID file on every attempt, so a delayed file event or retry can signal a later server.
+		// Reap the old reloader before stopping its server. The fresh reloader starts only once
+		// the new server listens; its ready line confirms the current PID and config hashes.
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.proc.Terminate(t)
+		s.proc.WaitExit(t, "SIGTERM")
+		s.start(t)
+		s.reloader = startReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,
@@ -1694,9 +1704,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Logf("(e) %s still makes a client with no credential the previous session user %s and admits live-host", s.name, r.keys.sessionKey)
 	}
 	restarted := servers[0]
-	restarted.proc.Terminate(t)
-	restarted.proc.WaitExit(t, "SIGTERM")
-	restarted.start(t)
+	restartPod(restarted)
 	var user string
 	within(t, 30*time.Second, restarted.name+" admits a client with no credential after its restart", func() error {
 		conn, err := testnats.ConnectSeed(t, restarted.url(), "")
@@ -1727,12 +1735,23 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	storeRefusals := restarted.count(storeRefusal)
 	writeAtomically(t, natsConfPath, lowered)
 	writeAtomically(t, filepath.Join(restarted.dir, clusteredHubAuthConfKey), liveAuthConf(t, withAddedNewSession))
-	// The server's own SIGHUP, as the reloader sends it: the reloader may still name the pid the
-	// server had before (e)'s restart.
+	// Signal after both files are in place so this reload reads the lower store together with
+	// the users change; the real reloader also watches both files.
 	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
 	within(t, 30*time.Second, restarted.name+" refuses the lower max_file_store", func() error {
 		if restarted.count(storeRefusal) == storeRefusals {
 			return errors.New("no refusal yet")
+		}
+		return nil
+	})
+	// The first refusal may be from an automatic reload between the two file replacements.
+	// nats-server v2.15.1 handles SIGHUP reloads serially (server/signal.go: handleSignals),
+	// so require another refusal after both files are in place before checking the users change.
+	storeRefusals = restarted.count(storeRefusal)
+	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
+	within(t, 30*time.Second, restarted.name+" refuses the lower max_file_store with both files replaced", func() error {
+		if restarted.count(storeRefusal) <= storeRefusals {
+			return errors.New("no later refusal yet")
 		}
 		return nil
 	})
@@ -1742,9 +1761,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	require.ErrorIs(t, err, natsgo.ErrAuthorization, "the users change written beside the lower store is not applied")
 	t.Logf("(f) %s refused the reload of a lower max_file_store (%q) and with it the users change beside it: live-added is refused", restarted.name, storeRefusal)
-	restarted.proc.Terminate(t)
-	restarted.proc.WaitExit(t, "SIGTERM")
-	restarted.start(t)
+	restartPod(restarted)
 	within(t, 30*time.Second, restarted.name+" admits live-added after its restart", func() error {
 		conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
 		if err != nil {

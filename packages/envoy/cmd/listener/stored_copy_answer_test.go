@@ -19,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -153,7 +154,11 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 
 	t.Run("case: a send to an unresponsive session sent again after its connection closed under it is counted as stored", func(t *testing.T) {
 		server, uri := testnats.Start(t)
-		d, now := stalledSessionsRigOn(t, uri)
+		// The row freezes the server and closes the connection under the send, so the client's own
+		// bounds, its start's hang guard at the bus's 36 s among them (bus.WithStartHangGuard(0)), its
+		// acknowledgement wait (a stored publish's bound and a publish window's wait for the stream)
+		// and the bus's request wait run on the machine's clock.
+		d, now := stalledSessionsRigOn(t, uri, bus.WithClock(clock.Real()), bus.WithStartHangGuard(0), bus.WithPublishAcknowledgementClock(clock.Real()), bus.WithRequestWait(0))
 		const target = "ses_resent_unresponsive"
 		register(t, d, target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 		now.advance(90 * time.Second)
@@ -184,29 +189,25 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 // recorded stored_copy_unreadable: a role forward the stream acknowledges as a duplicate with no
 // sequence (bus.ErrDuplicateWithoutSequence, as a forward's Wait names it). The control is a role
 // forward the stream never acknowledges, which is tried again until the send's window ends and
-// answered 504 delivery_failed, on the listener's fake clock: the row moves the clock past the
-// pause before the retry once the pause is armed on it, waits for the retry, then moves it to the
-// window's end once that is armed on it.
+// answered 504 delivery_failed, on the listener's fake clock: the row waits for the retry, then
+// moves the clock to the window's end once that is armed on it.
 //
 // A role send whose earlier forward failed with no refusal may have stored the copy a later
 // verdict names, so the stored-copy 503 that follows says maybe_stored, whether the verdict names
 // no sequence or a copy that cannot be read, as the send and topic routes' does after a resend.
 // The controls are the same two verdicts on a send's first forward, which carry no code.
 //
-// The rows after the control hold every reading of time on the role send's path to the
-// listener's clock (publishHandler, sendToRole), on a fake started an hour ahead of the wall
-// clock, with the reads the send's window and its first resolution's budget bound held at their
-// calls (publish_window_test.go's heldRead) until their context ends:
-//   - a forward is handed what is left of the caller's own earlier deadline, read on the clock
-//     (its control, a send with no caller deadline, is handed roleForwardTimeout), and the send's
-//     delivery line logs as elapsed the clock's advance from the arrival to the answer;
-//   - a retry's resolution held in progress ends with the window's own cause;
-//   - the retry pause runs on the clock, so the retry's forward is handed exactly what is left of
-//     the window after it;
-//   - the first resolution's deadline is the arrival plus sendRequestBudget on the clock, and ends
-//     a claim read held in progress with its own cause, as the 503 of
+// The rows after the control hold the role send's window and its first resolution's budget on
+// the listener's clock (publishHandler, sendToRole), on a fake started an hour ahead of the wall
+// clock, with the reads they bound held at their calls (publish_window_test.go's heldRouteRead)
+// until their context ends, and read the moment each deadline ends its read
+// (heldRouteRead.requireEndsAt):
+//   - a retry's resolution held in progress ends at the window's end, the arrival plus
+//     publishDeliveryWindow;
+//   - the first resolution's deadline is the arrival plus the route's budget
+//     (listenerSendRequestBudget), and ends a claim read held in progress there, as the 503 of
 //     TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls;
-//   - a stored-copy read held in progress ends with the window's own cause, as the stored-copy 503.
+//   - a stored-copy read held in progress ends at the window's end, as the stored-copy 503.
 func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	t.Parallel()
 	requireUnread := func(t *testing.T, what string, status int, retryAfter string, raw string, outcome any) {
@@ -315,7 +316,7 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		return role
 	}
 	// unstored answers every forward as the stream never acknowledging it.
-	unstored := func(forwardCall) (bus.StoredAck, error) { return bus.StoredAck{}, bus.ErrForwardNotStored }
+	unstored := func() (bus.StoredAck, error) { return bus.StoredAck{}, bus.ErrForwardNotStored }
 
 	t.Run("control: a role forward the stream never acknowledges is tried again and answered 504 when the window ends", func(t *testing.T) {
 		start := time.Now().Add(time.Hour)
@@ -323,10 +324,8 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		forwards := rig.gateForwards(unstored)
 		publish := rig.startPublish(t, fake, postJSON("/v1/messages/publish", roleBody(t, "ses_no_copy_sender", heldRole(t))))
 		forwards.next(t, "the role send's first forward")
-		// The pause is armed on the listener's clock once the first forward returned:
-		// publishRetryPause past the arrival, since the fake has not moved.
-		fake.AwaitArmedAt(t, "the pause before the role send's retry", start.Add(publishRetryPause))
-		fake.Set(start.Add(publishRetryPause))
+		// The pause before the retry (publishRetryPause) is on the real clock, so the retry comes
+		// with no move of the fake.
 		forwards.next(t, "the role send's second forward, its retry")
 		fake.AwaitArmedAt(t, "the end of the role send's window", start.Add(publishDeliveryWindow))
 		fake.Set(start.Add(publishDeliveryWindow))
@@ -338,89 +337,28 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		}
 	})
 
-	// The caller's deadline, a wall moment an hour away as the fake reads it, ends the window 3 s
-	// after the arrival; with none, the window's own 4 s end it. The clock moves 1.5 s while the
-	// handler waits for the body, before the first forward starts, and 250 ms more while that
-	// forward is held.
-	for _, row := range []struct {
-		name            string
-		callerDeadline  time.Duration
-		handed, elapsed time.Duration
-	}{
-		{"case: a forward is handed what is left of the caller's own deadline on the listener's clock", 3 * time.Second, 1500 * time.Millisecond, 1750 * time.Millisecond},
-		{"control: with no caller deadline a forward is handed roleForwardTimeout", 0, roleForwardTimeout, 1750 * time.Millisecond},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			start := time.Now().Add(time.Hour)
-			fake := rig.onFakeClock(t, start)
-			forwards := rig.holdForwards()
-			request, body := pipedPublish()
-			if row.callerDeadline > 0 {
-				ctx, cancel := context.WithDeadline(context.Background(), start.Add(row.callerDeadline))
-				t.Cleanup(cancel)
-				request = request.WithContext(ctx)
-			}
-			publish := rig.startPublish(t, fake, request, body.end, forwards.release)
-			testwait.Receive(t, "the handler's first read of the body, after its arrival", body.read)
-			fake.Set(start.Add(1500 * time.Millisecond))
-			body.send(roleBody(t, "ses_window_sender_"+id.New(), heldRole(t)))
-			if first := forwards.next(t, "the role send's first forward"); first.timeout != row.handed {
-				t.Fatalf("the first forward was handed %s, want %s", first.timeout, row.handed)
-			}
-			fake.Set(start.Add(row.elapsed))
-			forwards.answer(bus.StoredAck{Sequence: 1}, nil)
-			answer := publish.answer(t)
-			answer.requireStatus(t, "a role send whose forward the stream stored", http.StatusOK)
-			lines := linesIn(rig.harness.logs.String(), "listener publish role send", map[string]any{"event_id": answer.EventID})
-			if len(lines) != 1 || lines[0]["elapsed"] != row.elapsed.String() {
-				t.Fatalf("the send logged %v, want one delivery line whose elapsed is %s, the listener's clock's advance from the arrival to the answer", lines, row.elapsed)
-			}
-		})
-	}
-
 	t.Run("case: a retry's resolution held in progress ends with the window", func(t *testing.T) {
 		start := time.Now().Add(time.Hour)
 		fake := rig.onFakeClock(t, start)
 		rig.gateForwards(unstored)
-		read := newHeldRead()
+		read := newHeldRouteRead()
 		rig.deps.claimStore = &heldClaims{claims: rig.deps.registry, from: 2, held: read}
 		t.Cleanup(func() { rig.deps.claimStore = nil })
 		publish := rig.startPublish(t, fake, postJSON("/v1/messages/publish", roleBody(t, "ses_window_sender_"+id.New(), heldRole(t))))
-		fake.AwaitArmedAt(t, "the pause before the role send's retry", start.Add(publishRetryPause))
-		fake.Set(start.Add(publishRetryPause))
 		read.awaitStarted(t, "the retry's claim read", publish.served)
-		fake.AwaitArmedAt(t, "the end of the role send's window, while the retry's claim read is held", start.Add(publishDeliveryWindow))
-		fake.Set(start.Add(publishDeliveryWindow))
-		read.requireEndedWith(t, "the retry's claim read", errPublishDeliveryWindowEnded)
+		read.requireEndsAt(t, fake, "the retry's claim read", "the end of the role send's window, the arrival plus publishDeliveryWindow", start.Add(publishDeliveryWindow))
 		answer := publish.answer(t)
 		answer.requireStatus(t, "a role send whose window ended under its retry's resolution", http.StatusGatewayTimeout)
 		answer.requireOutcome(t, "a role send whose window ended under its retry's resolution", outcomeDeliveryFailed)
 	})
 
-	t.Run("case: the retry's forward is handed exactly what is left of the window after the pause on the listener's clock", func(t *testing.T) {
-		start := time.Now().Add(time.Hour)
-		fake := rig.onFakeClock(t, start)
-		forwards := rig.holdForwards()
-		publish := rig.startPublish(t, fake, postJSON("/v1/messages/publish", roleBody(t, "ses_window_sender_"+id.New(), heldRole(t))), forwards.release)
-		forwards.next(t, "the role send's first forward")
-		fake.Set(start.Add(3650 * time.Millisecond))
-		forwards.answer(bus.StoredAck{}, bus.ErrForwardNotStored)
-		fake.AwaitArmedAt(t, "the pause before the role send's retry, publishRetryPause past the first forward's return", start.Add(3750*time.Millisecond))
-		fake.Set(start.Add(3750 * time.Millisecond))
-		if retry := forwards.next(t, "the role send's retry"); retry.timeout != 250*time.Millisecond {
-			t.Fatalf("the retry's forward was handed %s, want the 250ms left of the window", retry.timeout)
-		}
-		forwards.answer(bus.StoredAck{Sequence: 1}, nil)
-		publish.answer(t).requireStatus(t, "a role send whose retry the stream stored", http.StatusOK)
-	})
-
 	// The arrival is read before the body, and the sender stamp and the first resolution after
 	// it, so with the clock moved 250 ms while the handler waits for the body, a budget begun at
-	// any later step would end past the arrival plus sendRequestBudget.
-	t.Run("case: the first resolution ends at the arrival plus sendRequestBudget on the listener's clock", func(t *testing.T) {
+	// any later step would end past the arrival plus the route's budget.
+	t.Run("case: the first resolution ends at the arrival plus the route's budget on the listener's clock", func(t *testing.T) {
 		start := time.Now().Add(time.Hour)
 		fake := rig.onFakeClock(t, start)
-		read := newHeldRead()
+		read := newHeldRouteRead()
 		rig.deps.claimStore = &heldClaims{claims: rig.deps.registry, from: 1, held: read}
 		t.Cleanup(func() { rig.deps.claimStore = nil })
 		request, body := pipedPublish()
@@ -430,9 +368,7 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		role := heldRole(t)
 		body.send(roleBody(t, "ses_window_sender_"+id.New(), role))
 		read.awaitStarted(t, "the first resolution's claim read", publish.served)
-		fake.AwaitArmedAt(t, "the first resolution's deadline, the arrival plus sendRequestBudget", start.Add(sendRequestBudget))
-		fake.Set(start.Add(sendRequestBudget))
-		read.requireEndedWith(t, "the first resolution's claim read", errFirstResolutionBudgetSpent)
+		read.requireEndsAt(t, fake, "the first resolution's claim read", "the first resolution's deadline, the arrival plus the route's budget", start.Add(listenerSendRequestBudget))
 		answer := publish.answer(t)
 		if answer.status != http.StatusServiceUnavailable || answer.retryAfter != "1" ||
 			!strings.HasPrefix(answer.Error, busUnansweredPrefix) || !strings.Contains(answer.Error, "read role "+role+"'s claim") {
@@ -441,18 +377,16 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 		}
 	})
 
-	t.Run("case: a stored-copy read held in progress ends with the window as the stored-copy 503", func(t *testing.T) {
+	t.Run("case: a stored-copy read held in progress ends at the window's end as the stored-copy 503", func(t *testing.T) {
 		start := time.Now().Add(time.Hour)
 		fake := rig.onFakeClock(t, start)
-		forwards := rig.gateForwards(func(forwardCall) (bus.StoredAck, error) { return bus.StoredAck{Sequence: 7, Duplicate: true}, nil })
-		read := newHeldRead()
+		forwards := rig.gateForwards(func() (bus.StoredAck, error) { return bus.StoredAck{Sequence: 7, Duplicate: true}, nil })
+		read := newHeldRouteRead()
 		rig.deps.storedCopyReader = heldStoredReader{reader: rig.deps.client, held: read}
 		t.Cleanup(func() { rig.deps.storedCopyReader = nil })
 		publish := rig.startPublish(t, fake, postJSON("/v1/messages/publish", roleBody(t, "ses_window_sender_"+id.New(), heldRole(t))))
 		read.awaitStarted(t, "the read of the copy the duplicate verdict names", publish.served)
-		fake.AwaitArmedAt(t, "the end of the role send's window, while the stored-copy read is held", start.Add(publishDeliveryWindow))
-		fake.Set(start.Add(publishDeliveryWindow))
-		read.requireEndedWith(t, "the stored-copy read", errPublishDeliveryWindowEnded)
+		read.requireEndsAt(t, fake, "the stored-copy read", "the end of the role send's window, the arrival plus publishDeliveryWindow", start.Add(publishDeliveryWindow))
 		answer := publish.answer(t)
 		requireUnread(t, "a role send whose stored-copy read the window ended", answer.status, answer.retryAfter, answer.raw, answer.line["outcome"])
 		requireCode(t, "a role send whose stored-copy read the window ended", answer, "")

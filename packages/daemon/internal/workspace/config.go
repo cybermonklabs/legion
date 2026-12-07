@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -57,9 +58,9 @@ const (
 const CloneTimeout = 30 * time.Minute
 
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
-// repository's tree into a workspace that holds none — which is the issue's checkout alone today
-// (`jj sparse reset`, Provision), so the next such command takes this constant rather than a third
-// one. One write of the largest repository a project then worked in,
+// repository's tree into a workspace that holds none — which is the issue's checkout (`jj sparse
+// reset`, Provision) and a task's (ProvisionTask), so the next such command takes this constant
+// rather than one of its own. One write of the largest repository a project then worked in,
 // example-org/oss-verify-proofs-internal, 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
 // in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
 // measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
@@ -150,6 +151,11 @@ type Request struct {
 	// CheckoutTimeout; a test sets a short one to prove the checkout is bounded by this and not by
 	// the runner's slow-command budget.
 	CheckoutBound time.Duration
+	// Steps, when set, is the step clock of the provision (Steps): Provision begins its own steps
+	// on it, and hands it to the issue pod's fill, which begins the fill's. workspace-init's
+	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it nil,
+	// which logs nothing, so a pane's provision gains no line.
+	Steps *Steps
 }
 
 // checkoutPlace waits for one of request's checkout places (CheckoutSlot) and returns its release;
@@ -195,13 +201,16 @@ func (l *storeLock) unlock() {
 // workspace of, <state>/repos/github.com/<owner>/<repo> — under tmux the one every issue workspace
 // of the repository shares, under Kubernetes the issue pod's own on its own volume. Repo is the
 // repository, and DefaultBranch its default branch, which Provision sets from its request (Location
-// leaves it empty: no path depends on it).
+// leaves it empty: no path depends on it). TaskCopy reports whether this Workspace is a task's own
+// working copy beside its issue's (taskLocation, ProvisionTask), which has no default branch to
+// start at and whose bookmark refusals offer only ways out that keep the task's branch.
 type Workspace struct {
 	Dir           string
 	Bookmark      string
 	Clone         string
 	Repo          ghrepo.Repository
 	DefaultBranch string
+	TaskCopy      bool
 }
 
 // No runtime keeps the provisioning token from a tree agent with a boundary. In a Kubernetes issue
@@ -224,7 +233,15 @@ type Workspace struct {
 // is older. So no process provisioning starts holds a lock of the clone once it has returned. git
 // would read GIT_CONFIG_PARAMETERS (its `-c`) after the pins, so no process provisioning starts
 // inherits it.
-var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "0"}, {"maintenance.auto", "false"}}
+var pinnedGitConfig = slices.Concat([][2]string{{"core.hooksPath", "/dev/null"}}, noAutoMaintenance)
+
+// noAutoMaintenance is the git configuration under which a git starts none of git's automatic
+// maintenance, no `git maintenance run --auto` and no `git gc --auto`, whatever the repository's own
+// gc.auto, gc.autoPackLimit or maintenance.auto say, when git reads it after every file. Every
+// process provisioning starts reads it among the pins (pinnedGitConfig), a reviewer's git reads it
+// in its own clone (ReviewGitConfig), and an issue pod's clone holds it in its own configuration
+// (configureIssueCloneMaintenance).
+var noAutoMaintenance = [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}}
 
 // transportEnvironment is set on every process provisioning starts before the command's own
 // environment: git reaches a remote over https alone, so a url.<base>.insteadOf the tree wrote
@@ -232,26 +249,45 @@ var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "
 var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
+	// start starts each command (procgroup.Starter, never nil), which every caller names: the
+	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
+	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
+	// This package names none itself, so the start that reaps nothing never flows into a shim's
+	// program (internal/startwalk, which is not told one caller of a function from another).
+	start   procgroup.Starter
 	timeout time.Duration
 	// tools maps each command's name to the executable boot resolved for it.
 	tools map[string]string
 	// environ is the environment each child's is built from (Run), or nil for this process's own
 	// (os.Environ, read at each command).
 	environ []string
+	// enter, when set, is given each child's process attributes once its process group is set
+	// (procgroup.Configure), so the child starts in the namespaces it names (NewRunnerEntering).
+	enter func(*syscall.SysProcAttr)
 }
 
-// NewRunner returns the production process runner. The supplied timeout is applied to every
-// command separately, rather than bounding the whole provisioning sequence. Each child's
-// environment is built from this process's own.
-func NewRunner(timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{timeout: timeout, tools: tools}
+// NewRunner returns the production process runner, which starts each command with start
+// (execRunner.start). The supplied timeout is applied to every command separately, rather than
+// bounding the whole provisioning sequence. Each child's environment is built from this process's
+// own.
+func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools}
 }
 
 // NewRunnerIn is NewRunner whose children's environments are built from environ instead of this
 // process's: the environment `legion workspace-init` was handed, which a test of the command run
 // inside its test process hands it without changing that process's own.
-func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+}
+
+// NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
+// process attributes: a reviewer's role-init provisions the reviewer's own clone with each git and
+// jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
+// enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
+// power over the mounts that cover what no role may read.
+func NewRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -336,10 +372,13 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	// outlived the grace. After that, Wait normally returns an ordinary *exec.ExitError for the
 	// signaled process.
 	killed := procgroup.Configure(child)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
 	var stdout, stderr bytes.Buffer
 	child.Stdout = &stdout
 	child.Stderr = &stderr
-	err = child.Run()
+	err = procgroup.Run(child, r.start)
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
@@ -891,7 +930,13 @@ func runCheckedOnClone(ctx context.Context, run Runner, cloneDir string, args ..
 	return RunChecked(ctx, run, argv, nil, cloneDir)
 }
 
+// ensureFetchConfiguration writes the clone's jj settings, the step jj-configuration, and fetches
+// from GitHub: for an issue pod's kept clone its delta (fetchIssuePod), imported into jj
+// (jj-import) with the default branches tracked (jj-track); for a clone the issue pod's fill just
+// made, nothing more (issuePodClone fetched it); and for the tmux runtime's clone, the default
+// branch and the issue's.
 func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, source remote) error {
+	source.steps.Begin("jj-configuration")
 	setting, err := runCheckedOnClone(ctx, run, cloneDir, "config", "get", "git.abandon-unreachable-commits")
 	if err != nil {
 		return err
@@ -912,9 +957,11 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if err != nil {
 			return err
 		}
+		source.steps.Begin("jj-import")
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "git", "import"); err != nil {
 			return err
 		}
+		source.steps.Begin("jj-track")
 		for _, branch := range defaults {
 			if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(branch)); err != nil {
 				return err
@@ -953,6 +1000,17 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 // launcher directory, the image's /opt/legion/bin), and the value names no path of this machine's
 // that the clone would carry to another.
 const GitHubCredentialHelper = "!legion git-credential"
+
+var gitHubCredentialPairs = [][2]string{
+	{"credential.https://github.com.helper", ""},
+	{"credential.https://github.com.helper", GitHubCredentialHelper},
+	{"credential.https://github.com.useHttpPath", "true"},
+}
+
+// GitHubCredentialPairs returns a copy of the settings that select the GitHub credential helper
+// and make Git pass it the repository path. The sandbox puts the pairs in the role environment.
+// The leak guard passes them on the command line when it reads a push's destination.
+func GitHubCredentialPairs() [][2]string { return slices.Clone(gitHubCredentialPairs) }
 
 // ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
 // credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
@@ -1031,15 +1089,15 @@ func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error
 // Jujutsu command from starting automatic maintenance in its issue pod. The tmux shared clone is
 // intentionally unchanged.
 func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
-	return replaceCloneConfig(ctx, run, cloneDir, [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}})
+	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance, nil)
 }
 
-// replaceCloneConfig sets each of pairs in the shared clone's own configuration, in order, with
+// replaceCloneConfig sets each of pairs in cloneDir's own configuration, in order, with env and
 // --replace-all, so one line of each key stays whatever the file held.
-func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs [][2]string) error {
+func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs [][2]string, env []string) error {
 	for _, pair := range pairs {
 		argv := []string{"git", "--git-dir=" + cloneDir + "/.git", "config", "--replace-all", pair[0], pair[1]}
-		if _, err := RunChecked(ctx, run, argv, nil, cloneDir); err != nil {
+		if _, err := RunChecked(ctx, run, argv, env, cloneDir); err != nil {
 			return err
 		}
 	}
@@ -1060,13 +1118,15 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 // bound the pack-objects a push runs, which is why the last two are here. A pack's .idx is mapped
 // whole whatever these say.
 //
-// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from four
+// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from five
 // places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
 // gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
 // a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
-// own configuration (configurePackWindows), for the shared public leak check's git; and the
-// isolatedGit command prefix, which reads no system file (isolatedGitConfig).
+// own configuration (configurePackWindows), for the shared public leak check's git; the
+// isolatedGit command prefix, which reads no system file (isolatedGitConfig); and the GIT_CONFIG
+// pairs of the reviewer's own clone's provisioning (reviewProvisionEnv), whose git reads no system
+// file either, and whose fetch from origin takes isolatedGit (fetchFromOrigin).
 // The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
 // --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
 // this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
@@ -1098,7 +1158,7 @@ func PackWindowConfig() [][2]string { return slices.Clone(packWindowConfig) }
 // provision. --replace-all leaves one line of each key whatever the file held, a key a role set
 // twice included. The repository cache does not take them, for the reason configureCloneReads gives.
 func configurePackWindows(ctx context.Context, run Runner, cloneDir string) error {
-	return replaceCloneConfig(ctx, run, cloneDir, packWindowConfig)
+	return replaceCloneConfig(ctx, run, cloneDir, packWindowConfig, nil)
 }
 
 // configureCloneDefaultRepository marks origin as gh's default repository in the shared clone's

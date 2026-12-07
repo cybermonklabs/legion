@@ -10,8 +10,7 @@
  * refuses it, which an old server with no such route is one way of doing. A press the reader
  * stopped is no refusal - it may have marked the rows - so the list is read again instead.
  *
- * It takes no row out of the list. A thread stays in the Inbox, read or not, until it is
- * dismissed (`useInboxDismiss.ts`), as an email stays until it is archived.
+ * It takes no row out of the list. Reading and dismissing a thread are separate actions.
  */
 
 import { useQueryClient } from "@tanstack/react-query";
@@ -34,7 +33,7 @@ import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import type { InboxFilters } from "./InboxBar";
+import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { inboxWriteScope, inWriteScope, sameWriteScope } from "./write-scope";
 

@@ -270,10 +270,10 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 		if stood == phase.Admitted {
 			status = "in_progress"
 		}
-		var created createdIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": inFlightTitles[place]}, http.StatusCreated, &created)
+		created, spec := r.approvedIssue(inFlightTitles[place])
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place},
+		// Each walks today's line, which an issue with no plan rows walks whatever its run's record says.
+		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: inFlightTitles[place], number: int(number) + 1 + place, retroBefore: true},
 			stands: stood, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
@@ -285,7 +285,7 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 		} else {
 			r.walks = append(r.walks, issue)
 		}
-		r.seedInFlight(issue, seeded, status, created)
+		r.seedInFlight(issue, seeded, status, created, spec)
 	}
 	if _, err := st.Migrate(context.Background()); err != nil {
 		t.Fatalf("migrate the store the release before left to the branch's schema: %v", err)
@@ -302,10 +302,17 @@ func newInFlightRig(t *testing.T) *inFlightRig {
 	return r
 }
 
-// storeBeforeThePlans is a database of this test's own carrying every embedded migration whose
-// version is below the first one of the owner's plan (inFlightPlanMigration), applied by hand in
-// version order (applyMigrationsByHand), which is the schema the release before leaves.
+// storeBeforeThePlans is the store the release before the owner's plan leaves (storeBefore its
+// first migration, inFlightPlanMigration).
 func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
+	t.Helper()
+	return storeBefore(t, inFlightPlanMigration)
+}
+
+// storeBefore is a database of this test's own carrying every embedded migration whose version is
+// below the one whose name ends suffix, applied by hand in version order (applyMigrationsByHand),
+// which is the schema the release before that migration leaves.
+func storeBefore(t *testing.T, suffix string) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_in_flight")
 	st, err := store.Open(context.Background(), dsn)
@@ -319,12 +326,12 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 	}
 	first := 0
 	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, inFlightPlanMigration) {
+		if strings.HasSuffix(migration.Name, suffix) {
 			first = migration.Version
 		}
 	}
 	if first == 0 {
-		t.Fatalf("no embedded migration ends %s, the first one of the owner's plan", inFlightPlanMigration)
+		t.Fatalf("no embedded migration ends %s", suffix)
 	}
 	var before []migrations.Migration
 	for _, migration := range all {
@@ -338,14 +345,17 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 }
 
 // seedInFlight writes issue as the release before leaves it in seeded, with plain SQL in that
-// release's columns: the root handed to Legion, its tree under the workflow, its approved design
-// gate, its slot while its phase holds one, the pull request it opened once it is past
+// release's columns: the root handed to Legion, its tree under the workflow, its design gate
+// approved on spec, the issue's own document a person approved at version 1 (approvedIssue), its
+// slot while its phase holds one, at the issue's place among the rig's issues (each caller appends
+// issue to r.issues first, so no two issues of a rig share an index, whatever titles the rig
+// names), the pull request it opened once it is past
 // implementing, the implementer's phases row once it has implemented (pass and rounds 1 on the
 // issue in reviewing, which had one round that requested changes), the row of the role at work at
 // entry 1, and the claim of that role and of the architect each a launch the release before began
 // in the session it recorded, which the boot resumes. Its phase is the seeded one's but on the
 // control, which stands at admitted.
-func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, status string, created createdIssue) {
+func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, status string, created createdIssue, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -362,11 +372,11 @@ func (r *inFlightRig) seedInFlight(issue *inFlightIssue, seeded phase.Phase, sta
 		key, r.cfg.Project, issue.title, string(issue.stands), status, created.Rank, created.LastSeq, liveRepo)
 	exec("the tree of "+key, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, r.project, key)
 	exec("the design gate of "+key, `insert into design_gates (issue, artifact_id, latest_version, approved_version, ever_opened, step)
-		values ($1, $2, 1, 1, true, 'spec')`, key, "spec-"+key)
+		values ($1, $2, 1, 1, true, 'spec')`, key, spec)
 	order := slices.Index(phase.Order, seeded)
-	if record.PhaseKeepsSlot(seeded) {
+	if record.MainRule.PhaseKeepsSlot(seeded) {
 		exec("the slot of "+key, `insert into slots (issue, index, admitted_at) values ($1, $2, now() - interval '1 day')`,
-			key, slices.Index(inFlightTitles, issue.title)+1)
+			key, len(r.issues))
 	}
 	if order > slices.Index(phase.Order, phase.Implementing) {
 		exec("the pull request of "+key, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,

@@ -43,9 +43,10 @@ func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Is
 // ClearTreeGeneration empties them for every issue of tree, and forgets first as ClearGeneration
 // says. A root set back to todo starts a new generation of the whole tree, and its children
 // carried the old one's pull request, gate and handoffs into it — a child re-entered at the new
-// generation read a handoff of the last.
-func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, now time.Time) error {
-	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, e.forgetSuperseded)
+// generation read a handoff of the last. generation is the generation the root, tree, leaves
+// (record.Store.ClearTreeGeneration).
+func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, now time.Time) error {
+	emptied, err := e.store.ClearTreeGeneration(ctx, tx, tree, generation, e.forgetSuperseded)
 	if err != nil {
 		return err
 	}
@@ -68,7 +69,7 @@ func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, o
 }
 
 // dropSupersededChanges deletes in tx each changes request of queued, on issues of tree, that the
-// person's approval followed (Store.DropQueuedChanges), asked as its delivery would ask it
+// person's approval followed (Store.DropOutboxRows), asked as its delivery would ask it
 // (NoticeSuperseded) of the gates of the issue it was made on, read in one read, and writes one
 // line for each once tx commits, naming the approved version. A request no approval followed
 // stays, and is delivered as it would have been, asked again then of the gates as they stand. A
@@ -106,7 +107,7 @@ func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree stri
 	if len(spent) == 0 {
 		return nil
 	}
-	return e.store.DropQueuedChanges(ctx, tx, spent)
+	return e.store.DropOutboxRows(ctx, tx, spent)
 }
 
 // publishEmptied queues in tx, due at now, one publication of the empty set of design-gate

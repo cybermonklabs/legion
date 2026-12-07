@@ -121,7 +121,7 @@ func TestSessionConsumerStartTheAnswerCarriesIsWhereASessionThatReceivedNothingC
 		t.Fatalf("the answer carries consumer_start %d, want %d, the sequence its consumer was created at", first.Delivery.ConsumerStart, start)
 	}
 	// It is handed nothing: the floor below is all it has.
-	rig.requireSessionDeliveryCount(t, sessionID, 0)
+	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
 	// The delete runs after the answer, and this row is about what the registration below finds
@@ -160,7 +160,7 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", followed))
 	// It is handed nothing at all, which is the population this guard is for.
-	rig.requireSessionDeliveryCount(t, sessionID, 0)
+	rig.requireNothingToDeliver(t, sessionID)
 
 	rig.deregister(t, sessionID, "")
 	rig.awaitNoConsumer(t, sessionID)
@@ -177,6 +177,22 @@ func TestASessionWhosePluginSendsNoResumePointLosesNothingToTheDelete(t *testing
 			frames[0].seq, frames[1].seq, topicSeq, sessionSeq)
 	}
 	rig.noneThroughMarker(t, standIn, sessionID)
+}
+
+// requireNothingToDeliver checks the consumer after the registration's answer, without giving
+// the plugin a resume point. The consumer has delivered nothing, has nothing pending for its
+// filter, and has nothing awaiting an ack. It can only deliver a message stored after this read,
+// and the test stores none for the session before deregistration.
+func (rig *relayRig) requireNothingToDeliver(t *testing.T, sessionID string) {
+	t.Helper()
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if info.Delivered.Consumer != 0 || info.NumPending != 0 || info.NumAckPending != 0 {
+		t.Fatalf("the consumer of %s has Delivered.Consumer=%d, NumPending=%d, NumAckPending=%d; want all zero",
+			sessionID, info.Delivered.Consumer, info.NumPending, info.NumAckPending)
+	}
 }
 
 // requireSessionDeliveryCount checks the server's counter without sending a marker frame.

@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  The merge window's conflict worker, `envoy-merge-window`, published as the image index
+  `ghcr.io/cybermonklabs/legion/envoy-merge-window:<sha>` (`packages/envoy/docker/merge-window.Dockerfile`,
+  on git 2.47). `POST /v1/conflicts` answers, for up to 64 questions a request, whether landing a
+  pull request's head, on top of the layer below it in a stack, adds a conflict to another pull
+  request's head, by the method of `.github/scripts/priority-conflicts.sh`: `clean`, `conflict`
+  with the first 100 files git names and their count, `change_conflicts_base`, or `error`, each
+  with the method's version. A stacked head whose lower layer is not one of its ancestors answers
+  `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs,
+  whether a head's new commits are only merges whose other parents the base holds, and `GET
+  /livez` answers while it serves. It keeps a bare, blobless clone per repository. It probes
+  for commits without a remote and then fetches the missing commits in one batch. It runs
+  nothing a pull request's tree names, keeps fetch tokens out of files, and repacks after every 256
+  fetches, comparisons and forward-merge answers. The `envoy-infra:gcp:Dispatch` input `mergeWindowImage`
+  runs it beside Dispatch (`<hostname>-merge-window`, port 8780, reached from the app's pods
+  alone, its clones on a 20Gi generic ephemeral volume) and gives the app
+  `DISPATCH_MERGE_WINDOW_WORKER_URL`; unset, the component renders nothing new. The Envoy release
+  workflow builds, indexes and attests the worker independently of the Envoy image and release.
+  If the worker build fails, the run creates no worker index. If attestation fails after the
+  index is published, the index can remain without its GitHub attestation. "Re-run failed jobs"
+  runs the failed worker job and its dependent jobs again. The release's first push
+  creates the GHCR package `envoy-merge-window` private, and the pods pull with no credential: an
+  organization owner sets that package public after that first push.
+time: 2026-11-29T08:54:10Z
+custom:
+    Issue: merge-window-conflict-worker

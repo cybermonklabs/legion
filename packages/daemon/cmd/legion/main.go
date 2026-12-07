@@ -42,11 +42,12 @@ import (
 
 const (
 	defaultConfigPath = "./legion.yaml"
-	// stopTimeout bounds the wait for a stopping daemon, which returns at most 24 s after its stop
-	// begins once its boot is recorded: its stop budget, the close of the workflow's NATS
-	// connection, the boot's stamp and the store's close (the daemon package's stopBudget). A
-	// signal before then waits out the boot step under way first, each bounded by the boot's own
-	// 30 s (the daemon package's Run).
+	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
+	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
+	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
+	// package's stopBudget and lockReleaseTimeout). A signal before then waits out the boot step
+	// under way first, each bounded by the boot's own 30 s, and then the stamp of a boot it
+	// recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
@@ -98,6 +99,16 @@ var release string
 // (`runtime.kubernetes.plugins`) — `legion version`'s second line, and start's and
 // `legion config check`'s resolution of the pair to install (applyLinkedPlugins, daemon.ResolvedPlugins).
 var piLegionVersion, piEnvoyVersion string
+
+// dispatchRelease is the build the daemon names itself by to Dispatch (`legion-daemon/<release>`,
+// daemon.Run): `release`, which `legion version` prints as its version, else `revision`, which it
+// prints after `commit`, else none, which the daemon's Dispatch client sends as `(devel)`.
+func dispatchRelease() string {
+	if release != "" {
+		return release
+	}
+	return revision
+}
 
 // helpRequested says whether a pass-through command's first argument asks for its usage: such a
 // command reads its own arguments (passThrough), --help among them.
@@ -227,11 +238,11 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code may run at all (runtime.Backends), in claim.Roles' order, the default
-	// steps' order: a role worker_backends puts on it is always one of them, since the loader refuses any
-	// other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
+	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
+	// file's order (config.Config.IssueRoles); the loader refuses any other.
 	var claude []string
-	for _, role := range runtime.Backends[runtime.BackendClaude].Roles {
+	for _, role := range cfg.IssueRoles() {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
 		}
@@ -247,7 +258,7 @@ func pluginsLine(cfg config.Config) string {
 // boot makes, through the loader that runs neither GitHub App's private_key_command nor any
 // secretsd read, then every refusal boot makes from the configuration, the environment and the
 // files they name before it writes anything (daemon.CheckStart, the reads boot's own prepare
-// starts with, the daemon's own NATS nkey seed among them, then the store's refusals of a
+// starts with, the daemon's own NATS credential among them, then the store's refusals of a
 // postgres_dsn, which daemon.CheckStart lists), and nothing else: no store connection, no team, no
 // file written, and no process but `mise where <tool>` when a tmux configuration's omp_invocation
 // names a mise tool. Under dispatch_token_broker it reads the transition token's file where the
@@ -255,20 +266,29 @@ func pluginsLine(cfg config.Config) string {
 // (dispatch://INFRA-4425 R1). Each refusal is written to stderr through printRefusal, as `legion
 // start` writes its own, so a URL a refusal quotes loses its query and its userinfo in both
 // commands. The OK line names the design-gate steps the file resolved to, in the order it named
-// them (`design-gate-steps=`, `none` for a deployment that gates none), and each NATS nkey seed's
-// public key when there is one, never the seed.
+// them (`design-gate-steps=`, `none` for a deployment that gates none), each NATS nkey seed's
+// public key when there is one, never the seed, and the account the daemon's service token names
+// (`nats-daemon-service-account=`) when nats_daemon_service_token_file, or
+// NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
 // top level — in the words boot logs it with: what the key would have been refused for, and what
 // to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused.
+// since such a key is ignored and never refused. Then one line per warning boot logs of what the
+// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
+// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
+// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
+// there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
 // the steps an issue runs when its owner gives no plan, and, for a project whose
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
-// (watchedWorkflowsLine); a project that names none prints no such line. After them, one line per
-// configured repository rename
+// (watchedWorkflowsLine); a project that names none prints no such line. Then one line per role
+// the deployment defines in `roles`, in the file's order (roleLine): its type, its model, the
+// GitHub App it names and its prompt file, which the check reads as boot does
+// (config.ReadRolePrompt, through daemon.CheckStart). After them, one line per configured
+// repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -307,23 +327,27 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if err == nil {
 		applyLinkedPlugins(&cfg)
 	}
-	paneNatsUser, daemonNatsUser := "", ""
+	var checked daemon.CheckedNATS
+	var warnings []string
 	if err == nil {
-		paneNatsUser, daemonNatsUser, err = daemon.CheckStart(cfg, os.LookupEnv)
+		checked, warnings, err = daemon.CheckStart(cfg, os.LookupEnv)
 	}
 	if err != nil {
 		printRefusal(stderr, "legion config check", err)
 		return 1
 	}
 	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())
-	if paneNatsUser != "" {
-		ok += " nats-nkey-user=" + paneNatsUser
+	if checked.PaneUser != "" {
+		ok += " nats-nkey-user=" + checked.PaneUser
 	}
-	if daemonNatsUser != "" {
-		ok += " nats-daemon-nkey-user=" + daemonNatsUser
+	if checked.DaemonUser != "" {
+		ok += " nats-daemon-nkey-user=" + checked.DaemonUser
+	}
+	if checked.DaemonServiceAccount != "" {
+		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
 	}
 	fmt.Fprintln(stdout, ok)
-	for _, warning := range cfg.Warnings {
+	for _, warning := range slices.Concat(cfg.Warnings, warnings) {
 		fmt.Fprintln(stdout, warning)
 	}
 	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
@@ -332,6 +356,9 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		if line := watchedWorkflowsLine(key, cfg.Projects[key]); line != "" {
 			fmt.Fprintln(stdout, line)
 		}
+	}
+	for _, role := range cfg.Roles {
+		fmt.Fprintln(stdout, roleLine(role))
 	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
@@ -389,6 +416,17 @@ func productionCheckLine(key string, project config.Project) string {
 		key, project.ProductionCheckWord(), effect)
 }
 
+// roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
+// overlay's default where the file names none, and its key where it holds a token's run,
+// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
+func roleLine(role config.Role) string {
+	model := role.ModelShown()
+	if model == "" {
+		model = "the overlay's default"
+	}
+	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
+}
+
 // controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
 // printed only when the file names one (which only `controller: daemon` may): the ServiceAccount the
 // controller's pod runs as, and the one every other pod runs as, the namespace's default when
@@ -416,7 +454,7 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 // acceptance for a project that names none), as the file would write the list (plan.Words), and
 // what they decide.
 func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's retro and merge",
+	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
 		key, strings.Join(plan.Words(project.RunsByDefault()), ", "))
 }
 
@@ -447,9 +485,10 @@ func reservedUnder(request, limit string) string {
 }
 
 // start runs a legion in this process until its context is done. The registry entry is this
-// process's one claim on the team — there is no second record to disagree with it — so `legion
-// stop`, `legion status` and `legion legions` read one answer and not the daemon's own opinion
-// of itself.
+// process's one claim on the team on this host — there is no second record on the host to
+// disagree with it — so `legion stop`, `legion status` and `legion legions` read one answer and
+// not the daemon's own opinion of itself. The daemon's claim on the project in its database is
+// the store's hold, which daemon.Run takes once its store opens.
 //
 // Every error start writes to stderr passes the URL rule the log's handler applies to every
 // record (printRefusal).
@@ -539,7 +578,7 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		}
 	}()
 
-	if err := daemon.Run(ctx, cfg, log, inherited); err != nil {
+	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
 	}
@@ -600,9 +639,8 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// The file names the team and nothing else here, so its App key commands do not run. A refusal
-	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
-	cfg, err := config.LoadForValidation(configPath, nil)
+	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion stop", err)
 		return 1
@@ -693,10 +731,19 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintf(stdout, "admission: %d issues hold a slot, cap %d, %d waiting; %d live trees; %d issues\n",
 		len(state.Admission.Active), state.Admission.Cap, len(state.Admission.Waiting),
 		len(state.Admission.Trees), len(state.Issues))
+	// What the slots in use are spent on, as the daemon wrote it (api.Admission.Slots, its line):
+	// one sentence the tick notice carries too, printed as it stands so the two never differ. A
+	// daemon that serves no reading, one before the contract that added it, prints no line.
+	if slots := state.Admission.Slots; slots != nil {
+		fmt.Fprintln(stdout, slots.Line)
+	}
 	// The P0 issues, which hold their slots outside the cap, and the bound they hold them under
 	// (the P0 start's contract entry); a state served below that entry carries neither, and says nothing of them.
 	if line := p0AdmissionLine(state.Admission); line != "" {
 		fmt.Fprintln(stdout, line)
+	}
+	if state.Admission.Rank != nil {
+		fmt.Fprintln(stdout, admissionRankLine(*state.Admission.Rank))
 	}
 	// The project's pause: a paused line while it stands, a last-pause line while the project runs
 	// after one has ended, and neither before any pause, as the state carries one key at most.
@@ -721,6 +768,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
+	for _, line := range branchRefusedLines(state.Issues) {
+		fmt.Fprintln(stdout, line)
+	}
 	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
@@ -802,12 +852,27 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 	return fmt.Sprintf("admission.held: %d %s — %s", len(held), noun, strings.Join(words, ", "))
 }
 
+// admissionRankLine reports an unread decision before any details of the last successful read.
+func admissionRankLine(rank api.AdmissionRankView) string {
+	if rank.ReadAt == nil {
+		if rank.Unread != nil {
+			return "rank: not read yet: " + rank.Unread.Reason
+		}
+		return "rank: not read yet"
+	}
+	if rank.Unread != nil {
+		return "rank: not read: " + rank.Unread.Reason
+	}
+	return fmt.Sprintf("rank: %s, read %s", strings.ReplaceAll(string(rank.Setting), "_", " "),
+		rank.ReadAt.UTC().Format(time.RFC3339Nano))
+}
+
 // waitingLineLines are the lines an operator reads for the issues waiting for an admission slot
 // (api.State.Admission.Waiting), under the counts the `admission:` line gives: a header with how
 // many wait, then one line per issue — its key, its place in the line, the part of the line it
 // waits in and the daemon's own rendered sentence for why it waits there
-// (api.WaitingLineView.Reason) — in the order `waiting` publishes them, which is the order
-// admission promotes them in.
+// (api.WaitingLineView.Reason) — in the order `waiting` publishes them. The reasons say when
+// the daemon has no current order and cannot start an issue from the line.
 //
 // It names waitingLineNamedCap issues and then how many more there are, the shape every capped
 // list of these commands prints (claims.go's issuesOrNone): the line on a live deployment runs to
@@ -1000,7 +1065,8 @@ func experimentLine(name string, counts map[armDraw]int) string {
 // what act it was answered.
 //
 // The second count reads the published line rather than judging the wait a second time. An
-// answered root stands in that line, within its priority, among the issues whose work came back, oldest first
+// answered root stands in that line, within its band of Dispatch's delivery rank, among the issues
+// whose work came back, oldest first
 // (record.Waiting carries every answered root there, whatever its design gate
 // says), until the pass that resumes it. Two answered roots are in no line this summary reads:
 // one of another Dispatch project, whose line this daemon does not build, and every one of them
@@ -1068,8 +1134,11 @@ type issueCheck struct {
 func openChecks(issues map[string]api.Issue) []issueCheck {
 	var checks []issueCheck
 	for key, issue := range issues {
-		if issue.Check != nil {
+		if len(issue.ProductionChecks) == 0 && issue.Check != nil {
 			checks = append(checks, issueCheck{issue: key, check: *issue.Check})
+		}
+		for _, check := range issue.ProductionChecks {
+			checks = append(checks, issueCheck{issue: key, check: check})
 		}
 	}
 	slices.SortFunc(checks, func(a, b issueCheck) int {
@@ -1341,6 +1410,26 @@ func heldSummary(held []api.HeldOutboxRow) string {
 		len(held), longest.Kind, longest.ID, longest.Issue, time.Duration(longest.WaitedSeconds)*time.Second, longest.WaitsOn)
 }
 
+// branchRefusedLines is the block an operator reads for the issues whose branch row was refused
+// for good (api.Issue.BranchRefused): how many, then one line for each in key order, with the row,
+// what it wrote, the refusal's kind, when, and the row's error. The block says none when none
+// stands, as the held rows' line does.
+func branchRefusedLines(issues map[string]api.Issue) []string {
+	var lines []string
+	for _, key := range slices.Sorted(maps.Keys(issues)) {
+		refused := issues[key].BranchRefused
+		if refused == nil {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("  %s row %d, %s refused as %s at %s: %s",
+			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), terminalText(refused.Reason)))
+	}
+	if len(lines) == 0 {
+		return []string{"refused issue branches: none"}
+	}
+	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
+}
+
 // strandedPhrases is how `legion state` names each move that brings a stranded claim back
 // (api.StrandedClaim.Move) before the claims it brings back.
 var strandedPhrases = map[api.StrandedMove]string{
@@ -1373,8 +1462,9 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (phase.RoleFor, the role the state's two numbers are of), and, for a root's
-// architect, the arms the state names for it.
+// that role was given (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running
+// step, the role the state's two numbers are of), and, for a root's architect, the arms the state
+// names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1403,14 +1493,19 @@ type entryBehind struct {
 // past its architect's phases are its phase worker's, which the line names for no root. The
 // numbers are named for the role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
-// phase.RoleFor names the architect's phase, is named for nothing. An issue whose current phase
-// names no role at all carries neither number and is never named for them: the projection writes
-// them only where phase.RoleFor names a role, and that is the role this reads back for the line.
+// phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
+// that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, as
+// record.Issue.ObservedStepRole records it. An issue whose current phase names no role at all, a
+// held one among them, carries neither number and is never named for them: the projection writes
+// them only where a role works the issue's phase, and that is the role this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		role := phase.RoleFor(issue.Phase)
+		if issue.Phase == phase.Step {
+			role = legionclaim.Role(issue.StepRole)
+		}
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {
 				continue
@@ -1663,8 +1758,7 @@ func terminalText(text string) string {
 // the port. --port on its own reads a daemon on this box without a configuration to load, which
 // is how a proof script reads a legion whose file it did not write. A wildcard bind is dialled
 // the same way `legion status` dials it — one rule for both commands that read a configured
-// bind. The file is read by the validating loader: finding an address is no reason to run both
-// GitHub Apps' private_key_command, which config.Load does on every read.
+// bind. Looking up the address does not read prompt files or obtain GitHub App credentials.
 func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" && port != 0 {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
@@ -1672,7 +1766,7 @@ func stateAddress(configPath string, port int) (string, error) {
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
-	cfg, err := config.LoadForValidation(configPath, nil)
+	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1868,7 +1962,7 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := daemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -1886,8 +1980,13 @@ func get(ctx context.Context, route string) ([]byte, error) {
 // processEnvironment is this process's environment by name, the last entry for a name winning as
 // it does for a child the process starts.
 func processEnvironment() map[string]string {
-	env := map[string]string{}
-	for _, pair := range os.Environ() {
+	return environmentOf(os.Environ())
+}
+
+// environmentOf is environ by name, the last entry for a name winning as exec reads it.
+func environmentOf(environ []string) map[string]string {
+	env := make(map[string]string, len(environ))
+	for _, pair := range environ {
 		if name, value, ok := strings.Cut(pair, "="); ok {
 			env[name] = value
 		}

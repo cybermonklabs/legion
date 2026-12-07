@@ -1,6 +1,7 @@
-// The publish route's window on the listener's clock (publishHandler, sendToRole): the rows that
-// drive a role send's window on a clocktest.Fake with the reads it bounds held at their calls, and
-// the helpers stored_copy_answer_test.go and publish_budget_clock_test.go share with them.
+// The publish route's window on the listener's clock (publishHandler, sendToRole): a row that
+// drives a role send's window on a clocktest.Fake, and the helpers stored_copy_answer_test.go and
+// publish_budget_clock_test.go share with it to hold a read the window or a budget bounds at its
+// call and read the moment that read's deadline ends it.
 
 package main
 
@@ -8,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -24,41 +24,44 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// heldRead holds a read at its call until the context the read was given ends: it reports that a
-// read started (started, closed at the first call) and records the cause that context ended with
-// (context.Cause), and nothing else lets the read go on. A row reads that cause to tell the
-// deadline that ended the read: the route's window and budgets each carry a cause of their own,
-// where a bound of the read's own ends it with context.DeadlineExceeded.
-type heldRead struct {
+// heldRouteRead holds a read at its call until the context the read was given ends: it reports
+// that a read started (started, closed at the first call), keeps the first read's context (ctx),
+// and records the error that context ended with; nothing else lets the read go on. A fake's
+// context reports its parent's deadline and never its own (clock.WithShownDeadline), so a row
+// reads the moment a deadline ends the read by moving the listener's fake to it (requireEndsAt).
+type heldRouteRead struct {
 	started chan struct{}
 	once    sync.Once
+	ctx     context.Context
 	ended   chan error
 }
 
-func newHeldRead() *heldRead {
-	return &heldRead{started: make(chan struct{}), ended: make(chan error, 16)}
+func newHeldRouteRead() *heldRouteRead {
+	return &heldRouteRead{started: make(chan struct{}), ended: make(chan error, 16)}
 }
 
 // hold blocks its caller until ctx ends, as a read the bus does not answer does.
-func (h *heldRead) hold(ctx context.Context) {
-	h.once.Do(func() { close(h.started) })
+func (h *heldRouteRead) hold(ctx context.Context) {
+	h.once.Do(func() {
+		h.ctx = ctx
+		close(h.started)
+	})
 	<-ctx.Done()
 	select {
-	case h.ended <- context.Cause(ctx):
+	case h.ended <- ctx.Err():
 	default:
 	}
 }
 
 // awaitStarted waits until a held read has started, and fails t, naming the answer, when the
 // request answered first: a read the code made under no context it was handed would never be held.
-func (h *heldRead) awaitStarted(t *testing.T, what string, answered <-chan *httptest.ResponseRecorder) {
+func (h *heldRouteRead) awaitStarted(t *testing.T, what string, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	testwait.Until(t, what+" held at its call", func() (string, bool) {
 		select {
@@ -72,23 +75,33 @@ func (h *heldRead) awaitStarted(t *testing.T, what string, answered <-chan *http
 	})
 }
 
-// requireEndedWith waits for the first held read to end and fails t unless its context ended with
-// want.
-func (h *heldRead) requireEndedWith(t *testing.T, what string, want error) {
+// requireEndsAt fails t unless the first held read's deadline is at, on fake, and no other moment:
+// it waits for a deadline armed on fake at at (deadline names it), moves fake to a nanosecond
+// before at and requires the read's context still live, then moves fake to at and requires the
+// read to end with context.DeadlineExceeded. A fake's deadline context ends at the move that
+// reaches it, on the goroutine that moves the fake, so a deadline at an earlier moment has ended
+// the read's context by the time the first move returns.
+func (h *heldRouteRead) requireEndsAt(t *testing.T, fake *clocktest.Fake, what, deadline string, at time.Time) {
 	t.Helper()
-	if got := testwait.Receive(t, what+" to end with its context", h.ended); !errors.Is(got, want) {
-		t.Fatalf("%s ended with %v, want %v", what, got, want)
+	fake.AwaitArmedAt(t, deadline, at)
+	fake.Set(at.Add(-time.Nanosecond))
+	if err := h.ctx.Err(); err != nil {
+		t.Fatalf("%s ended with %v a nanosecond before %s, want it held until then", what, err, deadline)
+	}
+	fake.Set(at)
+	if got := testwait.Receive(t, what+" to end with its context", h.ended); !errors.Is(got, context.DeadlineExceeded) {
+		t.Fatalf("%s ended with %v at %s, want %v", what, got, deadline, context.DeadlineExceeded)
 	}
 }
 
 // heldClaims is a role send's claim store (listenerDeps.claimStore) over claims: the reads from
-// the from-th on, counted from 1, are held (heldRead) and then made with the ended context, so
-// the answer is the store's own.
+// the from-th on, counted from 1, are held (heldRouteRead) and then made with the ended context,
+// so the answer is the store's own.
 type heldClaims struct {
 	claims roles.ClaimStore
 	from   int32
 	reads  atomic.Int32
-	held   *heldRead
+	held   *heldRouteRead
 }
 
 func (c *heldClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
@@ -99,32 +112,15 @@ func (c *heldClaims) RoleClaim(ctx context.Context, role string) (store.RoleClai
 }
 
 // heldStoredReader is a role send's reader of a stored forward (listenerDeps.storedCopyReader)
-// over reader: each read is held (heldRead) and then made with the ended context.
+// over reader: each read is held (heldRouteRead) and then made with the ended context.
 type heldStoredReader struct {
 	reader storedReader
-	held   *heldRead
+	held   *heldRouteRead
 }
 
 func (r heldStoredReader) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
 	r.held.hold(ctx)
 	return r.reader.NextStoredMessage(ctx, subject, seq)
-}
-
-// heldLeaderRead is a role send's reader of its leader-read confirmations
-// (listenerDeps.confirmReader) over the session registry: its leader read of session
-// (StoredByWriter) is held (heldRead) and then made with the ended context, and every other read
-// is the registry's own.
-type heldLeaderRead struct {
-	edgeSessionReader
-	session string
-	held    *heldRead
-}
-
-func (r heldLeaderRead) StoredByWriter(ctx context.Context, sessionID string) (session.SessionEntry, bool, error) {
-	if sessionID == r.session {
-		r.held.hold(ctx)
-	}
-	return r.edgeSessionReader.StoredByWriter(ctx, sessionID)
 }
 
 // startServing serves request through handler on a goroutine of its own, and returns the channel
@@ -199,78 +195,35 @@ func putOnFakeClock(deps *listenerDeps, fake *clocktest.Fake) {
 	deps.clock, deps.delivery = fake, &onFake
 }
 
-// forwardCall is one role forward the rig's routes made: the timeout the route handed it.
-type forwardCall struct {
-	timeout time.Duration
-}
-
 // forwardGate stands in for the stream's answer to every role forward the rig's routes make: each
-// forward reports itself on calls and is answered by answer, called on the send's goroutine, so an
-// answer that blocks holds the forward there.
+// forward reports itself on calls and is answered by answer, called on the send's goroutine.
 type forwardGate struct {
-	calls chan forwardCall
+	calls chan struct{}
 	made  atomic.Int32
 }
 
 // gateForwards has every role forward of the rig's routes go through a forwardGate answered by
 // answer, on the delivery config onFakeClock set, which the row's end puts back.
-func (rig *senderLimitRig) gateForwards(answer func(forwardCall) (bus.StoredAck, error)) *forwardGate {
-	gate := &forwardGate{calls: make(chan forwardCall, 1024)}
+func (rig *senderLimitRig) gateForwards(answer func() (bus.StoredAck, error)) *forwardGate {
+	gate := &forwardGate{calls: make(chan struct{}, 1024)}
 	delivery := *rig.deps.delivery
-	delivery.forwardRole = func(_ string, _ contracts.Envelope, _ string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(string, contracts.Envelope, string, time.Duration) (func() (bus.StoredAck, error), error) {
 		gate.made.Add(1)
-		call := forwardCall{timeout: timeout}
 		select {
-		case gate.calls <- call:
+		case gate.calls <- struct{}{}:
 		default:
 		}
-		return func() (bus.StoredAck, error) { return answer(call) }, nil
+		return answer, nil
 	}
 	rig.deps.delivery = &delivery
 	return gate
 }
 
 // next waits for the next forward the route made.
-func (g *forwardGate) next(t *testing.T, what string) forwardCall {
+func (g *forwardGate) next(t *testing.T, what string) {
 	t.Helper()
-	return testwait.Receive(t, what, g.calls)
+	testwait.Receive(t, what, g.calls)
 }
-
-// heldForwards is a forwardGate whose every forward waits for the row's answer (answer), or for
-// release, which answers it unstored.
-type heldForwards struct {
-	*forwardGate
-	answers chan forwardAnswer
-	ended   chan struct{}
-	once    sync.Once
-}
-
-// forwardAnswer is the stream's answer a row gives a held forward.
-type forwardAnswer struct {
-	ack bus.StoredAck
-	err error
-}
-
-// holdForwards has every role forward of the rig's routes wait for the row's answer. The row
-// hands release to startPublish, whose end lets a forward still held go.
-func (rig *senderLimitRig) holdForwards() *heldForwards {
-	held := &heldForwards{answers: make(chan forwardAnswer, 1), ended: make(chan struct{})}
-	held.forwardGate = rig.gateForwards(func(forwardCall) (bus.StoredAck, error) {
-		select {
-		case answer := <-held.answers:
-			return answer.ack, answer.err
-		case <-held.ended:
-			return bus.StoredAck{}, bus.ErrForwardNotStored
-		}
-	})
-	return held
-}
-
-// answer answers the forward that waits with ack and err.
-func (h *heldForwards) answer(ack bus.StoredAck, err error) { h.answers <- forwardAnswer{ack, err} }
-
-// release answers every forward held now or later unstored.
-func (h *heldForwards) release() { h.once.Do(func() { close(h.ended) }) }
 
 // startedPublish is a publish through a senderLimitRig's routes served on a goroutine of its own,
 // while the row moves the listener's fake clock and answers what the route holds.
@@ -321,16 +274,18 @@ func (p *startedPublish) answer(t *testing.T) limitedAnswer {
 }
 
 // A forward stored past its fence after the send's window ended on the listener's clock is still
-// answered by what its withdrawal finds. One fake is the listener's clock (the window) and its
-// delivery handler's now (the fence): the route resolves A, its forward waits inside the
-// listener's forward (holdForward) before its acknowledgement returns, B takes the role, and the
-// fake moves 56 minutes, past the fence (roles.ForwardStoredTooLate) and so past the send's 4 s
-// window, which ends the send's context. Released, the forward runs on a deadline of its own and
-// its acknowledgement returns; the withdrawal reads the claim and publishes its mark detached
-// from that ended context (withdrawLateForward), so the send is answered 504 naming A and
-// roles.ErrForwardStoredTooLate and the mark is on the kept lane, as the real-clock rows of
-// TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds specify. A withdrawal
-// that read the send's context instead would answer the 503 maybe_stored here.
+// answered by what its withdrawal finds. A fake is the listener's clock (listenerDeps.clock, the
+// window), and the rig's own clock is its delivery handler's now (the fence) and the store time of
+// its forwards (crashRig.storedAt): the route resolves A, its forward waits inside the listener's
+// forward (holdForward) before its acknowledgement returns, B takes the role, and both clocks move
+// 56 minutes, past the fence (roles.ForwardStoredTooLate) and so past the send's 4 s window, which
+// ends the send's context. Released, the forward runs on a deadline of its own and its
+// acknowledgement returns; the withdrawal reads the claim and publishes its mark detached from
+// that ended context (withdrawLateForward), so the send is answered 504 naming A and
+// roles.ErrForwardStoredTooLate and the mark is on the kept lane, as the rows of
+// TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds, whose window does not
+// end, specify. A withdrawal that read the send's context instead would answer the 503
+// maybe_stored here.
 func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
@@ -349,7 +304,7 @@ func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *te
 	// The fake reads the wall clock plus what the row adds (clocktest.Held), as the rig's own
 	// clock does, so the copies and records the claim's handover dates stand where they would.
 	fake := clocktest.Held()
-	putOnFakeClock(rig.deps, fake)
+	rig.deps.clock = fake
 	var withdrawals atomic.Int32
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeWithdraw: func(string, uint64) { withdrawals.Add(1) }})
 
@@ -359,6 +314,7 @@ func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *te
 	answered := startServing(rig.mux, request)
 	testwait.Receive(t, "the publish's forward to "+a+" waiting inside the listener's forward", held)
 	rig.claim(rig.mux, b, role)
+	rig.clock.advance(56 * time.Minute)
 	fake.Advance(56 * time.Minute)
 	release()
 	first := testwait.Receive(t, "the held publish's answer", answered)
@@ -382,110 +338,11 @@ func TestALateForwardPastTheSendsWindowOnTheListenersClockIsStillWithdrawn(t *te
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); item.EventID == failure.EventID && isWithdrawnFrame(item, stored.MsgID, role) {
+		if item := frame.envelope(); item.EventID == failure.EventID && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
 			marks++
 		}
 	}
 	if marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want 1", marks, failure.EventID)
 	}
-}
-
-// edgeWindowSend is a role send through an edge rig's whole stack, as token, on the listener's
-// fake clock: its request carries a caller deadline 0.5 s past the arrival on that clock, a wall
-// moment an hour away, so the window ends there on the fake (publishWindowEnd) and no timer of the
-// request's own context fires during the row. The deadline comes before either inner bound of the
-// reads the window ends, roleHolderReadTimeout among them, which are on the same fake. It returns
-// the fake's start, the arrival, and the channel the answer is sent on.
-func edgeWindowSend(t *testing.T, rig *edgeRig, fake *clocktest.Fake, token, body string) (time.Time, <-chan *httptest.ResponseRecorder) {
-	t.Helper()
-	arrival := fake.Now()
-	ctx, cancel := context.WithDeadline(context.Background(), arrival.Add(500*time.Millisecond))
-	t.Cleanup(cancel)
-	request := brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/messages/publish", token, body).WithContext(ctx)
-	return arrival, startServing(rig.handler, request)
-}
-
-// A sender's repeat after it took the role, an echo, answered from the forward the route stored
-// for the role's earlier holder (roleSend.deliveredHeld), reads that holder's record from the
-// stream's leader under the send's window when the stored copy cannot be read, as
-// TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo builds it, here through the
-// route on the listener's fake clock. The earlier holder is one the edge's scope shows, in the
-// cache under PRIV, so the confirmation reaches its leader read (edgeScope.showsConfirmed), which
-// the row holds at its call (listenerDeps.confirmReader). Once the read has started, the fake
-// moves to the window's end at the caller's deadline: the read's context ends with the window's
-// cause, which roleHolderReadTimeout's own end, context.DeadlineExceeded, cannot give, and the
-// send answers the 503 with Retry-After of a stored copy not read, naming no holder, with the read
-// never released.
-func TestAnEdgeEchosEarlierHolderReadEndsWithTheSendsWindow(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	const sender, earlier, role = "ses_window_echo_sender", "ses_window_echo_earlier", "legion-priv-priv-21-tester"
-	token := rig.personToken(sender, "PRIV")
-	requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
-	if _, err := rig.deps.registry.SetRole(sender, "test-machine", role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, sender, err)
-	}
-	rig.placeElsewhere(t, earlier, "PRIV")
-	topic, key := contracts.RoleTopicPrefix+"PRIV."+role, uuid.NewString()
-	// The route's record names a forward of this very request stored for the earlier holder at
-	// sequence 0, which no stored copy is read at (storedCopy).
-	rig.deps.confirmed.RecordForward(forwardRequest(contracts.Envelope{Source: "agent", SourceSession: sender, Topic: topic, DedupeKey: bus.PublishDedupePrefix + key}), earlier, 0)
-	fake := clocktest.New(time.Now().Add(time.Hour))
-	read := newHeldRead()
-	rig.deps.clock = fake
-	rig.deps.confirmReader = heldLeaderRead{edgeSessionReader: rig.deps.sessions, session: earlier, held: read}
-
-	arrival, answered := edgeWindowSend(t, rig, fake, token,
-		fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"the echo","idempotency_key":%q}`, topic, sender, key))
-	read.awaitStarted(t, "the earlier holder's leader read", answered)
-	fake.AwaitArmedAt(t, "the end of the send's window at its caller's deadline", arrival.Add(500*time.Millisecond))
-	fake.Set(arrival.Add(500 * time.Millisecond))
-	read.requireEndedWith(t, "the earlier holder's leader read", errPublishDeliveryWindowEnded)
-	recorder := testwait.Receive(t, "the echo's answer", answered)
-	body := strings.TrimSpace(recorder.Body.String())
-	var answer listenerwire.APIError
-	_ = json.Unmarshal(recorder.Body.Bytes(), &answer)
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || !strings.HasPrefix(answer.Error, storedCopyUnreadablePrefix) {
-		t.Fatalf("the echo: status %d, Retry-After %q, %s; want the 503 with Retry-After: 1 of a stored copy not read", recorder.Code, recorder.Header().Get("Retry-After"), body)
-	}
-	requireNamesNone(t, "the echo whose earlier holder's read the window ended", body, earlier)
-}
-
-// A role send's confirmation of its holder (roleSend.shownHolder), the holder's record read from
-// the stream's leader under the send's window, ends with that window. The holder is one the edge's
-// scope shows, so the confirmation reaches its leader read (edgeScope.holderConfirmed), which the
-// row holds at its call (listenerDeps.confirmReader). Once the read has started, the fake moves to
-// the window's end at the caller's deadline: the read's context ends with the window's cause, not
-// roleHolderReadTimeout's own end, and the send answers what a window that ended gives, the 504
-// delivery_failed (timedOut: no forward has time left), naming no holder, with the read never
-// released.
-func TestAnEdgeRoleSendsHolderReadEndsWithTheSendsWindow(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	const reader, holder, role = "ses_window_holder_reader", "ses_window_holder_priv", "legion-priv-priv-22-tester"
-	token := rig.personToken(reader, "PRIV")
-	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	rig.placeElsewhere(t, holder, "PRIV")
-	if _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
-		t.Fatalf("claim %s for %s: %v", role, holder, err)
-	}
-	fake := clocktest.New(time.Now().Add(time.Hour))
-	read := newHeldRead()
-	rig.deps.clock = fake
-	rig.deps.confirmReader = heldLeaderRead{edgeSessionReader: rig.deps.sessions, session: holder, held: read}
-
-	arrival, answered := edgeWindowSend(t, rig, fake, token,
-		fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role"}`, contracts.RoleTopicPrefix+"PRIV."+role, reader))
-	read.awaitStarted(t, "the holder's leader read", answered)
-	fake.AwaitArmedAt(t, "the end of the send's window at its caller's deadline", arrival.Add(500*time.Millisecond))
-	fake.Set(arrival.Add(500 * time.Millisecond))
-	read.requireEndedWith(t, "the holder's leader read", errPublishDeliveryWindowEnded)
-	recorder := testwait.Receive(t, "the role send's answer", answered)
-	body := strings.TrimSpace(recorder.Body.String())
-	var failure listenerwire.RoleSendFailure
-	if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil || recorder.Code != http.StatusGatewayTimeout || failure.Reason != string(sendDeliveryFailed) {
-		t.Fatalf("the role send answered %d %s, want the 504 delivery_failed of a window that ended", recorder.Code, body)
-	}
-	requireNamesNone(t, "the role send whose holder's read the window ended", body, holder)
 }

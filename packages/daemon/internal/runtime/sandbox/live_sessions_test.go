@@ -2,8 +2,8 @@
 
 // The Stage 4a harness's session-store check: the runtime under runtime.kubernetes.session_store
 // postgres — a store that keeps sessions in a database, as the daemon requires, and the one every
-// runtime of the run is built on — against the scratch Postgres the script started on the devbox's
-// private address (LEGION_E2E_SESSION_DB_PORT). The rig is live_test.go.
+// runtime of the run is built on — against the scratch Postgres the caller started
+// (LEGION_E2E_SESSION_DB_PORT). The rig is live_test.go.
 
 package sandbox
 
@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// liveSessionsSecretKey is the providers Secret's key the script writes the scratch database's URL
+// liveSessionsSecretKey is the providers Secret's key the caller writes the scratch database's URL
 // under: the run's runtime.kubernetes.session_dsn_secret.
 const liveSessionsSecretKey = "stage4a_sessions"
 

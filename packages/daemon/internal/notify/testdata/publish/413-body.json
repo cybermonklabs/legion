@@ -1,0 +1,26 @@
+{
+  "answer": "413-body",
+  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
+  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
+  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body_gzip": "413-body.request.json.gz",
+    "body_sha256": "1deaa2f65d4a99aa874b6334ac7fcb7245ef25810f56bb7542fd8468366e3ac9"
+  },
+  "response": {
+    "status": 413,
+    "headers": {
+      "Content-Length": "63",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"body too large: the limit is 4194304 bytes (4 MiB)\"}\n"
+  }
+}

@@ -55,16 +55,23 @@ func TestRelayStoredNearLimitEnvelopeDoesNotBlockFollowingFrame(t *testing.T) {
 	t.Run("a message 64 bytes under the limit is acknowledged with one WARN", func(t *testing.T) {
 		const sessionID = "ses_near_limit"
 		agent := contracts.LegacyAgentSubject(sessionID)
-		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		large, largeSeq := storeEnvelopeOfSize(t, rig, agent, limit-64)
 		marker := rig.noneThroughMarker(t, standIn, sessionID)
+		// The marker's reply token identifies the run that sent it. Take that run before
+		// answering, while the relay still holds the marker in its reply map.
+		var run *relayRun
+		withHeldRelayFrame(t, rig, marker, func(held *relayFrame) { run = held.run })
+		for _, reply := range answerDone(marker) {
+			standIn.reply(marker, reply)
+		}
 		awaitAcked(t, rig.consumers, sessionID, marker.seq)
 		func() {
 			rig.relays.framesMu.Lock()
 			defer rig.relays.framesMu.Unlock()
-			for _, frame := range rig.relays.frames {
-				if frame.run.sessionID == sessionID {
+			for _, frame := range run.unanswered {
+				if !frame.answered {
 					t.Fatalf("the relay still awaits a receipt for send %d after acknowledging the marker", frame.sentSeq)
 				}
 			}

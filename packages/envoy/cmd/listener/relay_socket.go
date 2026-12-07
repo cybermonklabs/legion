@@ -69,7 +69,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -209,21 +208,7 @@ var relaySocketCheckBuild string
 // relaySocketCheckInterval is relaySocketCheckBuild when a build set it, and relaySocketCheckDefault
 // otherwise. A build that set it to anything but a positive duration is a broken build, and stops.
 func relaySocketCheckInterval() time.Duration {
-	return buildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
-}
-
-// buildDuration reads value, the build variable main.<name> a test build sets with -ldflags "-X",
-// as time.ParseDuration does, and is fallback when the build left it empty. A build that set it to
-// anything but a positive duration is a broken build, and stops.
-func buildDuration(name, value string, fallback time.Duration) time.Duration {
-	if value == "" {
-		return fallback
-	}
-	parsed, err := time.ParseDuration(value)
-	if err != nil || parsed <= 0 {
-		panic("main." + name + " is " + strconv.Quote(value) + ", which is no positive duration")
-	}
-	return parsed
+	return listenerBuildDuration("relaySocketCheckBuild", relaySocketCheckBuild, relaySocketCheckDefault)
 }
 
 // relaySockets is an edge listener's relay sockets: the route that opens them and every one this

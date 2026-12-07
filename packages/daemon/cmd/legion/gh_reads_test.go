@@ -22,9 +22,11 @@ import (
 // them is ever taken for one (ghCallModeOf): the exact `gh api rate_limit`, which the gh api read
 // grammar would admit, is the rate-limit call, and a guard's own visibility read is that read,
 // whatever ghroute.Target.WritesNothing says of either. Nor is the shared check's own visibility
-// read, which runGh answers before it reads the command (sharedCheckVisibilityRead), or either of
-// the guard's own reads in a read grammar: each gives --hostname, and the GraphQL read is a POST
-// to `graphql` with fields, so none would be taken for a read if the order changed.
+// read, which runGh answers before it reads the command (sharedCheckVisibilityRead), nor its
+// fork-parent lookup, which runGh answers before it reads the command too
+// (sharedCheckParentLookup), or either of the guard's own reads in a read grammar: each gives
+// --hostname, and the GraphQL read is a POST to `graphql` with fields, so none would be taken for
+// a read if the order changed.
 func TestGhCallModeDecidesTheUncheckedCallsBeforeTheReadGrammar(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -46,9 +48,10 @@ func TestGhCallModeDecidesTheUncheckedCallsBeforeTheReadGrammar(t *testing.T) {
 		leakguard.VisibilityReadArgs("acme/widgets"),
 		leakguard.VisibilityReadWithHeadersArgs("acme/widgets"),
 		leakguard.VisibilityGraphQLArgs("acme/widgets"),
+		leakguard.ParentLookupArgs("acme/widgets"),
 	} {
 		if target, err := ghTargetOfKept(t, argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || target.WritesNothing {
-			t.Errorf("ghroute.TargetOf(%q) = %+v, %v; want a visibility read outside every read grammar", argv, target, err)
+			t.Errorf("ghroute.TargetOf(%q) = %+v, %v; want an unchecked call outside every read grammar", argv, target, err)
 		}
 	}
 }
@@ -220,9 +223,10 @@ func ghCheckWithProgram(t *testing.T, script, program string) string {
 // A call that writes nothing, a call of every leaf ghroute reads as a read among them
 // (ghroutetest.ReadCalls), runs the shared check and no visibility read: the stand-in check
 // records its run of the call and clears it, the stand-in gh records no visibility read, only the
-// call, which gets the run's standard input whole and whose status comes back. gh runs it with
-// GH_PAGER=cat and with neither GH_BROWSER nor BROWSER, though the caller set all three. Its line
-// in the call log says `visibility="checked-only"` and names the repository the call resolved.
+// call (with `--interval 60` added where the call is `run watch`, ghRunWatchArgs), which gets the
+// run's standard input whole and whose status comes back. gh runs it with GH_PAGER=cat and with
+// neither GH_BROWSER nor BROWSER, though the caller set all three. Its line in the call log says
+// `visibility="checked-only"` and names the repository the call resolved.
 func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 	t.Parallel()
 	run := ghGuardRig(t, "")
@@ -239,7 +243,11 @@ func TestLegionGhChecksAReadAndReadsNoVisibility(t *testing.T) {
 			if strings.Contains(got.gh, "visibility ") {
 				t.Errorf("gh was asked the repository's visibility for a call that writes nothing: %q", got.gh)
 			}
-			if want := "gh " + strings.Join(args, " ") + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
+			wantCall := "gh " + strings.Join(args, " ")
+			if slices.Equal(args, ghroutetest.ReadLeafCalls["run watch"]) {
+				wantCall += " --interval 60"
+			}
+			if want := wantCall + "\n" + ghRigReadEnv + "stdin " + strings.TrimSuffix(stdin, "\n") + "\n"; got.gh != want {
 				t.Errorf("gh recorded %q, want %q", got.gh, want)
 			}
 			target, err := ghTargetOfKept(t, args, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories)

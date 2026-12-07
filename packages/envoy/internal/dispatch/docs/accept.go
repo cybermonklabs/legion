@@ -12,10 +12,34 @@ import (
 
 // An accepted suggestion writes blocks, so what it stores is read back before it is written, and an
 // accept whose document would not read back as the live tree is refused, naming replace_with, with
-// nothing written and the suggestion left open. applySuggestion runs these in order: settleAccepted,
-// refuseCodePipeInTableCell, then outside an ask refuseUnreadableAccept and refuseReshapedAccept over
-// each document-level block the accept changed, the write's block-id check, refuseBrokenAsks, and
-// last refuseMisreadAccept over the whole document.
+// nothing written and the suggestion left open. applySuggestion runs refuseCutLink before it
+// splices, then these in order: settleAccepted, refuseCodePipeInTableCell, then outside an ask
+// refuseUnreadableAccept and refuseReshapedAccept over each document-level block the accept
+// changed, the write's block-id check, refuseBrokenAsks, and last refuseMisreadAccept over the
+// whole document.
+
+// refuseCutLink refuses an accepted suggestion over part of a link written as its own text - a
+// bare URL, an autolink, a www link or an email address - and not all of it, naming replace_with
+// and the whole link, with nothing written and the suggestion left open: the accepted text would
+// leave a link that shows one address and goes to another, the rest of the link keeping the
+// address its text no longer shows (pmdoc.TextblockAt.CutLinkWrittenAsItsText). A suggestion over
+// the whole link is taken, and its replacement decides the link: an address it writes is a link of
+// its own, and words are written with no link (pmdoc.WithoutWholeLinkWrittenAsItsText). The match
+// may run on into later textblocks, so the textblock it ends in is weighed too; one between them it
+// covers whole.
+func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {
+	link, cut := at.CutLinkWrittenAsItsText(match)
+	if end, ok := pmdoc.ContainingTextblock(tree, match.To); !cut && ok && end.Node != at.Node {
+		link, cut = end.CutLinkWrittenAsItsText(match)
+	}
+	if !cut {
+		return nil
+	}
+	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+		"replace_with %q replaces part of the link %q, which is written as its own text, so accepting it would leave a link that shows one address and goes to another; reject the suggestion, or reply asking for a suggestion over the whole link (%q)",
+		with, link.Text, link.Text,
+	)}
+}
 
 // settleAccepted makes what an accept wrote hold what its markdown reads back as where that is
 // unambiguous (pmdoc.AgreeWithReadBack): the empty halves a block replacement leaves of the
@@ -59,22 +83,17 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 // document-level parser failure can.
 func insideAsk(at pmdoc.TextblockAt) bool {
 	for _, ancestor := range at.Ancestors {
-		if ancestor.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
 			return true
 		}
 	}
 	return false
 }
 
-// refuseUnreadableAccept refuses a suggestion whose changed document-level block cannot be read
-// from its rendered markdown. backs holds the read-back of each block it reads, which the accept's
-// other checks of the same blocks share (blockReadBacks).
 func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.read)
 }
 
-// refuseReshapedAccept refuses a suggestion whose changed document-level block reads back as
-// blocks of another shape.
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
 	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.shape)
 }
@@ -137,7 +156,7 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 		advice := "reject the suggestion, or delete the " + holder + " in the document"
 		if len(at.Ancestors[0].Children) > 1 {
 			advice = "reject the suggestion, since the rest of the " + holder + " cannot be written without this paragraph"
-			if _, err := pmdoc.DeleteBlock(before, blockID(at.Node)); err == nil {
+			if _, err := pmdoc.DeleteBlock(before, at.Node.ID()); err == nil {
 				advice = "reject the suggestion, or delete the paragraph in the document, which leaves the rest of the " + holder
 			}
 		}
@@ -173,7 +192,8 @@ func padCutTables(after *pmdoc.Node, found matchBlocks, budget *pmdoc.WriteBudge
 // either. An accept that is not padded is judged as the splice left it, which refuses one that cut
 // a table.
 func padsLikeTheBrowser(tree *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, inline bool) bool {
-	if joinsTwo(tree, match, "table") || joinsTwo(tree, match, "table_row") {
+	end, _ := pmdoc.ContainingTextblock(tree, match.To)
+	if joinsTwo(at, end, "table") || joinsTwo(at, end, "table_row") {
 		return false
 	}
 	if inline {
@@ -183,12 +203,6 @@ func padsLikeTheBrowser(tree *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockA
 	return ok && blocks == match && len(at.Ancestors) == 1
 }
 
-// acceptSpliceRefusal words the refusal of an accept whose replacement Splice cannot fit, naming
-// what the person accepting can do: an inline replacement running into an ask or callout from the
-// text before it would join the two and leave the ask or callout empty; a replacement no level of
-// the document can hold where the suggestion sits; tables the splice cuts that padding back to
-// their width would pad past the write's limit (pmdoc.ErrTablePadding); and any other join the
-// document cannot hold.
 func acceptSpliceRefusal(err error) error {
 	switch {
 	case errors.Is(err, pmdoc.ErrJoinEmptiesTypedBlock):
@@ -212,8 +226,7 @@ func acceptSpliceRefusal(err error) error {
 // why, and what the person accepting can do, since they cannot move the code as the edit route's
 // refusal (refuseCodeThatReshapesItsBlock) advises. The block named is the typed block holding
 // the code when the document-level block that reads back otherwise is the one holding the code,
-// and otherwise that block, such as the list of a task item that a suggestion running out of the
-// code empties ahead of the item's nested list.
+// and otherwise that block.
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
 	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.shape)
 	if err != nil || reshaped == nil {
@@ -239,7 +252,6 @@ func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Nod
 	)}
 }
 
-// holderName names the block holding a match as a reader names it.
 func holderName(parent *pmdoc.Node) string {
 	if parent.Type == "doc" {
 		return "document"
@@ -247,7 +259,6 @@ func holderName(parent *pmdoc.Node) string {
 	return strings.ReplaceAll(parent.Type, "_", " ")
 }
 
-// emptyTextblock reports whether a textblock holds no text but whitespace.
 func emptyTextblock(textblock *pmdoc.Node) bool {
 	for _, child := range textblock.Children {
 		if child.Type != "text" || strings.TrimSpace(child.Text) != "" {
@@ -268,9 +279,6 @@ type matchBlocks struct {
 	blocks int
 }
 
-// matchedBlocks is where match lies in before, both endpoints found in one walk of its blocks
-// (pmdoc.ValidDocument.BlockIndexes). A match an endpoint lands in no block of is
-// pmdoc.ErrTargetNotFound, as a lookup of that endpoint gives it.
 func matchedBlocks(before pmdoc.ValidDocument, match pmdoc.Range) (matchBlocks, error) {
 	first, last, err := before.BlockIndexes(match)
 	if err != nil {

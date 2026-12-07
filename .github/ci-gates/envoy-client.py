@@ -1,5 +1,6 @@
 # The envoy_client filter's gate: what job envoy-client reads.
 GATE = gate("envoy_client", "envoy-client", reads=reads(
+    (".github/actions/pull-test-images/**", at("envoy-client", "Pre-pull the NATS image the credential tests run")),
     ("packages/envoy-client/**", f"{at('envoy-client', 'Typecheck Envoy client')}, test and build in packages/envoy-client"),
     (f"{ENVOY}/scripts/approve/**", at("envoy-client", "Typecheck approve-check's session (bunx tsc --noEmit -p ../envoy/scripts/approve)") + ": packages/envoy/scripts/approve/tsconfig.json compiles session.ts, scan.ts and dispatch-env.ts"),
     ("packages/cipher-client/**", f"{at('envoy-client', 'Typecheck Envoy client')} and its tests compile it; packages/envoy-client/src/broker-credential.ts imports brokerTokenClient from @legion/cipher-client/environment, chooseSignIn from @legion/cipher-client/signins and isFinalRefusal from @legion/cipher-client/token-client"),
@@ -19,4 +20,5 @@ GATE = gate("envoy_client", "envoy-client", reads=reads(
     (TEST_FIXTURES_SRC, "packages/envoy-client/src/__tests__ import @legion/test-fixtures"),
     ("docs/site/src/content/docs/dispatch/for-agents.md", "`packages/envoy-client/src/__tests__/plans-command.test.ts#the guide for agents' Plans row states the contract's scale` and `packages/envoy-client/src/__tests__/plans-command.test.ts#REPO_ROOT` reads it: the guide for agents' Plans row, held to the contract's rating scale"),
     (f"{ENVOY}/internal/bus/testdata/private-stream-subjects.json", "`packages/envoy-client/src/__tests__/stream-topics.test.ts#a topic reaching a private stream subject is the listener's rule, case for case` and `packages/envoy-client/src/__tests__/stream-topics.test.ts#SHARED_CASES` reads the listener's own cases by relative path, which packages/envoy/internal/bus's TestReachesPrivateStreamSubjectBoundsInterests reads too"),
-) + dispatch_api_types(at("envoy-client", "Typecheck Envoy client")) + bun_job("envoy-client"))
+) + dispatch_api_types(at("envoy-client", "Typecheck Envoy client")) + bun_job("envoy-client")
+  + bun_test_run("envoy-client", "Test Envoy client"))

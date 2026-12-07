@@ -15,6 +15,7 @@ import (
 // (TestADispatchSendMarkedWithAStoppedRoleIsHandedToItsDaemon); a live holder reads the message
 // itself.
 func TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolder(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
@@ -45,6 +46,7 @@ func TestAMarkedSendToAFinishedRoleThatAnotherSessionHoldsLiveIsKeptForThatHolde
 // not answering, so the marked send is handed to the stopped session's daemon exactly as for a
 // role no one holds - 200 to that session, one hand-off on the role token, nothing kept.
 func TestAMarkedSendToAFinishedRoleWhoseOtherHolderLapsedIsHandedToItsDaemon(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
@@ -79,6 +81,7 @@ func TestAMarkedSendToAFinishedRoleWhoseOtherHolderLapsedIsHandedToItsDaemon(t *
 // bus-unavailable 503, with no hand-off and nothing on the role's kept lane, so the sender sends
 // again once the read answers.
 func TestAMarkedSendToAFinishedRoleWhoseHolderLookupFailsIsRefusedAndNotHandedOff(t *testing.T) {
+	t.Parallel()
 	rig := newKnownSessionRig(t)
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
 	useDispatchPrincipal(rig.deps, principal)
@@ -91,11 +94,11 @@ func TestAMarkedSendToAFinishedRoleWhoseHolderLookupFailsIsRefusedAndNotHandedOf
 	rig.record(t, agent)
 	// The holder's record stands in the bucket alone, so the resolution reads the bucket for it,
 	// and that read fails. Only the holder's read fails: a read of another session the listener
-	// makes meanwhile (a consumer repair's read of the stopped agent) answers, and cannot take the
-	// failure meant for the holder (a loaded run of the package on 2026-11-23: that repair read
-	// took it, and the send was answered 202).
+	// makes meanwhile answers, and cannot take the failure meant for the holder. rig.stop waits for
+	// the consumer delete its route started (knownSessionRig.stop), so that delete is not one of the
+	// reads that can come meanwhile.
 	claimRoleBeyondTheSessionCache(t, rig.harness, holder, role)
-	failed := failTheNextSessionReadOf(t, rig.harness.sessions, holder)
+	failed := failTheNextSessionReadOf(t, rig.deps.consumers, rig.harness.sessions, holder)
 	client := rig.harness.client
 
 	got := sendMarkedByDispatch(t, rig.mux, principal, agent, role, "what did the review find?")

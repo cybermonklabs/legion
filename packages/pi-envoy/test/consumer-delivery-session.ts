@@ -6,15 +6,22 @@
 // and `done` once the frame is in the transcript (`@legion/envoy-client/consumer-delivery`). This
 // module registers no hook: each file that boots the session calls `useExtensionHarness()`.
 import { createHash } from "node:crypto";
-import { RelayHeader } from "@legion/envoy-client/consumer-delivery";
+import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { SessionContext as HostSessionContext, PiApi } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
 import type { EnvoyModule } from "./envoy-module";
-import { createPi, sessionContext, settle } from "./extension-harness";
-import { natsState, pushNatsStatus, response } from "./listener-stand-in";
+import {
+  createPi,
+  type PassClock,
+  rowProbe,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+} from "./extension-harness";
+import { natsState, pushNatsStatus, response, rowCheck, stillOn } from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
 
 /** The host's own context, for the two members the stand-in host's type does not name. */
@@ -78,6 +85,23 @@ export interface Registration {
   readonly relaySubscribed: boolean;
 }
 
+/** The listener's interest entry a row's sessions register with (`bootConsumer`'s `registry`). */
+export interface InterestEntry {
+  readonly topics: Set<string>;
+  /** The topics of every release a session asked for, landed or refused, in order. */
+  readonly releases: string[][];
+  /** While set, every release fails, as a listener that is down fails it, and the entry keeps
+   *  the topics. */
+  refusing: boolean;
+}
+
+/** An empty interest entry for a row's sessions (`bootConsumer`'s `registry`). */
+export const interestEntry = (): InterestEntry => ({
+  topics: new Set(),
+  releases: [],
+  refusing: false,
+});
+
 interface SentCard {
   readonly content: string;
   readonly customType?: string;
@@ -132,8 +156,28 @@ export async function bootConsumer(
     readonly refuseCard?: (message: SentCard) => boolean;
     /** Answers `POST /v1/interests/unsubscribe` (`{}` without it); a throw is no answer. */
     readonly unsubscribe?: () => Response;
+    /** The test's clock a row on `onPassClock` boots on: the start is stepped on it through a
+     *  refused registration's retry (`stepping`), and the first registration is held for on it
+     *  (`hold`), since `until` is for real timers only. A registration that has not reached the
+     *  listener when the hold's turns run out fails the boot, naming it. */
+    readonly clock?: PassClock;
+    /**
+     * The listener's interest entry for the session: a registration it accepts merges its
+     * topics in, a release takes them out, and a read of the interests answers it. Without it a
+     * read answers no topic and every release lands (`unsubscribe` answers it then).
+     */
+    readonly registry?: InterestEntry;
+    /** The host refuses to append an entry of each custom type this answers true for, as a
+     *  session file that cannot be written refuses it. */
+    readonly refuseEntry?: (customType: string) => boolean;
   } = {}
 ) {
+  // The row the session is booted in. Each method below that hands the session an event checks
+  // it first, so a body its guard abandoned hands the session nothing inside the row after it.
+  // `stop` does not: it is the session's `rowSessionShutdown`, which the harness's hooks run once
+  // the row ended, whether or not the row ran it.
+  const ownRow = rowCheck();
+  stillOn(ownRow, "booting a consumer session");
   process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
   process.env.DISPATCH_URL = "http://dispatch.test";
   process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
@@ -170,6 +214,7 @@ export async function bootConsumer(
           { status: refusing.status }
         );
       }
+      for (const topic of body.topics) options.registry?.topics.add(topic);
       return response({
         session_id: SESSION,
         machine_id: "test",
@@ -181,11 +226,27 @@ export async function bootConsumer(
         }),
       });
     }
+    if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
+      const body = JSON.parse(init?.body?.toString() ?? "{}") as {
+        readonly topics: readonly string[];
+      };
+      options.registry.releases.push([...body.topics]);
+      if (options.registry.refusing) {
+        return new Response(JSON.stringify({ error: "the listener is down" }), { status: 409 });
+      }
+      for (const topic of body.topics) options.registry.topics.delete(topic);
+      return response({});
+    }
     if (url.pathname === "/v1/interests/unsubscribe" && options.unsubscribe !== undefined) {
       return options.unsubscribe();
     }
     if (url.pathname.startsWith("/v1/interests/") && url.pathname !== "/v1/interests/unsubscribe") {
-      return response({ session_id: SESSION, machine_id: "test", dir: "/tmp", topics: [] });
+      return response({
+        session_id: SESSION,
+        machine_id: "test",
+        dir: "/tmp",
+        topics: [...(options.registry?.topics ?? [])],
+      });
     }
     const read = await options.dispatch?.(url);
     if (read !== undefined) return read;
@@ -207,6 +268,7 @@ export async function bootConsumer(
     events.push(data === undefined ? subject : `${subject} ${new TextDecoder().decode(data)}`);
   };
   const { default: envoyExtension }: EnvoyModule = await import(`../extensions/envoy.ts?${query}`);
+  stillOn(ownRow, "starting the consumer session");
   const fixture = createPi();
   const intervals: (() => void)[] = [];
   const written: unknown[] = [];
@@ -236,6 +298,12 @@ export async function bootConsumer(
       if (turn === "idle") void write(message);
       else held.push(message);
     },
+    appendEntry: (customType: string, data: unknown) => {
+      if (options.refuseEntry?.(customType) === true) {
+        throw new Error("the session file could not be written");
+      }
+      fixture.pi.appendEntry(customType, data);
+    },
   } as unknown as PiApi);
   const prior = options.entries ?? [];
   const base = sessionContext(SESSION);
@@ -256,9 +324,16 @@ export async function bootConsumer(
     ui: { ...base.ui, notify: (message) => notifications.push(message) },
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
-  await fixture.handlers.get("session_start")?.({}, context);
+  // Waits until `fact` holds, naming it `what`: with `until`, or, in a row on the test's clock
+  // (`onPassClock`), held on that `clock`, since `until` is for real timers only.
+  const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
+    clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
+  const stop = rowSessionShutdown(fixture, context);
+  const started = fixture.handlers.get("session_start")?.({}, context);
+  if (options.clock === undefined) await started;
+  else await options.clock.stepping("the boot", started, 1_000);
   if (options.withoutRelay !== true) {
-    await until("the first registration", () => registrations.length > 0);
+    await untilFact("the first registration", () => registrations.length > 0, options.clock);
   }
   await settle();
   let inboxes = 0;
@@ -319,6 +394,7 @@ export async function bootConsumer(
         readonly storedAt?: Date;
       } = {}
     ): string => {
+      stillOn(ownRow, `relaying stored message ${seq}`);
       const controls = natsState.controls.get(RELAY);
       if (controls === undefined) throw new Error("the relay subject was never subscribed");
       inboxes += 1;
@@ -339,15 +415,20 @@ export async function bootConsumer(
       natsState.published
         .filter((published) => published.subject === inbox)
         .map((published) => new TextDecoder().decode(published.data)),
-    /** One heartbeat tick, run until its registration reached the listener. */
-    tick: async () => {
+    /** One heartbeat tick, run until its registration reached the listener: waited for with
+     *  `until`, or, in a row on the test's clock (`onPassClock`), held on that `clock`, since
+     *  `until` is for real timers only. A registration that has not reached the listener when
+     *  the hold's turns run out fails the tick, naming it. */
+    tick: async (clock?: PassClock) => {
+      stillOn(ownRow, "ticking the consumer session's heartbeat");
       const before = registrations.length;
       for (const interval of intervals) interval();
-      await until("the heartbeat's registration", () => registrations.length > before);
+      await untilFact("the heartbeat's registration", () => registrations.length > before, clock);
       await settle();
     },
     /** One heartbeat tick, not waited on: its pass may queue behind another. */
     beat: () => {
+      stillOn(ownRow, "ticking the consumer session's heartbeat");
       for (const interval of intervals) interval();
     },
     /**
@@ -355,21 +436,32 @@ export async function bootConsumer(
      * the session holds no relay subject, so no registration reaches the listener.
      */
     tickWithoutNats: async () => {
+      stillOn(ownRow, "ticking the consumer session's heartbeat");
       const dials = natsState.failConnects;
       for (const interval of intervals) interval();
-      await until("the tick's NATS dial", () => natsState.failConnects < dials);
+      await until(
+        "the tick's NATS dial",
+        rowProbe(() => natsState.failConnects < dials)
+      );
       await settle();
     },
     /** nats.js reports a reconnect. */
     reconnect: async () => {
+      stillOn(ownRow, "reporting a reconnect");
       const before = registrations.length;
       pushNatsStatus("reconnect");
-      await until("the reconnect's registration", () => registrations.length > before);
+      await until(
+        "the reconnect's registration",
+        rowProbe(() => registrations.length > before)
+      );
       await settle();
     },
     /** The streaming turn takes every card it holds: the host writes each, in order. */
     take: async () => {
-      for (const message of held.splice(0)) await write(message);
+      for (const message of held.splice(0)) {
+        stillOn(ownRow, "writing the next held card");
+        await write(message);
+      }
       await settle();
     },
     /**
@@ -378,6 +470,7 @@ export async function bootConsumer(
      * idle from then on, writing each card it is handed.
      */
     interrupt: async () => {
+      stillOn(ownRow, "interrupting the streaming turn");
       held.splice(0);
       turn = "idle";
       await fixture.handlers.get("agent_end")?.(
@@ -386,13 +479,25 @@ export async function bootConsumer(
       );
       await settle();
     },
-    follow: (topic: string) =>
-      fixture.tools
+    follow: (topic: string) => {
+      stillOn(ownRow, `following ${topic}`);
+      return fixture.tools
         .find((tool) => tool.name === "envoy_subscribe")
-        ?.execute("", { topics: [topic] }),
+        ?.execute("", { topics: [topic] });
+    },
+    /** The person unfollows `topics` (`envoy_unsubscribe`). */
+    unfollow: (topics: readonly string[]) => {
+      stillOn(ownRow, `unfollowing ${topics.join(", ")}`);
+      return fixture.tools
+        .find((tool) => tool.name === "envoy_unsubscribe")
+        ?.execute("", { topics: [...topics] });
+    },
     /** A session event that keeps the session's id (a tree navigation): its pass registers. */
-    navigate: () => fixture.handlers.get("session_tree")?.({}, context),
-    stop: () => fixture.handlers.get("session_shutdown")?.({}, context),
+    navigate: () => {
+      stillOn(ownRow, "navigating the session's tree");
+      return fixture.handlers.get("session_tree")?.({}, context);
+    },
+    stop,
   };
   return session;
 }

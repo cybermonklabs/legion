@@ -9,11 +9,11 @@ import {
   pageMutedText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
-import { ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
+} from "../../theme/shell-classes";
+import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { textSourceOf } from "../refs/text-references";
 import type { StepEntry } from "./gated-steps";
 
@@ -121,7 +121,7 @@ function StepState({
   if (document?.approval === undefined || document.approval.state === "draft") {
     return (
       <span className={approvalPillClassName("draft", size, page !== null)} {...page?.pageChrome}>
-        {page?.CONTROL_LABELS.not_requested ?? "Not requested"}
+        {page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
       </span>
     );
   }
@@ -246,7 +246,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
  * Details with the reasons and, inside `NoTooltips`, each document's link at the version its
  * approval speaks for (`versions`). Each option's default is this header's shape.
  *
- * The caller decides which steps there are (`gatedStepEntries`); this draws them.
+ * The caller takes the named steps from the issue read (`gatedStepEntries`); this draws them.
  */
 export function ApprovalSteps({
   actions = true,
@@ -316,8 +316,6 @@ export function ApprovalSteps({
             data-approval-step={entry.step}
             key={entry.step}
           >
-            {/* Inside `NoTooltips` the step's name is the new issue page's secondary words, and
-                each chip and pill its own colours. */}
             <span
               className={`text-xs font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
             >

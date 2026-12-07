@@ -64,6 +64,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +76,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -127,10 +130,12 @@ const (
 	edgeSenderNotSession         = "sender_not_session"
 )
 
-// edgeRefusal is one answer an edge rule gives a request it refuses.
+// edgeRefusal is one answer an edge rule gives a request it refuses, with the Retry-After it
+// carries in whole seconds, 0 for none.
 type edgeRefusal struct {
-	status int
-	body   listenerwire.EdgeRefusal
+	status     int
+	body       listenerwire.EdgeRefusal
+	retryAfter int
 }
 
 // refuseEdge is the refusal of reason under status, its sentence message, about the request
@@ -139,7 +144,12 @@ func refuseEdge(status int, reason, message string, expected ...string) *edgeRef
 	return &edgeRefusal{status: status, body: listenerwire.EdgeRefusal{Error: message, Reason: reason, Expected: expected}}
 }
 
-func (e *edgeRefusal) write(w http.ResponseWriter) { writeJSON(w, e.status, e.body) }
+func (e *edgeRefusal) write(w http.ResponseWriter) {
+	if e.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(e.retryAfter))
+	}
+	writeJSON(w, e.status, e.body)
+}
 
 // edgeHoldKey is the context key that marks a request an edge listener admitted.
 type edgeHoldKey struct{}
@@ -203,15 +213,6 @@ func (s *edgeScope) shows(entry session.SessionEntry) bool {
 	return s == nil || (entry.SessionID != "" && slices.ContainsFunc(entry.Projects, func(project string) bool { return slices.Contains(s.projects, project) }))
 }
 
-// edgeSessionReader is what the scope's leader-read confirmations read of the session registry
-// (showsConfirmed, holderConfirmed, namesHolderConfirmed): a session's cached entry and the record
-// the bucket stream's leader holds for its key. *session.SessionRegistry is the reader every route
-// passes; a role send passes listenerDeps.confirmReader in its place when a test set one.
-type edgeSessionReader interface {
-	Lookup(sessionID string) (session.SessionEntry, session.State)
-	StoredByWriter(ctx context.Context, sessionID string) (session.SessionEntry, bool, error)
-}
-
 // showsConfirmed is shows, and for a session it would show, confirmed by sessionID's newest message
 // on the bucket's stream, read from the stream's leader with the headers stored with it
 // (session.SessionRegistry.StoredByWriter). sessionID is the key the decision is about - the list
@@ -226,7 +227,7 @@ type edgeSessionReader interface {
 // answer, never the 404 of a session it does not show nor a silent drop from a list; that error
 // names no session (confirmUnanswered). A nil scope shows every session, and an entry the cache
 // would not show, both cost no read.
-func (s *edgeScope) showsConfirmed(ctx context.Context, sessions edgeSessionReader, sessionID string, entry session.SessionEntry) (bool, error) {
+func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
 	if s == nil {
 		return true, nil
 	}
@@ -402,7 +403,7 @@ func sessionInProject(ctx context.Context, sessions *session.SessionRegistry, se
 // record names. A read that did not answer is returned as an error that names no session
 // (confirmUnanswered), so the role read answers the bus-unavailable 503. A nil scope, and a role no
 // claim holds, both cost no read.
-func (s *edgeScope) holderConfirmed(ctx context.Context, sessions edgeSessionReader, result roles.Resolution) (roles.Resolution, error) {
+func (s *edgeScope) holderConfirmed(ctx context.Context, sessions *session.SessionRegistry, result roles.Resolution) (roles.Resolution, error) {
 	if result.State == roles.Unclaimed {
 		return result, nil
 	}
@@ -424,7 +425,7 @@ func (s *edgeScope) holderConfirmed(ctx context.Context, sessions edgeSessionRea
 // each name no holder. holderID is the id the claim names, the key the decision is about. A read
 // that did not answer is returned as an error that names no session (confirmUnanswered). A nil
 // scope names every holder with no read.
-func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions edgeSessionReader, holderID string) (bool, error) {
+func (s *edgeScope) namesHolderConfirmed(ctx context.Context, sessions *session.SessionRegistry, holderID string) (bool, error) {
 	entry, _ := sessions.Lookup(holderID)
 	return s.showsConfirmed(ctx, sessions, holderID, entry)
 }
@@ -694,7 +695,7 @@ func (h *edgeTopicHold) answer(ctx context.Context) ([]string, error) {
 			end = deadline
 		}
 		var cancel context.CancelFunc
-		readCtx, cancel = h.clock.WithDeadline(ctx, end.Add(-edgeRegistrationReserve))
+		readCtx, cancel = h.clock.WithDeadline(ctx, end.Add(-sendRequestBound(edgeRegistrationReserve)))
 		defer cancel()
 	}
 	answered, err := h.repositories.readFresh(readCtx, h.projects)
@@ -758,14 +759,20 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 // (renewThroughOutage), so the session outlives the outage. The answer is the 503
 // repositories_unknown: it names no topic, since the edge cannot say which of the GitHub topics
 // to refuse, and its text is the listener's own, since the broker's answer, which err may quote,
-// goes to the log alone.
+// goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
+// carries it as Retry-After, rounded up to whole seconds, so the client registers again no sooner
+// than the broker asked; otherwise it carries none.
 func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	h.logger.Warn("edge listener could not read the repositories of the session's projects; the registration is refused 503",
 		slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
-	refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
-		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", "))).write(w)
+	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
+		fmt.Sprintf("the repositories of %s's issues could not be read, so no GitHub topic is followed now; register again shortly", strings.Join(h.projects, ", ")))
+	if wait, named := serverwait.WaitIn(err); named {
+		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+	}
+	refusal.write(w)
 }
 
 // renewThroughOutage renews the session entry of a registration the edge refused for want of a
@@ -946,7 +953,6 @@ var edgeRefusedSettings = []string{
 	"ENVOY_WEBHOOKS",
 	"ENVOY_GITHUB_WEBHOOK_SECRET",
 	"ENVOY_SLACK_SIGNING_SECRET",
-	"ENVOY_GHOSTWISPR_SIGNING_SECRET",
 }
 
 // edgeRefusedPrefix begins every setting of the identity-token credentials (ENVOY_OIDC_ISSUER,
@@ -1081,7 +1087,7 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		removeCtx, cancel := context.WithTimeout(ctx, sendRequestBudget)
+		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 		removed, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{})
 		if err != nil {
 			cancel()

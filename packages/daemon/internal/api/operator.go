@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -77,8 +78,16 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 }
 
 // spawn creates the claim — or finds it, when it exists — and posts the launch to its machine,
-// then the task, so a claim the machine will not launch is given no task either. While the project
-// is paused it creates and launches nothing (refusedWhilePaused).
+// then the task, so a claim the machine will not launch is given no task either. A launch that
+// waits for its pod's update round is no refusal (waitsForPodRound): the claim waits launching, and
+// it is given the task, which it is sent once its agent is ready in a pod that runs its role. While
+// the project is paused it creates and launches nothing (refusedWhilePaused). The claim of the
+// request's issue and role is the claim of the agent that works that role's step now
+// (workerToken, record.WorkerClaim). The claim is read before the
+// machine's lock, so the launch and the task run on its standing (worksStep, supervise.Standing):
+// a step that moved to another claim before the launch is refused 409 on the machine's refusal
+// alone. That request launches nothing and gives no task. If it stored the claim, it retires it
+// only while still unlaunched.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -92,11 +101,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsRole(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a role", req.Role))
+	if !claim.IsBuiltin(req.Role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
 		return
 	}
-	token, err := claim.NewToken(s.project, req.Issue, req.Role)
+	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -129,12 +138,27 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
-	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, token))
+	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
+		if errors.Is(err, supervise.ErrStepLeft) {
+			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
+			if created {
+				var refused *supervise.RefusedError
+				switch err := m.Handle(ctx, supervise.RequestSpawnRetire{Claim: token}); {
+				case err == nil:
+					message += " It retired the claim it stored."
+				case !errors.As(err, &refused):
+					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
+				}
+			}
+			s.refuse(w, r, http.StatusConflict, message)
+			return
+		}
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
 	}
 	if req.Task != "" {
-		if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
+		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
 			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
 			return
 		}
@@ -145,6 +169,20 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	s.operatorDone(r, token)
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
+}
+
+// waitsForPodRound reports whether the runtime deferred the operator's spawn
+// (runtime.ErrAwaitingPodRound) and the claim recorded the pod it waits on
+// (supervise.Claim.AwaitsPod). The wait is the pod's state, not a failure of the launch: the machine charged
+// nothing, keeps the claim launching, tries the launch again every minute until the pod can run
+// it, and the daemon's update round opens over the pod the claim waits on (supervise's
+// startWaitsForPodRound). So the spawn is answered as a start under way, as the resume of such a
+// claim is (startUnderWay), never with the 500 of a launch that failed, and its task goes to the
+// claim that waits. A claim that records no such pod does not wait — the store refused the
+// claim's write and the machine was built again over its row — and the error is the answer.
+func waitsForPodRound(m *supervise.Machine, err error) bool {
+	pod, _ := m.AwaitsPod()
+	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
 }
 
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
@@ -362,7 +400,7 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 }
 
 func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator}, true
+	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator, Asked: true}, true
 }
 
 // resumeEvent is the operator's resume of a suspended claim, a launch the pause holds for every
@@ -375,7 +413,7 @@ func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise
 }
 
 func stopEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator}, true
+	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator, Asked: true}, true
 }
 
 // readOptionalBody decodes a request body the route reads when there is one: an operator command
@@ -568,7 +606,10 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			unstopped = append(unstopped, fmt.Sprintf("%s (the daemon supervises no machine for it, so legion claims stop cannot reach it until the daemon restarts)", other))
 			continue
 		}
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator}); err != nil {
+		// The stop is part of the close the operator asked for (RequestStop.Asked): a close asked
+		// again stops the tree's other claims again, and each writes a retirement its row refused
+		// before, which the tree's cleanup waits on (pendingTreeClaims).
+		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 			s.logFailure("api: stop a claim of a tree the operator closed", "claim", other, "error", err)
 			unstopped = append(unstopped, fmt.Sprintf("%s (%v)", other, err))
 		}
@@ -656,15 +697,22 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // operationFailure answers an agent action its machine did not take, the operator's or the
-// controller's (by): 409 with the machine's reason when the claim's state does not allow it, and
-// otherwise a 500 that says what failed — the caller is the one who has to act on a launch the
-// runtime refused. The line it logs names the caller in its `by` field, so the operator's failures
-// are told from the controller's (operatorDone).
+// controller's (by): 409 with the machine's reason when the claim's state does not allow it, 409
+// when the request's first act found the step it read the claim on moved to another claim
+// (supervise.ErrStepLeft, agentDoor), with nothing of the claim changed, and otherwise a 500 that
+// says what failed — the caller is the one who has to act on a launch the runtime refused. The
+// line it logs names the caller in its `by` field, so the operator's failures are told from the
+// controller's (operatorDone).
 func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
 	token claim.Token, err error) {
 	var refused *supervise.RefusedError
-	if errors.As(err, &refused) {
+	switch {
+	case errors.As(err, &refused):
 		s.refuse(w, r, http.StatusConflict, refused.Error())
+		return
+	case errors.Is(err, supervise.ErrStepLeft):
+		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
 		return
 	}
 	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)

@@ -1,3 +1,4 @@
+/** @stack real every row replays or streams session frames over the live relay */
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
@@ -18,19 +19,20 @@ import {
   createIssue,
   createProject,
   disconnectLiveSockets,
-  dropAgentStreamViewers,
   listAgentMessages,
   publishAgentStreamFrame,
+  rebuildThroughResubscribe,
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
-import { connect, watchLiveSockets } from "./live-socket-watch";
+import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
-import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { dropPicture, MESSAGE_REFUSED, navigateInApp, pastePicture, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -362,62 +364,8 @@ async function expectNewestTurnAboveComposer(page: Page): Promise<void> {
     .toBe(true);
 }
 
-/** A rebuild of the whole transcript, the way a reader meets one. The agent subscription carries
- * no cursor, so its dropped relay viewer ends as `dropped`; the page resubscribes that view on the
- * same live socket and asks the session for its replay again. `publishAgentStreamFrame` sets what
- * that next subscription is answered with rather than pushing into the open one, so `next` is in
- * place before the viewer is dropped. */
-async function rebuildThroughResubscribe(
-  sessionID: string,
-  next: Record<string, unknown>
-): Promise<void> {
-  await publishAgentStreamFrame(sessionID, next, "replay");
-  await dropAgentStreamViewers(sessionID);
-}
-
-/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it, as a
- *  phone's keyboard with its row of suggestions takes. */
-const KEYBOARD_LEAVES = 328;
-
-/** The page's one keyboard, as iOS Safari raises it, tied to focus as on the phone: up as a
- *  textarea takes focus, and down a task after none has one, as a real keyboard closes after the
- *  blur and never inside it. Only the visual viewport changes: it is `height` px tall, panned
- *  `offsetTop` px down the page, as Safari pans it to show a low box. A later call changes the
- *  keyboard the next focus raises. */
-async function keyboardFollowsFocus(page: Page, height: number, offsetTop = 0): Promise<void> {
-  await page.evaluate(
-    (keyboard) => {
-      const viewport = window.visualViewport;
-      if (viewport === null) throw new Error("no visualViewport");
-      const held = window as unknown as { __keyboard?: { height: number; offsetTop: number } };
-      const installed = held.__keyboard !== undefined;
-      held.__keyboard = keyboard;
-      if (installed) return;
-      const follow = () => {
-        const now = held.__keyboard;
-        if (document.activeElement instanceof HTMLTextAreaElement && now !== undefined) {
-          Object.defineProperty(viewport, "height", { configurable: true, get: () => now.height });
-          Object.defineProperty(viewport, "offsetTop", {
-            configurable: true,
-            get: () => now.offsetTop,
-          });
-        } else {
-          Reflect.deleteProperty(viewport, "height");
-          Reflect.deleteProperty(viewport, "offsetTop");
-        }
-        viewport.dispatchEvent(new Event("resize"));
-      };
-      // A focus that goes to a textarea raises the keyboard at once; any other focus change
-      // closes it a task later, after the tap that made it has landed.
-      document.addEventListener("focusin", (event) => {
-        if (event.target instanceof HTMLTextAreaElement) follow();
-        else setTimeout(follow);
-      });
-      document.addEventListener("focusout", () => setTimeout(follow));
-    },
-    { height, offsetTop }
-  );
-}
+/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it. */
+const KEYBOARD_LEAVES = 664 - PHONE_KEYBOARD;
 
 /** iOS Safari's keyboard comes up as the composer takes focus. In the same task as its resize
  *  event (a deferred write would leave a frame with the composer behind the keyboard), `<main>`
@@ -912,7 +860,11 @@ test("the composer completes the session's slash commands and sends a picked one
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
+    // The three modes this session takes lead the list, then its own commands.
     await expect(list.getByRole("option")).toHaveText([
+      /^Send\s*delivery mode/,
+      /^Aside\s*delivery mode/,
+      /^BTW\s*delivery mode/,
       /^\/compact/,
       /^\/skill:dispatch/,
       /^\/new\s*terminal only/,
@@ -935,6 +887,122 @@ test("the composer completes the session's slash commands and sends a picked one
         message: "/compact",
         payload: expect.objectContaining({ delivery: expect.objectContaining({ mode: "steer" }) }),
       });
+  } finally {
+    await context.close();
+  }
+});
+
+// The `/` list is also where the delivery mode is picked, for a reader whose hands are on the
+// keyboard: it offers every mode the session takes, and a pick sets the header's "Send as" and
+// writes nothing at all into the message, where a command pick writes `/name `.
+test("the live view's slash list offers each delivery mode, and a pick sets Send as and writes no text", async ({
+  browser,
+}) => {
+  // A session of its own: the relay's replay is process-global, and the planner's is the one
+  // other rows read. This one advertises all three modes and publishes no commands.
+  const everyMode: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000d111",
+    title: "Every mode",
+  };
+  await setLiveSessions([planner, everyMode]);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${everyMode.session_id}/live`);
+    const composer = page.getByTestId("agent-composer");
+    const input = composer.locator("textarea");
+    const mode = page.getByRole("combobox", { name: "Delivery mode" });
+    await expect(mode).toHaveValue("steer");
+
+    await input.fill("/");
+    const list = page.getByRole("listbox", { name: "Slash commands" });
+    await expect(list.getByRole("option")).toHaveText([
+      /^Send\s*delivery mode/,
+      /^Aside\s*delivery mode/,
+      /^BTW\s*delivery mode/,
+    ]);
+
+    // Typed on, the list narrows to the one mode whose name starts with it; picking it sets the
+    // header's mode and leaves the box empty, with no `/btw` for the session to read.
+    await input.pressSequentially("bt");
+    await expect(list.getByRole("option")).toHaveText([/^BTW\s*delivery mode/]);
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await expect(list).toHaveCount(0);
+    await expect(mode).toHaveValue("btw");
+    await expect(input).toHaveAttribute("placeholder", /delivered as BTW/);
+
+    // Nothing went out: the pick is a choice, not a message.
+    expect(await getSentMessages()).toEqual([]);
+    // And the box, given words, sends them: the record read empty above is the one this
+    // session's sends land in, so its emptiness is the pick's and not a record nothing reaches.
+    await input.fill("note the flaky test for later");
+    await input.press("Enter");
+    await expect
+      .poll(async () => (await getSentMessages()).map((sent) => sent.message))
+      .toEqual(["note the flaky test for later"]);
+  } finally {
+    await context.close();
+  }
+});
+
+// A session that refuses a steer - a Claude Code session does - advertises fewer modes, and the
+// list offers only what it takes, as the header's select does.
+test("the live view's slash list offers only the modes a session that takes fewer advertises", async ({
+  browser,
+}) => {
+  const asideOnly: FakeSession = {
+    ...planner,
+    capabilities: ["aside"],
+    session_id: "01a0e0c1-0000-7000-8000-00000000d222",
+    title: "Aside only",
+  };
+  await setLiveSessions([planner, asideOnly]);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${asideOnly.session_id}/live`);
+    const input = page.getByTestId("agent-composer").locator("textarea");
+    await input.fill("/");
+    const list = page.getByRole("listbox", { name: "Slash commands" });
+    await expect(list.getByRole("option")).toHaveText([/^Aside\s*delivery mode/]);
+  } finally {
+    await context.close();
+  }
+});
+
+// A picture a person has in hand reaches the session the way it reaches an issue: pasted or
+// dropped into the box it is being written in. It uploads to the session's own artifacts and its
+// Markdown line joins the draft, after whatever was already typed.
+test("a picture pasted into the live view and one dropped on it upload to the session and join the draft", async ({
+  browser,
+}) => {
+  const withFiles: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000d333",
+    title: "Files",
+  };
+  await setLiveSessions([planner, withFiles]);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.goto(`/agents/${withFiles.session_id}/live`);
+    const composer = page.getByTestId("agent-composer");
+    const input = composer.locator("textarea");
+    await input.fill("Look at this:");
+
+    // The reference the draft gains names the session as the file's owner: only an upload
+    // Dispatch stored under this session answers with `dispatch://agent/<id>/artifact/…@v1`.
+    const pasted = `![shot.png](dispatch://agent/${withFiles.session_id}/artifact/shot-png@v1)`;
+    await pastePicture(input, "shot.png");
+    await expect(input).toHaveValue(`Look at this: ${pasted}`);
+
+    // The drop is taken by the composer itself, which is where a file dragged onto the box
+    // lands: the input is assistant-ui's and carries no handler of its own.
+    const dropped = `![floor.png](dispatch://agent/${withFiles.session_id}/artifact/floor-png@v1)`;
+    await dropPicture(composer, "floor.png");
+    await expect(input).toHaveValue(`Look at this: ${pasted} ${dropped}`);
   } finally {
     await context.close();
   }
@@ -1029,7 +1097,7 @@ const NOT_ANSWERING =
  *  `web/src/features/agent-view/AgentConversationPage.tsx`. A transcript with no turn says
  *  `NOT_ANSWERING` in its empty slot instead. */
 const NOT_ANSWERING_ABOVE_TURNS =
-  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running. Only the messages Dispatch keeps show here until it answers.";
+  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running. No new turns arrive until it answers.";
 
 /** What the live view says, in the empty transcript or above its turns alike, of a session the
  *  registry holds as unresponsive, word for word: alone while the relay still hears it, or after
@@ -1213,7 +1281,7 @@ test("a silent session says so in the header and in a line above its messages, i
   let holdReconnect = false;
   let reconnectHeld = false;
   const reconnectReleased = Promise.withResolvers<void>();
-  await page.routeWebSocket(/\/ws\/live$/u, async (route) => {
+  await page.routeWebSocket(isLiveSocketUrl, async (route) => {
     if (holdReconnect) {
       reconnectHeld = true;
       await reconnectReleased.promise;
@@ -2242,11 +2310,8 @@ test("a transcript shorter than the viewport shows no Jump to latest, and the co
   }
 });
 
-// The live stream carries no cursor, so a reconnect rebuilds the whole transcript from the
-// session's replay, and the session answers newest-first inside a budget: the rebuild routinely
-// drops the oldest turns, the ones a reader reading history is sitting on. What the reader keeps
-// is the turn they were reading, where it was on their screen - holding the scroll offset would
-// hold a number that means another turn entirely once the turns above it are gone.
+// A reconnect may bring a replay that no longer includes the oldest turns. The view keeps those
+// turns and leaves the reader on the same turn and pixel as new turns arrive.
 test("a rebuilt transcript keeps a scrolled-back reader on the turn they were reading", async ({
   browser,
 }) => {
@@ -2281,14 +2346,10 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
     );
     await expect(page.getByText("Written while they were away.")).toBeVisible();
 
-    // It really is a shorter transcript: the eight oldest turns are not in the page at all, so
-    // the reader's old offset now lands eight turns further down the conversation.
-    await expect(page.getByText("Turn 7:")).toHaveCount(0);
-    expect((await liveViewLayout(page)).threadScrollHeight).toBeLessThan(reach);
+    await expect(page.getByText("Turn 7:")).toBeVisible();
+    expect((await liveViewLayout(page)).threadScrollHeight).toBeGreaterThan(reach);
 
-    // The reader is left on the turn they were reading, at the pixel it sat at, still scrolled
-    // back. The count is what the rebuilt list says: two turns it carries that they have not
-    // seen, and nothing for the dropped ones, which they had seen and which are simply absent.
+    // The reader stays where they were. Only the two new turns count as unread.
     const after = await topmostTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
@@ -2298,10 +2359,8 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
   }
 });
 
-// The same rebuild, with the reader's own turn gone from it: there is nowhere to put them back,
-// and the offset they were at belongs to text they never asked for. They land at the newest text
-// instead, following again, with nothing left to catch up on.
-test("a rebuilt transcript that dropped the reader's turn lands them at the newest text", async ({
+// Even when the latest replay does not include the reader's own turn, the mounted view keeps it.
+test("a smaller replay keeps the reader's turn when the session no longer replays it", async ({
   browser,
 }) => {
   const dropped: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a008" };
@@ -2316,24 +2375,25 @@ test("a rebuilt transcript that dropped the reader's turn lands them at the newe
       .getByText("Turn 12:")
       .evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest");
+    const before = await topmostTurn(page);
 
-    // This reconnect is answered with an entirely later window - Turn 20 on - which still
-    // scrolls, so landing at its end is a place the view had to go to, not the only place there
-    // was.
-    await rebuildThroughResubscribe(dropped.session_id, rebuiltReplay(dropped.session_id, 20));
-    await expect(page.getByText("Turn 12:")).toHaveCount(0);
-    await expectNewestTurnAboveComposer(page);
-    await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+    await rebuildThroughResubscribe(
+      dropped.session_id,
+      rebuiltReplay(dropped.session_id, 20, [liveTurn(1, 41, "New after the drop.", false)])
+    );
+    await expect(page.getByText("New after the drop.")).toBeVisible();
+    await expect(page.getByText("Turn 12:")).toBeVisible();
+    const after = await topmostTurn(page);
+    expect(after.id).toBe(before.id);
+    expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest · 1 new");
   } finally {
     await context.close();
   }
 });
 
-// The other half of a rebuild: the reader was at the live end when it landed. The replay drops
-// the oldest turns and carries two written while the connection was down, so a view that held
-// its `scrollTop` would sit short of the end with the newest text below the fold. Then the half
-// that matters as much: what the rebuild did is over, and the reader's next scroll back is
-// theirs alone - no compensation, the hook's or the browser's, may be read into it.
+// A reader at the live end follows new turns that arrive in a replay. After that, the reader
+// must still be able to scroll back without the view pulling them to the end.
 test("a rebuilt transcript leaves a reader who was at the live end at the live end, and still sees their next scroll back", async ({
   browser,
 }) => {
@@ -2358,9 +2418,7 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
     );
     await expect(page.getByText("And the one after it.")).toBeVisible();
 
-    // Eight turns shorter at the top and two longer at the foot: the offset the reader had is a
-    // place well short of the end of what came back.
-    await expect(page.getByText("Turn 7:")).toHaveCount(0);
+    await expect(page.getByText("Turn 7:")).toBeVisible();
     await expectNewestTurnAboveComposer(page);
     await expect(jump).toHaveCount(0);
 

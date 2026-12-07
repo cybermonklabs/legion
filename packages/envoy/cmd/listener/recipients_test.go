@@ -1,9 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,14 +30,42 @@ import (
 const recipientSender = "ses_sender"
 
 // recipientRig is the publish route over one NATS server, with the known-session store the counts
-// read on a clock of its own (knownSessionRig), as main wires the route with every store open.
+// read on a clock of its own (knownSessionRig), as main wires the route with every store open, and
+// the routes' bounds and the bounds of the delivery configuration each held on a clock nothing
+// moves (holdRouteBounds, holdRigDeliveryBounds).
 type recipientRig struct {
 	*knownSessionRig
 }
 
+// newRecipientRig is the recipient rig over newKnownSessionRig's listener, whose bus client waits
+// for each request a row needs answered until the test's give-up, with its own bounds held
+// (heldClient).
 func newRecipientRig(t *testing.T) *recipientRig {
 	t.Helper()
-	return &recipientRig{knownSessionRig: newKnownSessionRig(t)}
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return recipientRigOver(t, newKnownSessionRigOn(t, client, url))
+}
+
+// recipientRigOver is the recipient rig over rig, its routes' bounds held (holdRouteBounds) and
+// the bounds of its delivery configuration with them (holdRigDeliveryBounds), before its first
+// request.
+func recipientRigOver(t *testing.T, rig *knownSessionRig) *recipientRig {
+	t.Helper()
+	holdRouteBounds(rig.deps)
+	holdRigDeliveryBounds(t, rig.sessionConsumerRig)
+	return &recipientRig{knownSessionRig: rig}
+}
+
+// newRecipientRigOn is newRecipientRig over a listener connected to a server the test chose, one
+// with a small max payload among them (recordSizeBus).
+func newRecipientRigOn(t *testing.T, client *bus.Client, url string) *recipientRig {
+	t.Helper()
+	return &recipientRig{knownSessionRig: newKnownSessionRigOn(t, client, url)}
 }
 
 // register runs one registration of sessionID on topics through the real route, as a plugin in
@@ -59,26 +87,83 @@ func (rig *recipientRig) unsubscribe(t *testing.T, sessionID string, topics []st
 	rig.post(t, "/v1/interests/unsubscribe", string(body))
 }
 
-// reapInterest removes sessionID's interest row, as the reaper removes the row of a session that
-// has been dead longer than the grace window plus store.InterestRefreshAge
-// (store.Registry.Reap). It deletes the row through store.Registry.Remove rather than driving a
-// reap pass, which would need the registry's own clock moved past that allowance: both go through
-// deleteInterest, so the state they leave - no row in the bucket and none in the cache - is the
-// same, and that state is what the count reads.
+// removeInterest deletes sessionID's interest row through store.Registry.Remove, as a
+// deregistration does.
 //
 // The delete is a case's setup, so it runs until the test binary's deadline (testwait.Context)
 // and not on a clock of its own: for a record past the NATS max payload it removes every chunk,
 // and beside 48 busy processes on four CPUs a fixed 5 s ran out, failing
 // TestAStoppedSessionPastTheMaxPayloadIsStillSentToAndCounted before it reached what it asks.
-func (rig *recipientRig) reapInterest(t *testing.T, sessionID string) {
+func (rig *recipientRig) removeInterest(t *testing.T, sessionID string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	if _, err := rig.harness.registry.Remove(ctx, sessionID, nil, store.RoleReleaseAuthority{}); err != nil {
 		t.Fatalf("remove %s's interest row: %v", sessionID, err)
 	}
 	if _, cached := rig.harness.registry.CachedInterest(sessionID); cached {
-		t.Fatalf("%s still has an interest row, so it is not in the state the reaper leaves", sessionID)
+		t.Fatalf("%s still has an interest row after removal", sessionID)
 	}
+}
+
+// TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration stops two sessions
+// that follow the same topics. Deleting a session entry again must leave its stopped row.
+// Unsubscribing must leave the remaining topics stopped and delete the row when none are left.
+// Deleting the other interest row must remove all its topics at once. The routes and the session
+// delivery's consumer calls arm their bounds on a clock nothing moves (holdRouteBounds), as the
+// other rigs of this file do, so each request is answered by the bus and the code under test.
+func TestAStoppedSessionsSubscriptionsEndOnlyByUnsubscribeOrDeregistration(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	holdRouteBounds(rig.deps)
+	const (
+		unsub      = "ses_stopped_unsubscribe"
+		deregister = "ses_stopped_deregister"
+		a          = "notifications.team.keep-a"
+		b          = "notifications.team.keep-b"
+	)
+	for _, id := range []string{unsub, deregister} {
+		rig.subscribe(t, consumerRegistration(id, "epoch", a, b))
+		rig.deregister(t, id, "")
+		rig.awaitNoConsumer(t, id)
+	}
+	reapFollowedSession(t, rig, unsub, deregister)
+	get := func(id string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
+		return response
+	}
+	requireKept := func(id string, topics ...string) {
+		t.Helper()
+		response := get(id)
+		var row struct {
+			Stopped bool     `json:"stopped"`
+			Topics  []string `json:"topics"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &row) != nil || !row.Stopped || !slices.Equal(row.Topics, topics) {
+			t.Fatalf("GET /v1/interests/%s: %d %s; want a stopped row keeping %v", id, response.Code, response.Body, topics)
+		}
+	}
+	requireGone := func(id string) {
+		t.Helper()
+		if response := get(id); response.Code != http.StatusNotFound {
+			t.Fatalf("GET /v1/interests/%s: %d %s; want no row", id, response.Code, response.Body)
+		}
+	}
+	requireKept(unsub, a, b)
+	rig.deregister(t, unsub, "")
+	requireKept(unsub, a, b)
+	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, unsub, b))
+	requireKept(unsub, a)
+	rig.post(t, "/v1/interests/unsubscribe", unsubscribeBody(t, unsub, a))
+	requireGone(unsub)
+
+	requireKept(deregister, a, b)
+	response := httptest.NewRecorder()
+	rig.mux.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/v1/interests/"+deregister, nil))
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /v1/interests/%s: %d %s", deregister, response.Code, response.Body)
+	}
+	requireGone(deregister)
 }
 
 // publish sends one message on topic from recipientSender and fails on any answer but 200.
@@ -103,25 +188,20 @@ func (rig *recipientRig) publish(t *testing.T, topic, key string) *httptest.Resp
 // storeSessionEntryOf writes sessionID's interest row on topic and its session entry, last written
 // at heartbeat, straight into the stores, as a listener of a release older than the known-session
 // records left them: an interest row and an entry, and no record. The entry's age is what the
-// session registry judges it by (session.StateOf), so a heartbeat older than the live window is an
-// unresponsive session.
+// session registry judges it by (session.StateOf), on its own clock, which newKnownSessionRig opens
+// with no session.WithSessionClock: the wall clock, so heartbeat is read on the wall clock too. It
+// waits until the session cache reads the entry as want (testwait.Until, whose failure prints the
+// state it read last).
 func (rig *recipientRig) storeSessionEntryOf(t *testing.T, sessionID, topic string, heartbeat time.Time, want session.State) {
 	t.Helper()
-	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "other-machine"}, []string{topic}); err != nil {
 		t.Fatalf("register %s's interest: %v", sessionID, err)
 	}
 	storeSessionHeartbeat(t, rig.harness.client, sessionID, heartbeat)
-	deadline := time.Now().Add(listenerWaitBound(t))
-	for {
-		if _, state := rig.harness.sessions.Lookup(sessionID); state == want {
-			break
-		}
-		if time.Now().After(deadline) {
-			_, state := rig.harness.sessions.Lookup(sessionID)
-			t.Fatalf("%s reads %s in the session cache, want %s", sessionID, state, want)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("%s to read %s in the session cache", sessionID, want), func() (session.State, bool) {
+		_, state := rig.harness.sessions.Lookup(sessionID)
+		return state, state == want
+	})
 	if record, known := rig.known.Get(sessionID); known {
 		t.Fatalf("%s has the known-session record %#v, so it is not the older listener's session", sessionID, record)
 	}
@@ -189,23 +269,25 @@ type countedCopy interface {
 // before any route has read either store.
 func (rig *recipientRig) watchCopiesOn(t *testing.T, clock *listenerClock) map[string]countedCopy {
 	t.Helper()
-	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, kvwatch.WithNow(clock.Now))
-	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, kvwatch.WithNow(clock.Now))
+	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, kvwatch.WithNow(clock.Now), kvwatch.WithRequestWait(untilGiveUp(t)))
+	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, kvwatch.WithNow(clock.Now), kvwatch.WithRequestWait(untilGiveUp(t)))
 	copies := map[string]countedCopy{"interest": rig.harness.registry, "session": rig.harness.sessions}
 	awaitCopiesServable(t, copies, "the interest and session copies to complete their first reads")
 	return copies
 }
 
-// awaitCopiesServable waits until every one of copies can be served.
+// awaitCopiesServable waits until every one of copies can be served (testwait.Until, whose failure
+// prints each copy's Servable answer as it read it last).
 func awaitCopiesServable(t *testing.T, copies map[string]countedCopy, what string) {
 	t.Helper()
-	waitFor(t, what, func() bool {
-		for _, cache := range copies {
-			if cache.Servable() != nil {
-				return false
-			}
+	testwait.Until(t, what, func() (map[string]error, bool) {
+		answers := make(map[string]error, len(copies))
+		servable := true
+		for name, cache := range copies {
+			answers[name] = cache.Servable()
+			servable = servable && answers[name] == nil
 		}
-		return true
+		return answers, servable
 	})
 }
 
@@ -241,23 +323,31 @@ func TestAPublishCountsEverySessionTheTopicIsForOtherThanItsSender(t *testing.T)
 
 	// A session that registered through a listener of a release older than the known-session
 	// records: an interest row and a live entry, and no record, as that listener left it.
-	rig.storeSessionEntryOf(t, "ses_row_only", topic, time.Now(), session.Live)
+	rig.storeSessionEntryOf(t, "ses_row_only", topic, rig.harness.sessionClock.Now(), session.Live)
 
 	// A session that stopped answering: its entry is past the live window and inside the gone
 	// horizon, so it is counted and not running.
-	rig.storeSessionEntryOf(t, "ses_unresponsive", topic, time.Now().Add(-(session.LiveWindow + time.Minute)), session.Unresponsive)
+	rig.storeSessionEntryOf(t, "ses_unresponsive", topic, rig.harness.sessionClock.Now().Add(-(session.LiveWindow + time.Minute)), session.Unresponsive)
 
-	// A session that stopped cleanly more than 20 minutes ago: its entry is gone and the reaper has
-	// taken its interest row, leaving its record alone to say it follows the topic.
+	// A session that stopped cleanly more than 20 minutes ago: its entry is gone. Remove its
+	// interest row, leaving its record alone to say it follows the topic.
 	rig.register(t, "ses_stopped", []string{topic})
 	rig.clock.Advance(21 * time.Minute)
 	rig.stop(t, "ses_stopped")
-	rig.reapInterest(t, "ses_stopped")
+	rig.removeInterest(t, "ses_stopped")
 	if _, known := rig.known.Get("ses_stopped"); !known {
 		t.Fatal("the clean stop took ses_stopped's known-session record, so nothing is left to count it by")
 	}
 
 	assertCounts(t, rig.publish(t, topic, "count-4"), 4, 2)
+
+	// A stopped interest row is enough even without a known-session record.
+	const stoppedFollower = "ses_stopped_interest_only"
+	if _, err := rig.harness.registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: stoppedFollower, MachineID: "test-machine"}, []string{topic}); err != nil {
+		t.Fatalf("write %s's interest: %v", stoppedFollower, err)
+	}
+	reapFollowedSession(t, rig.sessionConsumerRig, stoppedFollower)
+	assertCounts(t, rig.publish(t, topic, "count-5"), 5, 2)
 
 	// A topic of another of the stream's subjects carries the counts the same way.
 	const slack = "notifications.slack.channel.c-recipient-count"
@@ -357,6 +447,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 	t.Parallel()
 	for _, stale := range []string{"session", "interest"} {
 		t.Run(stale+" copy", func(t *testing.T) {
+			t.Parallel()
 			rig := newRecipientRig(t)
 			clock := &listenerClock{now: time.Now()}
 			copies := rig.watchCopiesOn(t, clock)
@@ -385,7 +476,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 				assertNoCounts(t, rig.publish(t, topic, "past-the-bound"))
 			}
 
-			if err := copies[stale].Rewatch(context.Background(), rig.harness.client.Conn); err != nil {
+			if err := copies[stale].Rewatch(testwait.Context(t), rig.harness.client.Conn); err != nil {
 				t.Fatalf("read the %s bucket again: %v", stale, err)
 			}
 			awaitCopiesServable(t, copies, "the "+stale+" copy to be served once it read its bucket again")
@@ -400,7 +491,7 @@ func TestAPublishCountsOnlyFromCopiesThatCanBeServed(t *testing.T) {
 // publish path's, however long the publishes take.
 func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 	t.Parallel()
-	rig := &recipientRig{knownSessionRig: newQuietKnownSessionRig(t)}
+	rig := recipientRigOver(t, newQuietKnownSessionRig(t))
 	const topic = "notifications.team.recipient-count-api-free"
 	rig.register(t, recipientSender, []string{topic})
 	// One session the known-session records alone name, stopped so that it is counted and not
@@ -408,8 +499,8 @@ func TestAHundredPublishesSendNoJetStreamAPIRequest(t *testing.T) {
 	// and the session registry are read on every publish below.
 	rig.register(t, "ses_stopped", []string{topic})
 	rig.stop(t, "ses_stopped")
-	rig.reapInterest(t, "ses_stopped")
-	rig.storeSessionEntryOf(t, "ses_row_only", topic, time.Now(), session.Live)
+	rig.removeInterest(t, "ses_stopped")
+	rig.storeSessionEntryOf(t, "ses_row_only", topic, rig.harness.sessionClock.Now(), session.Live)
 	// One publish before the probe starts, so anything a first publish would set up is already
 	// set up and the window below holds the steady state.
 	assertCounts(t, rig.publish(t, topic, "api-free-warm"), 2, 1)
@@ -466,7 +557,7 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 		}
 		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the JetStream API probe: %v", err)
 	}
 	return probe

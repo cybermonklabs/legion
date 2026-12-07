@@ -262,6 +262,43 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 	h.wantPrompts(0)
 }
 
+// The one exception to the fixed terms: the daemon's first reading since its boot of a round an
+// older daemon opened, which goes on over drift that breaks the pod, writes that round's reasons
+// again (PodUpdateOpen.Restate, dispatch://INFRA-4754 R1), so they carry the marker of a drift that
+// breaks. Only the reasons move: the round, its clock and its ask's mark stay, the claim is written
+// once, and the worker is sent nothing. A restate of a round the claim is not in opens nothing.
+func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+	h.openUpdate(testRound, testReasons)
+	settled := len(h.store.history())
+	marked := runtime.BreakingDrift + testReasons
+
+	h.advance(time.Minute)
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
+
+	c := h.wantRound(testRound)
+	if c.UpdateReasons != marked {
+		t.Errorf("UpdateReasons = %q, want them written again as %q", c.UpdateReasons, marked)
+	}
+	if c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(epoch) {
+		t.Errorf("UpdateOpenedAt = %v, want the first post's %v: a restate keeps the round's clock", c.UpdateOpenedAt, epoch)
+	}
+	if got := len(h.store.history()); got != settled+1 {
+		t.Errorf("two restates of the open round wrote the claim %d times, want once", got-settled)
+	}
+	if stored := h.store.load(h.token); stored.UpdateReasons != marked {
+		t.Errorf("stored reasons = %q, want %q", stored.UpdateReasons, marked)
+	}
+	h.wantPrompts(0)
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: "pod:another", Reasons: marked, Restate: true})
+	if c := h.wantRound(testRound); c.UpdateReasons != marked {
+		t.Errorf("a restate of another round moved this claim to round %q for %q, want it left in %q", c.UpdateRound, c.UpdateReasons, testRound)
+	}
+}
+
 // A round records the repository its pod was built from beside its reasons, as its first post
 // carries it, and keeps it as it keeps them: a later post of the same round that carries another
 // repository, or none, writes nothing. A round that replaces it records only its own, here none,
@@ -1658,7 +1695,10 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 // is gone by the time the end is posted — this round replaced it, or something else did — so the
 // worker comes back on a new session and a new disk, where the launch is what starts it, and a
 // task telling it to continue would lift the ask's "start no new work" over a workspace that
-// holds none of its work.
+// holds none of its work. The older daemon's ask here was confirmed by the restart's question on a
+// turn that named no delivery, so that confirmation rests on no result and waits for one; with
+// none, the bound takes the ask back and the send drops it, as it drops every older daemon's ask,
+// so nothing is queued and nothing is sent.
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -1670,6 +1710,7 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
+	h.advance(pastARestartsBound)
 
 	h.wantRound("")
 	h.wantPrompts(1)

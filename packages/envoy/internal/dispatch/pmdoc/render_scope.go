@@ -1,7 +1,5 @@
 package pmdoc
 
-// typedScope is a typed block the renderer is writing the blocks of: the prefix its lines are written
-// at, how many colons its fence has, and how many quotes stand around it.
 type typedScope struct {
 	prefix string
 	colons int
@@ -28,14 +26,11 @@ type scope struct {
 	listReadsLoose bool
 }
 
-// footnoteScope is a footnote definition the blocks being written stand in: how many quotes stand
-// around it, and where its indentation starts in the prefix of every line written inside it.
 type footnoteScope struct {
 	quotes   int
 	indentAt int
 }
 
-// scope is the frame the blocks being written stand in, the document's where no container does.
 func (r *renderer) scope() scope {
 	if len(r.scopes) == 0 {
 		return scope{}
@@ -43,11 +38,8 @@ func (r *renderer) scope() scope {
 	return r.scopes[len(r.scopes)-1]
 }
 
-// inFootnote reports whether the blocks being written stand in a footnote definition.
 func (r *renderer) inFootnote() bool { return r.scope().footnote != nil }
 
-// enter and leave bracket the writing of a container's blocks: enter pushes their frame, a copy of
-// the container's own with the container counted.
 func (r *renderer) enter(container *Node, prefix string) {
 	frame := r.scope()
 	frame.node, frame.prefix = container, prefix
@@ -62,15 +54,12 @@ func (r *renderer) enter(container *Node, prefix string) {
 	r.scopes = append(r.scopes, frame)
 }
 
-// enterTyped enters a typed block written with a fence of colons.
 func (r *renderer) enterTyped(container *Node, prefix string, colons int) {
 	r.enter(container, prefix)
 	frame := &r.scopes[len(r.scopes)-1]
 	frame.typed = &typedScope{prefix: prefix, colons: colons, quotes: frame.quotes}
 }
 
-// enterItem enters a list item of a list whose spread goldmark's looseness reads as it is, or not
-// (listReadsLoose).
 func (r *renderer) enterItem(item *Node, indent string, listReadsLoose bool) {
 	r.enter(item, indent)
 	r.scopes[len(r.scopes)-1].listReadsLoose = listReadsLoose
@@ -90,7 +79,7 @@ func (r *renderer) definitionOpensOnALaterLine() bool {
 		return false
 	}
 	item := frame.node
-	return item.Type == "list_item" && item.Attrs["spread"] == true && !spreadByItsOwnLines(item, false, false)
+	return item.Type == "list_item" && listSpread(item).Value() && !spreadByItsOwnLines(item, false, false)
 }
 
 // itemBelowQuotes is the list item the blocks being written stand in with no quote between, or
@@ -110,10 +99,9 @@ func (r *renderer) itemBelowQuotes() *Node {
 	return nil
 }
 
-// inTightItemBelowQuotes reports whether that item is one the writer writes tight.
 func (r *renderer) inTightItemBelowQuotes() bool {
 	item := r.itemBelowQuotes()
-	return item != nil && item.Attrs["spread"] != true
+	return item != nil && !listSpread(item).Value()
 }
 
 // emptyCodeWrittenBare reports whether an empty code block is written as its fences alone, with no
@@ -137,7 +125,7 @@ func (r *renderer) emptyCodeWrittenBare() bool {
 			if !typed {
 				continue
 			}
-			if r.bareEmptyCode || r.scopes[index].node.Attrs["spread"] != true || !r.scopes[index].listReadsLoose {
+			if r.bareEmptyCode || !listSpread(r.scopes[index].node).Value() || !r.scopes[index].listReadsLoose {
 				return true
 			}
 			r.wroteBlankEmptyCode = true

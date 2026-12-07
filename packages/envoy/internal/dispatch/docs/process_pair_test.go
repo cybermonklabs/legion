@@ -2,9 +2,11 @@ package docs
 
 import (
 	"context"
+	"log/slog"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -39,7 +41,20 @@ type processPair struct {
 // over the pair start.
 func newProcessPair(t *testing.T) processPair {
 	t.Helper()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	return newProcessPairTo(t, nil)
+}
+
+// newProcessPairTo is newProcessPairOnClock on the real clock.
+func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
+	t.Helper()
+	return newProcessPairOnClock(t, logger, nil)
+}
+
+// newProcessPairOnClock is newProcessPair with both processes writing their lines to logger and
+// running on serviceClock (newSeededProcessPairOnClock).
+func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -53,10 +68,26 @@ func newProcessPair(t *testing.T) processPair {
 // (dispatch://INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
+	return newSeededProcessPairTo(t, markdown, nil)
+}
+
+// newSeededProcessPairTo is newSeededProcessPairOnClock on the real clock.
+func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) processPair {
+	t.Helper()
+	return newSeededProcessPairOnClock(t, markdown, logger, nil)
+}
+
+// newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
+// store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
+// nil logger writes them where the default logger points as each is written, and a nil clock is
+// the real clock. Each process shuts down through docstest.Shutdown
+// (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
+func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, serverA := newTestServiceInstance(t, database)
-	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)

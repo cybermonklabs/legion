@@ -1,4 +1,5 @@
-/** Each row writes from the box at the foot and then reads its own write: the comment, reply or
+/** @stack real
+ *  Each row writes from the box at the foot and then reads its own write: the comment, reply or
  *  read mark Dispatch stored, and the row the outline draws from the server's reads. */
 import type { Locator, Page } from "@playwright/test";
 
@@ -1463,7 +1464,7 @@ test("the box's picker keeps the page one screen wide when a row's detail is lon
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await composerField(page).click();
-    await page.keyboard.type("#zebrafish");
+    await page.keyboard.type("[[zebrafish");
     const list = composer(page).getByRole("listbox", { name: "References" });
     const row = list.getByRole("option", { name: new RegExp(name) }).first();
     await expect(row, "the picker lists no row for the long document").toBeVisible();

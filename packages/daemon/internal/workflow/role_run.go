@@ -68,21 +68,22 @@ func lastStartRow(run record.RoleRun) int64 {
 }
 
 // StartFor is whether a re-admitted tree's promotion starts the role of a mid-phase child, from
-// run, the role's queued rows and claim for generation, with the child in phase current and root
-// its re-admitted tree root. It does
-// not when the role is already started for this run: the newest of its operations that will still
-// act is a start. A stop that still acts (actingStop) undoes any older start, which may run first,
-// so past one only a newer queued start for current counts. With none, a queued start for current
-// counts, and so does a claim of root's tree that may have a process: a live one, or one whose
-// launch is uncertain holding current's task for generation undelivered or unconfirmed (the task
-// its start gave it). No start acts while the tree lingers, and the tree's close queues a suspend
-// of every claim, so such a claim was started since the tree ran again. A claim still in another
-// tree was not: a carried child's role whose turn in its old tree has not ended is live there, and
-// promotion starts it, a start that waits until the claim has stopped in that tree (the outbox's
-// stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued claim runs
-// nothing, so promotion starts it whatever task it holds. Whether the start's resume task is
-// delivered is the outbox executor's decision when the start runs: not to a claim that holds a task
-// for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
+// run, one claim's run (record.RoleRun): the claim with the key's token and the queued supervise
+// rows of that claim on the child, the role and generation (rows that name it, or name none where
+// it is the role's own claim), with the child in phase current and root its re-admitted tree root.
+// It does not when the role is already started for this run: the newest of its operations that will
+// still act is a start. A stop that still acts (actingStop) undoes any older start, which may run
+// first, so past one only a newer queued start for current counts. With none, a queued start for
+// current counts, and so does a claim of root's tree that may have a process: a live one, or one
+// whose launch is uncertain holding current's task for generation undelivered or unconfirmed (the
+// task its start gave it). No start acts while the tree lingers, and the tree's close queues a
+// suspend of every claim, so such a claim was started since the tree ran again. A claim still in
+// another tree was not: a carried child's role whose turn in its old tree has not ended is live
+// there, and promotion starts it, a start that waits until the claim has stopped in that tree (the
+// outbox's stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued
+// claim runs nothing, so promotion starts it whatever task it holds. Whether the start's resume
+// task is delivered is the outbox executor's decision when the start runs: not to a claim that
+// holds a task for the same generation and phase by then (record.SuperviseRequest's ResumeTask).
 //
 // Stranded reads the same rule for a failed claim, and for a suspended one that no holding
 // suspension holds: a claim for which StartFor is true has no queued start that will wake it. A
@@ -165,8 +166,8 @@ func startsWork(request record.SuperviseRequest) bool {
 // start newer than the stop counts, which is the body StartFor reads the same rows with.
 //
 // Two tests the caller holds are deliberately not here, because each is about the issue rather
-// than about the role's entry: that the role is the one the issue's current phase names
-// (phase.RoleFor), and that a worker of the issue has work where it stands (record.AtWork).
+// than about the role's entry: that the role is the one that works the issue's current phase
+// (a running step of the role there, record.Issue.RunningAt: at step the role the plan names), and that a worker of the issue has work where it stands (record.AtWork).
 // admit's owedEntryRoles answers both from the records it has already read for the whole pass,
 // and asking them here would mean reading the issue again per role.
 //

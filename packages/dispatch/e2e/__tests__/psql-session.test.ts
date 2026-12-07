@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool } from "@legion/test-fixtures/host-tools";
@@ -220,6 +220,39 @@ test.skipIf(!live)("keeps a statement psql only wrote a notice or a warning for"
   expect(
     await sql("DO $$ BEGIN RAISE WARNING 'a warning is not a failure'; END $$", "SELECT 'warned'")
   ).toBe("DO\nwarned");
+});
+
+// A warning a statement raises reaches a Playwright row's output only as this copy on the
+// process's stderr, which is how the reset's WARNING lines - the backends it ended, the table it
+// waits for and who holds it - are read when the row hangs in it (e2e/seed.ts). The copy is made
+// as psql prints the line, before the call returns.
+test.skipIf(!live)("copies a warning a statement raises to this process's stderr", async () => {
+  const written = spyOn(process.stderr, "write");
+  try {
+    await sql("DO $$ BEGIN RAISE WARNING 'a warning for the row''s output'; END $$");
+    expect(written.mock.calls.map(([text]) => String(text))).toContain(
+      "WARNING:  01000: a warning for the row's output\n"
+    );
+  } finally {
+    written.mockRestore();
+  }
+});
+
+// After a failed statement the session sends ROLLBACK of its own, and outside a transaction the
+// server answers that with WARNING 25P01, "there is no transaction in progress": a line no caller
+// sent a statement for, which would end every failed call's output as if it said something. A
+// warning of the next call is copied again.
+test.skipIf(!live)("copies no warning of its own rollback after a failed statement", async () => {
+  const written = spyOn(process.stderr, "write");
+  try {
+    await expect(sql("SELECT nosuchcolumn")).rejects.toThrow(/nosuchcolumn/);
+    await sql("DO $$ BEGIN RAISE WARNING 'a warning after the rollback'; END $$");
+    const lines = written.mock.calls.map(([text]) => String(text));
+    expect(lines.filter((line) => line.includes("25P01"))).toEqual([]);
+    expect(lines).toContain("WARNING:  01000: a warning after the rollback\n");
+  } finally {
+    written.mockRestore();
+  }
 });
 
 // Both spellings a caller sends: a statement it terminated itself leaves psql an empty query

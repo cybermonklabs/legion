@@ -43,26 +43,15 @@ const decidedWordingEdits = `
 		order by d.id, e.id
 	)`
 
-// decidedWordingColumns is the wording an ask a gets back from its first edit's previous wording
-// f: the question the edit recorded, and options, multiple and urgency, each the row's own where
-// the edit recorded none.
 const decidedWordingColumns = `
 	f.wording->>'question', coalesce(f.wording->'options', a.options),
 	coalesce((f.wording->>'multiple')::boolean, a.multiple), coalesce(f.wording->>'urgency', a.urgency)`
 
-// decidedWordingDiffers holds for an ask a whose row asks something other than its first edit's
-// previous wording f.
 const decidedWordingDiffers = `
 	a.id = f.id
 	and f.wording ? 'question'
 	and (a.question, a.options, a.multiple, a.urgency) is distinct from (` + decidedWordingColumns + `)`
 
-// decidedWordingPlan reads each ask decidedWordingRestore would give back its decided wording,
-// writing nothing: its id, its document and block (both null for an ask no block holds), the
-// wording, the answer the decision was given on, which the restore leaves as it is and the
-// restored ask's parts are indexed with (restoreWordings), and the ask's author, whom the restored
-// question's and parts' short ids resolve for (refs.NewReader). The answer is read as its
-// canonical jsonb text, which the restore's guard compares the row against.
 const decidedWordingPlan = decidedWordingEdits + `
 	select a.id::text, a.block_artifact_id::text, a.block_id, ` + decidedWordingColumns + `, a.answer::text, a.author
 	from asks a join first_edit f on a.id = f.id
@@ -95,7 +84,6 @@ const decidedWordingRestore = decidedWordingEdits + `
 // restores its own asks (restoreDocumentDecidedWordings).
 var errDecidedWordingsMoved = errors.New("the decided asks to restore changed between their plan and their restoration")
 
-// restoredWording is one ask decidedWordingRestore gave back its decided wording.
 type restoredWording struct {
 	ask      string
 	document *string
@@ -160,17 +148,13 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 	if err := tx.Commit(ctx); err != nil {
 		return 0, 0, fmt.Errorf("commit restoring decided asks' wordings: %w", err)
 	}
-	logRestoredWordings(wordings)
+	logRestoredWordings(s.logger, wordings)
 	for _, document := range owed {
 		s.scheduleSettle(document)
 	}
 	return len(wordings), copies, nil
 }
 
-// owedSettlementsOfRestored marks owed, in one upsert (markSettlementPending), the settlement of
-// each document holding the block of an ask of restored and of every document showing a copy of
-// one (lockedCopiesOf, which takes the copy locks first), reading each such document's owner, and
-// returns them with how many are copies. An ask no block holds has neither.
 func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restoredWording) ([]string, int, error) {
 	var documents []documentAsks
 	index := map[string]int{}
@@ -246,7 +230,7 @@ func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx,
 		}
 		asks = append(asks, ask)
 	}
-	logRestoredWordings(restored)
+	logRestoredWordings(s.logger, restored)
 	return asks, nil
 }
 
@@ -371,14 +355,14 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 }
 
 // logRestoredWordings logs each restored ask with its document and the question it asks again,
-// and nothing of the wording it no longer asks.
-func logRestoredWordings(restored []restoredWording) {
+// and nothing of the wording it no longer asks, to logger, the restoring service's (logTo).
+func logRestoredWordings(logger *slog.Logger, restored []restoredWording) {
 	for _, wording := range restored {
 		document := ""
 		if wording.document != nil {
 			document = *wording.document
 		}
-		slog.Info("dispatch: restored a decided ask's wording",
+		logTo(logger).Info("dispatch: restored a decided ask's wording",
 			"ask", wording.ask, "artifact", document, "question", wording.wording.Question)
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The identities of TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn: the role the
@@ -84,12 +86,18 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	// The proved session's comment is the first write that names alice at all, and it makes her
 	// a person of the store beside the alias it ties her session to (graphstore.AuthorFacts). A
 	// thing a session wrote stays that session's, so the comment is on no person's page
-	// (personNodesTied), and alice holds no node another person may see yet. Her page then
-	// answers another person exactly what a login nobody holds answers, byte for byte, so it
-	// tells nobody that she exists or wrote anything (R15 of this change, which an
-	// earlier reading of this test answered 200); it answers alice herself 200.
+	// (personNodesHeld), and alice holds no node another person may see yet. Her page then answers
+	// another person exactly what a login nobody holds answers, byte for byte, so it tells nobody
+	// that she exists or wrote anything (R1 of the spec, which changes this branch's
+	// own earlier reading, a 200 here); it answers alice herself 200.
+	if _, found, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindPerson, brokerTestPerson); err != nil || !found {
+		t.Fatalf("the store holds no person node of %s once her proved session has written (%v), so her page would answer what a login nobody holds by the earlier rule too", brokerTestPerson, err)
+	}
 	early := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/people/"+brokerTestPerson+"/nodes", nil, identityTwin)
 	nobody := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/people/a-login-nobody-holds/nodes", nil, identityTwin)
+	if nobody.Code != http.StatusNotFound {
+		t.Fatalf("a login nobody holds answers %d %s, want 404, so the comparison proves nothing", nobody.Code, nobody.Body.String())
+	}
 	if early.Code != nobody.Code || early.Body.String() != nobody.Body.String() ||
 		early.Header().Get("Content-Type") != nobody.Header().Get("Content-Type") {
 		t.Fatalf("%s reading %s's page once only %s's proved session has written: status=%d body=%s, want what a login nobody holds answers, status=%d body=%s",
@@ -429,7 +437,10 @@ func (r *identityRig) currentIn(t *testing.T, kind, id, tuple string) []graphsto
 // publish runs the real outbox until every event of the issue is published, with the claim store
 // it reads a role's holder from naming the proved session: the record of what each batch
 // delivered is the writer of the role's held_by tuple, the session's part_of it, and every
-// delivered_to tuple.
+// delivered_to tuple. Its one bound is the test binary's deadline (testwait.Until,
+// testwait.Receive): an outbox a loaded machine runs late still ends the wait, one that never
+// publishes fails the test by name, with the count of the issue's events still unpublished, and
+// one that does not stop once cancelled fails it by name too.
 func (r *identityRig) publish(t *testing.T, issue string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -445,24 +456,12 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the outbox to stop once publish cancelled it", stopped)
 	}()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var unpublished int
-		if err := r.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events where issue_key = $1 and published_at is null
-		`, issue).Scan(&unpublished); err != nil {
-			t.Fatalf("count the unpublished events of %s: %v", issue, err)
-		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d events of %s unpublished", unpublished, issue)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s (the count unpublished)", issue), func() (int, bool) {
+		unpublished := unpublishedEvents(t, r.database, issue)
+		return unpublished, unpublished == 0
+	})
 }
 
 // provedSessionHoldsTheRole is the roles claim store and session lookup the outbox resolves a

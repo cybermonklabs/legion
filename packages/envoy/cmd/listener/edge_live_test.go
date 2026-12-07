@@ -59,13 +59,6 @@ const (
 	// edgeLiveRole is the role the edge session claims on a hub of a row's own: a Legion role of the
 	// edge's project, in the new form, which the claim route takes (contracts.RoleProject).
 	edgeLiveRole = "PRIV.legion-priv-reviewer"
-	// edgeLiveStreamRead is how long the edge's read of the stream at its start waits for its answer
-	// in the binary of the row whose read draws none (edgeStreamReadBuild), in place of the deployed
-	// edgeStreamReadDefault. No verdict reads it: that row's start ends at the read's bound whatever
-	// the bound, and what the row reads is the refusal the start ends with, which names the server's
-	// refusal of the subscription the read made before its request, answered within a round trip of
-	// it. TestAnEdgeListenersStartReadsTheStreamWithinTenSeconds holds the deployed bound.
-	edgeLiveStreamRead = 2 * time.Second
 )
 
 // edgeServerViolation matches a permissions violation nats-server logs, capturing the nkey of the
@@ -393,17 +386,6 @@ func (r *edgeLiveRig) trustSessions(t *testing.T) {
 	}
 }
 
-// edgeLiveShortRead is the listener's binary with the edge's read of the stream at its start bound
-// by edgeLiveStreamRead (edgeStreamReadBuild), for the row whose read draws no answer and so ends
-// at that bound.
-func edgeLiveShortRead(t *testing.T) string {
-	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{
-		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.edgeStreamReadBuild=" + edgeLiveStreamRead.String()},
-	})
-}
-
 // startEdge starts the edge listener as its user, an edge listener of edgeProject.
 func (r *edgeLiveRig) startEdge(t *testing.T) *listenerProcess {
 	t.Helper()
@@ -537,8 +519,7 @@ func (r *edgeLiveRig) roleClaim(session string) string {
 // either is a defect whichever row met it, and a line that names no user may be any of them. The
 // other rows' edge users are theirs to read. Without the edge's own inbox prefix in its grant the
 // start ends, naming the prefix, since every reply the listener asks for comes under it: that
-// start's read of the stream draws no answer, and its binary bounds the read by edgeLiveStreamRead
-// in place of the deployed ten seconds.
+// start's read of the stream draws no answer, and ends at the deployed bound (edgeStreamRead).
 func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Parallel()
 	t.Run("under its grant", func(t *testing.T) {
@@ -581,7 +562,6 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 			t.Fatalf("the edge's grant does not subscribe %s.>: %v", prefix, grant.Subscribe)
 		}
 		rig := newEdgeLiveRig(t, grant)
-		rig.binary = edgeLiveShortRead(t)
 		edge := rig.startEdge(t)
 		edge.WaitExit(t, "its start")
 		output := edge.Output.String()

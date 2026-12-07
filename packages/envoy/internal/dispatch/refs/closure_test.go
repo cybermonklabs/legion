@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -95,8 +96,7 @@ const mainClosureQuery = `
 // depth 1 (requireTheCutAgrees).
 //
 // The cut is what makes the comparisons cheap: main's walk follows each document to its ninth
-// hop. On the dev box, over an idle Postgres, it read the out side of the one-hop fixture in
-// 903 ms against the cut's 30 ms, and each of the 200 random graphs in about 20 ms against 7 ms.
+// hop.
 func mainDepthOneQuery(t testing.TB) string {
 	t.Helper()
 	const bound, cut = "c.depth < 9", "c.depth < 1"
@@ -207,13 +207,31 @@ func closureStatementRows(t *testing.T, database *store.Store, statement string,
 	return got
 }
 
+// documentMember is the member the references read answers for the document stored at refKey,
+// read through q, reached at depth 1 through via: kind artifact at the document's own address
+// (ArtifactRef).
+func documentMember(t *testing.T, q Queryer, refKey string, via model.ReferenceVia) Member {
+	t.Helper()
+	var issue, session *string
+	var project, slug, kind string
+	var primary bool
+	if err := q.QueryRow(context.Background(), `
+		select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary from artifacts where ref_key = $1
+	`, refKey).Scan(&issue, &project, &session, &slug, &kind, &primary); err != nil {
+		t.Fatalf("read the document at %s: %v", refKey, err)
+	}
+	return Member{Kind: graphstore.KindArtifact, Address: ArtifactRef(issue, project, session, slug, kind, primary),
+		RefKey: refKey, Depth: 1, Via: via}
+}
+
 // Closure's members are main's rows of depth 1 over the same data, each at depth 1 with main's
 // via: a block its document still holds reaches that document, one no version holds reaches
 // nothing, and the documents of the chain past its first, which main's walk answered at depths
-// two to nine, are no member. It reads as somebody who proves no author, and no node of this data
-// is reserved for one, so the predicates it binds leave every member main answered. Main's rows
-// here are its whole walk's, and the cut the other comparisons read (mainDepthOneQuery) answers
-// the same rows of depth 1 over the chain's rows past depth 1 (requireTheCutAgrees).
+// two to nine, are no member. No document of this data moved, so each member is the document of
+// kind artifact at its own address. It reads as somebody who proves no author, and no node of
+// this data is reserved for one, so the predicates it binds leave every row main answered. Main's
+// rows here are its whole walk's, and the cut the other comparisons read (mainDepthOneQuery)
+// answers the same rows of depth 1 over the chain's rows past depth 1 (requireTheCutAgrees).
 func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
@@ -255,7 +273,7 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 		t.Fatalf("set local enable_seqscan = off: %v", err)
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+linksOutQuery(), "CORE-1", VisibilityArg(model.Actor{})).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+linksOutQuery(), closureArgs("CORE-1", model.Actor{})...).Scan(&raw); err != nil {
 		t.Fatalf("explain the out statement: %v", err)
 	}
 	plan := explaintest.OnePlan(t, raw)
@@ -287,8 +305,7 @@ func (s recordedStatement) head() string {
 }
 
 // oneHopBound is the bound the references route reads an issue's references under
-// (api.referencesClosureBound, cybermonklabs/legion#4554), written as `set local statement_timeout`
-// takes it.
+// (api.referencesClosureBound), written as `set local statement_timeout` takes it.
 const oneHopBound = "2s"
 
 // untimedAnalyze is the explain options the plans of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks
@@ -326,11 +343,12 @@ func lineDiff(got, want []string) string {
 	return fmt.Sprintf("%d missing [%s], %d unexpected [%s]", len(missing), first(missing), len(unexpected), first(unexpected))
 }
 
-// memberLines is each member as "<ref_key> depth <depth> via <kind> <id>", sorted.
+// memberLines is each member as "<ref_key> <kind> <address> depth <depth> via <kind> <id>",
+// sorted.
 func memberLines(members []Member) []string {
 	lines := make([]string, len(members))
 	for index, member := range members {
-		lines[index] = fmt.Sprintf("%s depth %d via %s %s", member.RefKey, member.Depth, member.Via.Kind, member.Via.ID)
+		lines[index] = fmt.Sprintf("%s %s %s depth %d via %s %s", member.RefKey, member.Kind, member.Address, member.Depth, member.Via.Kind, member.Via.ID)
 	}
 	slices.Sort(lines)
 	return lines
@@ -354,37 +372,8 @@ func membersDiff(members, want []Member, wantName string) (string, []Member) {
 	return strings.Join(problems, "; "), got
 }
 
-// writeOutsideStoreNodes writes n session nodes into graph_nodes, each live and visible to its
-// project, and one value of each into graph_tuples, none of which any read of these tests
-// reaches, and analyzes both tables. Every read of the graph binds the visibility registry's
-// predicates (visibility.go), each a probe of graph_nodes by its key, and graph_edges' own tuple
-// arm reads graph_tuples by its far end, so both are tables the statements read, and a test that
-// holds every table its statements read to a real size holds these two to one too. A value is no
-// relation, so no arm of graph_edges answers one.
-func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'session', 'outside-session-' || i, 'session', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, $1::int) i
-	`, n); err != nil {
-		t.Fatalf("write %d outside nodes into graph_nodes: %v", n, err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'session', 'outside-session-' || i, 'name', 'value', 'Outside session ' || i, now(), '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, $1::int) i
-	`, n); err != nil {
-		t.Fatalf("write a value of each of %d outside nodes into graph_tuples: %v", n, err)
-	}
-	if _, err := pool.Exec(ctx, "analyze graph_nodes, graph_tuples"); err != nil {
-		t.Fatalf("analyze graph_nodes and graph_tuples: %v", err)
-	}
-}
-
 // The references read reads one hop in each direction, keyed by the issue and its own content,
-// however large the graph beyond them. On a graph of the size and shape of INFRA-1098's closure
+// however large the graph beyond them. On a graph of the size and shape of a real issue's closure
 // (newOneHopFixture), Closure answers under the route's 2 s bound: its links hold the 25
 // documents of the first layer, the other project's issue and its ask, each once with the kinds
 // of its links and the lowest of its near ends as via, the parent's document by its pointer's kind
@@ -401,19 +390,22 @@ func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
 // are at most 20 times the issue's own content, its links out and in and the rows of both fields;
 // and every table is read through an index by its first key column, artifacts by ref_key, id or
 // the issue's key. Every table a statement reads holds oneHopMinimumRows or more, so the planner
-// plans the default settings on tables of a real size; graph_nodes, which each visibility
-// predicate of the statements probes by its key, is filled to that size with nodes no read of the
-// test reaches (writeOutsideStoreNodes).
+// plans the default settings on tables of a real size.
+//
+// Closure's members are then held to main's rows of depth 1 over the same fixture (depthOneDiff),
+// which hold each document of the first layer: main's statement reads no typed pointer, but the
+// spec's text mentions the requirement block its check block points at, and main reaches that
+// block's document through the mention.
 //
 // The control holds main's statement on the same fixture to reading ten times the rows of plan
 // nodes the out statement reads, or to ending at the same bound (SQLSTATE 57014), which shows the
-// fixture is as hard as the real graph. Its whole walk is explained first, under a deadline of its
-// own, and it runs under the bound only where its plan nodes did not read ten times as many: the
-// one case where the bound decides. Every count of every statement, and of main's, is printed.
+// fixture is as hard as the real graph. Its whole walk is explained first, with no bound of its
+// own: the test binary's -timeout guards it, and an explain that fails fails the test. It runs
+// under the bound only where its plan nodes did not read ten times as many: the one case where the
+// bound decides. Every count of every statement, and of main's, is printed.
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	t.Parallel()
-	fixture := newOneHopFixture(t, true)
-	writeOutsideStoreNodes(t, fixture.database.Pool, oneHopMinimumRows)
+	fixture := newOneHopFixture(t)
 	ctx := context.Background()
 	sizes := fixture.sizes(t)
 	bound := sizes.out + sizes.in + sizes.held
@@ -518,15 +510,20 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		}
 	}
 
+	// Closure's members, read again with no bound, against main's rows of depth 1.
+	if diff, _ := depthOneDiff(t, fixture.database, fixture.issue, fixture.reached...); diff != "" {
+		t.Error(diff)
+	}
+
 	// The control. main's counts first, for the record of what this head reads against it: its
-	// whole walk, which the bound cuts, under a deadline of its own. The run under the bound below
-	// decides only where those counts did not: it is skipped where main's plan nodes read ten
+	// whole walk, which the bound cuts, explained with no bound of its own. The run under the bound
+	// below decides only where those counts did not: it is skipped where main's plan nodes read ten
 	// times the out statement's.
 	mainStatement := recordedStatement{sql: mainClosureQuery, args: []any{fixture.issue}}
 	mainNodeRows := -1.0
 	walked := time.Now()
-	if plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, mainStatement, "set local statement_timeout = '60s'"); err != nil {
-		t.Logf("mainClosureQuery's counts are not read: its plan did not run within 60s: %v", err)
+	if plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, mainStatement); err != nil {
+		t.Errorf("control: mainClosureQuery's counts are not read: its explain failed: %v", err)
 	} else {
 		counts := countPlan(t, keys, plan)
 		mainNodeRows = counts.nodeRows
@@ -575,15 +572,18 @@ func mainsDepthOneMembers(t *testing.T, database *store.Store, issueKey string) 
 			t.Fatalf("mainDepthOneQuery answered %+v for %s, a row of depth %d", row, issueKey, row.depth)
 		}
 	}
-	return depthOneMembers(rows)
+	return depthOneMembers(t, database, rows)
 }
 
-// depthOneMembers is the members rows of depth 1 make, by ref_key.
-func depthOneMembers(rows []closureRow) []Member {
+// depthOneMembers is the members rows of depth 1 make, by ref_key: no document a fixture
+// compares on moved, so each is the document of kind artifact at its own address, read from
+// database (documentMember).
+func depthOneMembers(t *testing.T, database *store.Store, rows []closureRow) []Member {
+	t.Helper()
 	members := []Member{}
 	for _, row := range rows {
 		if row.depth == 1 {
-			members = append(members, Member{RefKey: row.refKey, Depth: 1, Via: model.ReferenceVia{Kind: row.viaKind, ID: row.viaID}})
+			members = append(members, documentMember(t, database.Pool, row.refKey, model.ReferenceVia{Kind: row.viaKind, ID: row.viaID}))
 		}
 	}
 	sort.Slice(members, func(left, right int) bool { return members[left].RefKey < members[right].RefKey })
@@ -600,7 +600,7 @@ func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) [
 	if !slices.ContainsFunc(walk, func(row closureRow) bool { return row.depth > 1 }) {
 		t.Fatalf("main's walk answers no row past depth 1 for %s, so the cut has nothing to leave out; its rows: %+v", issueKey, walk)
 	}
-	want := depthOneMembers(walk)
+	want := depthOneMembers(t, database, walk)
 	if len(want) == 0 {
 		t.Fatalf("main's walk answers no row of depth 1 for %s, so the cut has nothing to keep; its rows: %+v", issueKey, walk)
 	}
@@ -661,18 +661,12 @@ func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey strin
 // member Closure answers is at depth 1, and its members and vias are main's rows of depth 1 over
 // the same data. Each fixture holds a document the issue's content reaches, which main's statement
 // is first checked to answer at depth 1, and each named fixture also holds a second hop, which a
-// read past one hop answers. None holds a typed pointer, which main's statement does not read.
+// read past one hop answers. None of the fixtures below holds a typed pointer, which main's
+// statement does not read. TestTheReferencesReadReadsOnlyTheIssuesOwnLinks holds the read to
+// main's rows of depth 1 on the one-hop fixture, whose one typed pointer out of the issue's content
+// has a plain mention of its block beside it in its document's text.
 func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	t.Parallel()
-	// The out side of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks' graph, its pointer a
-	// plain mention.
-	t.Run("the out side of the one-hop fixture", func(t *testing.T) {
-		fixture := newOneHopFixture(t, false)
-		if diff, _ := depthOneDiff(t, fixture.database, fixture.issue, fixture.reached...); diff != "" {
-			t.Error(diff)
-		}
-	})
-
 	// Three comments cite one document, written in an order their ids do not sort in; a message,
 	// an ask and a comment cite a second; a comment and a document of the issue, whose id sorts
 	// last, a third. The via of each is the lowest of its kinds, then of its ids.
@@ -894,88 +888,169 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	// 200 random graphs of 40 documents, each graph an issue of its own whose first two documents
 	// are the issue's, each document with up to six links to documents of its graph, a block its
 	// document holds or a block none holds, and a comment of the issue citing one to four of them,
-	// the first a document that is not the issue's, which main answers at depth 1. On the first
-	// graph, the cut of main's statement the comparisons read is first held to main's whole walk
-	// (requireTheCutAgrees).
+	// the first a document that is not the issue's, which main answers at depth 1
+	// (loadRandomGraphs). Each chunk of consecutive seeds runs on a database of its own that holds
+	// only the RAND project and its chunk's graphs, so a cut reads the refs of that chunk's graphs
+	// alone. On the first graph of each chunk, the cut of main's statement the comparisons read is
+	// first held to main's whole walk (requireTheCutAgrees).
 	t.Run("200 random graphs", func(t *testing.T) {
-		database := storetest.Open(t)
-		rows := map[string][][]any{}
-		written := map[[4]string]bool{}
-		ref := func(fromKind, fromID, toKind, toID string) {
-			if key := [4]string{fromKind, fromID, toKind, toID}; !written[key] {
-				written[key] = true
-				rows["refs"] = append(rows["refs"], []any{fromKind, fromID, toKind, toID})
-			}
-		}
-		type graph struct{ issue, reached string }
-		graphs := make([]graph, 200)
-		rows["projects"] = [][]any{{"RAND", "RAND project", "alice"}}
-		for seed := range graphs {
-			random := rand.New(rand.NewPCG(uint64(seed+1), 4704))
-			issueKey := "RAND-" + strconv.Itoa(seed+1)
-			rows["issues"] = append(rows["issues"], []any{issueKey, "RAND", seed + 1, "Random graph " + strconv.Itoa(seed+1), edgesFixtureActor, fmt.Sprintf("r%08d", seed+1)})
-			ids := make([]uuid.UUID, 40)
-			refKeys := make([]string, 40)
-			for index := range ids {
-				ids[index] = seededUUID(random)
-				var owner any
-				slug := fmt.Sprintf("g%d-d%d", seed+1, index)
-				refKeys[index] = "RAND/" + slug
-				if index < 2 {
-					owner = issueKey
-					refKeys[index] = issueKey + "/" + slug
-				}
-				rows["artifacts"] = append(rows["artifacts"], []any{ids[index].String(), owner, "RAND", slug, slug, "doc", edgesFixtureActor, refKeys[index]})
-				rows["document_blocks"] = append(rows["document_blocks"], []any{ids[index].String(), "b1", refKeys[index] + "#b1", "paragraph", "sha", slug, 1, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)})
-			}
-			target := func(index int) (string, string) {
-				switch choice := random.IntN(10); {
-				case choice < 7:
-					return "artifact", refKeys[index]
-				case choice < 9:
-					return "block", refKeys[index] + "#b1"
-				default:
-					return "block", refKeys[index] + "#b9"
-				}
-			}
-			for index, id := range ids {
-				for range random.IntN(7) {
-					to := random.IntN(len(ids) - 1)
-					if to >= index {
-						to++
+		const seeds, chunk = 200, 10
+		for first := 0; first < seeds; first += chunk {
+			t.Run(fmt.Sprintf("seeds %d to %d", first+1, first+chunk), func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				graphs := loadRandomGraphs(t, database, first, first+chunk)
+				requireTheCutAgrees(t, database, graphs[0].issue)
+				var differ []string
+				for _, graph := range graphs {
+					if diff, _ := depthOneDiff(t, database, graph.issue, graph.reached); diff != "" {
+						differ = append(differ, graph.issue+": "+diff)
 					}
-					kind, toID := target(to)
-					ref("artifact", id.String(), kind, toID)
 				}
-			}
-			comment := seededUUID(random)
-			rows["comments"] = append(rows["comments"], []any{comment.String(), issueKey, edgesFixtureActor, "cites"})
-			reached := 2 + random.IntN(len(ids)-2)
-			ref("comment", comment.String(), "artifact", refKeys[reached])
-			for range random.IntN(4) {
-				kind, toID := target(random.IntN(len(ids)))
-				ref("comment", comment.String(), kind, toID)
-			}
-			graphs[seed] = graph{issue: issueKey, reached: refKeys[reached]}
-		}
-		loadFixture(t, database.Pool, []copyTable{
-			{"projects", []string{"key", "name", "default_assignee"}},
-			{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank"}},
-			{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
-			{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
-			{"comments", []string{"id", "issue_key", "author", "body"}},
-			{"refs", []string{"from_kind", "from_id", "to_kind", "to_id"}},
-		}, rows)
-		requireTheCutAgrees(t, database, graphs[0].issue)
-		var differ []string
-		for _, graph := range graphs {
-			if diff, _ := depthOneDiff(t, database, graph.issue, graph.reached); diff != "" {
-				differ = append(differ, graph.issue+": "+diff)
-			}
-		}
-		if len(differ) > 0 {
-			t.Errorf("%d of %d random graphs answer other members than main's rows of depth 1; the first:\n%s",
-				len(differ), len(graphs), strings.Join(differ[:min(3, len(differ))], "\n"))
+				if len(differ) > 0 {
+					t.Errorf("%d of %d random graphs answer other members than main's rows of depth 1; the first:\n%s",
+						len(differ), len(graphs), strings.Join(differ[:min(3, len(differ))], "\n"))
+				}
+			})
 		}
 	})
+}
+
+// A retired document's address names its issue (loadArtifactNodes). A comment of CORE-1 links
+// both CORE-2 and CORE-2's retired decisions document, and the references read lists CORE-2 once
+// among the links out, with the kinds of both links; two retired documents of CORE-2 each link
+// CORE-1, and the read lists CORE-2 once among the links in. Each list holds one row for each
+// node, so a client keying its rows by node draws each once.
+func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-2', 'CORE', 2, 'Retired its documents', '{"kind":"user","id":"alice"}', 'V')
+	`); err != nil {
+		t.Fatalf("create issue CORE-2: %v", err)
+	}
+	retired := func(slug string) (string, string) {
+		t.Helper()
+		var id, refKey string
+		if err := tx.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('CORE-2', 'CORE', $1, $1, 'doc', false, '{"kind":"user","id":"alice"}')
+			returning id::text, ref_key
+		`, slug).Scan(&id, &refKey); err != nil {
+			t.Fatalf("create the retired document %s: %v", slug, err)
+		}
+		if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, id); err != nil {
+			t.Fatalf("retire document %s: %v", slug, err)
+		}
+		return id, refKey
+	}
+	decisions, decisionsKey := retired(RetiredDecisionsSlug)
+	notes, _ := retired("notes")
+	comment := createReferenceComment(t, tx, "CORE-1")
+	insertReference(t, tx, "comment", comment, "issue", "CORE-2")
+	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
+	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
+	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
+
+	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the references of CORE-1: %v", err)
+	}
+	listed := func(links []model.ReferenceLink) []string {
+		rows := []string{}
+		for _, link := range links {
+			rows = append(rows, fmt.Sprintf("%s %s %v via %s %s", link.Node.Kind, link.Node.ID, link.Kinds, link.Via.Kind, link.Via.ID))
+		}
+		return rows
+	}
+	if got, want := listed(references.Links), []string{"issue CORE-2 [mentions] via comment " + comment}; !slices.Equal(got, want) {
+		t.Errorf("the links out of CORE-1 = %q; want %q, the issue once for its own address and its retired document's", got, want)
+	}
+	if got, want := listed(references.LinkedFrom), []string{"issue CORE-2 [mentions] via issue CORE-1"}; !slices.Equal(got, want) {
+		t.Errorf("the links into CORE-1 = %q; want %q, the issue once for its two retired documents", got, want)
+	}
+	if len(references.Members) != 0 {
+		t.Errorf("the members of CORE-1 = %#v; want none, since a retired document's address names its issue", references.Members)
+	}
+}
+
+// randomGraph is one graph loadRandomGraphs writes: its issue, and the document its comment cites
+// first, which main answers at depth 1.
+type randomGraph struct{ issue, reached string }
+
+// loadRandomGraphs writes into database the RAND project and, for each seed from first up to end,
+// the random graph of issue RAND-(seed+1) that the "200 random graphs" case of
+// TestTheReferencesReadAnswersMainsDepthOneMembers describes, and answers the graphs in the order
+// of their seeds. A seed writes the same rows whichever seeds share its database.
+func loadRandomGraphs(t *testing.T, database *store.Store, first, end int) []randomGraph {
+	t.Helper()
+	rows := map[string][][]any{}
+	written := map[[4]string]bool{}
+	ref := func(fromKind, fromID, toKind, toID string) {
+		if key := [4]string{fromKind, fromID, toKind, toID}; !written[key] {
+			written[key] = true
+			rows["refs"] = append(rows["refs"], []any{fromKind, fromID, toKind, toID})
+		}
+	}
+	graphs := make([]randomGraph, 0, end-first)
+	rows["projects"] = [][]any{{"RAND", "RAND project", "alice"}}
+	for seed := first; seed < end; seed++ {
+		random := rand.New(rand.NewPCG(uint64(seed+1), 4704))
+		issueKey := "RAND-" + strconv.Itoa(seed+1)
+		rows["issues"] = append(rows["issues"], []any{issueKey, "RAND", seed + 1, "Random graph " + strconv.Itoa(seed+1), edgesFixtureActor, fmt.Sprintf("r%08d", seed+1)})
+		ids := make([]uuid.UUID, 40)
+		refKeys := make([]string, 40)
+		for index := range ids {
+			ids[index] = seededUUID(random)
+			var owner any
+			slug := fmt.Sprintf("g%d-d%d", seed+1, index)
+			refKeys[index] = "RAND/" + slug
+			if index < 2 {
+				owner = issueKey
+				refKeys[index] = issueKey + "/" + slug
+			}
+			rows["artifacts"] = append(rows["artifacts"], []any{ids[index].String(), owner, "RAND", slug, slug, "doc", edgesFixtureActor, refKeys[index]})
+			rows["document_blocks"] = append(rows["document_blocks"], []any{ids[index].String(), "b1", refKeys[index] + "#b1", "paragraph", "sha", slug, 1, time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)})
+		}
+		target := func(index int) (string, string) {
+			switch choice := random.IntN(10); {
+			case choice < 7:
+				return "artifact", refKeys[index]
+			case choice < 9:
+				return "block", refKeys[index] + "#b1"
+			default:
+				return "block", refKeys[index] + "#b9"
+			}
+		}
+		for index, id := range ids {
+			for range random.IntN(7) {
+				to := random.IntN(len(ids) - 1)
+				if to >= index {
+					to++
+				}
+				kind, toID := target(to)
+				ref("artifact", id.String(), kind, toID)
+			}
+		}
+		comment := seededUUID(random)
+		rows["comments"] = append(rows["comments"], []any{comment.String(), issueKey, edgesFixtureActor, "cites"})
+		reached := 2 + random.IntN(len(ids)-2)
+		ref("comment", comment.String(), "artifact", refKeys[reached])
+		for range random.IntN(4) {
+			kind, toID := target(random.IntN(len(ids)))
+			ref("comment", comment.String(), kind, toID)
+		}
+		graphs = append(graphs, randomGraph{issue: issueKey, reached: refKeys[reached]})
+	}
+	loadFixture(t, database.Pool, []copyTable{
+		{"projects", []string{"key", "name", "default_assignee"}},
+		{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank"}},
+		{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
+		{"document_blocks", []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at"}},
+		{"comments", []string{"id", "issue_key", "author", "body"}},
+		{"refs", []string{"from_kind", "from_id", "to_kind", "to_id"}},
+	}, rows)
+	return graphs
 }

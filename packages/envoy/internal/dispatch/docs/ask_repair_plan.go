@@ -14,7 +14,7 @@ import (
 // whole (askRepairKeepsNothingOfItsOwn), which the plan names in place of its children.
 //
 // Where the edit deletes a decision, it carries what the client refuses: a document edit may not
-// take a decision block out of the document while its ask is open
+// take an ask block out of the document while its ask is open
 // (refuseRemovingOpenDecisionBlocks), and that ask is answered, resolved, or the decision
 // repaired by hand, before the delete. A decision that never held a question never had a row
 // (addedAskBlocks, readableAskBlockIDs), so the common case passes that guard untouched.
@@ -56,10 +56,11 @@ type askRepairPlan struct {
 // decision's block is deleted by its id like any other. A nested decision the rule leaves
 // nothing of is deleted whole (askRepairKeepsNothingOfItsOwn).
 //
-// No document edit writes a decision a question, for the reason refuseEmptyQuestionEdit holds. So
-// a decision holding no paragraph with text keeps nothing its rule leaves room for, the re-read
-// below finds what the deletes leave unreadable, and the refusal says the decision is repaired
-// where a person writes it.
+// No delete writes a decision a question: a delete writes no words, and only an ask edit carrying
+// a question, or a document edit inserting one beside a paragraph of the decision, writes it
+// (refuseEmptyQuestionEdit holds both). So a decision holding no paragraph with text keeps
+// nothing its rule leaves room for, the re-read below finds what the deletes leave unreadable,
+// and the refusal says the decision is repaired where a person writes it.
 //
 // A document edit is refused where it leaves a decision it wrote or changed unreadable
 // (validateEditedAskBlocks), and a delete inside a decision changes every decision holding it, so
@@ -111,7 +112,8 @@ func askRepairDrops(ask *pmdoc.Node) (drop []*pmdoc.Node, changed []string) {
 	kept := ask.Children
 	if askBreaksItsOwnRule(ask) {
 		var own []*pmdoc.Node
-		own, kept = askBlocksToDrop(ask.Children)
+		content, _ := pmdoc.TypedContent(ask)
+		own, kept = askBlocksToDrop(content)
 		drop = append(drop, own...)
 	}
 	var nested []string
@@ -127,26 +129,26 @@ func askRepairDrops(ask *pmdoc.Node) (drop []*pmdoc.Node, changed []string) {
 	if len(drop) == 0 {
 		return nil, nil
 	}
-	id, _ := ask.Attrs[pmdoc.BlockIDAttr].(string)
-	return drop, append([]string{id}, nested...)
+	return drop, append([]string{ask.ID()}, nested...)
 }
 
 // askRepairKeepsNothingOfItsOwn reports whether deleting the blocks ask's content rule leaves no
 // room for would keep none of them: its own blocks break the rule and it holds no paragraph with
 // text, so the rule leaves room for nothing it holds. Such a decision is deleted whole by the one
 // edit that repairs the decision holding it, since the deletes alone would leave a block no parse
-// reads as a decision, and no document edit writes another person's decision the question it
-// would need.
+// reads as a decision, and the question it would need is another person's to write, not the
+// caller's.
 func askRepairKeepsNothingOfItsOwn(ask *pmdoc.Node) bool {
 	if !askBreaksItsOwnRule(ask) {
 		return false
 	}
-	_, kept := askBlocksToDrop(ask.Children)
+	content, _ := pmdoc.TypedContent(ask)
+	_, kept := askBlocksToDrop(content)
 	return len(kept) == 0
 }
 
 // dropsADecision reports whether a node of dropped is a decision or holds one, so that the
-// document edit the plan names takes a decision block out of the document. The client refuses
+// document edit the plan names takes an ask block out of the document. The client refuses
 // such an edit while that decision's ask is open (refuseRemovingOpenDecisionBlocks), so the
 // refusal says what is answered, resolved or repaired first.
 func dropsADecision(dropped map[*pmdoc.Node]struct{}) bool {
@@ -178,7 +180,7 @@ func nestedAsks(blocks []*pmdoc.Node) []*pmdoc.Node {
 	collect = func(node *pmdoc.Node) {
 		switch {
 		case node == nil:
-		case node.Type == "ask":
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			found = append(found, node)
 		default:
 			for _, child := range node.Children {
@@ -192,19 +194,20 @@ func nestedAsks(blocks []*pmdoc.Node) []*pmdoc.Node {
 	return found
 }
 
-// askBlocksToDrop splits the children of a broken ask into the ones to delete and the ones to
-// keep, each in document order. It keeps the run of paragraphs starting at the first paragraph
-// holding text, up to the next other block, and the bullet list right after them; it drops every
-// other child, the paragraphs holding no text before that run among them, since a question read
-// from those alone is empty. The caller checks what the kept children leave reads strictly: a
-// decision nested in them can still break the rule, and a kept list can hold an option the parse
-// cannot read.
+// askBlocksToDrop splits the children of a broken ask's content (pmdoc.TypedContent, which leaves
+// out the readings the ask closes with, a repair keeping them as they stand) into the ones to
+// delete and the ones to keep, each in document order. It keeps the run of paragraphs starting
+// at the first paragraph holding text, up to the next other block, and the bullet list right
+// after them; it drops every other child, the paragraphs holding no text before that run among
+// them, since a question read from those alone is empty. The caller checks what the kept children
+// leave reads strictly: a decision nested in them can still break the rule, and a kept list can
+// hold an option the parse cannot read.
 //
-// A decision no paragraph of which holds text keeps nothing: it asks nothing, and no document
-// edit can give it a question (refuseEmptyQuestionEdit holds that reason). Where it is the
-// decision being edited the caller's re-read finds what that leaves unreadable; where it is
-// nested in one, deleting it whole is what repairs the decision holding it
-// (askRepairKeepsNothingOfItsOwn).
+// A decision no paragraph of which holds text keeps nothing: it asks nothing, and no delete can
+// give it a question; an ask edit carrying one, or an insert anchored on one of its paragraphs,
+// writes it (refuseEmptyQuestionEdit holds both). Where it is the decision being edited the
+// caller's re-read finds what that leaves unreadable; where it is nested in one, deleting it
+// whole is what repairs the decision holding it (askRepairKeepsNothingOfItsOwn).
 func askBlocksToDrop(children []*pmdoc.Node) (drop, kept []*pmdoc.Node) {
 	first := slices.IndexFunc(children, func(child *pmdoc.Node) bool {
 		return child.Type == "paragraph" && strings.TrimSpace(pmdoc.TextContent(child)) != ""
@@ -263,10 +266,10 @@ func withoutNodes(node *pmdoc.Node, dropped map[*pmdoc.Node]struct{}) *pmdoc.Nod
 func asksByBlockID(tree *pmdoc.Node) map[string]*pmdoc.Node {
 	found := map[string]*pmdoc.Node{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := node.ID(); id != "" {
 			found[id] = node
 		}
 		return true
@@ -283,8 +286,8 @@ func askHolderIDs(tree, ask *pmdoc.Node) []string {
 			holders = holding
 			return true
 		}
-		if node.Type == "ask" {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			if id := node.ID(); id != "" {
 				holding = append(slices.Clone(holding), id)
 			}
 		}
@@ -306,8 +309,7 @@ func droppedBlockIDs(ask *pmdoc.Node, dropped map[*pmdoc.Node]struct{}) []string
 	var collect func(node *pmdoc.Node)
 	collect = func(node *pmdoc.Node) {
 		if _, drop := dropped[node]; drop {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			ids = append(ids, strconv.Quote(id))
+			ids = append(ids, strconv.Quote(node.ID()))
 			return
 		}
 		for _, child := range node.Children {

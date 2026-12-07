@@ -12,21 +12,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// POST /api/v1/me/inbox/read is the Inbox's Mark all read: one request marks every thread the
-// list route would show the caller as unread, loaded on the page or not, narrowed as the list is
-// narrowed and no further than one read mark. A thread whose newest reply landed after
-// read_through stays unread, so a write the person has not seen is never swallowed by the button.
+// POST /api/v1/me/inbox/read is the Inbox's Mark all read, and so is PATCH /api/v2/me/marks with
+// set {read_through} (patchMarksByFilter): one request marks every thread the list route would
+// show the caller as unread, loaded on the page or not, narrowed as the list is narrowed and no
+// further than one read mark. A thread whose newest reply landed after read_through stays unread,
+// so a write the person has not seen is never swallowed by the button.
 //
-// The set it marks is exactly what GET /api/v1/me/replies?state=unread answers under the same
-// narrowing, so it is read through that route's own filters - myRepliesUnread for the Reply rows
-// (api/replies.go) and the Agent read beside it (api/replies_agent.go) - rather than predicates of
-// its own: two spellings of "unread" would let the button mark a row the list never showed, or
-// leave one it did.
+// The set it marks is exactly what GET /api/v1/me/replies?state=unread and GET /api/v2/me/threads
+// (state=unread, its default) answer under the same narrowing, both through readMyReplies, so it
+// is read through that list's own filters - myRepliesUnread for the Reply rows (api/replies.go)
+// and the Agent read beside it (api/replies_agent.go) - rather than predicates of its own: two
+// spellings of "unread" would let the button mark a row the list never showed, or leave one it
+// did.
 
 // inboxReplyMatchQuery builds the Reply read both write routes over these rows make: the caller's
 // rows in one state (source, one of the list route's own myRepliesUnread, myRepliesInbox and
@@ -291,7 +294,7 @@ func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 			}
 			level, known := inboxReadPriorityLevels[name]
 			if !known {
-				return scope, errorf(http.StatusBadRequest, "INVALID_QUERY",
+				return scope, errorf(apicode.InvalidQuery,
 					"priority takes P0, P1, P2, P3 and %s", inboxReadNone)
 			}
 			scope.priorities = append(scope.priorities, level)
@@ -306,7 +309,7 @@ func parseInboxReadScope(input inboxThreadFilters) (inboxReadScope, error) {
 				continue
 			}
 			if !validUrgency(name) {
-				return scope, errorf(http.StatusBadRequest, "INVALID_QUERY",
+				return scope, errorf(apicode.InvalidQuery,
 					"urgency takes low, med, high, blocking and %s", inboxReadNone)
 			}
 		}
@@ -397,28 +400,28 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 	}
 	var input inboxReadRequest
 	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.ReadThrough == nil {
-		writeError(w, "INVALID_STATE", http.StatusBadRequest, "read_through is required")
+		writeError(w, r, apicode.InvalidState, "read_through is required")
 		return
 	}
 	// The cutoff is checked as every read mark here is checked - RFC3339, and no further ahead of
 	// the server clock than a minute - and then carried on as the caller's own text, which the
 	// statements cast.
-	if _, err := parseAgentStateCutoff("read_through", input.ReadThrough); err != nil {
-		s.writeHandlerError(w, err)
+	if _, err := parseAgentStateCutoff(s.clock().Now(), "read_through", input.ReadThrough); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	scope, err := parseInboxReadScope(input.inboxThreadFilters)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *input.ReadThrough, scope)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.publish(r.Context(), events...)
@@ -434,12 +437,16 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // (api/replies.go), the dismiss route (api/inbox_dismiss.go), the lock statements above and the
 // race tests point here rather than saying it again.
 //
-// The order is owner, then the root of every Agent thread a dismissal writes a mark for, then
-// the caller's rows, then the agent rows it writes, then the project its events name. Steps 2
-// and 4 are the dismiss route's alone - this button writes no dismissal - and they are numbered
-// here rather than there because one order written in two places is two orders as soon as one
-// of them is edited:
+// The order is the person's marks lock, then owner, then the root of every Agent thread a
+// dismissal writes a mark for, then the caller's rows, then the agent rows it writes, then the
+// project its events name.
+// Mark all read takes neither step 2 nor step 4 because it writes no dismissal.
+// An own Agent reply takes the person's marks lock, then its root in the write phase, then
+// writes the dismissal and the individual reply read marks (createStoredMessage, own_dismiss.go).
+// An Agent thread has no issue or document owner to lock.
 //
+//  0. the advisory lock of the caller's marks
+//     (lockPersonMarks, marksBesideTheInbox);
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
@@ -516,9 +523,12 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //  1. the owner's lock comes first, through store.LockOwner (store/ownerlock.go) or
 //     lockArtifactOwner (docs/service.go), as it does for every other writer above: the advisory
 //     lock, taken before the read phase reads what the write phase writes, and so before any
-//     row of the store is taken. The owner's row is taken later, in the write phase, where an
-//     event the writer appends takes it; while an earlier build, which serialises on the row,
-//     is in the fleet, the row is taken right after the advisory lock (store.LockOwners);
+//     row of the store is taken. A write that stands under several owners takes all of their
+//     locks first, in one call that takes each once in ascending lock key (store.LockOwners,
+//     which events.LockOwnerRows and events.Broker.LockOwners call). The owner's row is taken
+//     later, in the write phase, where an event the writer appends takes it; while an earlier
+//     build, which serialises on the row, is in the fleet, the row is taken right after the
+//     advisory lock (store.LockOwners);
 //  2. a node's graph_nodes row is written before any projection row whose foreign key names it
 //     (document_blocks, block_refs and comments, migration 20261109022248), so the write that
 //     makes a node and the write that points at it never meet in the opposite order;
@@ -541,6 +551,73 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
 // lock at all, and invariant 1 says nothing about it. graphstore's
 // TestEveryStoreWriteTakesOneLockOrder reads this list and fails if these five are not in it.
+//
+// The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
+// write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself
+// takes the lens's graph_nodes row `for no key update`, in a statement of its write phase queued
+// after the node rows it writes and before the append of its tuples (graphstore's pointerCheck),
+// so two writes asserting a kind of one lens queue at that row and the second reads the first's
+// tuple; graphstore.Retarget takes the row of the node whose pointer it moves first, then reads
+// the pointers that node holds, and only then writes the move in one graphstore.Write. The
+// reasoning write (writeReasoningNodes) takes its issue's owner lock first, as invariant 1 says
+// (lockIssueOwner), and writes its nodes in one graphstore.Write. A write that asserts a risk's
+// prevented_by - the pointer route's append and retarget, the risk route and the pre-mortem
+// conversion - stands under its issue and under the document of each check it points at, which
+// another issue may own. It takes all of their owner locks before it reads a node, in one
+// events.LockOwnerRows call (api's lockReasoningOwners), so two such writes naming each other's
+// issues take the locks they share in one order, and only then reads the check and whether its
+// document is retired (graphstore's pointerCheck); its writeReasoningNodes or
+// writeReasoningPointer then takes again an issue lock it holds, which returns at once. A
+// retirement (docs.RetireDocument, through lockArtifactOwner) and the index pass that marks a
+// block gone (under the revision fence, invariant 5) take that document's owner lock first too,
+// so an assertion that races either runs wholly before it, and is retracted with the rest, or
+// wholly after it, and reads the document retired or the check gone, and is refused.
+//
+// A run of the command bar (api/going.go) owns no issue and no document, so none of its writes
+// takes an owner lock. Its record (recordGoingRequest) writes the run's interaction node, its
+// author's node and their tuples in one graphstore.Write, and only then the going_requests row
+// that projects the node. A frame of a run takes the run's interaction graph_nodes row
+// `for no key update` first, in a transaction of its own (appendGoingEvent, which the answer, a
+// reader at the deadline and the sweep all write through), so two frames of one run queue at that
+// row and the second reads the sequence the first took. A run a pod of the release before
+// recorded with no node gets its node there first: graphstore.WriteRun takes the run's
+// going_requests row `for no key update`, writes the node and its tuples in one graphstore.Write,
+// and the frame then takes the node's row, which is its own and no other transaction's. Where
+// another write committed the node in between and another transaction holds it, the frame takes
+// that row without waiting, finds it held, lets its transaction go and begins again once, taking
+// the node's row first (lockGoingRun, errGoingRunNodeHeld), so no frame waits on a node's row
+// while it holds the run's: the sweep holds a run's node row and then deletes the run's row, which
+// waits on that hold, so a frame that waited for the node there would wait on the sweep as the
+// sweep waits on it. Then the frame takes the run's going_requests row `for key share`, the lock
+// the going_events foreign key takes, appends the frame value tuple and writes the going_events
+// row. No frame takes the revision fence. A run is readable for one hour; then the sweep states it
+// gone in a transaction of its own (goRunGone), in the frame's order: the run's interaction node
+// row `for no key update` (lockGoingRun, which writes the node of a run with no node first, as a
+// frame does), one graphstore.WriteState of that node, and then the delete of the run's
+// going_requests row, whose foreign key cascades to its going_events rows. It deletes no row of
+// graph_nodes or graph_tuples.
+//
+// A write made for a run (store.WithRun, which withinGoingRun puts on a request that names its
+// run, and which every write phase built for that request carries) adds no statement and no
+// lock: the append graphstore.QueueWrite and graphstore.QueueCaused queue reads, in its own
+// statement, which of the nodes the write marks changed already hold that run's changed_by_run
+// tuple, and appends with the write's own tuples those still owed. The read takes no row, so it
+// moves no step of the order, and two writes of one node for one run are ordered by what each
+// holds before it reads - the node's row, or the owner lock a pointer's write takes first - so the
+// second reads the tuple the first committed and appends none.
+//
+// Six writers write a node only because a run asked them to name what they changed: an issue's
+// own field write made for a run (writeIssue, the write core the PATCH and each step of a status
+// change run), an edit of an ask's or a comment's words made for one (editAsk, editComment), and
+// an edit or a delete of an issue message or a delete of a comment made for one (editMessage,
+// deleteMessage, deleteComment). Each takes its owner's lock first - for writeIssue the issue's
+// owner lock, which it takes itself before it reads the issue (lockPatchOwners, or
+// lockPatchOwnersAndParent for a write of the status or the parent), and the owner of the ask,
+// the comment or the message for the others - and plans the node in its read phase
+// (graphstore.PlanChangedForRun). Its write phase writes its row (the issue's, or the ask's, the
+// comment's or the message's) and every document it writes, then the node (graphstore.QueueNodes),
+// the last node row its transaction takes, then its own event, and then what that node states with
+// its changed_by_run under that event (graphstore.QueueCaused).
 func (s *server) markInboxReadThreads(
 	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
@@ -553,12 +630,15 @@ func (s *server) markInboxReadThreads(
 	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
 		return 0, nil, fmt.Errorf("bound the mark-all's statements: %w", err)
 	}
+	if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+		return 0, nil, err
+	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
 		inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := lockInboxReadOwners(ctx, tx, read); err != nil {
+	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
 		return 0, nil, err
 	}
 
@@ -732,30 +812,35 @@ func readInboxAgentRows(
 	return nil
 }
 
-// lockInboxReadOwners takes the owner of every thread this request marks, in shared mode, step 1
-// of the lock order markInboxReadThreads writes down. The caller's rows follow, in
-// writeInboxThreadMarks, and the projects after them.
+// lockInboxReadOwners takes the owner of every thread this request marks, step 1 of the lock order
+// markInboxReadThreads writes down, through lock: store.LockOwnersShared, the shared mode the
+// mark-all and the dismissal take, or store.LockOwners, which a write of marks under /api/v2 that
+// names a read mark takes (writeMarksIn). The caller's rows follow, in writeInboxThreadMarks, and
+// the projects after them.
 //
 // The documents go first and the issues after them, one statement each, which is the order every
-// request takes them in; each statement sorts its own owners by lock key (store.LockOwnersShared),
-// so two requests naming overlapping sets take them in one order throughout. A single statement
-// over both would order the two kinds by their hashes instead, and a request waiting on a
-// document would then already hold the issues that hashed below it, which is a lock an ordinary
-// writer of that issue waits for while the request waits for something else
+// request takes them in; each statement sorts its own owners by lock key (store.LockOwnersShared
+// and store.LockOwners alike), so two requests naming overlapping sets take them in one order
+// throughout. A single statement over both would order the two kinds by their hashes instead, and
+// a request waiting on a document would then already hold the issues that hashed below it, which
+// is a lock an ordinary writer of that issue waits for while the request waits for something else
 // (TestDismissLeavesAThreadRepliedToWhileItRan).
-func lockInboxReadOwners(ctx context.Context, tx pgx.Tx, read inboxReadThreads) error {
+func lockInboxReadOwners(
+	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
+	lock func(context.Context, store.OwnerLocker, ...store.Owner) error,
+) error {
 	documents := make([]store.Owner, 0, len(read.documents))
 	for _, document := range read.documents {
 		documents = append(documents, store.ArtifactOwner(document))
 	}
-	if err := store.LockOwnersShared(ctx, tx, documents...); err != nil {
+	if err := lock(ctx, tx, documents...); err != nil {
 		return fmt.Errorf("lock the marked threads' documents: %w", err)
 	}
 	issues := make([]store.Owner, 0, len(read.issues))
 	for _, issue := range read.issues {
 		issues = append(issues, store.IssueOwner(issue))
 	}
-	if err := store.LockOwnersShared(ctx, tx, issues...); err != nil {
+	if err := lock(ctx, tx, issues...); err != nil {
 		return fmt.Errorf("lock the marked threads' issues: %w", err)
 	}
 	return nil

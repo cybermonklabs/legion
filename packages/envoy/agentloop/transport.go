@@ -24,8 +24,9 @@ import (
 // modelTransport carries every model call of a run. It puts the endpoint's token, read again for
 // the attempt, on each request; adds the endpoint's own query parameters to it; takes the run's
 // Final schema out of a Messages API body that offers the model a tool and puts it in every other
-// body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry, on an
-// outage status (a 408, a 429, a 5xx) or a transport error, within the run's time.
+// body back in the order its caller wrote it (inFinalOrder); and makes the run's one retry: at
+// once with the token read again after a 401, and on an outage status (a 408, a 429, a 5xx) or a
+// transport error within the run's time.
 type modelTransport struct {
 	base  http.RoundTripper
 	kind  Kind
@@ -36,17 +37,24 @@ type modelTransport struct {
 	// log takes the warning for a call whose schema inFinalOrder could not put back. It is
 	// never nil: newModelTransport puts slog.Default() in place of a nil one.
 	log *slog.Logger
+	// clock is what the retry's pause runs on and what the wait a response names is read
+	// against: the run's Request.Clock, or the decision's DecideRequest.clock.
+	clock Clock
+	// end is the end of the run or the decision on clock, which the retry's pause must come
+	// before (waitable), and zero where a caller sets none, whose context reports its deadline.
+	end time.Time
 }
 
 // newModelTransport is the transport one Run or one Decide makes its model calls through, over
-// the default transport, for the endpoint whose protocol, token and query parameters it carries,
-// the run's Final, which a decision has none of, and log, the run's Request.Log, which a decision
-// passes as nil since its transport never warns. A nil log is slog.Default(), resolved here once
-// for both callers.
-func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger) *modelTransport {
+// the default transport, which Run and Decide replace with the request's base where it names one,
+// for the endpoint whose protocol, token and query parameters it carries, the run's Final, which
+// a decision has none of, and log, the run's Request.Log, which a decision passes as nil since its
+// transport never warns. A nil log is slog.Default(), resolved here once for both callers. c is
+// the clock the waits of the run or the decision run on and end its end on that clock.
+func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
-		final: final, log: cmp.Or(log, slog.Default()),
+		final: final, log: cmp.Or(log, slog.Default()), clock: c, end: end,
 	}
 }
 
@@ -98,11 +106,15 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Once for the call, so the retry sends the very bytes the first attempt sent.
 	body = t.inFinalOrder(body)
 	ctx := req.Context()
+	// unauthorized is whether the endpoint answered the first attempt 401, so this attempt is the
+	// call's one resend, which carries the token read again.
+	unauthorized := false
 	for attempt := 0; ; attempt++ {
 		var key string
-		// Azure signs its own calls: the provider's credential middleware sets the header,
-		// and this transport reads no token for it.
-		if t.kind != AzureAnthropic {
+		// Azure signs its own calls: the provider's credential middleware sets the header above
+		// this transport, which reads no token for it but for the resend after a 401, a request
+		// the middleware never sees.
+		if t.kind != AzureAnthropic || unauthorized {
 			var err error
 			if key, err = t.token(ctx); err != nil {
 				return nil, fmt.Errorf("reading the %s token: %w", t.kind, err)
@@ -120,6 +132,11 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			r.Header.Set("X-Api-Key", key)
 		case OpenAIResponses, OpenAIChat, SystemOne:
 			r.Header.Set("Authorization", "Bearer "+key)
+		case AzureAnthropic:
+			// The header the middleware sets for the token languageModel hands it.
+			if unauthorized {
+				r.Header.Set("Authorization", "Bearer "+key)
+			}
 		}
 		if len(t.query) > 0 {
 			q := r.URL.Query()
@@ -132,13 +149,21 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			r.URL.RawQuery = q.Encode()
 		}
 		resp, err := t.base.RoundTrip(r)
-		if wait, retry := retryable(resp, err); retry && attempt == 0 && waitable(ctx, wait) {
+		// A 401 to the first attempt is sent again at once, with the token read again, so a token
+		// file rewritten since the first attempt read it is read. A second 401 is the caller's.
+		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			unauthorized = true
+			continue
+		}
+		if wait, retry := retryable(resp, err, t.clock); retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end) {
 			if resp != nil {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 			}
 			select {
-			case <-time.After(wait):
+			case <-t.clock.After(wait):
 				continue
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -425,29 +450,35 @@ func jsonParts(value []byte, kind jsontext.Kind) (all []jsonPart, ok bool) {
 
 // retryable is whether a model call's outcome is retried, and after how long: a transport error,
 // or an outage (httpoutage.Is, RFC 9110: a 408, a 429 or a 5xx), after the wait the response
-// names, read through serverwait.Read, or a second when it names none. A wait of an hour is one a
-// run bounded under an hour, such as the judge's 20 s modelBound, has no time for, so the call is
-// not made again (waitable). The providers this package speaks to name their own limits under
-// other headers (OpenAI's x-ratelimit-reset-requests and -tokens, Anthropic's
+// names, read through serverwait.Read against c's now, or a second when it names none. A wait of
+// an hour is one a run bounded under an hour, such as the judge's 20 s modelBound, has no time
+// for, so the call is not made again (waitable). The providers this package speaks to name their
+// own limits under other headers (OpenAI's x-ratelimit-reset-requests and -tokens, Anthropic's
 // anthropic-ratelimit-*), which Read does not read, so for them the wait is Retry-After's or the
 // second.
-func retryable(resp *http.Response, err error) (time.Duration, bool) {
+func retryable(resp *http.Response, err error, c Clock) (time.Duration, bool) {
 	if err != nil {
 		return defaultRetryWait, !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 	}
 	if !httpoutage.Is(resp.StatusCode) {
 		return 0, false
 	}
-	if wait, named := serverwait.Read(resp.Header, time.Now()); named {
+	if wait, named := serverwait.Read(resp.Header, c.Now()); named {
 		return wait, true
 	}
 	return defaultRetryWait, true
 }
 
-// waitable is whether the context has the time to wait out a retry: it is not already done, and
-// it either carries no deadline or has more than wait left.
-func waitable(ctx context.Context, wait time.Duration) bool {
+// waitable is whether the run has the time to wait out a retry: its context is not already done,
+// the context either carries no deadline or has more than wait left, and where end is set, the
+// run's end on c is more than wait away. A context a clock other than the wall clock made need
+// not report its deadline (a clocktest.Fake's does not), so without that reading of end a run on
+// such a clock would wait past its own end.
+func waitable(ctx context.Context, wait time.Duration, c Clock, end time.Time) bool {
 	if ctx.Err() != nil {
+		return false
+	}
+	if !end.IsZero() && end.Sub(c.Now()) <= wait {
 		return false
 	}
 	deadline, ok := ctx.Deadline()

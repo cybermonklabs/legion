@@ -25,7 +25,7 @@ import json
 import os
 import sys
 
-sys.dont_write_bytecode = True  # the import below writes no bytecode beside count.py
+sys.dont_write_bytecode = True
 import count  # noqa: E402  count.py, beside this file
 
 

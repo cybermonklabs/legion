@@ -100,6 +100,10 @@ type relaySocketRigConfig struct {
 	// proxied puts the socket replica's connection behind a proxy with no added latency
 	// (withSocketNATSProxy), which a row can cut.
 	proxied bool
+	// link is the fake clock of the proxy newRelaySocketRig puts the replica's connection behind
+	// when natsLatency is set, and nil otherwise; newRelaySocketReplica connects across it
+	// (connectAcross) and hands it to the rig.
+	link *clocktest.Fake
 	// checkEvery is the sockets' check interval, relaySocketTestCheck by default.
 	checkEvery time.Duration
 	// maxSockets is the replica's socket cap, relaySocketMaxPerListener by default.
@@ -231,7 +235,21 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 		proxy = testnats.StartProxy(t, url)
 		url = proxy.URL()
 	}
-	client, err := connectAcross(t, url, link)
+	config.link = link
+	rig := newRelaySocketReplica(t, url, config)
+	rig.owner, rig.proxy = owner, proxy
+	return rig
+}
+
+// newRelaySocketReplica is the socket's replica of an edge deployment alone, over the server url
+// names, built as config says: its /v1 behind apiAuth with broker tokens on, on a NATS connection
+// of its own, the broker the stub that answers what each row says each token is. The rig it
+// answers holds no owner: whatever publishes on a session's relay subject on that server is what
+// the session's socket is offered. Its connection crosses config.link when the rig has one
+// (connectAcross).
+func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig) *relaySocketRig {
+	t.Helper()
+	client, err := connectAcross(t, url, config.link)
 	if err != nil {
 		t.Fatalf("connect the socket's replica: %v", err)
 	}
@@ -307,8 +325,8 @@ func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySock
 	t.Cleanup(server.Close)
 	t.Cleanup(sockets.stop)
 	return &relaySocketRig{
-		owner: owner, client: client, sockets: sockets, server: server,
-		broker: broker, caller: ciphertokentest.NewCaller(t), clock: clock, logs: logs, proxy: proxy, link: link,
+		client: client, sockets: sockets, server: server,
+		broker: broker, caller: ciphertokentest.NewCaller(t), clock: clock, logs: logs, link: config.link,
 	}
 }
 
@@ -744,6 +762,19 @@ func (c *relaySocketClient) requireNothingYet(what string) {
 		c.t.Fatalf("%s: the socket closed (%v), want it open", what, err)
 	default:
 	}
+}
+
+// requireNothingThroughPong sends a ping, waits for its pong, and then fails the test, naming
+// what, when the client holds a data frame or the socket's close (requireNothingYet): the reader
+// reads the connection in order, so whatever the server wrote before the pong is the client's by
+// then. A frame still queued for the socket's data writer is not covered, since the pong can
+// overtake it: a row calls this once a fact of its own shows that nothing was queued for the
+// client, such as the replica's log of the message it passed over.
+func (c *relaySocketClient) requireNothingThroughPong(what string) {
+	c.t.Helper()
+	c.ping()
+	testwait.Receive(c.t, what+": the pong of the client's own ping", c.pongs)
+	c.requireNothingYet(what)
 }
 
 // sid is a frame's sid, failing the test when it names none.

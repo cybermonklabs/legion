@@ -693,6 +693,10 @@ test("API client sends architecture source requests to their routes", async () =
   );
   await settingsApi.syncArchitectureSource("CORE", "legion/arch", keyed("write-2"));
   await settingsApi.deleteArchitectureSource("CORE", "acme/infra", keyed("write-3"));
+  // A stored name that ends in `.git` takes one more in the path, which the route's trim takes
+  // away; read as a typed name, `owner/x.git` would address `owner/x`.
+  await settingsApi.syncArchitectureSource("CORE", "owner/x.git", keyed("write-4"));
+  await settingsApi.deleteArchitectureSource("CORE", "owner/x.git", keyed("write-5"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/settings/architecture-sources"],
@@ -700,6 +704,8 @@ test("API client sends architecture source requests to their routes", async () =
     ["PUT", "/api/v1/projects/CORE/architecture-sources/legion/arch"],
     ["POST", "/api/v1/projects/CORE/architecture-sources/legion/arch/sync"],
     ["DELETE", "/api/v1/projects/CORE/architecture-sources/acme/infra"],
+    ["POST", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git/sync"],
+    ["DELETE", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git"],
   ]);
   // The repository is the address; the body carries only the branch.
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({ branch: "main" });
@@ -754,6 +760,31 @@ test("API client sends inline artifacts as JSON", async () => {
     name: "spec.md",
     summary: "Initial",
   });
+});
+
+test("API client reads the text routes under Dispatch-Asks and no other route", async () => {
+  const stub = stubFetch(() => Response.json({ markdown: "", token: "t", version: 1 }));
+  const api = createApiClient(stub.fetch);
+
+  await api.getArtifactText("artifact-1");
+  await api.ownerArtifactText({ issue: "CORE-1" }, "spec");
+  await api.ownerArtifactText({ project: "CORE" }, "guide-md");
+  await api.getArtifact("artifact-1");
+
+  // The page reads each ask's state and answer from a text route's `asks`, so its reads of those
+  // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
+  // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
+  // `DISPATCH_ASKS_HEADER`); no other read sends it.
+  const readsAsks: [string, string][] = [
+    ["Dispatch-Asks", "1"],
+    ["Dispatch-Trees", "1"],
+  ];
+  expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
+    ["/api/v1/artifacts/artifact-1/text", readsAsks],
+    ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
+    ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
+    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+  ]);
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
@@ -1397,10 +1428,11 @@ test("every write method of the client goes through the one keyed path", async (
     const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
     const before = stub.requests.length;
     try {
-      await call.apply(
-        api,
-        Array.from({ length: Math.max(call.length, 4) }, () => anything)
-      );
+      const args =
+        name === "getAgentStreamHistory"
+          ? [anything, anything, new AbortController().signal]
+          : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+      await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.
     }

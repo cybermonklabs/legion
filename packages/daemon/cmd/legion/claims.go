@@ -423,8 +423,9 @@ func printReleasedNames(w io.Writer, answer []byte) error {
 // reaches for before a fresh session, since the session, its workspace and everything the worker
 // knows of its issue stay where they are (api's compact).
 //
-// The request carries no deadline of its own, as no `legion claims` request does: the handoff
-// is a model call over the whole transcript, and the daemon bounds it at ten minutes
+// The request is bounded by the command's --wait, one minute by default, as every `legion claims`
+// request is, and the daemon goes on with a compaction that outlasts it: the handoff is a model
+// call over the whole transcript, and the daemon bounds it at ten minutes
 // (runtime.CompactTimeout). The daemon's answer is printed whether or not the session was
 // shortened — a handoff Oh My Pi refused is reported with Oh My Pi's own words for it, and one
 // that made no document with the daemon's — and whatever task the claim owed has gone again in
@@ -471,10 +472,7 @@ func printCompaction(w io.Writer, answer []byte) error {
 // one. Every other retry resumes the recorded session with fresh budgets, whatever its run of
 // refused turns (supervise's freshSession): a new session is the operator's or the controller's
 // choice, for an agent wedged in a way no budget counts, or a session its provider keeps refusing
-// when a new one would not be. The one exception is a claim held for OpenAI's cyber-policy
-// refusal, whose agent every retry starts in a new session, with the flag or without it and under
-// --failed as under --claim, since its recorded session would send the refused content to OpenAI
-// again.
+// when a new one would not be.
 func claimsRetry(c *claimsCall) action {
 	token := c.flags.String("claim", "", "the claim's token (this, or --failed)")
 	failed := c.flags.Bool("failed", false, "retry every claim the daemon holds failed")

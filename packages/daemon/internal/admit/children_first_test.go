@@ -81,10 +81,11 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	t.Helper()
 	var blocked []record.BlockedIssue
 	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if _, blocked, _, err = admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) }); err != nil {
+		read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+		if err != nil {
 			t.Fatalf("read what is blocked: %v", err)
 		}
+		blocked = read.blocked
 	})
 	return blocked
 }
@@ -98,6 +99,7 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 // the window the tree's own members cannot answer for — neither child is a member of the tree
 // until it is released.
 func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
@@ -158,6 +160,7 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 // child of the root starts, and its own unreleased child holds its first phase while the root's
 // wait on it goes on.
 func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	const grandchild = "LEGION-4"
@@ -192,6 +195,7 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 // that listing, and the wait is complete from it. A parked child, one the tree ran and took out
 // of the workflow, holds nothing.
 func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	const parked = "LEGION-5"
@@ -229,6 +233,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 // names the child, the ancestor and the link, in one fixed sentence, and does nothing else about
 // it.
 func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot, cfRoot)
@@ -254,6 +259,7 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 // A5. A root with no Dispatch children at all starts planning at its gate's opening, on the slot
 // it holds, which is the control for every wait above.
 func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 
@@ -273,6 +279,7 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 // telling, while a run the tree has not had yet — the one a re-admission opens, and the one a
 // hand-over gives a sub-parent in a tree of its own — is.
 func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
@@ -316,11 +323,11 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the sub-parent's children-first notices = %+v, want exactly one", told)
 	}
 
-	// Its tree is re-admitted, which raises the root's generation and leaves every member's
-	// where it stands: the new run's architect has heard nothing, so the wait is told again
-	// though nothing of the sub-parent's own record changed.
+	// Its tree is re-admitted, which raises the root's generation and the tree's run with it, and
+	// leaves every member's where it stands: the new run's architect has heard nothing, so the
+	// wait is told again though nothing of the sub-parent's own record changed.
 	readmitted := issue(t, pool, cfRoot).Generation + 1
-	if _, err := pool.Exec(context.Background(), "update issues set generation = $2 where key = $1", cfRoot, int64(readmitted)); err != nil {
+	if _, err := pool.Exec(context.Background(), "update issues set generation = $2, tree_generation = $2 where key = $1", cfRoot, int64(readmitted)); err != nil {
 		t.Fatalf("open the tree's next run: %v", err)
 	}
 	tick(t, pool, admission, "tick-5")
@@ -329,8 +336,8 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	}
 
 	// The tree finishes and hands the sub-parent over as a root of its own, whose run is
-	// numbered from its own record (readmit), which here is the number the tree it left is on.
-	// Keyed on the generation alone the old tree's mark would answer for this tree's first run
+	// numbered from its own record (readmit), its tree's run with it, which here is the number the
+	// tree it left is on. Keyed on the generation alone the old tree's mark would answer for this tree's first run
 	// and its architect would never be told. Its own architect has written that tree's spec and a
 	// person has approved it, which is what puts a root's own children-first wait in the line at
 	// all (record.ChildrenFirstCandidates).
@@ -338,7 +345,7 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	if handedOver != readmitted {
 		t.Fatalf("the handed-over sub-parent's run = %d and the tree it left is on %d, want the fixture's own premise: the two numbers collide", handedOver, readmitted)
 	}
-	if _, err := pool.Exec(context.Background(), "update issues set tree = key, generation = $2, handed_over_from = $3 where key = $1",
+	if _, err := pool.Exec(context.Background(), "update issues set tree = key, generation = $2, tree_generation = $2, handed_over_from = $3 where key = $1",
 		cfFirst, int64(handedOver), cfRoot); err != nil {
 		t.Fatalf("hand the sub-parent over as a root of its own: %v", err)
 	}
@@ -355,6 +362,7 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 // it gave back when its wait began (INFRA-3036, record.LineWaitingOnIssue), which is the same
 // answer in slots: neither candidate holds one.
 func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)

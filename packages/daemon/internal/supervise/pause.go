@@ -106,18 +106,19 @@ func (m *Machine) startCutShort() bool {
 
 // dropEndedPauseHold drops a project pause's held suspension whose pause is no longer the open one
 // (decision 5), and is the one place such a hold goes. It runs at the start of every decision,
-// once the lock is taken and before settle and the fence (Handle), and at the start of a start
-// run against the claim (StartedBy), the one decision that does not go through Handle. So every
+// once the lock is taken and before settle and the fence (Handle), at the start of a start run
+// against the claim (StartedBy), and before the give-back a read of the claim's process makes
+// (ReadProcess, returnDroppedCompaction): the two decisions outside Handle. So every
 // row, timer, event and send of a decision reads a held suspension only while it still stands: a
 // compaction is not refused for an ended pause's hold, a task is not held back behind one, and
 // where a held suspension fires — the end of a turn or of a compaction, the agent's ready, the
 // hold's own timer, a prompt retirement, a death, a stale address, a stall, a wake's turn and a
 // waiting relaunch — a role in a turn runs on and a launch held until ready goes ahead. The
 // resume's event (ResumePause) is one such decision, and a resume whose event never reaches this
-// machine — one another daemon made — is met by the claim's next decision. Its pause has ended
-// when it is not the open pause, a later pause's included: a later pause's own request writes its
-// id on the hold (holdSuspension), so a hold that still names an earlier one was taken over by no
-// pause.
+// machine — one an earlier boot, or a daemon of an earlier release during an upgrade, made — is
+// met by the claim's next decision. Its pause has ended when it is not the open pause, a later
+// pause's included: a later pause's own request writes its id on the hold (holdSuspension), so a
+// hold that still names an earlier one was taken over by no pause.
 func (m *Machine) dropEndedPauseHold() {
 	if m.held == nil || m.held.Pause == 0 || m.pauseOpen(m.held.Pause) {
 		return
@@ -161,7 +162,9 @@ func (m *Machine) holdsTask() bool {
 // The decision ends in a state its own row names (Handle). A suspension made inside it would not:
 // no row that launches names suspended, and the hold that would excuse it is read before the row
 // acts. So the claim's stop is posted for its next decision (TimerPause, armed at once), as the
-// machine posts itself every event it owes itself, and is made there (pauseStopDue).
+// machine posts itself every event it owes itself, and is made there (pauseStopDue). A report
+// that finds the process running before that stop lands, over a death whose relaunch this gate
+// holds, drops that launch and the stop with it (judge, dropOutlivedRelaunch).
 func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) error {
 	waiting.pause = pause
 	m.disarm(TimerWake)
@@ -273,8 +276,16 @@ func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	if let, out := m.bindWake(waiting.place); out {
 		m.wake = nil
 		m.wakeLetOut(let.At)
+		// A place whose turn came before the bind waited a turn: it writes the join line it would
+		// have written parked, from the pacer's own record of the join, so the run line names the
+		// due time that join was given (wakeQueued, runWake). One the burst let out at its join
+		// waited nothing and writes its run line alone.
+		if waiting.place.Joined().Waited {
+			m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing, and its turn came before it was bound")
+		}
 		return m.runWake(ctx, waiting, true)
 	}
+	m.wakeQueued(waiting, "the project's pause ended and the launch it held joined the pacing")
 	return m.waitOnMachine(ctx, waiting)
 }
 
@@ -302,11 +313,13 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 
 // persistStop is persist for the claim write a project pause's suspension ends in (suspended,
 // decision 6): the claim goes through the pause's stop transaction (Deps.PauseStopped) with the
-// pause's records, rather than through the plain write. A failure the rule owes (writeOwed)
+// pause's records, rather than through the plain write. A failure the rule owes (claimWriteFailed)
 // leaves the stop on the owed mark (owedClaimWrite.stops), for the repair and every write that
 // settles the mark to make (putStops). Where a write is already owed, the stop joins it and the
 // write is made as an owed one, the reports and any earlier stop with it. A daemon that hands no
-// stop transaction writes the claim through the plain write.
+// stop transaction writes the claim through the plain write. It is the record of the pause's stop,
+// so what the suspension does outside the machine once its record is written follows its answer
+// (recorded).
 func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 	if m.deps.PauseStopped == nil {
 		return m.persist(ctx)
@@ -315,16 +328,18 @@ func (m *Machine) persistStop(ctx context.Context, stop PauseStop) error {
 		m.owedWrite.stops = oweStop(m.owedWrite.stops, stop)
 		return m.persist(ctx)
 	}
-	// Published before the write, so View shows the stopped claim while the stop's transaction
-	// runs. The pending delivery goes on the claim the stop writes, in the one transaction, where
-	// putClaim would carry it (carriesPending), and the obligation ends only once that write lands.
-	m.publish()
+	// The pending delivery goes on the claim the stop writes, in the one transaction, where putClaim
+	// would carry it (carriesPending), and the obligation ends only once that write lands. The
+	// stopped claim is published once the stop's transaction has answered (publishAnswered).
 	c, carried := m.stored(), m.carriesPending()
 	if carried {
 		pending := *m.claim.Pending
 		c.Pending = &pending
 	}
-	err := m.owes("PauseStopped", m.putStop(ctx, c, stop))
+	written := m.putStop(ctx, c, stop)
+	m.publishAnswered(written)
+	m.recorded(ctx, written)
+	err := m.claimWriteFailed("PauseStopped", written)
 	if err == nil && carried {
 		m.wroteCarried()
 	}
@@ -360,9 +375,10 @@ func (m *Machine) owedStops() []PauseStop {
 // launch that delivers it (holdsTask), which a later write of an owed stop reads afresh.
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()
-	if err := m.write(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
+	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.PauseStopped(ctx, c, stop) }); err != nil {
 		return err
 	}
+	m.rowState = c.State
 	m.log.Info(PauseRoleStoppedMessage, "pause", stop.Pause, "launch_owed", stop.LaunchOwed)
 	return nil
 }
@@ -379,7 +395,7 @@ func (m *Machine) putStops(ctx context.Context, c Claim) error {
 		}
 		m.owedWrite.stops = m.owedWrite.stops[1:]
 	}
-	m.settleOwedWrite("PauseStopped")
+	m.settleOwedWrite(ctx, "PauseStopped")
 	return nil
 }
 
@@ -444,12 +460,13 @@ func (m *Machine) wakeLetOut(at time.Time) {
 // A wait begins at the wake gate's park and at the pause's let-out's (reserveWake,
 // letOutHeldLaunch). It ends with no let-out where a request the pacing lets through launched the
 // claim in the waiting wake's place or stopped it (dropWakeFor, reparkWake), where the project
-// pause's gate took the launch (pauseGate), and where the process the wake waited over was let go
-// and nothing took its place (letGo). The resume's stuck clock stops for the wait and starts at
-// its end, so a wait whose end the daemon was never told would leave that clock stopped, and a
-// role no wake brought back would never be reported. A wake that is dropped and taken up again in
-// one decision, or that moves to another place (reparkWake, takeEarlierPlace), waits on, and the
-// daemon is told nothing.
+// pause's gate took the launch (pauseGate), where the process the wake waited over was let go
+// and nothing took its place (letGo), and where a report that found that process running dropped
+// the death's relaunch the wake was, keeping the process (dropOutlivedRelaunch). The resume's
+// stuck clock stops for the wait and starts at its end, so a wait whose end the daemon was never
+// told would leave that clock stopped, and a role no wake brought back would never be reported.
+// A wake that is dropped and taken up again in one decision, or that moves to another place
+// (reparkWake, takeEarlierPlace), waits on, and the daemon is told nothing.
 func (m *Machine) tellWakeQueue() {
 	queued := m.pacedWake() != nil
 	switch {

@@ -82,6 +82,66 @@ line="GODEBUG=checkfinalizers=1 go test -run '^(TestOne|TestTwo)\$' ./pkg"
 check "the text keeps the quotes the line wrote" \
   "$(is "$(text_of "$line")" "go test -run '^(TestOne|TestTwo)\$' ./pkg")"
 
+echo "case: gotestsum's CI form reads as its go test"
+gotestsum_jsonfile='gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive.sh_unit-2.jsonl"'
+gotestsum_quiet="$gotestsum_jsonfile --format standard-quiet --raw-command --"
+line="$gotestsum_quiet go test -json -count=1 ./pkg"
+check "the prefix and its -json are dropped" "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
+check "the prefix is dropped after a variable assignment" \
+  "$(is "$(text_of "GODEBUG=checkfinalizers=1 $line")" "go test -count=1 ./pkg")"
+line="$gotestsum_jsonfile --format standard-verbose --raw-command -- go test -json -v -run '^(TestOne|TestTwo)\$' ./pkg"
+check "the verbose format keeps -v and the quoting of -run" \
+  "$(is "$(text_of "$line")" "go test -v -run '^(TestOne|TestTwo)\$' ./pkg")"
+
+echo "case: a harness pool start reads as the command it queues"
+pool=../../.github/scripts/harness-pool.sh
+line="GODEBUG=checkfinalizers=1 $pool start docs $gotestsum_quiet go test -json -count=1 ./pkg"
+check "a variable and the pool prefix are dropped before gotestsum is read" \
+  "$(is "$(command_of "$line")" "go test -count=1 ./pkg")"
+check "the optional minutes and the quoted name are dropped" \
+  "$(is "$(command_of "$pool start --minutes 15 'plain tests' go test ./pkg")" "go test ./pkg")"
+check "a queued non-go command is left for the caller to refuse" \
+  "$(is "$(command_of "$pool start check printf ok")" "printf ok")"
+line="$pool start --minutes 15 supervise-table $gotestsum_quiet go test -json -count=1 -run '^(TestOne|TestTwo)\$' ./pkg"
+check "the text after a --minutes bound and gotestsum keeps the quoting of -run" \
+  "$(is "$(text_of "$line")" "go test -count=1 -run '^(TestOne|TestTwo)\$' ./pkg")"
+check "the pool's path from the repository root is the pool too" \
+  "$(is "$(command_of ".github/scripts/harness-pool.sh start tools $gotestsum_quiet go test -json ./...")" "go test ./...")"
+check "a wait, which queues no command, is left for the caller, which passes over it" \
+  "$(is "$(command_of '.github/scripts/harness-pool.sh wait --allow-none')" ".github/scripts/harness-pool.sh wait --allow-none")"
+
+echo "case: a pooled step yields its go tests and passes over the wait"
+found=$(py 'pool, gotestsum = sys.argv[1:]
+script = (f"{pool} start plain go test ./pkg\n"
+          f"GODEBUG=checkfinalizers=1 {pool} start docs {gotestsum} go test -json -count=1 ./docs\n"
+          f"exec {pool} wait")
+step = ex.Step(workflow="fixture.yaml", job="pooled", name="Pooled tests",
+               workdir="packages/envoy", script=script)
+for test in ex.commands_of(step):
+    print(test.text)' "$pool" "$gotestsum_quiet")
+check "only the two queued go tests are read" \
+  "$(is "$found" $'go test ./pkg\ngo test -count=1 ./docs')"
+
+echo "case: legs pipe packages into gotestsum behind xargs -r"
+legs=$(py 'ex.shell = lambda script, cwd, what: "./pkg ./other"
+for env in ("", "env GODEBUG=checkfinalizers=1 "):
+    run = f"set -o pipefail\nprintf packages | xargs -r {env}{sys.argv[1]} go test -json -count=1"
+    step = {"run": run, "working-directory": "packages/envoy"}
+    steps = ex.steps_of({"fixture.yaml": {"jobs": {"legs": {"steps": [step]}}}})
+    for s in steps:
+        for test in ex.commands_of(s):
+            print(test.text, *test.packages)' "$gotestsum_quiet")
+check "the legs reader reads the same go test with and without env" \
+  "$(is "$legs" $'go test -count=1 ./pkg ./other\ngo test -count=1 ./pkg ./other')"
+
+echo "case: gotestsum near-misses are left for the caller to refuse"
+line="$gotestsum_jsonfile --format standard-quiet -- go test -json ./pkg"
+check "a missing --raw-command is not rewritten" "$(is "$(text_of "$line")" "$line")"
+line="${gotestsum_quiet/go-test-events/other-events} go test -json ./pkg"
+check "another jsonfile directory is not rewritten" "$(is "$(text_of "$line")" "$line")"
+line="$gotestsum_jsonfile --format standard-quiet --raw-command go test -json ./pkg"
+check "a missing -- is not rewritten" "$(is "$(text_of "$line")" "$line")"
+
 echo "case: what it leaves for the caller to refuse"
 check "a value needing the shell is left in place" \
   "$(is "$(command_of 'GOFLAGS=$EXTRA go test ./pkg')" 'GOFLAGS=$EXTRA go test ./pkg')"
@@ -236,6 +296,33 @@ for step in steps:
         print(refusal)' "$1"; }
 refusals=$(reader_refusals "$repo")
 check "every go test step is read${refusals:+; refused: $refusals}" "$(is "$refusals" "")"
+
+echo "case: the formal-models step lists the Go commands selected by the manifest"
+model_runs=$(py '
+for step in ex.steps_of(ex.documents()):
+    if step.key == (ex.MODELS_WORKFLOW, ex.MODELS_STEP):
+        for test in ex.commands_of(step):
+            print(step.row, step.workdir, *test.packages, test.run)')
+check "the fixture leg reads the fixture replay" \
+  "$(contains "$model_runs" '^fixture packages/envoy \./modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
+check "the airlock leg reads all three comparisons" \
+  "$(contains "$model_runs" '^airlock packages/envoy \./internal/cipher/proxyrules \^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)\$$')"
+model_refusals=$(py '
+found = ex.documents()
+steps = found[ex.MODELS_WORKFLOW]["jobs"]["formal-models-legs"]["steps"]
+step = next(s for s in steps if s.get("name") == ex.MODELS_STEP)
+script = step["run"]
+for name, arg in (("leg", " ${MODEL_LEG:+--leg \"$MODEL_LEG\"}"), ("limit", " --enforce-limit")):
+    step["run"] = script.replace(arg, "", 1)
+    try:
+        ex.steps_of(found)
+    except ex.Refused as refusal:
+        print(f"{name}: {refusal}")')
+check "the model command without the optional --leg expansion is refused" \
+  "$(contains "$model_refusals" '^leg: .*expected the command to run the selected model with optional --leg and required --enforce-limit$')"
+check "the model command without --enforce-limit is refused" \
+  "$(contains "$model_refusals" '^limit: .*expected the command to run the selected model with optional --leg and required --enforce-limit$')"
+
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/.github/workflows" "$fixture/packages/envoy/scripts"
@@ -308,8 +395,9 @@ check "the API's three legs are read, one step" \
   "$(contains "$rows" '^Race-test the Dispatch API 3 leg 1,leg 2,leg 3 1$')"
 check "the document service's three legs are read, one step" \
   "$(contains "$rows" '^Race-test the document service 3 leg 1,leg 2,leg 3 1$')"
-stale=$(py 'keys = {s.key for s in ex.steps_of(ex.documents())}
-print(" ".join(sorted(f"{w}:{n}" for e in ex.EXCEPTIONS for (w, n) in e.steps if (w, n) not in keys)) or "none")')
+stale=$(py 'import go_test_step_exceptions
+keys = {s.key for s in ex.steps_of(ex.documents())}
+print(" ".join(sorted(f"{w}:{n}" for e in go_test_step_exceptions.EXCEPTIONS for (w, n) in e.steps if (w, n) not in keys)) or "none")')
 check "every EXCEPTIONS entry names steps the reader yields, so none is left unable to match" "$(is "$stale" "none")"
 
 # Two tools read what a step that is an audited script runs: this one (audited_step, which the
