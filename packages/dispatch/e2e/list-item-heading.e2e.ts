@@ -308,8 +308,7 @@ test("live getMarkdown keeps item headings and editor filler", async ({ browser 
 // A person's save, drawn again from the store: each item still holds its empty paragraph and its
 // heading, as the browser's parser reads the stored text.
 // SLOW(>=2s): a priority written, its page read, a write awaited and the page read again.
-// @pr: The list item heading family's row on the lane: a person's save of a priority description keeps each heading in its item.
-test("priority save keeps heading inside its item @pr", async ({ browser }) => {
+test("priority save keeps heading inside its item", async ({ browser }) => {
   await withAlice(browser, async (page) => {
     const soft = expect.configure({ soft: true });
     const { editor, stored } = await openDescription(page, "Headings kept in list items");
