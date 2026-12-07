@@ -1030,6 +1030,11 @@ MODELS_RUNNER = "ubuntu-24.04-arm"
 GO_CHECKS = "go-checks"
 GO_CHECKS_IF = f"{DEPTH} == 'ci'"
 MODELS_JOB = "formal-models"
+# Rule (m): the one job of ci-results.yaml that runs a program check of each runner, so the job a
+# check of that runner names. Each job runs only the checks of its runner, and its step that lists
+# them (go-checks' checks, formal-models' select) refuses a check of another runner.
+CHECK_RUNNER_JOBS = {"go": GO_CHECKS, "models": MODELS_JOB}
+CHECK_RUNNER_JOBS_SHOWN = ", ".join(f"runner {runner} in job {job}" for runner, job in CHECK_RUNNER_JOBS.items())
 CORPUS_SAVE = "corpus-save"
 CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
 CORPUS_FAMILY = "models-fuzz-corpus-"
@@ -1120,7 +1125,9 @@ RESULTS_WHY = {
           "the file"),
     "m": (f"Dispatch takes a check's result only from the report of the job the check names, the artifact "
           f"spec-report--<job id>--{REPORT_ATTEMPT}, so a check whose job is no job of {CI_RESULTS} that uploads "
-          f"its report never gets a result"),
+          f"its report never gets a result; and each job runs only the checks of its runner ({CHECK_RUNNER_JOBS_SHOWN}), "
+          f"its step that lists them refusing a check of another runner, so a check that names another runner's job, "
+          f"or whose runner no job runs, gets no result either"),
     "n": (f"{GO_CHECKS} runs at the depth ci alone, a push's, so the daily schedule on main, which runs at the depth "
           f"deep, starts no run of it"),
     "p": (f"Dispatch takes a result only from a run of main's copy of the workflow, one whose referenced workflows "
@@ -1253,10 +1260,11 @@ def corpus_save_faults(steps: list, index: int) -> list:
 
 
 def program_checks(refuse) -> list:
-    """Each program check of the spec files, as (its file, its id, the job its test names): a
-    YAML document of a spec file with `type: check`, `procedure: program` and a test mapping that
-    names a job. A spec file this rule cannot parse as YAML is refused, naming it; the spec-check
-    job holds the tree's other rules. No spec directory holds no check."""
+    """Each program check of the spec files, as (its file, its id, the runner and the job its test
+    names, the runner "" where it names none): a YAML document of a spec file with `type: check`,
+    `procedure: program` and a test mapping that names a job. A spec file this rule cannot parse
+    as YAML is refused, naming it; the spec-check job holds the tree's other rules. No spec
+    directory holds no check."""
     directory = REPO / SPEC_DIR
     if not directory.is_dir():
         return []
@@ -1278,7 +1286,7 @@ def program_checks(refuse) -> list:
             test = document.get("test") if isinstance(document, dict) else None
             if isinstance(test, dict) and "job" in test and document.get("type") == "check" \
                     and document.get("procedure") == "program":
-                found.append((name, str(document.get("id", "")), str(test["job"])))
+                found.append((name, str(document.get("id", "")), str(test.get("runner", "")), str(test["job"])))
     return found
 
 
@@ -1485,19 +1493,26 @@ def check_results_workflow(document: dict, refuse) -> None:
         if not listed:
             refuse("j", where, f"runs no line of ci_report_rule.py's REPORT_FORMS: {REPORT_FORMS_SHOWN}")
 
-    for name, check_id, job in program_checks(refuse):
+    for name, check_id, runner, job in program_checks(refuse):
         if job not in reporting:
             refuse("m", f"{name}:", f"check {check_id} names job {job}, which no job of {CI_RESULTS} that uploads "
                                     f"its report ({UPLOAD_ACTION}) is (its jobs: {', '.join(reporting) or 'none'})",
                    name)
+        wanted = CHECK_RUNNER_JOBS.get(runner)
+        if wanted is None:
+            refuse("m", f"{name}:", f"check {check_id} names {f'runner {runner}' if runner else 'no runner'}, "
+                                    f"which no job of {CI_RESULTS} runs ({CHECK_RUNNER_JOBS_SHOWN})", name)
+        elif job != wanted:
+            refuse("m", f"{name}:", f"check {check_id} names job {job} with runner {runner}, where a check whose "
+                                    f"runner is {runner} names job {wanted}", name)
 
 
 def check_ci_results_workflow(problems: list) -> None:
     """Rule 27: .github/workflows/ci-results.yaml, the reusable workflow whose jobs upload their
     reports, and .github/workflows/ci-results-push.yaml, which calls it on a push, hold the shape
     Dispatch takes a run of, and no stored secret, ID token or join of the tailnet, and each
-    program check of the spec files names a job of ci-results.yaml that reports, each letter as
-    RESULTS_WHY says why:
+    program check of the spec files names the job of ci-results.yaml that reports and runs its
+    runner, each letter as RESULTS_WHY says why:
 
     (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
         push, and neither on any other trigger;
@@ -1520,7 +1535,9 @@ def check_ci_results_workflow(problems: list) -> None:
         RESULTS_BRANCHES_IGNORE; each of these shapes is compared with its types (same);
     (l) no job that reports carries a `name:`;
     (m) each program check of the spec files names, as its job, a job of ci-results.yaml that
-        reports;
+        reports, and the job of its runner (CHECK_RUNNER_JOBS): go-checks for a check whose
+        runner is go, formal-models for one whose runner is models; a check of any other runner,
+        or of none, is refused, naming its runner;
     (n) job go-checks carries `if: (inputs.depth || 'deep') == 'ci'` (GO_CHECKS_IF), so it runs
         at the depth ci alone;
     (p) ci-results-push.yaml holds exactly one job, whose keys are exactly those of RESULTS_CALL,

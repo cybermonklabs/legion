@@ -110,7 +110,10 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       # The program checks that name this job, as one JSON array. With none, every later step is
-      # skipped: no test and no artifact.
+      # skipped: no test and no artifact. A check that names this job with a runner other than go
+      # is refused, naming its id and its runner: the job runs only checks whose runner is go, so
+      # step tests would run nothing for such a check, and it would get no result in silence. The
+      # refusal stands here, since rule 27 (j) puts no step between checks, tests and upload.
       - id: checks
         run: |
           go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job go-checks > "$RUNNER_TEMP/checks.json"
@@ -118,6 +121,11 @@ jobs:
           echo "count=$count" >> "$GITHUB_OUTPUT"
           if [ "$count" = 0 ]; then
             echo "0 checks of .dispatch/spec at $(git rev-parse HEAD) name job go-checks"
+          fi
+          refused=$(jq -r '.[] | select(.runner != "go") | "::error::check \(.id) names job go-checks with runner \(.runner), and job go-checks of ci-results.yaml runs only checks whose runner is go: it runs nothing for the check, which would get no result"' "$RUNNER_TEMP/checks.json")
+          if [ -n "$refused" ]; then
+            printf '%s\n' "$refused"
+            exit 1
           fi
       # Each package a go check's selector names (`<import path> <TopLevelTestName>`), with the tests
       # of it the checks name. go list gives its directory in the workspace, whichever module holds
@@ -173,7 +181,7 @@ jobs:
     # 47549729959 (4 min 5 s), each a run of this file's own copy on a branch with the
     # 15 checks of fixture and airlock. Measure a depth again when the manifest's models or their
     # bounds at that depth change, or when a run takes more than half of its timeout, which the
-    # last line of the run's step summary shows.
+    # last line of step tests' log and of the run's step summary both show.
     timeout-minutes: ${{ (inputs.depth || 'deep') == 'deep' && 70 || 10 }}
     permissions:
       contents: read
@@ -322,10 +330,10 @@ jobs:
       # property, and its Markdown summary, which names each failed model, property, planted fault
       # and witness, to the step summary. `--` ends its flags, so a model id a spec file names is
       # never read as one; the line is one of rule 27 (j)'s list. A failed property fails the step,
-      # so the job and the run fail. The last line of the summary names the job's time so far, its
-      # timeout and the depth. The two database URLs name the job's Postgres service, which the
-      # command hands a Go check that needs Postgres; with neither set, it reports such a check
-      # NORESULT without running it.
+      # so the job and the run fail. The last line of the step's log and of the summary names the
+      # job's time so far, its timeout and the depth. The two database URLs name the job's Postgres
+      # service, which the command hands a Go check that needs Postgres; with neither set, it
+      # reports such a check NORESULT without running it.
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         env:
@@ -339,7 +347,7 @@ jobs:
           status=0
           "$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?
           elapsed=$(($(date +%s) - JOB_STARTED))
-          printf 'formal-models ran %d min %d s of its %s-minute timeout at the depth %s.\n' "$((elapsed / 60))" "$((elapsed % 60))" "$JOB_TIMEOUT_MINUTES" "$MODELS_DEPTH" >> "$GITHUB_STEP_SUMMARY"
+          printf 'formal-models ran %d min %d s of its %s-minute timeout at the depth %s.\n' "$((elapsed / 60))" "$((elapsed % 60))" "$JOB_TIMEOUT_MINUTES" "$MODELS_DEPTH" | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
       # The report, the one file report.jsonl of artifact
       # spec-report--formal-models--${{ github.run_attempt }}. GitHub lists a run's artifacts for

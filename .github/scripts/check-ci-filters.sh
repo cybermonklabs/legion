@@ -567,7 +567,12 @@
 #      document of it with `type: check`, `procedure: program` and a test mapping with a job)
 #      names, as its test's job, a job of ci-results.yaml that reports, naming the file, the
 #      check, its job and those jobs, since Dispatch takes a check's result only from the report
-#      of the job the check names, so such a check never gets a result; a spec file this rule
+#      of the job the check names, so such a check never gets a result; and it names the job of
+#      its runner (ci_workflow_rules.CHECK_RUNNER_JOBS), go-checks for a check whose runner is go
+#      and formal-models for one whose runner is models, naming the file, the check, its job and
+#      its runner, and a check of any other runner, or of none, is refused naming its runner,
+#      since each of those jobs runs only the checks of its runner, its step that lists them
+#      refusing a check of another, so such a check gets no result either; a spec file this rule
 #      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
 #      rules.
 #

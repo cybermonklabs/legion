@@ -7337,9 +7337,10 @@ results_refused "a tailscale/github-action step" \
 results_refused "a ./.github/actions/dispatch-results step" \
   "$refused_at job go-checks step report uses \`./.github/actions/dispatch-results\`, the results action, which writes results to Dispatch through the secrets broker: rule 27 (q)" \
   "$(results_step upload)" "$(results_step upload)"$'\n      - id: report\n        uses: ./.github/actions/dispatch-results'
-# (m) A check naming formal-models passes while that job reports, and is refused, naming both jobs
-# that do, once the job is renamed; a spec file that is no YAML is refused by name; and a tree with
-# no spec directory has no check to hold.
+# (m) A models check naming formal-models passes beside the go check naming go-checks, the two
+# pairs of a runner and its job, and is refused, naming both jobs that report, once the job is
+# renamed; a spec file that is no YAML is refused by name; and a tree with no spec directory has
+# no check to hold.
 cat >> "$root/.dispatch/spec/probe.yaml" <<'YAML'
 ---
 id: models-probe
@@ -7347,16 +7348,40 @@ type: check
 procedure: program
 test:
   job: formal-models
-  runner: go
-  selector: example.com/m/lib TestData
+  runner: models
+  selector: fixture mutex
 YAML
 printf '%s\n' "$results_passing" > "$results"
 printf '%s\n' "$caller_passing" > "$caller"
 run_check "$root"
-check "passes with a check naming formal-models" "$(is "$status" 0)"
+check "passes with a models check naming formal-models beside a go check naming go-checks" "$(is "$status" 0)"
 results_refused "the models job renamed away from the check's job" \
   "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check models-probe names job formal-models, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: go-checks, models): rule 27 (m)" \
   $'  formal-models:\n' $'  models:\n'
+# And each check names the job of its runner: a models check that names go-checks, whose step
+# checks would refuse it, a go check that names formal-models, whose step select would, and a
+# check of a runner no job runs, or of none, are each refused naming the check and its runner.
+# spec_refused <description> <regex> <old> <new>: refused_in, with the replacement made in the
+# spec file, which is then put back as it was.
+spec_refused() {
+  local spec="$root/.dispatch/spec/probe.yaml" kept
+  kept=$(<"$spec")
+  refused_in "$spec" "$@"
+  printf '%s\n' "$kept" > "$spec"
+}
+spec_refused_at="::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml"
+spec_refused "a models check that names go-checks" \
+  "$spec_refused_at: check models-probe names job go-checks with runner models, where a check whose runner is models names job formal-models: rule 27 (m)" \
+  $'  job: formal-models\n  runner: models' $'  job: go-checks\n  runner: models'
+spec_refused "a go check that names formal-models" \
+  "$spec_refused_at: check probe names job formal-models with runner go, where a check whose runner is go names job go-checks: rule 27 (m)" \
+  $'  job: go-checks\n  runner: go' $'  job: formal-models\n  runner: go'
+spec_refused "a check of a runner no job runs" \
+  "$spec_refused_at: check probe names runner bun, which no job of .github/workflows/ci-results.yaml runs (runner go in job go-checks, runner models in job formal-models): rule 27 (m)" \
+  '  runner: go' '  runner: bun'
+spec_refused "a check that names no runner" \
+  "$spec_refused_at: check probe names no runner, which no job of .github/workflows/ci-results.yaml runs (runner go in job go-checks, runner models in job formal-models): rule 27 (m)" \
+  $'  runner: go\n' ''
 # And no job that uploads its report, so each check is refused naming none.
 results_refused "no job that uploads its report" \
   "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check probe names job go-checks, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: none): rule 27 (m)" \
@@ -7368,6 +7393,116 @@ results_refused "a spec file that is no YAML" \
 rm -r "$root/.dispatch"
 run_check "$root"
 check "passes with no .dispatch/spec" "$(is "$status" 0)"
+
+echo "case: go-checks' step checks and formal-models' step select refuse a check of another runner"
+# Each job of ci-results.yaml runs only the program checks of its runner, go-checks those whose
+# runner is go and formal-models those whose runner is models, and the step that lists a job's
+# checks refuses a check of another runner, one ::error:: line per check naming its id and its
+# runner, and exits 1, so the check does not go without a result in silence. Each row runs the
+# step's own run: text, taken from the repository's ci-results.yaml, as GitHub runs a step with
+# no shell: (bash -e), in a directory of its own, with a stand-in go first on PATH. The stand-in
+# answers `go run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job <the step's
+# job>` with the row's array of checks and fails loudly on any other argv, so a step that runs go
+# for anything else fails its row. formal-models' select builds the models command once a check
+# names a model, so for its rows alone the stand-in also answers that one build, with a stand-in
+# models that answers only `select` of the row's one model, with no legs. The control of each
+# step is a copy of its run: text with the refusal taken out, from the line that sets refused to
+# the fi after it: the row of a check of another runner then passes, so the row fails once the
+# refusal is gone.
+listing_root="$work/runner-listing"
+mkdir -p "$listing_root/bin"
+cat > "$listing_root/bin/go" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$*" = "run ./packages/envoy/cmd/spec-check checks --dir .dispatch/spec --job $LISTING_JOB" ]; then
+  printf '%s\n' "$LISTING_CHECKS"
+elif [ -n "$LISTING_MODEL" ] && [ "$*" = "-C tools build -o $RUNNER_TEMP/models ./models/cmd/models" ]; then
+  cp "$(dirname "$0")/../models" "$RUNNER_TEMP/models"
+else
+  echo "stand-in go: unexpected argv: $*" >&2
+  exit 64
+fi
+SH
+cat > "$listing_root/models" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$*" = "select --depth ci --model=$LISTING_MODEL" ] || { echo "stand-in models: unexpected argv: $*" >&2; exit 64; }
+echo '[]'
+SH
+chmod +x "$listing_root/bin/go" "$listing_root/models"
+# listing_step <job> <step id> <file>: the run: text of that step of the repository's
+# ci-results.yaml, written to <file>.
+listing_step() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-results.yaml" "$@" <<'PY'
+import sys, yaml
+workflow, job, step_id, out = sys.argv[1:]
+step = next(s for s in yaml.safe_load(open(workflow))["jobs"][job]["steps"] if s.get("id") == step_id)
+open(out, "w").write(step["run"])
+PY
+}
+# without_refusal <file> <copy>: the step's text with its refusal taken out, from the line that
+# sets refused to the fi after it.
+without_refusal() {
+  awk '/^refused=\$\(/ { skip = 1 } !skip { print } skip && $0 == "fi" { skip = 0 }' "$1" > "$2"
+}
+# listing_row <file> <job> <checks JSON> [<model>]: the step's text in <file> run as GitHub runs a
+# step with no shell:, in a directory of its own, the stand-in go answering the listing of <job>'s
+# checks with <checks JSON> and, given the model a models check names, the build of the models
+# command; sets out, status, and outputs, what the step wrote to GITHUB_OUTPUT.
+listing_rows=0
+listing_row() {
+  local dir="$listing_root/row-$((listing_rows += 1))"
+  mkdir -p "$dir/temp"
+  : > "$dir/output"
+  set +e
+  out=$(cd "$dir" && PATH="$listing_root/bin:$PATH" LISTING_JOB=$2 LISTING_CHECKS=$3 LISTING_MODEL=${4:-} \
+    RUNNER_TEMP="$dir/temp" GITHUB_OUTPUT="$dir/output" MODELS_DEPTH=ci bash -e "$1" 2>&1)
+  status=$?
+  set -e
+  outputs=$(<"$dir/output")
+}
+# refuses <job> <id> <runner>: whether the last row exited 1 and printed the ::error:: line that
+# names check <id> of job <job> and its runner.
+refuses() {
+  if [ "$status" = 1 ] && [ "$(contains "$out" "^::error::check $2 names job $1 with runner $3, ")" = true ]; then
+    echo true
+  else
+    echo false
+  fi
+}
+# errors: how many ::error:: lines the last row printed.
+errors() { grep -c '^::error::' <<<"$out" || true; }
+
+listing_step go-checks checks "$listing_root/go-checks.sh"
+without_refusal "$listing_root/go-checks.sh" "$listing_root/go-checks-control.sh"
+go_kept='{"id":"kept","runner":"go","selector":"example.com/m/lib TestData","job":"go-checks"}'
+go_wrong='[{"id":"swapped","runner":"models","selector":"fixture mutex","job":"go-checks"},'"$go_kept"',{"id":"other","runner":"bun","selector":"app.test.ts","job":"go-checks"}]'
+listing_row "$listing_root/go-checks.sh" go-checks "$go_wrong"
+check "go-checks' step checks exits 1 on a models check, naming the check and its runner" \
+  "$(refuses go-checks swapped models)"
+check "  and names a bun check and its runner" "$(refuses go-checks other bun)"
+check "  with one line per such check, and none for the go check" "$(is "$(errors)" 2)"
+check "  after it gives its count" "$(is "$outputs" count=3)"
+listing_row "$listing_root/go-checks.sh" go-checks "[$go_kept]"
+check "go-checks' step checks passes a check whose runner is go, giving its count" \
+  "$(is "$status $outputs $(errors)" "0 count=1 0")"
+listing_row "$listing_root/go-checks-control.sh" go-checks "$go_wrong"
+check "control: with its refusal taken out, go-checks' step checks passes the models check" \
+  "$(is "$status $(refuses go-checks swapped models) $(errors)" "0 false 0")"
+
+listing_step formal-models select "$listing_root/select.sh"
+without_refusal "$listing_root/select.sh" "$listing_root/select-control.sh"
+models_kept='{"id":"kept","runner":"models","selector":"fixture mutex","job":"formal-models"}'
+models_wrong="[$models_kept,"'{"id":"swapped","runner":"go","selector":"example.com/m/lib TestData","job":"formal-models"}]'
+listing_row "$listing_root/select.sh" formal-models "$models_wrong" fixture
+check "formal-models' step select exits 1 on a go check, naming the check and its runner" \
+  "$(refuses formal-models swapped go)"
+check "  with one line, and none for the models check" "$(is "$(errors)" 1)"
+listing_row "$listing_root/select.sh" formal-models "[$models_kept]" fixture
+check "formal-models' step select passes a check whose runner is models" "$(is "$status $(errors)" "0 0")"
+listing_row "$listing_root/select-control.sh" formal-models "$models_wrong" fixture
+check "control: with its refusal taken out, formal-models' step select passes the go check" \
+  "$(is "$status $(refuses formal-models swapped go) $(errors)" "0 false 0")"
 
 echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
 # go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a

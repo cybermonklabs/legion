@@ -5142,6 +5142,11 @@ caller runs at the depth ci, and a branch's caller can ask for the depth deep. c
 has no push trigger of its own, since a push run of it would run the branch's copy, and its
 schedule runs main's newest commit once a day.
 
+ci-results.yaml's job go-checks runs the Go tests of the program checks that name it, at the
+depth ci alone, and its step checks refuses a check that names it with a runner other than go,
+naming the check and its runner, since the job runs only checks whose runner is go, and such a
+check would otherwise get no result, with nothing to say why.
+
 ci-results.yaml's job formal-models runs the checks of model properties: the model each program
 check that names it gives as the first word of its selector, run with the models command
 (tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
@@ -5173,8 +5178,9 @@ at most one entry: the deep probe's run saved one entry of 53,399 bytes.
 Its timeout is one number per depth, twice the time the job took on a probe run of the workflow's
 own copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 70 minutes
 at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
-runs named in the comment above it. The last line of its step summary names the minutes and
-seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
+runs named in the comment above it. The last line of its step summary, and of the log of its step
+tests, names the minutes and seconds the job had run, its timeout and the depth, so each run shows
+how near its limit it came.
 
 No job of the pair holds a private input. The first form of the workflow wrote each result from
 the job, through the secrets broker: it read the private values that path needs (the tailnet
