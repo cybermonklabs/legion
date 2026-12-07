@@ -475,6 +475,11 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 // Each case has its control on that statement, run as bob with each set of each arm made empty by
 // a test no node passes, both sets of an arm that tests two: the reserved item's windows then take
 // their places, and bob finds no target, so an arm whose sets refused nothing would fail its case.
+// A second control, run as bob too, makes the document arm's test of a window's document by its
+// ref_key (searchAsOfVisibleItem) true, by its text, as an empty set would, and leaves the walk's
+// set of hidden documents (searchAsOfVisibleDocument) as it is: bob still finds the target, so
+// that set alone refuses the reserved document's windows, and a set that refused nothing would
+// leave them their places ahead of the target.
 // Last, the test holds each arm's reads of graph_nodes, the reads of both sets of an arm that tests
 // two among them, in the statement of a search of every project and of one, to graph_nodes_hidden
 // (cutHiddenSetReads), with main's statement, whose arms probe graph_nodes by its primary key
@@ -563,9 +568,9 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 
 	// The meaning statements the searches of every project and of one project at the cut send. The
-	// first is run through the production scanner below, as sent and with each set of each arm made
-	// empty by a test no node passes: at the route's depth for the crowded arms, and at a depth of
-	// one for the issue arm.
+	// first is run through the production scanner below, as sent, with each set of each arm made
+	// empty by a test no node passes, and with the document arm's test by the ref_key alone made
+	// true: at the route's depth for the crowded arms, and at a depth of one for the issue arm.
 	sent := map[meaningProjectScope]explaintest.Statement{}
 	for scope, query := range map[meaningProjectScope]url.Values{
 		meaningEveryProject: meaning(searchAtCutQuery),
@@ -591,6 +596,14 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		}
 		emptied = strings.ReplaceAll(emptied, set, "where false and item_node.kind = '"+kind+"'")
 	}
+	// The document arm tests a window's document against two sets: its walk's, by the document's
+	// id, and its test's, by the ref_key of the document's row at the cut. The second control makes
+	// the test's true by its one text and leaves the walk's as it is.
+	perWindow := searchAsOfVisibleItem("artifact", "a.ref_key", searchMeaningSeenParam)
+	if held := strings.Count(every.SQL, perWindow); held != 1 {
+		t.Fatalf("the meaning statement holds %d of the document arm's test of a window's document by its ref_key (%q), want 1: the control plants on it", held, perWindow)
+	}
+	walkSetAlone := strings.Replace(every.SQL, perWindow, "true", 1)
 	for _, depth := range []int{contracts.SearchKindDepth, 1} {
 		for _, side := range []struct {
 			reader, name, sql string
@@ -599,6 +612,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			{"alice", "the meaning statement the search at the cut sent", every.SQL, true, false},
 			{"bob", "the meaning statement the search at the cut sent", every.SQL, false, true},
 			{"bob", "the same statement with the set of each arm's kind made empty", emptied, false, false},
+			{"bob", "the same statement with the document arm's test by the ref_key made true", walkSetAlone, false, true},
 		} {
 			args := slices.Clone(every.Args)
 			args[cutArgDepth] = depth

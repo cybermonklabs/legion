@@ -195,10 +195,10 @@ const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&'
 // write changes: its edited_at inside the updated_since filter (searchAsOfWrittenSince), an ask's
 // typed block inside the project filter when its issue does not decide it (searchAsOfAskProject),
 // and the columns a hit shows (searchAsOfShown). The same EXPLAIN (ANALYZE, BUFFERS), run twice
-// back to back on that copy before and after this change, where the second run of the old
-// statement still read 215,231 blocks from outside shared_buffers: 37.3 s and 31.2 s before,
-// 20.3 s and 3.3 s after. Of the 20.3 s, text_matched took 7.3 s, text_posts 6.5 s and
-// text_issues 4.8 s; of the 3.3 s, 0.8 s, 0.9 s and 0.4 s.
+// back to back on that copy, took 20.3 s and 3.3 s for this statement, and 37.3 s and 31.2 s for a
+// statement that joins each match to its post's shadow and its issue's, whose second run still
+// read 215,231 blocks from outside shared_buffers. Of this statement's 20.3 s, text_matched took
+// 7.3 s, text_posts 6.5 s and text_issues 4.8 s; of its 3.3 s, 0.8 s, 0.9 s and 0.4 s.
 var searchAsOfPosts = `text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
     from text_matched v join public.comments c on c.id = ` + store.CanonicalUUID(`v.id`) + `
@@ -396,17 +396,17 @@ const (
 // post kind's matches whole (searchAsOfPosts): each matched post of text_posts, with its issue at
 // the cut from text_issues, narrowed by the project and the three filters as the present arms
 // narrow (searchKeywordLegs), the date by the post's written time at the cut
-// (searchAsOfWrittenSince).
+// (searchAsOfPostRowFilters).
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
    where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2)` +
-		searchStatusFilter("i.status") + searchAuthorFilter("c.author") + searchAsOfWrittenSince("comments", "c.id", "c.created_at"),
+		searchAsOfPostRowFilters("i.status", "comments", "c"),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2)` +
-		searchStatusFilter("i.status") + searchAuthorFilter("k.author") + searchAsOfWrittenSince("asks", "k.id", "k.created_at"),
+		searchAsOfPostRowFilters("i.status", "asks", "k"),
 	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ($2 = '' or i.project_key = $2)` +
-		searchStatusFilter("i.status") + searchAuthorFilter("m.author") + searchAsOfWrittenSince("messages", "m.id", "m.created_at"),
+		searchAsOfPostRowFilters("i.status", "messages", "m"),
 }
 
 // searchAsOfBoundedPostArms reads posts at or above their kind's boundary.
@@ -428,8 +428,7 @@ const searchAsOfBoundedTail = `  select w.kind, 'keyword', null::text, null::uui
 // searchAsOfEditedAt is the edited_at at the cut of the post whose id the expression id gives (a
 // column of a row of text_posts or of the post's present table, or a post window's item), read
 // from table's shadow (comments, asks or messages) by that id. It is the one column the row
-// filters read of a post that a write changes, and only the updated_since filter reads it, for a
-// post created before that filter's time alone (searchAsOfWrittenSince).
+// filters read of a post that a write changes, and searchAsOfWrittenSince alone reads it.
 func searchAsOfEditedAt(table, id string) string {
 	return "(select x.edited_at from " + table + " x where x.id = " + id + ")"
 }
@@ -442,37 +441,37 @@ func searchAsOfEditedAt(table, id string) string {
 // was last written at the cut, as searchWrittenFilter keeps a row by its written time. Every arm
 // at the cut that reads a post's edited_at reads it through this filter alone.
 //
-// An edit is never earlier than its post's creation, so a post created at or after
-// q.updated_since passes, and only a post created before it reads its edited_at at the cut
-// (searchAsOfEditedAt), from its shadow:
+// It reads the post's edited_at at the cut (searchAsOfEditedAt), from its shadow, only for a post
+// created before q.updated_since. An edit is never earlier than its post's creation, so a post
+// created at or after q.updated_since passes whatever its edited_at:
 //
-//   - created_at is the creating transaction's time at the insert: clock_timestamp() for a
-//     comment (queueCommentRow in comment_create.go, planCommentReply in comment_delivery.go),
-//     and the transaction's now() for a message (createStoredMessage in messages.go,
-//     planMessageReply in message_delivery.go) and an ask (openAsk in asks.go, docs'
-//     createAskBlock in ask_blocks.go). cmd/dispatch-seed writes a row's created_at itself, and
-//     an edited seeded comment's edited_at an hour after it (writeComments, write_items.go).
+//   - A post's created_at is its creating transaction's time at the insert, or, for a row a seed
+//     writes, the seed's own value, earlier than any edited_at the seed gives that row.
 //   - Each write of edited_at sets it to its own transaction's time, on a row it locks or reads
-//     first, so on a post whose insert has committed: the comment edit (editCommentAs in
-//     comment_actions.go, ledger.Now), the message edit (lockedMessageForCorrection's now() in
-//     message_corrections.go), and the ask's (rewordAsk in asks.go, ledger.Now; docs'
-//     rewriteApprovalAsk, clock_timestamp(); docs' reconcileAskBlocks, transactionNow). A post's
-//     id is a fresh gen_random_uuid() (commentRowID, openAsk, createStoredMessage), but for a
-//     system message whose id the server chose (postSystemMessage), which no request edits, so an
-//     edit's request, and its transaction, begins after the insert has committed.
-//   - The shadows read edited_at from the newest state payload of the post at the cut (asof's
-//     commentsShadow, messagesShadow and asksShadow), which carries the edited_at its write read
-//     back from the row, or none.
+//     first, so on a post whose insert has committed. A request names the post it edits by the
+//     id the insert gave it, fresh at the insert; a system message, whose id the server chose, no
+//     request edits. So an edit's request, and its transaction, begins after the insert has
+//     committed.
+//   - The shadows read a post's edited_at from its newest state payload at the cut, which carries
+//     the edited_at its write read back from the row, or none.
 //
-// The test is a case, whose order PostgreSQL keeps: it reads the shadow only in its else, so for a
-// post created before q.updated_since alone. An or, whose operands the planner may reorder, would
-// not hold that. The created_at test is the start of the window alone. No statement at a cut reads
-// updated_to (searchUntil), and the argument does not hold for the end: a post created before
-// updated_to and edited at or after it was last written after the window.
+// The test is a case, whose order PostgreSQL keeps: it reads the shadow only in its else. An or,
+// whose operands the planner may reorder, would not hold that. The created_at test is the start of
+// the window alone. No statement at a cut reads updated_to (searchUntil), and the argument does not
+// hold for the end: a post created before updated_to and edited at or after it was last written
+// after the window.
 func searchAsOfWrittenSince(table, id, created string) string {
 	return `
      and (case when q.updated_since is null or ` + created + ` >= q.updated_since then true
                else coalesce(` + searchAsOfEditedAt(table, id) + `, ` + created + `) >= q.updated_since end)`
+}
+
+// searchAsOfPostRowFilters is searchRowFilters at the cut for the post aliased post, of table
+// (comments, asks or messages), whose issue's status at the cut the expression status gives: the
+// status and author filters, and the updated_since filter over the post's written time at the cut
+// (searchAsOfWrittenSince) in place of searchWrittenFilter.
+func searchAsOfPostRowFilters(status, table, post string) string {
+	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + searchAsOfWrittenSince(table, post+".id", post+".created_at")
 }
 
 // searchAsOfAskProject is the project the ask aliased k (a row of text_posts) belongs to at the
@@ -678,8 +677,8 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // (searchAsOfPostWindows).
 //
 // Post tests compare their text version at the cut with their present text. Immutable post
-// columns come from present rows, and edited_at is read from a shadow only for updated_since, for
-// a post created before its time (searchAsOfWrittenSince).
+// columns come from present rows, and edited_at is read from a shadow only inside the
+// updated_since filter (searchAsOfWrittenSince).
 // The page reads anchors, ask documents and ask blocks from the shadows (searchAsOfShown);
 // the ask's project filter reads its shadow only when its issue does not decide the project.
 // A document uses the artifacts shadow, including its name at the cut, and its present newest
@@ -728,10 +727,6 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			project("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince), "limit $7") + `
 ),
 ` + searchMeaningIssueProjection
-	statusThen := func(key string) string {
-		return "(select " + searchAsOfIssueStatus("present_issue", cut) +
-			" from public.issues present_issue where present_issue.key = " + key + ")"
-	}
 	document := searchAsOfKeptIssues("document", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers,
          w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
 		searchAsOfWindows("document_block", cut, windowOwnerUUID, scope, "", searchAsOfVisibleDocument(windowOwnerUUID, seen),
@@ -743,13 +738,12 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
                  and v.created_at <= `+cut+`
                  and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
-				project("p.key")+searchRowFilters(statusThen("a.issue_key"), "a.created_by", "v.created_at", searchSince), searchWindowLimit)) + `,
+				project("p.key")+searchRowFilters(searchAsOfIssueStatusOf("a.issue_key", cut), "a.created_by", "v.created_at", searchSince), searchWindowLimit)) + `,
 ` + searchMeaningDocumentProjection
 	// Compare text before reading state. A creating event at or before the cut is required as
 	// well (asof.CommentCreatedAtCut): a seeded or retained comment can get an edit version
-	// without one. Owner, author and creation time never change; only updated_since reads
-	// edited_at, for a comment created before its time (searchAsOfWrittenSince), and the page
-	// reads the shown anchor.
+	// without one. Owner, author and creation time never change; only the updated_since filter
+	// reads edited_at (searchAsOfWrittenSince), and the page reads the shown anchor.
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
@@ -767,17 +761,12 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 left join meaning_projects p on p.key = a.project_key, q
                where `+asof.CommentCreatedAtCut("c", cut)+
 				project("coalesce("+searchAsOfIssueProject("c.issue_key")+", p.key)")+
-				searchStatusFilter(statusThen("c.issue_key"))+searchAuthorFilter("c.author")+searchAsOfWrittenSince("comments", "c.id", "c.created_at"), searchWindowLimit)) + `,
+				searchAsOfPostRowFilters(searchAsOfIssueStatusOf("c.issue_key", cut), "comments", "c"), searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
 		askProject, messageProject = " and "+searchAsOfAsksOfProject, " and "+searchAsOfMessagesOfProject
-	}
-	// postFilters is held's status and updated_since filters (searchAsOfPostWindows).
-	postFilters := func(table string) string {
-		return searchStatusFilter(statusThen(searchAsOfEntryIssue)) +
-			searchAsOfWrittenSince(table, windowItemUUID, searchAsOfEntryCreatedAt)
 	}
 	ask := searchAsOfKeptIssues("ask", cut, `w.kept->>'issue_key' as issue_key, null::uuid as artifact_id, null::uuid as block_artifact_id,
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
@@ -789,7 +778,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.answer), q
                where `+searchAsOfVisibleItem("ask", "k.id::text", seen)+askProject+searchAuthorFilter("k.author"),
-			searchAsOfAskWindowProject(cut, scope)+postFilters("asks"), searchWindowLimit)) + `,
+			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, "m.id", scope,
@@ -799,7 +788,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.deleted_at is null and m.created_at <= `+cut+`
                  and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+searchAuthorFilter("m.author"),
-			searchAsOfEntryIssueAtCut(cut)+postFilters("messages"), searchWindowLimit)) + `,
+			searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
 	return searchAsOfProjects + joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds)
@@ -980,9 +969,8 @@ func searchAsOfHiddenNode(kind string, seen int) string {
 //     search that names a project.
 //   - The status filter, over the status at the cut of the entry's issue (searchAsOfIssueStatus),
 //     behind its test that the search narrows by a status (searchStatusFilter).
-//   - The updated_since filter, over the post's written time at the cut, which reads its
-//     edited_at from its shadow only for a post created before updated_since, behind its test
-//     that the search narrows by that date (searchAsOfWrittenSince).
+//   - The updated_since filter over the post's written time at the cut (searchAsOfWrittenSince),
+//     behind its test that the search narrows by that date.
 //
 // The walk's middle level makes held for each window it tests whose entry the map holds
 // (searchAsOfWindows), so each of those reads is made once for each window the walk reaches
@@ -1173,6 +1161,22 @@ const searchAsOfProjects = `meaning_projects as materialized (select p.key from 
 func searchAsOfIssueStatus(present, cut string) string {
 	return `(case when ` + asof.IssueUnchangedAfter(present, cut) + ` then ` + present + `.status
                    else (select x.status from issues x where x.key = ` + present + `.key) end)`
+}
+
+// searchAsOfIssueStatusOf is the status at the cut, a timestamptz literal, of the issue whose key
+// the expression key gives, read through the issue's present row (searchAsOfIssueStatus): the
+// status the meaning document, comment, ask and message arms at the cut filter by.
+func searchAsOfIssueStatusOf(key, cut string) string {
+	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
+		" from public.issues present_issue where present_issue.key = " + key + ")"
+}
+
+// searchAsOfPostFilters is the status and updated_since filters of the held of the ask or the
+// message arm, whose posts' table is table, at the cut, a timestamptz literal
+// (searchAsOfPostWindows).
+func searchAsOfPostFilters(table, cut string) string {
+	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) +
+		searchAsOfWrittenSince(table, windowItemUUID, searchAsOfEntryCreatedAt)
 }
 
 // searchAsOfKeptIssues is meaning_<arm>_candidates, the candidates of a meaning arm at the cut:

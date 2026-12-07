@@ -100,13 +100,12 @@ const cutReadsBound = 1.5
 // map's reads are spread over the windows checked. Every arm but the issue arm then reads each
 // distinct issue of the windows it keeps once, after its walk (searchAsOfKeptIssues).
 //
-// Measured on this corpus in each of the 30 runs of build Job
-// infra-1098-walk2-walkpr-finalwalk-lhb7p, on CI's PostgreSQL 18.6 image, the largest figure of
-// the 30 runs for each arm, in blocks a window beyond the walk: 12.03 for the issue arm, which took
-// one of two plans and read 11.03 in 10 of the runs and 12.03 in the other 20; 8.10 for the
-// document arm, 12.11 for the comment arm, 3.55 for the ask arm and 4.38 for the message arm, each
-// the same in every run. Each bound is the arm's largest figure with at most 20% on it, rounded
-// down to a tenth of a block: 14.4, 9.7, 14.5, 4.2 and 5.2.
+// Measured on this corpus in 30 runs on CI's PostgreSQL 18.6 image, the largest figure of the 30
+// runs for each arm, in blocks a window beyond the walk: 12.03 for the issue arm, which took one
+// of two plans and read 11.03 in 10 of the runs and 12.03 in the other 20; 8.10 for the document
+// arm, 12.11 for the comment arm, 3.55 for the ask arm and 4.38 for the message arm, each the same
+// in every run. Each bound is the arm's largest figure with at most 20% on it, rounded down to a
+// tenth of a block.
 //
 // A figure for each window checked, beyond the walk, does not see a regression that only adds
 // windows checked, each read as before, or only adds blocks to the walk: neither moves it. So the
@@ -125,17 +124,16 @@ var cutReadsPerWindow = map[string]float64{"issue": 14.4, "document": 9.7, "comm
 // what the oracle's walk (cutMainMeaningQuery) reads, block for block. No plan of graph_nodes
 // moves the other walks.
 //
-// Measured on this corpus, the same in each of 30 runs: on CI's PostgreSQL 18.6 image, in build
-// Job infra-1098-walk2-walkpr-finalwalk-lhb7p, 3,481 blocks for the issue arm, 6,674 for the
-// document arm, 6,413 for the comment arm, 3,800 for the ask arm and 3,981 for the message arm,
-// where the oracle's walks of the ask and message arms read 3,798 and 3,979 in the same Job: the 2
-// blocks more of each are that Index Scan of graph_nodes_hidden; and on PostgreSQL 18.7, under
-// each plan of graph_nodes, 3,481, 6,674 and 6,403 blocks for the issue, document and comment
-// arms. Each bound is the arm's largest measure, with nothing on it, since no walk moved from run
-// to run on either server: the bound is the smallest that holds every measured run. A change of
-// the corpus, of the walk's plan or of the server that moves a walk changes it on purpose and must
-// set the bound again from new runs, as a change of the window limit must set cutReadsChecked
-// again.
+// Measured on this corpus, the same in each of 30 runs: on CI's PostgreSQL 18.6 image, 3,481
+// blocks for the issue arm, 6,674 for the document arm, 6,413 for the comment arm, 3,800 for the
+// ask arm and 3,981 for the message arm, where the oracle's walks of the ask and message arms read
+// 3,798 and 3,979 in the same runs: the 2 blocks more of each are that Index Scan of
+// graph_nodes_hidden; and on PostgreSQL 18.7, under each plan of graph_nodes, 3,481, 6,674 and
+// 6,403 blocks for the issue, document and comment arms. Each bound is the arm's largest measure,
+// with nothing on it, since no walk moved from run to run on either server: the bound is the
+// smallest that holds every measured run. A change of the corpus, of the walk's plan or of the
+// server that moves a walk changes it on purpose and must set the bound again from new runs, as a
+// change of the window limit must set cutReadsChecked again.
 var cutReadsWalk = map[string]float64{"issue": 3481, "document": 6674, "comment": 6413, "ask": 3800, "message": 3981}
 
 // cutReadsChecked is the windows each meaning arm checks on the corpus of
@@ -247,15 +245,14 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows, where every issue changed after the
 // cut. Each window either arm checks reads what cutReadsPerWindow lists of its arm, and no issue
 // as it stood at the cut: each arm reads each issue of the windows it keeps once, after its walk,
-// from the issues shadow (searchAsOfKeptIssues). Measured on this corpus in each of the 30 runs of
-// build Job infra-1098-walk2-walkpr-finalwalk-lhb7p, on CI's PostgreSQL 18.6 image, the same in
-// every run: 11.56 blocks a window for the comment arm and 8.54 for the document arm. Each bound is
-// that figure with at most 20% on it, rounded down to a tenth of a block, as cutReadsPerWindow's
-// are: 13.8 and 10.2. The ask and message arms have no such bound: in the same runs the ask arm
-// read 6,926 blocks, 3,235 of them in its walk, for 1,000 windows checked, and the message arm
-// 7,252 blocks, 3,049 of them in its walk, for 981. The test also holds each arm's windows checked
-// (cutReadsChangedIssueChecked) and its walk (cutReadsChangedIssueWalk), for the reason
-// cutReadsPerWindow gives.
+// from the issues shadow (searchAsOfKeptIssues). Measured on this corpus in 30 runs on CI's
+// PostgreSQL 18.6 image, the same in every run: 11.56 blocks a window for the comment arm and 8.54
+// for the document arm. Each bound is that figure with at most 20% on it, rounded down to a tenth
+// of a block, as cutReadsPerWindow's are. The ask and message arms have no such bound: in the same
+// runs the ask arm read 6,926 blocks, 3,235 of them in its walk, for 1,000 windows checked, and
+// the message arm 7,252 blocks, 3,049 of them in its walk, for 981. The test also holds each arm's
+// windows checked (cutReadsChangedIssueChecked) and its walk (cutReadsChangedIssueWalk), for the
+// reason cutReadsPerWindow gives.
 var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "document": 10.2}
 
 // cutReadsChangedIssueWalk is the blocks the comment and document arms' walks at the cut may read
@@ -264,9 +261,9 @@ var cutReadsChangedIssuePerWindow = map[string]float64{"comment": 13.8, "documen
 // arm's kind that the project searched holds, here by an Index Scan of embeddings using
 // embeddings_vector_model, and sorts them, about 3.3 blocks a window: the corpus sets the walk, and
 // no plan of graph_nodes moves it. Measured on this corpus, the same in each of 30 runs under each
-// plan of graph_nodes in builds Jobs on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938
-// for the document arm; and 5,777 and 5,936 in CI's envoy-go-race-api on PostgreSQL 18.6. Each
-// bound is the arm's larger measure of the two servers, with nothing on it, as cutReadsWalk's are.
+// plan of graph_nodes on PostgreSQL 18.7: 5,779 blocks for the comment arm and 5,938 for the
+// document arm; and 5,777 and 5,936 on CI's PostgreSQL 18.6 image. Each bound is the arm's larger
+// measure of the two servers, with nothing on it, as cutReadsWalk's are.
 var cutReadsChangedIssueWalk = map[string]float64{"comment": 5779, "document": 5938}
 
 // cutReadsChangedIssueChecked is the windows the comment and document arms check on the corpus of
@@ -482,7 +479,7 @@ func cutReadsProjectPosts(t *testing.T, database *store.Store, project string) (
 func cutReadsFilters(t *testing.T, database *store.Store, project string, cut asof.Cut) (status string, since time.Time) {
 	t.Helper()
 	ctx := t.Context()
-	at := searchAsOfLiteral(store.TextVersions{Cut: cut.Time()})
+	at := cut.Literal()
 	statuses, err := asof.Bind(`
 		with issue_status as (
 		  select `+searchAsOfIssueStatus("present_issue", at)+` as status
@@ -631,18 +628,18 @@ func cutReadsMapControl(t *testing.T, database *store.Store, statement explainte
 
 // cutReadsMapReadControl plants, on a copy of statement, the meaning statement of a search of
 // project at cut narrowed by a status, the status filter in the ask arm's item map: the filter over
-// the status at the cut of the ask's issue (searchStatusFilter over cutStatusThen of k.issue_key),
-// after the map's project test (searchAsOfAsksOfProject). The copy's map reads the issue of each
-// ask it tests as it stood at the cut, and tests the asks of project alone, as statement's does. It
-// runs the copy as cutReadsArmBlocks runs statement, and fails the test unless cutReadsMapProblems
-// gives the phrase of a map that read a row at the cut (cutReadsMapReads) for the copy's ask arm.
-// own is the asks project holds (cutReadsProjectPosts).
+// the status at the cut of the ask's issue (searchStatusFilter over searchAsOfIssueStatusOf of
+// k.issue_key), after the map's project test (searchAsOfAsksOfProject). The copy's map reads the
+// issue of each ask it tests as it stood at the cut, and tests the asks of project alone, as
+// statement's does. It runs the copy as cutReadsArmBlocks runs statement, and fails the test
+// unless cutReadsMapProblems gives the phrase of a map that read a row at the cut
+// (cutReadsMapReads) for the copy's ask arm. own is the asks project holds (cutReadsProjectPosts).
 func cutReadsMapReadControl(t *testing.T, database *store.Store, statement explaintest.Statement, cut asof.Cut, own float64, project string) {
 	t.Helper()
 	if count := strings.Count(statement.SQL, searchAsOfAsksOfProject); count != 1 {
 		t.Fatalf("the meaning statement holds %d of the ask map's project test %q, want 1: the control has nothing to plant on", count, searchAsOfAsksOfProject)
 	}
-	filter := searchStatusFilter(cutStatusThen("k.issue_key", searchAsOfLiteral(store.TextVersions{Cut: cut.Time()})))
+	filter := searchStatusFilter(searchAsOfIssueStatusOf("k.issue_key", cut.Literal()))
 	planted := statement
 	planted.SQL = strings.Replace(statement.SQL, searchAsOfAsksOfProject, searchAsOfAsksOfProject+filter, 1)
 	arm := cutReadsArmOf(t, cutReadsArmBlocks(t, database, planted), "ask")

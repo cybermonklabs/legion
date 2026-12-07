@@ -305,11 +305,8 @@ func searchRowFilters(status, author, written string, window searchWindow) strin
 }
 
 // searchStatusFilter, searchAuthorFilter and searchWrittenFilter are searchRowFilters' three
-// filters one at a time, for a statement that makes them at different places, as the meaning ask
-// and message arms at a cut do (searchAsOfPostWindows), or in another form, as every post arm at a
-// cut tests the date by searchAsOfWrittenSince in place of searchWrittenFilter. Each opens with its
-// own test that the search does not narrow by it, so with that value empty it reads none of its
-// expressions.
+// filters; the status and author filters are also made alone. Each opens with its own test that
+// the search does not narrow by it, so with that value empty it reads none of its expressions.
 func searchStatusFilter(status string) string {
 	return `
      and (q.status_filter = '' or ` + status + ` = q.status_filter)`
@@ -514,7 +511,7 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 // shown is empty for every statement of the present, and the page is the CTE `page`. At a cut it
 // is searchAsOfShown: the ranked page is then searchAsOfRankedPage, and shown, which this text
 // follows with nothing but the select, defines `page` over it, with the columns a hit only shows
-// read for the page's own rows. An empty shown leaves the text as it was before the hook existed.
+// read for the page's own rows. An empty shown adds nothing to the text.
 func searchPageAndTailReading(legsSource, texts, shown string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,

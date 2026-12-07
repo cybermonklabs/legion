@@ -43,12 +43,15 @@ import (
 // its reads of each issue are not the head's: the rules compare the head's walks and stages with
 // what it gives, and built from the head's own, the comparison would hold the head to itself. What
 // it does not copy it reads from the package as the head's statement does (the opener, the
-// versions at the cut, each post's version at the cut, an issue's status at the cut, the row
-// filters, the keyword legs, the projections and the ranked page), so a change to one of those
-// reaches both sides alike. Each side tests the visibility of a window's item with its own
-// builder: the oracle with refs.VisibleKind, a probe of graph_nodes by its primary key for each
-// window it tests, and the head with its sets of hidden nodes, each read once for the search
-// (searchAsOfHiddenNode), so a change to either reaches one side alone.
+// versions at the cut, each post's version at the cut, an issue's status at the cut, the status
+// and author filters, the issue and document arms' date filter, the keyword legs, the projections
+// and the ranked page), so a change to one of those reaches both sides alike. Each side makes two
+// tests with its own builder, so a change to either builder reaches one side alone: the visibility
+// of a window's item, the oracle with refs.VisibleKind, a probe of graph_nodes by its primary key
+// for each window it tests, and the head with its sets of hidden nodes, each read once for the
+// search (searchAsOfHiddenNode); and the post arms' updated_since filter, the oracle with
+// searchWrittenFilter, through searchRowFilters, over coalesce(edited_at, created_at) of its
+// post's row at the cut (cutMainRowThen), and the head with searchAsOfWrittenSince.
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
 	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, 0) +
 		cutMainMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, "", searchMeaningSeenParam, 0)
@@ -316,9 +319,9 @@ func TestASearchAtACutReadsWithinThePresentBoundWhenNearestItemsFail(t *testing.
 // ask and message arms keep every post in their item maps; and two searches of the project
 // narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
 // read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
-// some posts pass and some fail, whose post arms read the edited_at at the cut of each post
-// created before it (searchAsOfWrittenSince). Original's fixture holds, for that filter, a comment
-// created before its time and edited after it, before the cut (cutReadsEditedComment,
+// some posts pass and some fail, whose post arms read each post's written time at the cut
+// (searchAsOfWrittenSince). Original's fixture holds, for that filter, a comment created before
+// its time and edited after it, before the cut (cutReadsEditedComment,
 // cutEditedCommentStraddles). It holds each of the two filtered searches by rule 6 as well,
 // against the same search at the present as the route sends it (cutPresentStatement), which must
 // answer results, as each side at the cut must (cutRoutedPages). With nothing changed and every
@@ -374,11 +377,13 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			if !crossing {
 				status, since := cutReadsFilters(t, database, project, cut)
 				cutEditedCommentStraddles(t, database, edited, since, cut)
+				writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
+					searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice}, true)
+				writtenSince.edited = edited
 				filtered = []cutSearch{
 					cutSearchAt(t, database, cut, identity, "status_"+status,
 						searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice}, true),
-					cutSearchAt(t, database, cut, identity, "updated_since",
-						searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice}, true),
+					writtenSince,
 				}
 				for at := range filtered {
 					filtered[at].present = cutPresentStatement(t, statements, handler, filtered[at].query)
@@ -420,9 +425,9 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 				for _, other := range others {
 					t.Run(other.name, func(t *testing.T) {
 						arms, _ := cutSearchHolds(t, database, served, statements, handler, cut, other, label+" "+other.name)
-						if controls && other.name == "updated_since" {
-							cutKeepsEditedComment(t, arms["comment"], edited, label+" "+other.name)
-							cutControlEditedComment(t, database, other, edited, label+" "+other.name)
+						if controls && other.edited != "" {
+							cutKeepsEditedComment(t, arms["comment"], other.edited, label+" "+other.name)
+							cutControlEditedComment(t, database, other, arms["comment"], other.edited, label+" "+other.name)
 						}
 						if other.present.SQL != "" {
 							cutReadsCostHolds(t, cutReadsArmBlocks(t, database, other.present), cutReadsArmBlocks(t, database, other.live),
@@ -440,13 +445,17 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 // request sends (cutRoutedPages); live, the head's statement the route sends for it, bound to the
 // cut, with the arguments the route binds; main, the frozen oracle's statement of the same scope
 // with those arguments (cutMainMeaningQuery); raw, the counts of its walks' windows before any
-// test (cutWalkRawCounts); and present, for a search whose reads rule 6 holds, the statement the
-// route sends for the same search at the present (cutPresentStatement), empty for any other.
+// test (cutWalkRawCounts); present, for a search whose reads rule 6 holds, the statement the
+// route sends for the same search at the present (cutPresentStatement), empty for any other; and
+// edited, for the search narrowed by an updated_since, the id of the comment cutReadsEditedComment
+// edited, which selects that search's checks of the comment (cutKeepsEditedComment,
+// cutControlEditedComment), empty for any other.
 type cutSearch struct {
 	name                string
 	query               url.Values
 	live, main, present explaintest.Statement
 	raw                 map[string]map[string]int
+	edited              string
 }
 
 // cutSearchAt is the search parameters names at cut (cutSearch), whose windows are embedded with
@@ -1229,17 +1238,14 @@ func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handl
 // cutSides names the two sides of an arm's walk as a problem names them, the head's first.
 var cutSides = [...]string{"the head's", "main's"}
 
-// cutSidesMissing names the sides (cutSides) whose rows of an arm's walk (cutWalkWindows), head's
-// and main's, hold no window of owner (cutWalkOwner), the head's first; none where each side holds
-// one.
-func cutSidesMissing(head, main []string, owner string) []string {
-	var missing []string
+// cutSidesKeep answers, for each side of an arm's walk in cutSides' order, whether its rows
+// (cutWalkWindows), head's or main's, hold a window of owner (cutWalkOwner).
+func cutSidesKeep(head, main []string, owner string) [len(cutSides)]bool {
+	var kept [len(cutSides)]bool
 	for at, rows := range [...][]string{head, main} {
-		if !slices.ContainsFunc(rows, func(row string) bool { return cutWalkOwner(row) == owner }) {
-			missing = append(missing, cutSides[at])
-		}
+		kept[at] = slices.ContainsFunc(rows, func(row string) bool { return cutWalkOwner(row) == owner })
 	}
-	return missing
+	return kept
 }
 
 // cutKeepsDocumentAsk fails the test unless the ask arm's walk keeps a window of ask, the ask of no
@@ -1248,9 +1254,11 @@ func cutSidesMissing(head, main []string, owner string) []string {
 // head's side, and a fixture whose walk no longer reaches it would test nothing.
 func cutKeepsDocumentAsk(t *testing.T, arm cutWalkArm, ask, label string) {
 	t.Helper()
-	for _, side := range cutSidesMissing(arm.head.rows, arm.main.rows, refs.ItemAsk.WindowOwnerKey(ask)) {
-		t.Errorf("%s: the ask arm's walk on %s side keeps no window of the ask %s, which has no issue and is on a document of the project searched",
-			label, side, ask)
+	for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, refs.ItemAsk.WindowOwnerKey(ask)) {
+		if !kept {
+			t.Errorf("%s: the ask arm's walk on %s side keeps no window of the ask %s, which has no issue and is on a document of the project searched",
+				label, cutSides[at], ask)
+		}
 	}
 }
 
@@ -1351,17 +1359,8 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 		{"ask_part", refs.ItemAsk.WindowOwnerKey(row.blockElsewhere), project, 0.965},
 		{"ask_part", refs.ItemAsk.WindowOwnerKey(row.otherAsk), other, 0.96},
 	} {
-		var labelled string
-		if err := database.Pool.QueryRow(ctx, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-			values ($1, $2, 'a window of a post on an issue with no whole-issue event', md5($2), md5($2), $3, $4::vector, now(), array['b1'])
-			returning coalesce(project_key, '')`,
-			window.kind, window.owner+"#c1", embedder.Identity(), embed.Literal(angledVector(window.cosine, 2))).Scan(&labelled); err != nil {
-			t.Fatalf("write the window of %s: %v", window.owner, err)
-		}
-		if labelled != window.project {
-			t.Fatalf("the window of %s took the project %q from embeddings_project_key_label, want %s, its issue's", window.owner, labelled, window.project)
-		}
+		cutWriteLabelledWindow(t, database, embedder, window.kind, window.owner, "a window of a post on an issue with no whole-issue event",
+			window.cosine, window.project, window.owner)
 	}
 	var stateEvents int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from public.events where issue_key = any($1) and type = any($2)`,
@@ -1373,6 +1372,27 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 			row.issue, row.otherIssue, stateEvents)
 	}
 	return row
+}
+
+// cutWriteLabelledWindow writes one window of kind of the item whose window owner key owner names,
+// with snapshot as its text, at a cosine of cosine with the query's vector, embedded now under
+// embedder's identity and inserted with no project, and fails the test unless
+// embeddings_project_key_label (migration 20261110064913) gives it project, its issue's; what
+// names the item in the failure. cutReadsEventlessIssue and cutReadsEditedComment write their
+// windows so.
+func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *fakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
+	t.Helper()
+	var labelled string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		values ($1, $2, $3, md5($2), md5($2), $4, $5::vector, now(), array['b1'])
+		returning coalesce(project_key, '')`,
+		kind, owner+"#c1", snapshot, embedder.Identity(), embed.Literal(angledVector(cosine, 2))).Scan(&labelled); err != nil {
+		t.Fatalf("write the window of %s: %v", what, err)
+	}
+	if labelled != project {
+		t.Fatalf("the window of %s took the project %q from embeddings_project_key_label, want %s, its issue's", what, labelled, project)
+	}
 }
 
 // cutKeepsEventlessIssuePosts fails the test unless each side of the search of one project, the
@@ -1399,11 +1419,10 @@ func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row c
 		{"ask", refs.ItemAsk.WindowOwnerKey(row.otherAsk), "the ask of another project's issue whose block is in a document of the project searched", row.otherIssue, false},
 	} {
 		arm := arms[post.kind]
-		missing := cutSidesMissing(arm.head.rows, arm.main.rows, post.owner)
-		for _, side := range cutSides {
-			if kept := !slices.Contains(missing, side); kept != post.kept {
+		for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, post.owner) {
+			if kept != post.kept {
 				t.Errorf("%s: the %s arm's walk on %s side keeps a window of %s on the issue %s, which does not exist at the cut: %t, want %t",
-					label, post.kind, side, post.what, post.issue, kept, post.kept)
+					label, post.kind, cutSides[at], post.what, post.issue, kept, post.kept)
 			}
 		}
 	}
@@ -1412,7 +1431,7 @@ func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row c
 // cutBeforeFillKeepsOtherProjectAsk holds the ask arm of search, a search of the project searched
 // before the fill (cutSearchAt, filled false), to main's by rules 1 to 4 (cutWalkRules) and by
 // rule 5 on its representative windows (cutStageProblems), and fails the test unless each side's
-// walk keeps a window of row.otherAsk (cutSidesMissing), label naming the case: that ask, of an
+// walk keeps a window of row.otherAsk (cutSidesKeep), label naming the case: that ask, of an
 // issue of another project that does not exist at the cut, with its block in a document of the
 // project searched, main's test keeps, its coalesce(i.project_key, p.key) reading the document's
 // project with i null. The routed search takes the statement of one project once the fill is
@@ -1420,13 +1439,14 @@ func cutKeepsEventlessIssuePosts(t *testing.T, arms map[string]cutWalkArm, row c
 func cutBeforeFillKeepsOtherProjectAsk(t *testing.T, database *store.Store, search cutSearch, row cutEventlessIssue, label string) {
 	t.Helper()
 	arm := cutWalkArmOf(t, database, search.raw["ask"], search.live, search.main, "ask")
-	for _, problem := range slices.Concat(cutWalkRules("ask", arm.limit, arm.head, arm.main),
-		cutStageProblems(label+" before the fill, representative windows of the ask arm", arm.head.representativeRows(), arm.main.representativeRows())) {
+	for _, problem := range cutArmProblems(label+" before the fill, representative windows of the ask arm", arm) {
 		t.Errorf("%s before the fill: %s", label, problem.text)
 	}
-	for _, side := range cutSidesMissing(arm.head.rows, arm.main.rows, refs.ItemAsk.WindowOwnerKey(row.otherAsk)) {
-		t.Errorf("%s before the fill: the ask arm's walk on %s side keeps no window of the ask %s of the issue %s of another project, which does not exist at the cut, whose block is in a document of the project searched",
-			label, side, row.otherAsk, row.otherIssue)
+	for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, refs.ItemAsk.WindowOwnerKey(row.otherAsk)) {
+		if !kept {
+			t.Errorf("%s before the fill: the ask arm's walk on %s side keeps no window of the ask %s of the issue %s of another project, which does not exist at the cut, whose block is in a document of the project searched",
+				label, cutSides[at], row.otherAsk, row.otherIssue)
+		}
 	}
 }
 
@@ -1435,7 +1455,7 @@ func cutBeforeFillKeepsOtherProjectAsk(t *testing.T, database *store.Store, sear
 // so keeps no ask by its block's document: searchAsOfAsksOfEveryProject replaced, by its text, by
 // the test that coalesce(searchAsOfIssueProject, searchAsOfAskDocumentProject) is the project
 // searched (searchOneProject). That map drops row.otherAsk, and the control fails the test unless
-// cutSidesMissing then finds the head's side missing it, label naming the case.
+// the head's side then keeps no window of it (cutSidesKeep), label naming the case.
 func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch, row cutEventlessIssue, label string) {
 	t.Helper()
 	if count := strings.Count(search.live.SQL, searchAsOfAsksOfEveryProject); count != 1 {
@@ -1444,9 +1464,13 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 	planted := search.live
 	planted.SQL = strings.Replace(planted.SQL, searchAsOfAsksOfEveryProject,
 		searchOneProject.of("coalesce("+searchAsOfIssueProject("k.issue_key")+", "+searchAsOfAskDocumentProject+")"), 1)
-	missing := cutSidesMissing(cutWalkWindows(t, database, planted, "ask"), cutWalkWindows(t, database, search.main, "ask"),
+	kept := cutSidesKeep(cutWalkWindows(t, database, planted, "ask"), cutWalkWindows(t, database, search.main, "ask"),
 		refs.ItemAsk.WindowOwnerKey(row.otherAsk))
-	if !slices.Contains(missing, cutSides[0]) {
+	if kept[0] {
+		var missing []string
+		if !kept[1] {
+			missing = cutSides[1:]
+		}
 		t.Errorf("%s: the control made the ask map before the fill test the project of the ask's issue alone, and the check found no window of the ask %s missing on the head's side (missing on %q)",
 			label, row.otherAsk, missing)
 		return
@@ -1465,94 +1489,84 @@ func cutControlBeforeFill(t *testing.T, database *store.Store, search cutSearch,
 // on the copy, label naming the case.
 func cutControlEventlessIssue(t *testing.T, database *store.Store, search cutSearch, cut asof.Cut, label string) {
 	t.Helper()
-	test := searchAsOfEntryIssueAtCut(searchAsOfLiteral(store.TextVersions{Cut: cut.Time()}))
+	test := searchAsOfEntryIssueAtCut(cut.Literal())
 	if count := strings.Count(search.live.SQL, test); count != 2 {
 		t.Fatalf("%s: the head's statement holds %d of the post windows' test that the issue exists at the cut, want 2, one in the ask arm and one in the message arm: the control has nothing to plant on",
 			label, count)
 	}
 	planted := search.live
 	planted.SQL = strings.ReplaceAll(planted.SQL, test, "true")
-	for _, kind := range []string{"ask", "message"} {
-		arm := cutWalkArmOf(t, database, search.raw[kind], planted, search.main, kind)
-		problems := slices.Concat(cutWalkRules(kind, arm.limit, arm.head, arm.main),
-			cutStageProblems(label+" representative windows of the "+kind+" arm", arm.head.representativeRows(), arm.main.representativeRows()))
-		if len(problems) == 0 {
-			t.Errorf("%s: the control made the %s arm's test that a post's issue exists at the cut true, and neither the rules nor rule 5 found a problem", label, kind)
-			continue
-		}
-		t.Logf("%s: the control made the %s arm's test that a post's issue exists at the cut true, and the checker found it: %s", label, kind, problems[0].text)
-	}
+	cutControlPostArms(t, database, search, planted, label, func(kind string) string {
+		return "made the " + kind + " arm's test that a post's issue exists at the cut true"
+	})
 }
 
 // cutControlPostFilters plants, on a copy of search's head statement (search.live, a search of one
-// project at cut narrowed by a status or by an updated_since, cutReadsFilters), the held of the ask
-// and message arms with no status and no updated_since filter: each arm's two filters in its held
-// (cutPostFilters) taken out, by their text, as cutControlEventlessIssue plants its copy. The copy
-// keeps the windows of each post whose issue holds another status at the cut, or that was last
-// written before the search's updated_since, which main's row filters drop (cutMainMeaningBody).
-// It fails the test unless, in each of the two arms, the rules (cutWalkRules) or rule 5 on the
-// arm's representative windows (cutStageProblems) find a problem on the copy, label naming the
-// case.
+// project at cut narrowed by a status or by an updated_since, cutReadsFilters), both of
+// searchAsOfPostFilters' filters taken out of the held of each of the ask and message arms, by
+// their text, as cutControlEventlessIssue plants its copy; searchAsOfPostWindows says what those
+// filters test. It fails the test unless, in each of the two arms, the rules (cutWalkRules) or
+// rule 5 on the arm's representative windows (cutStageProblems) find a problem on the copy, label
+// naming the case.
 func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch, cut asof.Cut, label string) {
 	t.Helper()
-	at := searchAsOfLiteral(store.TextVersions{Cut: cut.Time()})
-	arms := []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}}
+	at := cut.Literal()
 	planted := search.live
-	for _, of := range arms {
-		filters := cutPostFilters(of.table, at)
+	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
+		filters := searchAsOfPostFilters(of.table, at)
 		if count := strings.Count(planted.SQL, filters); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
 				label, count, of.kind)
 		}
 		planted.SQL = strings.Replace(planted.SQL, filters, "", 1)
 	}
-	for _, of := range arms {
-		arm := cutWalkArmOf(t, database, search.raw[of.kind], planted, search.main, of.kind)
-		problems := slices.Concat(cutWalkRules(of.kind, arm.limit, arm.head, arm.main),
-			cutStageProblems(label+" representative windows of the "+of.kind+" arm", arm.head.representativeRows(), arm.main.representativeRows()))
+	cutControlPostArms(t, database, search, planted, label, func(kind string) string {
+		return "took the status and updated_since filters out of the " + kind + " arm's held"
+	})
+}
+
+// cutControlPostArms holds the ask and the message arm of planted, a copy of search's head
+// statement on which a control planted a fault, to main's (cutArmProblems), and fails the test
+// unless each arm gives a problem, label naming the case: cutControlEventlessIssue's and
+// cutControlPostFilters' check. did is what the control did to the arm of a kind, as the failure
+// and the log name it.
+func cutControlPostArms(t *testing.T, database *store.Store, search cutSearch, planted explaintest.Statement, label string, did func(kind string) string) {
+	t.Helper()
+	for _, kind := range []string{"ask", "message"} {
+		arm := cutWalkArmOf(t, database, search.raw[kind], planted, search.main, kind)
+		problems := cutArmProblems(label+" representative windows of the "+kind+" arm", arm)
 		if len(problems) == 0 {
-			t.Errorf("%s: the control took the status and updated_since filters out of the %s arm's held, and neither the rules nor rule 5 found a problem", label, of.kind)
+			t.Errorf("%s: the control %s, and neither the rules nor rule 5 found a problem", label, did(kind))
 			continue
 		}
-		t.Logf("%s: the control took the status and updated_since filters out of the %s arm's held, and the checker found it: %s", label, of.kind, problems[0].text)
+		t.Logf("%s: the control %s, and the checker found it: %s", label, did(kind), problems[0].text)
 	}
 }
 
-// cutPostFilters is the text of the status and updated_since filters in the held of the ask or the
-// message arm, whose posts' table is table, in a statement at the cut cut, a timestamptz literal,
-// as searchAsOfMeaningBody writes them (its postFilters): over the status at the cut of the issue
-// of the window's map entry (cutStatusThen), and over the post's written time at the cut, the
-// created_at the entry carries, or for a post created before updated_since its edited_at at the
-// cut, read from its table's shadow by the window's item (searchAsOfWrittenSince).
-func cutPostFilters(table, cut string) string {
-	return searchStatusFilter(cutStatusThen(searchAsOfEntryIssue, cut)) +
-		searchAsOfWrittenSince(table, windowItemUUID, searchAsOfEntryCreatedAt)
-}
-
-// cutStatusThen is the status at the cut cut, a timestamptz literal, of the issue whose key key
-// names, read through its present row (searchAsOfIssueStatus), as searchAsOfMeaningBody writes it
-// for its arms' status filter (its statusThen).
-func cutStatusThen(key, cut string) string {
-	return "(select " + searchAsOfIssueStatus("present_issue", cut) + " from public.issues present_issue where present_issue.key = " + key + ")"
+// cutArmProblems is the problems of arm by rules 1 to 4 (cutWalkRules) and by rule 5 on its
+// representative windows (cutStageProblems), the stage stage names.
+func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
+	return slices.Concat(cutWalkRules(arm.kind, arm.limit, arm.head, arm.main),
+		cutStageProblems(stage, arm.head.representativeRows(), arm.main.representativeRows()))
 }
 
 // cutReadsEditedComment adds to cutReadsPair's fixture, in project, rule 5's case of the
-// updated_since filter at the cut, which reads a post's edited_at at the cut only for a post
-// created before the filter's time (searchAsOfWrittenSince): a comment created before that time
-// and edited after it, before the cut. It takes, of the comments on project's issues that a person
-// wrote, with a creating event, and that are neither deleted, edited, replies nor in an ask's
-// thread, the one written first: one of the synthetic corpus's, written in its span, long before
-// the median of the times the posts were last written, which the filter takes (cutReadsFilters).
-// It edits that comment through PATCH /api/v1/comments/{id} as its author, which sets its
-// edited_at to the edit's time (editCommentAs), the database's now, after every time of the
-// corpus's span. It waits for the server's detached work on the edit (awaitBackgroundWrites,
-// safeHorizon), then gives the comment one window at a cosine of 0.952 with the query's vector,
-// nearer than every window of the corpus (0.3 to 0.95, loadCutReadsWindows) and farther than the
-// tie group's (0.99, cutReadsPair), so that the comment arm's walk reaches it, inserted with no
-// project, which embeddings_project_key_label gives it from the comment's issue: the test fails
-// otherwise, since a search of one project walks that project's windows alone. It answers the
-// comment's id; the caller takes its cut after it, and holds the comment's times to the filter's
-// (cutEditedCommentStraddles).
+// updated_since filter at the cut (searchAsOfWrittenSince): a comment created before the filter's
+// time and edited after it, before the cut. It takes, of the comments on project's issues that a
+// person wrote, with a creating event, and that are neither deleted, edited, replies nor in an
+// ask's thread, the one written first: one of the synthetic corpus's, written in its span, long
+// before the median of the times the posts were last written, which the filter takes
+// (cutReadsFilters).
+// It edits that comment through PATCH /api/v1/comments/{id} as its author (editThreadComment),
+// which sets its edited_at to the edit's time (editCommentAs), the database's now, after every
+// time of the corpus's span. It waits for the server's detached work on the edit
+// (awaitBackgroundWrites, safeHorizon), then gives the comment one window at a cosine of 0.952
+// with the query's vector, nearer than every window of the corpus (0.3 to 0.95,
+// loadCutReadsWindows) and farther than the tie group's (0.99, cutReadsPair), so that the comment
+// arm's walk reaches it, inserted with no project, which embeddings_project_key_label gives it
+// from the comment's issue (cutWriteLabelledWindow): the test fails otherwise, since a search of
+// one project walks that project's windows alone. It answers the comment's id; the caller takes
+// its cut after it, and holds the comment's times to the filter's (cutEditedCommentStraddles).
 func cutReadsEditedComment(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
 	t.Helper()
 	ctx := t.Context()
@@ -1567,32 +1581,18 @@ func cutReadsEditedComment(t *testing.T, database *store.Store, handler http.Han
 		 order by c.created_at, c.id limit 1`, project).Scan(&comment, &author, &body); err != nil {
 		t.Fatalf("read the first comment a person wrote on an issue of %s: %v", project, err)
 	}
-	edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+comment,
-		map[string]any{"body": body + " Edited after the time the search narrows by."}, author)
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit the comment %s as its author %s: status=%d body=%s", comment, author, edited.Code, edited.Body.String())
-	}
+	editThreadComment(t, handler, comment, body+" Edited after the time the search narrows by.", author)
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
-	var labelled string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ($1, $2, 'the window of a comment edited after the time the search narrows by', md5($2), md5($2), $3, $4::vector, now(), array['b1'])
-		returning coalesce(project_key, '')`,
-		refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(comment)+"#c1", embedder.Identity(),
-		embed.Literal(angledVector(0.952, 2))).Scan(&labelled); err != nil {
-		t.Fatalf("write the window of the comment %s: %v", comment, err)
-	}
-	if labelled != project {
-		t.Fatalf("the window of the comment %s took the project %q from embeddings_project_key_label, want %s, its issue's", comment, labelled, project)
-	}
+	cutWriteLabelledWindow(t, database, embedder, refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(comment),
+		"the window of a comment edited after the time the search narrows by", 0.952, project, "the comment "+comment)
 	return comment
 }
 
 // cutEditedCommentStraddles fails the test unless comment, the comment cutReadsEditedComment
 // edited, was created before since, the updated_since of the search that filter narrows, and
-// edited at or after it and before cut: the case the filter's test of created_at alone would drop
-// (searchAsOfWrittenSince). A fixture whose comment does not straddle since tests nothing of it.
+// edited at or after it and before cut (searchAsOfWrittenSince). A fixture whose comment does not
+// straddle since tests nothing of it.
 func cutEditedCommentStraddles(t *testing.T, database *store.Store, comment string, since time.Time, cut asof.Cut) {
 	t.Helper()
 	var created time.Time
@@ -1613,14 +1613,10 @@ func cutEditedCommentStraddles(t *testing.T, database *store.Store, comment stri
 // filter's time, and a fixture whose walk no longer reaches it would test nothing of it.
 func cutKeepsEditedComment(t *testing.T, arm cutWalkArm, comment, label string) {
 	t.Helper()
-	owner := refs.ItemComment.WindowOwnerKey(comment)
-	for _, side := range []struct {
-		name string
-		rows []string
-	}{{"the head's", arm.head.rows}, {"main's", arm.main.rows}} {
-		if !slices.ContainsFunc(side.rows, func(row string) bool { return cutWalkOwner(row) == owner }) {
+	for at, kept := range cutSidesKeep(arm.head.rows, arm.main.rows, refs.ItemComment.WindowOwnerKey(comment)) {
+		if !kept {
 			t.Errorf("%s: the comment arm's walk on %s side keeps no window of the comment %s, created before the updated_since and edited after it",
-				label, side.name, comment)
+				label, cutSides[at], comment)
 		}
 	}
 }
@@ -1629,11 +1625,12 @@ func cutKeepsEditedComment(t *testing.T, arm cutWalkArm, comment, label string) 
 // updated_since, at its cut), the comment arms' read of a comment's edited_at at the cut
 // (searchAsOfEditedAt over the comments shadow, one in the keyword comment arm and one in the
 // meaning comment arm, each inside searchAsOfWrittenSince) replaced by null, by its text, so that
-// each tests a comment created before the filter's time by its created_at alone. The copy drops
-// comment, the comment cutReadsEditedComment edited, which main keeps, and the control fails the
-// test unless rule 5 on the meaning comment arm's representative windows (cutStageProblems) then
-// finds a problem that names it, label naming the case.
-func cutControlEditedComment(t *testing.T, database *store.Store, search cutSearch, comment, label string) {
+// each keeps a comment by its created_at alone. The copy drops comment, the comment
+// cutReadsEditedComment edited, which main keeps, and the control fails the test unless rule 5 on
+// the meaning comment arm's representative windows (cutStageProblems), the copy's against main's
+// side of arm, the comment arm cutSearchHolds read for search, then finds a problem that names
+// it, label naming the case.
+func cutControlEditedComment(t *testing.T, database *store.Store, search cutSearch, arm cutWalkArm, comment, label string) {
 	t.Helper()
 	read := searchAsOfEditedAt("comments", "c.id")
 	if count := strings.Count(search.live.SQL, read); count != 2 {
@@ -1642,8 +1639,8 @@ func cutControlEditedComment(t *testing.T, database *store.Store, search cutSear
 	}
 	planted := search.live
 	planted.SQL = strings.ReplaceAll(planted.SQL, read, "null::timestamptz")
-	arm := cutWalkArmOf(t, database, search.raw["comment"], planted, search.main, "comment")
-	problems := cutStageProblems(label+" representative windows of the comment arm", arm.head.representativeRows(), arm.main.representativeRows())
+	head := cutWalkSide{representatives: cutWalkRepresentatives(t, database, planted, "comment")}
+	problems := cutStageProblems(label+" representative windows of the comment arm", head.representativeRows(), arm.main.representativeRows())
 	found := make([]string, len(problems))
 	for at, problem := range problems {
 		if strings.Contains(problem.text, comment) {
