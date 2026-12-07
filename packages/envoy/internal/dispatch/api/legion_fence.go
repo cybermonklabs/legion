@@ -192,12 +192,15 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 // is unfenced and passes; none above 0 is 409 STALE_EPOCH; an epoch below the fence 409
 // STALE_EPOCH, above it 409 EPOCH_NOT_RAISED, and at it passes. A daemon write of P's fence
 // applies to every issue it writes, another project's included. Each refusal is logged with the
-// project, the epoch and the fence, and each judgment counted. A write that passes carries the
-// fence's transaction step at its epoch, 0 for a write that names none
-// (legion.TransactionStep, store.WithFenceStep), so each transaction it opens that wrote checks
-// the fence again before its COMMIT: a raise that lands while it runs refuses its later
-// transactions, an unfenced write's included, and the step's count (judgedTransaction, made once
-// for the route) logs that refusal as the first check logs its own, with check="transaction".
+// route, the project, the epoch and the fence, and each judgment counted. A write that passes
+// carries the fence's transaction step at its epoch, 0 for a write that names none
+// (legion.TransactionStep, store.WithFenceStep), so each transaction it opens on the pool that
+// wrote checks the fence again before its COMMIT, a bookkeeping transaction taken
+// store.WithoutBeforeCommit (docs.Service.admitConditionalEdit, insertRelatedChecks) and the
+// record of a GitHub rate limit that one of its calls met (ratelimit.Store.Record) among them: a
+// raise that lands while it runs refuses its later transactions, an unfenced write's included, and
+// the step's count (judgedTransaction, made once for the route) logs that refusal as the first
+// check logs its own, with check="transaction".
 // afterFenceCheck, a test's barrier, runs then, before the handler.
 //
 // The raise rows (routeRow.RaisesFence) are passed over, since a raise's epoch is the value the

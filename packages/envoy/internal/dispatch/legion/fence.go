@@ -290,7 +290,8 @@ const (
 //
 // A wait that outlasts its bound (55P03 lock_not_available) answers ErrFenceBusy, and the raise
 // changes nothing. A raise of one project takes no lock of another's, but a gate two projects'
-// keys share.
+// keys share. RaiseFence is the one writer of legion_fences outside the migrations
+// (TestOnlyTheRaiseWritesTheFence).
 func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, testAfterGate func()) (RaiseResult, error) {
 	// failed is the raise's answer to err, which names the step that failed: ErrFenceBusy beside
 	// it where that step's lock wait outlasted RaiseLockTimeout.
