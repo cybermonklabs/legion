@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -926,6 +927,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	dismissals.dismiss.roots = roots
 	updated := 0
+	// dismissed is how many threads the dismiss pass dismissed, which the request line names where
+	// either pass ran (passed): a restore dismisses none, and a request of read marks or snoozes
+	// alone names no count.
+	dismissed, passed := 0, false
 	var events []model.Event
 	for _, pass := range []struct {
 		rows    inboxDismissRows
@@ -938,6 +943,10 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
 		if err != nil {
 			return 0, nil, err
+		}
+		passed = true
+		if !pass.restore {
+			dismissed = changed
 		}
 		updated += changed
 		events = append(events, announced...)
@@ -968,6 +977,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
+	}
+	if passed {
+		accesslog.NoteInboxDismissed(ctx, dismissed)
 	}
 	return updated, appended, nil
 }

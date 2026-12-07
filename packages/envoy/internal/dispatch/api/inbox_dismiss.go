@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -688,7 +689,18 @@ func (s *server) dismissInboxThreads(
 	if err != nil {
 		return 0, nil, err
 	}
-	return s.commitInboxMarks(ctx, tx, changed, events)
+	dismissed, appended, err := s.commitInboxMarks(ctx, tx, changed, events)
+	if err != nil {
+		return 0, nil, err
+	}
+	// The request line names how many threads the request dismissed: a restore, whatever it put
+	// back, dismissed none.
+	if plan.restore {
+		accesslog.NoteInboxDismissed(ctx, 0)
+	} else {
+		accesslog.NoteInboxDismissed(ctx, dismissed)
+	}
+	return dismissed, appended, nil
 }
 
 // dismissInboxThreadsIn is the dismissal's work in tx, up to the events it appends: it reads the

@@ -1,6 +1,16 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // directPersonLogin returns the canonical login of a person acting for themselves.
 func directPersonLogin(actor model.Actor) string {
@@ -18,12 +28,26 @@ const ownReplyDismissal = `
 	update user_threads set dismissed_at = $3
 	where login = $1 and thread_id = $2 and replied_at is not null and not unread`
 
+// queueOwnReplyDismissal queues ownReplyDismissal of login's thread on b, as what, and notes on
+// ctx's request line how many threads it dismissed, 0 or 1 (accesslog.NoteInboxDismissed). The
+// count is noted as the write phase runs, before the commit: a transaction that then fails
+// answers outside 2xx, and the line writes no Inbox field for it. A keyed replay answers from its
+// stored response and runs no handler, so its line names no count: it dismissed nothing.
+func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, what, login, thread string, at time.Time) {
+	b.Queue(what, ownReplyDismissal, login, thread, at).Exec(func(tag pgconn.CommandTag) error {
+		accesslog.NoteInboxDismissed(ctx, int(tag.RowsAffected()))
+		return nil
+	})
+}
+
 const ownAgentDismissalLockRoot = `select 1 from messages where id = $1 for update`
 
 // Run in its own statement after the root lock, with a fresh snapshot. A session reply
 // that held the root first is visible here; a later session reply clears the mark.
 // The Inbox's own root filter and row facts require a one-off thread with a session
 // reply and supply its unread replies, so no session-wide read mark needs to move.
+// It answers how many roots it dismissed, 0 or 1: the replies it marks read are rows of
+// user_agent_reply_read, a thread's unread replies and not threads, so they are not counted.
 var ownAgentDismissal = myAgentMarks + `
 	roots as (
 		select m.id as root_id from messages m
@@ -35,10 +59,26 @@ var ownAgentDismissal = myAgentMarks + `
 		select $1, root_id, $5::timestamptz from eligible
 		on conflict (login, message_id) do update set dismissed_at = excluded.dismissed_at
 		returning message_id
+	), read_replies as (
+		insert into user_agent_reply_read (login, session_id, reply_id)
+		select $1, e.session_id, unread.reply_id
+		from marked m join eligible e on e.root_id = m.message_id
+		cross join lateral unnest(e.unread_reply_ids::uuid[]) as unread(reply_id)
+		order by unread.reply_id
+		on conflict do nothing
 	)
-	insert into user_agent_reply_read (login, session_id, reply_id)
-	select $1, e.session_id, unread.reply_id
-	from marked m join eligible e on e.root_id = m.message_id
-	cross join lateral unnest(e.unread_reply_ids::uuid[]) as unread(reply_id)
-	order by unread.reply_id
-	on conflict do nothing`
+	select count(*) from marked`
+
+// queueOwnAgentDismissal queues ownAgentDismissal of the Agent thread root that login (whose
+// actor id is actorID) replied under at at, as what, and notes on ctx's request line how many
+// threads it dismissed, 0 or 1, as queueOwnReplyDismissal does.
+func queueOwnAgentDismissal(ctx context.Context, b *store.WriteBatch, what, login, actorID, root string, at time.Time) {
+	b.Queue(what, ownAgentDismissal, login, actorID, nil, root, at).QueryRow(func(row pgx.Row) error {
+		var dismissed int64
+		if err := row.Scan(&dismissed); err != nil {
+			return err
+		}
+		accesslog.NoteInboxDismissed(ctx, int(dismissed))
+		return nil
+	})
+}
