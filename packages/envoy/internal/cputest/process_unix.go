@@ -1,11 +1,16 @@
 //go:build unix
 
+// This file holds both of this package's clocks on unix, the process clock (Process) and the
+// thread clock (thread); process_windows.go holds both on Windows.
+
 package cputest
 
 import (
 	"fmt"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Process is this process's total CPU time, user and system, since it started
@@ -19,4 +24,15 @@ func Process() time.Duration {
 		panic(fmt.Sprintf("getrusage(RUSAGE_SELF): %v", err))
 	}
 	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
+
+// thread is the CPU time, user and system, of the OS thread the calling goroutine runs on
+// (clock_gettime(CLOCK_THREAD_CPUTIME_ID)); a caller that reads it twice and subtracts holds the
+// goroutine on that thread between the readings (OnThread).
+func thread() time.Duration {
+	var now unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &now); err != nil {
+		panic(fmt.Sprintf("clock_gettime(CLOCK_THREAD_CPUTIME_ID): %v", err))
+	}
+	return time.Duration(now.Nano())
 }
