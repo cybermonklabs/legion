@@ -9,6 +9,12 @@ body: |-
   `POST /api/v1/issues/{key}/lenses`, `POST /api/v1/issues/{key}/risks`,
   `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert`, `GET /api/v1/lenses` and
   `GET /api/v1/references` name it.
+  The descriptions in `src/dispatch-tools.ts` also explain this refusal for `dispatch_read`,
+  `dispatch_lens`, `dispatch_finding`, `dispatch_risk`, `dispatch_pointer`, `dispatch_lenses`,
+  `dispatch_state`, `dispatch_settle` and `dispatch_premortem_convert`, including hidden blocks
+  of visible documents and the decisions and readings that still resolve. They state that
+  `Retry-After: 30` is a retry interval, not an indexing deadline, and that clients do not
+  automatically retry this write verdict under the same idempotency key.
 time: 2026-12-07T12:39:19Z
 custom:
     Issue: pr7745

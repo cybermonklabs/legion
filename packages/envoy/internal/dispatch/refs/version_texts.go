@@ -11,13 +11,9 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// versionTextsHeld is the most stored versions a VersionTexts holds the block texts of. 32 is the
-// bound the architect of the owed-block reads set. A version is read here only while its
-// document's block index is owed, which the block-index reconciliation ends within its period,
-// 30 s (docs.BlockIndexReconcileInterval), so few versions are asked for at once, and a version
-// the reconciliation has indexed is asked for no more and leaves as newer ones come in. An entry
-// holds its version's rendering, about the size of its markdown, so at 848 kB, the document whose
-// pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks), 32 entries hold about 27 MB.
+// versionTextsHeld bounds the parsed versions retained during a long-lived editing session to
+// 32. Each entry holds the block texts of one immutable stored version, not its raw markdown.
+// When another version would exceed the bound, the least recently read entry leaves.
 const versionTextsHeld = 32
 
 // versionKey names one stored version: the artifacts row of its document and its number.
@@ -39,8 +35,8 @@ type versionEntry struct {
 // versionTextsHeld of them, the least recently read leaving first. Dispatch writes a version's
 // markdown once, with its artifact_versions row, and deletes that row only with its whole document
 // (artifact removal), whose uuid no later document takes, so an entry never goes stale. Its zero
-// value holds nothing, and every method takes its lock, so a server holds one for its process,
-// every request shares it, and each test's server holds its own.
+// value holds nothing. Every method is safe to call from concurrent requests. A server holds one
+// for its process, every request shares it, and each test's server holds its own.
 type VersionTexts struct {
 	mu sync.Mutex
 	// entries finds each held version's element of order, which lists the held versions most
@@ -110,15 +106,10 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 }
 
 // put holds texts as key's, the most recently read, and drops the least recently read version
-// once c holds more than versionTextsHeld. A key already held is only marked read again: a
-// version's texts never change.
+// once c holds more than versionTextsHeld.
 func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if element, found := c.entries[key]; found {
-		c.order.MoveToFront(element)
-		return
-	}
 	if c.entries == nil {
 		c.entries = make(map[versionKey]*list.Element, versionTextsHeld+1)
 	}
