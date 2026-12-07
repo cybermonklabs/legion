@@ -27,7 +27,7 @@ A repository with no guides is worked as before.
 
 ## Every role
 
-The reviewer does these steps too, but reads each file at the pull request's base tip, as "The reviewer" below says.
+The reviewer does these steps too, at the pull request's base tip, as "The reviewer" below says: its `<skills>` list holds no repository guide, so it finds them at step 2.
 
 1. Read the `<skills>` list in your system prompt and read every skill whose description touches the issue's domain, the area the change touches, or testing, smoke, e2e, deploy or infrastructure.
    The repository's guides are in that list too.
@@ -83,7 +83,7 @@ Record what you ran, and report any failure or missing check, as your tester rol
 4. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, the review checks and the repository's body form with `legion review-read file --base <path>`.
    Find each of their paths in the base's listing, the agent files for example with `legion review-read ls --base | grep -E '(^|/)(AGENTS|CLAUDE)\.md$'`.
    The body form is the pull request template and each section or line that `CONTRIBUTING.md` or an agent file asks the pull request body to hold.
-   The template is a file whose name, in any letter case, is `pull_request_template` with an extension such as `.md` or `.txt`, in the root, `docs/` or `.github/`, or any file in a `PULL_REQUEST_TEMPLATE/` directory of one of them: GitHub takes each of these places and does not compare the letter case, but `legion review-read file` does, so find the exact path with `legion review-read ls --base | grep -i pull_request_template`.
+   The template is a file whose name, in any letter case, is `pull_request_template` with an extension such as `.md` or `.txt`, in the root, `docs/` or `.github/`, or any file in a `PULL_REQUEST_TEMPLATE/` directory of one of them: GitHub ignores the letter case and `legion review-read file` does not, so find the exact path with `legion review-read ls --base | grep -i pull_request_template`.
    Where the base holds more than one template, hold the body to the one whose headings it follows, and where it follows none, request changes that name each template the base holds.
    Do not read these from the working tree, a `skill://` read or the system prompt: those are the head's copies, and a change must not set the rules it is reviewed by.
    Read the pull request body with `gh pr view <n> --repo <owner>/<repo> --json body --jq .body`.
