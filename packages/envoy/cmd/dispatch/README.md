@@ -8968,6 +8968,7 @@ Each item below names a path with its method and identity, then its purpose.
     A failed read is never stored as no.
     A commit that still needs a repository read is unknown when that read cannot answer.
     GitHub's 422 `not_available` to a compare read (a diff too long to generate) is no failure but its answer that the branch does not carry the commit, as `ahead` is, so where no other branch carries the commit the result reads `other_commit`, not `unknown`.
+    The same answer reaches the read of whether a commit holds a merge (`Branches.CommitHolds`, which `comparisonReader.holds` calls): there `landingOf` and the basis loop take such a commit as not holding the merge (`mergeAbsent`, `BranchDoesNotCarry`), not as unknown, and a writer's read stores that answer in `commit_holds` for good.
     No repository read is needed to reject a known absent merge or an `after_merge` check with no merge anywhere.
     An earlier branch of an `after_merge` check is the one exception, and only where GitHub refused the read of it
     — a 403 or a 404, which a base branch GitHub no longer holds answers with: that says the branch does not carry the commit, and the default branch decides.

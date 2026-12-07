@@ -212,7 +212,10 @@ export async function forwardIssues(
   for (const [{ key, handoffs, spec: recordedSpec }, artifact] of filed) {
     for (const handoff of handoffs) await createHandoff(key, handoff.phase, handoff.body);
     if (artifact && (recordedSpec !== undefined || ancestors.has(key))) {
-      const seeded = await approveSpec(artifact, world.scenario);
+      const seeded = await approveSpec(artifact, {
+        kind: "session",
+        id: `rig-${world.scenario}-seed`,
+      });
       if (key === world.issue) spec = { artifact, seeded };
     }
   }

@@ -12,6 +12,7 @@ import {
   FORWARD_SCENARIOS,
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
 } from "./scored-runs-contracts";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
@@ -35,6 +36,7 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
  * forward-owner) through its own scorer. */
 export const SCORED_SCENARIOS: readonly string[] = [
   "owner-walk",
+  "separate-pod",
   "controller-p0",
   ...FORWARD_SCENARIOS,
 ];
@@ -85,6 +87,7 @@ export const FORWARD_WORLDS: Readonly<
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
+  "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
   ...FORWARD_WORLDS,
 };

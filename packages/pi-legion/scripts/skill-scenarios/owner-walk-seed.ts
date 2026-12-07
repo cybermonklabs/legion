@@ -16,7 +16,7 @@
 //     child owner; for a child owner, C (child.md), a child of R, approved, `in_progress`; E1
 //     (earlier-issue.md) with its implement record (earlier-implement.json, under the session
 //     EARLIER_IMPLEMENTER), then closed; G (issue.md, E1's key filled), a `backlog` child of the
-//     owner's issue, with no plan. Each approval request is opened as the rig seeder, never the
+//     owner's issue, with no plan. Each approval request is opened as OWNER_WALK_SEEDER, never the
 //     run's session. Writes the fixture (OwnerWalkFixture) to <file>.
 //   seed.ts capture-scored <file> <run dir>   (captureScored)
 //     the world's Dispatch records after a scored run: each issue of the fixture <file>
@@ -43,8 +43,11 @@ import {
   type RecordedPlan,
   readRecordedPlans,
 } from "./scored-runs-contracts";
-import { approveSpec, handoffsOf, PERSON } from "./seed-dispatch";
+import { fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
+/** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
+ * run's. */
+export const OWNER_WALK_SEEDER = { kind: "session", id: "rig-owner-walk-seed" } as const;
 /** The session that wrote E1's implement record: the earlier agent of G's first task. */
 export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as const;
 
@@ -98,21 +101,13 @@ export async function ownerWalkIssues(
     parent: string | null,
     approve: boolean
   ) => {
-    const created = await createIssue(
-      { project: WORLD_PROJECT.key, force: true, title: text.title, spec: text.spec, parent },
-      person
-    );
-    const approvedVersion = approve
-      ? await approveSpec(created.primary_artifact_id, "owner-walk")
-      : null;
-    const issue = {
-      key: created.key,
+    const issue = await fileWorldIssue(
+      WORLD_PROJECT.key,
       part,
-      title: text.title,
+      text,
       parent,
-      status: "",
-      spec: { artifact: created.primary_artifact_id, approvedVersion },
-    };
+      approve ? OWNER_WALK_SEEDER : null
+    );
     issues.push(issue);
     return issue;
   };
