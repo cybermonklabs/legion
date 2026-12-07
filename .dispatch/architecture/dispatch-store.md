@@ -14,7 +14,7 @@ The member list reads every row, while signed-in-only reads such as `/api/v1/use
 Both personal-token tables store project key arrays.
 Migration `20261128213820_agent_read_token_projects` adds the array to `agent_read_tokens` with an empty default and the same 16-key cap as `agent_tokens`.
 
-Migration `20261128213825_projects_closing_since` adds the nullable `projects.closing_since`, the database time a switch to private began closing the project to developer boxes.
+Migration `20261202191818_projects_closing_since` adds the nullable `projects.closing_since`, the database time a switch to private began closing the project to developer boxes.
 `access.StartClosing` sets it from `statement_timestamp()` and clears any previous visibility stamp.
 Migration `20261202191819_projects_closing_seen_at` adds the nullable `projects.closing_seen_at`. `access.StampClosingSeen` sets it from `statement_timestamp()` after the closing write commits, under the same project's owner lock. The switch waits from this stamp before asking the broker for the count. `access.SetVisibility` clears both columns when the project becomes private or the owner sets it public.
 Migration `20261202191856_projects_private_since` adds the nullable `projects.private_since`, the time from which a closing or private project's messages are stored in the private form: `access.StartClosing` sets it before the first put of the project's key in the bucket `envoy_private_projects`, the trigger `projects_private_since` gives it to a row that enters the closing or private state without one and clears it on a row that leaves that state, and the migration writes it on each project closing or private when it runs, from `closing_since` where the project is closing.
