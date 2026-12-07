@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -182,6 +183,18 @@ type Credential struct {
 	PodUID string
 }
 
+// fenceAccount is the Legion epoch fence's account of cred (epochfence.Account of its Subject):
+// the ServiceAccount a token login proved, as <namespace>/<name>, the account the raise of that
+// daemon moves. A login a person approved, which proved no subject, and a machine's or a
+// sign-in's subject, which is no ServiceAccount, give "", whose epoch the fence does not check.
+func fenceAccount(cred Credential) string {
+	if cred.Subject == nil {
+		return ""
+	}
+	account, _ := epochfence.Account(*cred.Subject)
+	return account
+}
+
 // LiveCredential is one of the machine logins a person may revoke, as their machine-login page
 // lists it: a launcher credential of one of their own machines, of a pod login of theirs (a token
 // login of an account that BROKER_POD_OPERATORS maps to them), or of any service's login whoever
@@ -251,6 +264,14 @@ type Enrollment struct {
 	// for a pod a launcher enrols (ErrInvalidClaim), and it is what a pod's owner is read from
 	// (ownerKey).
 	Claim string
+	// Epoch is the Legion epoch the launcher sent with the enrollment (its Legion-Epoch header,
+	// epochfence.FromHeader), nil for none. Create checks it against the fence of the account the
+	// credential's subject proved (epochfence.Account), in the transaction that writes the
+	// enrollment, before its first write: a lower epoch than the fence's is an
+	// *epochfence.Refusal of STALE_EPOCH, a higher one, or any where the account holds no fence row
+	// for the project, one of EPOCH_NOT_RAISED, and either writes nothing. Nil, and a credential
+	// whose subject is no ServiceAccount, enrol as before.
+	Epoch *epochfence.Epoch
 	// carry is the principal the enrollment's grants follow, as enrollments.carry_principal
 	// records it, and name the principal its session name is held under (bindSessionName). The
 	// two differ for a pod alone, whose grants follow the pair of its account and the login that
@@ -1037,12 +1058,19 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 // its lock waits is followed by a statement that must read what the transaction it waited on
 // committed: an adoption that waited on the session's lock (store.LockSession) reads the names an
 // operator's revoke withheld, which a snapshot taken before the wait would not hold.
+//
+// Its first statement is the fence of in.Epoch (epochfence.Check, under the account cred's
+// subject proved: fenceAccount), so an epoch the fence refuses writes nothing, and no enrollment
+// of a lower epoch commits after a raise of its account and project commits.
 func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollment) (result Enrollment, retry bool, err error) {
 	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := epochfence.Check(ctx, tx, fenceAccount(cred), in.Epoch); err != nil {
+		return Enrollment{}, false, err
+	}
 	err = tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and revoked_at is null for share`, cred.ID).Scan(nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, false, ErrUnauthenticated
@@ -1608,13 +1636,19 @@ func auditAdoption(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor str
 // between our 201 and its persist: the same key gets its live enrollment back, and a different key
 // for a live slot is a refusal. A colliding row whose lease has lapsed is not live, whatever its
 // revoked_at says: it is ended here — like a revoke, with an enrollment.expired audit row — and
-// the caller retries, so a lapsed lease never leaves the slot permanently locked.
+// the caller retries, so a lapsed lease never leaves the slot permanently locked. Its first
+// statement is the fence of in.Epoch, as createAttempt's is, since the raise may have committed
+// between the two transactions: a refused epoch neither ends the lapsed row nor answers the live
+// one.
 func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrollment) (Enrollment, bool, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := epochfence.Check(ctx, tx, fenceAccount(cred), in.Epoch); err != nil {
+		return Enrollment{}, false, err
+	}
 	var existing Enrollment
 	var live bool
 	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments
@@ -2534,12 +2568,28 @@ func (s *Service) heldCredentialEnded(kind string, cred Credential, credLive boo
 // Once ownership passes, Revoke returns ErrNotLive, changing nothing, when the enrollment is
 // already revoked — the guard that keeps the audit trail honest: without it a no-op call would
 // still write an "enrollment.revoked" audit row for an enrollment that never transitioned.
+//
+// Revoke is RevokeWithEpoch of a revoke that carries no Legion epoch.
 func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) error {
+	return s.RevokeWithEpoch(ctx, cred, id, by, nil)
+}
+
+// RevokeWithEpoch is Revoke of a launcher that sent a Legion epoch, its Legion-Epoch header
+// (epochfence.FromHeader), nil for none. Its transaction's first statement is the fence of epoch
+// under the account cred's subject proved (epochfence.Check, fenceAccount), before the ownership
+// rules above: a lower epoch than the fence's is an *epochfence.Refusal of STALE_EPOCH, a higher
+// one, or any where the account holds no fence row for the project, one of EPOCH_NOT_RAISED, and
+// either ends nothing, so no revoke of a lower epoch commits after a raise commits. Nil, and a
+// credential whose subject is no ServiceAccount, revoke as Revoke does.
+func (s *Service) RevokeWithEpoch(ctx context.Context, cred Credential, id, by string, epoch *epochfence.Epoch) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := epochfence.Check(ctx, tx, fenceAccount(cred), epoch); err != nil {
+		return err
+	}
 
 	var operator, enrolledSubject, enrolledLoginSubject, enrolledLoginService *string
 	var kind, enrolledRuntimeID string

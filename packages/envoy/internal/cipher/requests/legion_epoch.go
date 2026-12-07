@@ -25,6 +25,41 @@ func legionEpochActor(project string, epoch int64) string {
 	return "legion-epoch:" + epochfence.Epoch{Project: project, Value: epoch}.String()
 }
 
+// fenceAccount is the fence's account of a request whose enrollment a launcher login of subject
+// made (epochfence.Account), "" for a subject that is no ServiceAccount and for none: a login a
+// person approved, whose requests are served as before whatever epoch they carry.
+func fenceAccount(subject string) string {
+	account, _ := epochfence.Account(subject)
+	return account
+}
+
+// storedEpoch is the Legion epoch a request row stores in legion_project and legion_epoch, nil for
+// a row that stores none (both null, as the row's check holds them).
+func storedEpoch(project *string, value *int64) *epochfence.Epoch {
+	if project == nil || value == nil {
+		return nil
+	}
+	return &epochfence.Epoch{Project: *project, Value: *value}
+}
+
+// epochColumns is e as a request row's legion_project and legion_epoch, both nil for none.
+func epochColumns(e *epochfence.Epoch) (*string, *int64) {
+	if e == nil {
+		return nil, nil
+	}
+	return &e.Project, &e.Value
+}
+
+// sameEpoch reports whether two requests were made at one Legion epoch: both at none, or both at
+// the same project and epoch. A live grant is handed back, and a pending request joined, only for
+// a request of the same epoch (CreateWithEpoch), so no grant serves two epochs.
+func sameEpoch(a, b *epochfence.Epoch) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // olderPendingRequests locks FOR UPDATE each pending request of a project at a lower epoch than $2
 // that a session under the launcher login of the subject $3 made, the requests a raise ends. FOR
 // UPDATE OF r locks the request rows alone: neither the enrollment nor the login is written.

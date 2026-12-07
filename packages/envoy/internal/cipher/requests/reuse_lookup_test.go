@@ -69,7 +69,7 @@ func captureReuseLookupQuery(t *testing.T, st *store.Store, emptyEnrollmentID st
 	defer traced.Close()
 
 	probe := &Machine{Store: &store.Store{Pool: traced}}
-	_, ok, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, nil, record.Target{}, projectFacts{}, nil)
+	_, ok, err := probe.reuseLiveGrant(ctx, enrollmentRow{ID: emptyEnrollmentID}, []string{"NO_SUCH_SECRET"}, nil, nil, record.Target{}, projectFacts{}, nil, nil)
 	if err != nil {
 		t.Fatalf("probe reuseLiveGrant: %v", err)
 	}

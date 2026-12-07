@@ -34,10 +34,10 @@ func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
 	const pod, session, kA, kB = "pod-uid-issue", "reviewer-g1", "thumbprint-of-role-a", "thumbprint-of-role-b"
-	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, 0); err != nil || stored.JKT != kB {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, 0, nil); err != nil || stored.JKT != kB {
 		t.Fatalf("RegisterPodSession with %s = %+v, %v; want the registration bound to %s", kB, stored, err, kB)
 	}
-	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0); err != nil || stored.JKT != kB {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0, nil); err != nil || stored.JKT != kB {
 		t.Fatalf("RegisterPodSession with no thumbprint = %+v, %v; want the binding to %s kept", stored, err, kB)
 	}
 	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
@@ -59,11 +59,11 @@ func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
 	const pod, session, kA, kB = "pod-uid-issue", "implementer-g1", "thumbprint-of-the-old-incarnation", "thumbprint-of-the-new-incarnation"
-	newer, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, 2)
+	newer, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, 2, nil)
 	if err != nil || newer.JKT != kB || newer.Generation != 2 {
 		t.Fatalf("RegisterPodSession with %s at generation 2 = %+v, %v; want the registration bound to %s at generation 2", kB, newer, err, kB)
 	}
-	late, err := s.RegisterPodSession(ctx, registrarA, pod, session, kA, 1)
+	late, err := s.RegisterPodSession(ctx, registrarA, pod, session, kA, 1, nil)
 	if err != nil || late.JKT != kB || late.Generation != 2 || !late.ExpiresAt.Equal(newer.ExpiresAt) {
 		t.Fatalf("a late write with %s at generation 1 after %s at generation 2 = %+v, %v; want it answered the unchanged row %+v: the old incarnation's write put its key back", kA, kB, late, err, newer)
 	}
@@ -84,11 +84,11 @@ func TestAWriteOfTheSameGenerationIsApplied(t *testing.T) {
 	const pod, kA, kB = "pod-uid-issue", "thumbprint-of-role-a", "thumbprint-of-role-b"
 	for _, generation := range []int64{0, 3} {
 		session := fmt.Sprintf("session-at-generation-%d", generation)
-		first, err := s.RegisterPodSession(ctx, registrarA, pod, session, kA, generation)
+		first, err := s.RegisterPodSession(ctx, registrarA, pod, session, kA, generation, nil)
 		if err != nil {
 			t.Fatalf("RegisterPodSession at generation %d: %v", generation, err)
 		}
-		again, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, generation)
+		again, err := s.RegisterPodSession(ctx, registrarA, pod, session, kB, generation, nil)
 		if err != nil || again.JKT != kB || again.Generation != generation || again.ExpiresAt.Before(first.ExpiresAt) {
 			t.Fatalf("a second write at generation %d with %s after %+v = %+v, %v; want it applied: bound to %s at generation %d", generation, kB, first, again, err, kB, generation)
 		}
@@ -118,7 +118,7 @@ func TestAWriteSaysWhetherItWasAppliedAndWhatItReplaced(t *testing.T) {
 		{"a first write naming no key", "watched-session", "", 0, true, ""},
 		{"a write binding the pod's row to kA", "watched-session", kA, 0, true, ""},
 	} {
-		stored, err := s.RegisterPodSession(ctx, registrarA, pod, w.session, w.jkt, w.generation)
+		stored, err := s.RegisterPodSession(ctx, registrarA, pod, w.session, w.jkt, w.generation, nil)
 		if err != nil || stored.Applied != w.applied || stored.Replaced != w.replaced {
 			t.Fatalf("%s of %s at generation %d = %+v, %v; want applied %t, replacing %q", w.what, w.session, w.generation, stored, err, w.applied, w.replaced)
 		}
@@ -175,11 +175,11 @@ func TestAWriteNamesTheKeyTheRowHeldWhenItWrote(t *testing.T) {
 	const pod, kA, kB, kC = "pod-uid-issue", "thumbprint-a", "thumbprint-b", "thumbprint-c"
 	writeC := func(session string) func() (oauthstore.PodSessionRegistration, error) {
 		return func() (oauthstore.PodSessionRegistration, error) {
-			return s.RegisterPodSession(ctx, registrarA, pod, session, kC, 1)
+			return s.RegisterPodSession(ctx, registrarA, pod, session, kC, 1, nil)
 		}
 	}
 
-	if _, err := s.RegisterPodSession(ctx, registrarA, pod, "changed", kA, 1); err != nil {
+	if _, err := s.RegisterPodSession(ctx, registrarA, pod, "changed", kA, 1, nil); err != nil {
 		t.Fatalf("register %s with %s: %v", "changed", kA, err)
 	}
 	changed := whileHeld(t, pool, `update oauth_pod_sessions set jkt = $3 where pod_uid = $1 and session = $2`,
@@ -334,7 +334,7 @@ func TestConcurrentFirstRegistrationsKeepTheHigherGeneration(t *testing.T) {
 			s, pool := newStoreDefaulting(t, isolation)
 			write := func(session, jkt string, generation int64) func() (oauthstore.PodSessionRegistration, error) {
 				return func() (oauthstore.PodSessionRegistration, error) {
-					return s.RegisterPodSession(ctx, registrarA, pod, session, jkt, generation)
+					return s.RegisterPodSession(ctx, registrarA, pod, session, jkt, generation, nil)
 				}
 			}
 			keptGeneration2 := func(t *testing.T, what, session string) {
@@ -399,7 +399,7 @@ func TestConcurrentFirstRegistrationsKeepTheHigherGeneration(t *testing.T) {
 				var result tally
 				for round := 1; round <= rounds; round++ {
 					session := fmt.Sprintf("change-round-%d", round)
-					if _, err := s.RegisterPodSession(ctx, registrarA, pod, session, k0, 1); err != nil {
+					if _, err := s.RegisterPodSession(ctx, registrarA, pod, session, k0, 1, nil); err != nil {
 						t.Fatalf("round %d: register %s with %s: %v", round, session, k0, err)
 					}
 					a, b := together(write(session, k1, 1), write(session, k2, 1))
@@ -443,7 +443,7 @@ func TestARegistrationInsideAnotherTransactionIsRefused(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = s.RegisterPodSession(oauthstore.WithTx(ctx, tx), registrarA, "pod-uid-issue", "implementer-g1", "thumbprint-a", 1)
+	_, err = s.RegisterPodSession(oauthstore.WithTx(ctx, tx), registrarA, "pod-uid-issue", "implementer-g1", "thumbprint-a", 1, nil)
 	var rows int
 	if scanErr := tx.QueryRow(ctx, `select count(*) from oauth_pod_sessions`).Scan(&rows); scanErr != nil {
 		t.Fatalf("count the registrations in the transaction: %v", scanErr)
@@ -499,7 +499,7 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 
 	firstDone, secondDone := make(chan writeAnswer, 1), make(chan writeAnswer, 1)
 	go func() {
-		stored, err := first.RegisterPodSession(ctx, registrarA, podA, session, kA, 1)
+		stored, err := first.RegisterPodSession(ctx, registrarA, podA, session, kA, 1, nil)
 		firstDone <- writeAnswer{stored, err}
 	}()
 	var pid uint32
@@ -512,7 +512,7 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 	}
 
 	go func() {
-		stored, err := second.RegisterPodSession(ctx, registrarB, podB, session, kB, 1)
+		stored, err := second.RegisterPodSession(ctx, registrarB, podB, session, kB, 1, nil)
 		secondDone <- writeAnswer{stored, err}
 	}()
 	var answer writeAnswer
@@ -607,7 +607,7 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 				t.Fatalf("PodSessionRegistered of %s with its own key = %t, %v; want false and no error, as for no registration", c.what, registered, err)
 			}
 
-			stored, err := s.RegisterPodSession(ctx, registrarA, c.pod, c.session, c.jkt, 1)
+			stored, err := s.RegisterPodSession(ctx, registrarA, c.pod, c.session, c.jkt, 1, nil)
 			row := registrationRow(t, pool, c.pod, c.session)
 			if holder, _ := bindingOf(t, pool, c.session); holder != registrarA {
 				t.Fatalf("%s's write to %s = %+v, %v, leaving %s bound to %q; want it bound to %s: a write of a name bound to none binds it", registrarA, c.what, stored, err, c.session, holder, registrarA)
@@ -647,14 +647,14 @@ func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 	s, pool := newStore(t)
 	const session, pod, relaunched, podB = "implementer-g1", "pod-uid-first", "pod-uid-relaunched", "pod-uid-of-b"
 
-	if _, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0); err != nil {
+	if _, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0, nil); err != nil {
 		t.Fatalf("%s's first write of %s for %s: %v", registrarA, session, pod, err)
 	}
 	holder, since := bindingOf(t, pool, session)
 	if holder != registrarA || since.IsZero() {
 		t.Fatalf("after %s's first write of %s, pod_session_registrars binds it to %q since %v; want %s", registrarA, session, holder, since, registrarA)
 	}
-	if stored, err := s.RegisterPodSession(ctx, registrarA, relaunched, session, "", 0); err != nil || !stored.Applied {
+	if stored, err := s.RegisterPodSession(ctx, registrarA, relaunched, session, "", 0, nil); err != nil || !stored.Applied {
 		t.Fatalf("%s's write of %s for a second pod, %s = %+v, %v; want it applied", registrarA, session, relaunched, stored, err)
 	}
 	if got, at := bindingOf(t, pool, session); got != registrarA || !at.Equal(since) {
@@ -671,7 +671,7 @@ func TestARegistrationNamesTheBindingOnce(t *testing.T) {
 		t.Fatalf("the sweep left the registrations %v of %s, want none", got, session)
 	}
 
-	_, err := s.RegisterPodSession(ctx, registrarB, podB, session, "", 0)
+	_, err := s.RegisterPodSession(ctx, registrarB, podB, session, "", 0, nil)
 	var refused *oauthstore.PodSessionHeldError
 	if !errors.As(err, &refused) || !errors.Is(err, oauthstore.ErrPodSessionHeld) || refused.Session != session || refused.Holder != registrarA {
 		t.Errorf("%s's write of %s once the sweep deleted every row of it = %v; want it refused ErrPodSessionHeld naming %s as the holder of %s", registrarB, session, err, registrarA, session)

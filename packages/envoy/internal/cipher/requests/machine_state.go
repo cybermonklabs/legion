@@ -50,6 +50,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -601,6 +602,12 @@ type enrollmentRow struct {
 	// credential's host.
 	Operator, Service, Subject, Host *string
 	RuntimeID, Slot                  string
+	// LoginSubject is the subject of the launcher login that enrolled it
+	// (launcher_credentials.subject): the ServiceAccount or machine a token login proved, nil for
+	// a login a person approved. Its fence account (epochfence.Account) is the one a request of
+	// the enrollment's is fenced by (CreateWithEpoch). The live-enrollment read (enrollment) fills
+	// it.
+	LoginSubject *string
 	// SessionID is the Envoy session this enrollment recorded, empty for one that names none.
 	// It is read with the rest of the row, rather than looked up when a decision is logged, so
 	// the grant-log line a committed transaction writes names the session it decided for
@@ -824,12 +831,33 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // is held to its profile, so a requester the profile does not list is denied as such and is never
 // told what the profile names. A live grant is handed back, and a pending request joined, only for
 // the same names and the same target, since each grant releases its own request's scope.
+//
+// Create is CreateWithEpoch of a request that carries no Legion epoch.
 func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sessionID string) (Request, error) {
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil)
+	return m.CreateWithEpoch(ctx, enrollmentID, compactRequest, sessionID, nil)
 }
 
-// create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go).
-func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing) (Request, error) {
+// CreateWithEpoch is Create of a request a daemon made at a Legion epoch, its Legion-Epoch header
+// (epochfence.FromHeader), nil for none. The fence's account is the one the launcher login behind
+// the session's enrollment proved (epochfence.Account of launcher_credentials.subject); a request
+// with no epoch, and one under a login that proved no ServiceAccount, are Create's as before.
+//
+// Every other request is fenced. It reads the account's fence row for the epoch's project
+// once on the pool, with no lock (epochfence.Peek), before it records the request object's jti,
+// reuses or ends anything and asks GitHub anything, and refuses a stale or unraised epoch there
+// with an *epochfence.Refusal, which writes no row at all; its transaction then reads the row FOR
+// SHARE again right after it has locked the enrollment (epochfence.Check), which is the check
+// that decides, so no request of a lower epoch commits after a raise commits. A request it writes
+// or makes pending stores the epoch's project and epoch (requests.legion_project and
+// legion_epoch), and a live grant is handed back, and a pending request joined, only of the same
+// project and epoch, both none included, so no grant serves two epochs.
+func (m *Machine) CreateWithEpoch(ctx context.Context, enrollmentID, compactRequest, sessionID string, epoch *epochfence.Epoch) (Request, error) {
+	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil, epoch)
+}
+
+// create is CreateWithEpoch, and with narrowing, a body's github_app field,
+// CreateNarrowedWithEpoch (github_app.go).
+func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, error) {
 	if !validSessionID(sessionID) {
 		return Request{}, ErrSessionIDInvalid
 	}
@@ -873,6 +901,17 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 			return Request{}, err
 		}
 	}
+	// The fence's first read, on the pool and with no lock, before the jti is recorded and before
+	// createChecked reuses, ends or mints anything, so a refused epoch writes no row and asks
+	// GitHub nothing; createChecked's transaction reads it again, and that read decides. A login
+	// that proved no ServiceAccount is served as before, its epoch not stored.
+	account := fenceAccount(deref(enr.LoginSubject))
+	if account == "" {
+		epoch = nil
+	}
+	if err := epochfence.Peek(ctx, m.Store.Pool, account, epoch); err != nil {
+		return Request{}, err
+	}
 	fresh, err := m.Replay(ctx, obj.JTI, obj.Expires.Add(m.Skew+jtiRetentionMargin))
 	if err != nil {
 		return Request{}, err
@@ -880,7 +919,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, epoch)
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
@@ -898,8 +937,10 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // test can write through it the request a broker from before one of them would have stored.
 // With narrowing, a body's github_app field, the request is served as the profile
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
-// judge is refused before it is written.
-func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
+// judge is refused before it is written. epoch is the Legion epoch the request was made at, nil
+// for none (CreateWithEpoch): its transaction checks it against the fence before it writes
+// anything, and the request stores it.
+func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, epoch *epochfence.Epoch) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -985,7 +1026,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 	}
 	sorted := sortedCopy(names)
-	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing); err != nil {
+	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing, epoch); err != nil {
 		return Request{}, err
 	} else if ok {
 		if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
@@ -1011,7 +1052,17 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
 		return Request{}, err
 	}
-	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
+	loginSubject, err := lockLiveEnrollment(ctx, tx, enrollmentID)
+	if err != nil {
+		return Request{}, err
+	}
+	// The fence's deciding read, FOR SHARE in this transaction before its first write, under the
+	// account of the launcher login the enrollment's lock has just read (CreateWithEpoch).
+	account := fenceAccount(loginSubject)
+	if account == "" {
+		epoch = nil
+	}
+	if err := epochfence.Check(ctx, tx, account, epoch); err != nil {
 		return Request{}, err
 	}
 	requester, err := m.requester(ctx, tx, enr, facts)
@@ -1070,7 +1121,9 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			if err != nil {
 				return Request{}, err
 			}
-			joins = sameTarget(keptSecrets, target)
+			// A pending request of another Legion epoch, or of none, is no request of this one
+			// either: a raise ends or keeps it by its own epoch (CreateWithEpoch).
+			joins = sameTarget(keptSecrets, target) && sameEpoch(kept.Epoch, epoch)
 		}
 		if joins {
 			if err := tx.Commit(ctx); err != nil {
@@ -1096,7 +1149,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	r := newRequest{
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
 		approver: e.approver, rulesVersion: set.Version, sessionID: sessionID, lifetime: lifetime, decisions: e.decisions,
-		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
+		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing, epoch: epoch,
 	}
 	if narrowing != nil {
 		readOnly := narrowing.ReadOnly
@@ -1489,6 +1542,9 @@ type newRequest struct {
 	// reuse read how the request was made (requestedSecret).
 	gitHubAppField    bool
 	gitHubAppReadOnly *bool
+	// epoch is the Legion epoch the request was made at (CreateWithEpoch), nil for none, which
+	// insertRequest writes as the row's legion_project and legion_epoch.
+	epoch *epochfence.Epoch
 	// denials are the denied names a reason was named for (evaluation.denials), which
 	// decisionDetail turns into the row's decision_detail, as it does unexplained: whether some
 	// other name was denied with no reason to name.
@@ -1592,8 +1648,9 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEven
 	return ev
 }
 
-// insertRequest writes the request row, its per-secret decisions, and its request.created audit
-// row. A pending row's record_id is filled in by createPending in the same transaction.
+// insertRequest writes the request row, with the Legion epoch it was made at (legion_project and
+// legion_epoch, both null for none), its per-secret decisions, and its request.created audit row.
+// A pending row's record_id is filled in by createPending in the same transaction.
 func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) error {
 	var pendingExpires *time.Time
 	var holdSeconds *int
@@ -1606,9 +1663,10 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 		}
 	}
 	detail := r.decisionDetail()
-	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second')`,
-		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds); err != nil {
+	project, epoch := epochColumns(r.epoch)
+	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, legion_project, legion_epoch)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13, $14)`,
+		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, project, epoch); err != nil {
 		return err
 	}
 	for _, d := range r.decisions {
@@ -3225,10 +3283,10 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string)
 // enrollment reads a live enrollment (not revoked, lease not lapsed); pgx.ErrNoRows otherwise.
 func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, error) {
 	var e enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
+	err := m.Store.Pool.QueryRow(ctx, `select e.id, e.kind, e.operator, c.service, c.host, e.subject, c.subject, e.thumbprint, e.runtime_id, e.slot, coalesce(e.session_id,''), e.projects, coalesce(e.claim,'') from enrollments e
 		left join launcher_credentials c on c.id = e.launcher_credential_id
 		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
-		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
+		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Host, &e.Subject, &e.LoginSubject, &e.Thumbprint, &e.RuntimeID, &e.Slot, &e.SessionID, &e.Projects, &e.Claim)
 	return e, err
 }
 
@@ -3238,9 +3296,18 @@ func (m *Machine) enrollment(ctx context.Context, id string) (enrollmentRow, err
 // the row until tx commits: EndLapsed skips the locked row and Revoke waits for it, and either
 // then cancels what tx wrote. An enrollment ended while tx waited for the lock is no longer live
 // once Postgres rechecks the row, so tx writes nothing on it.
-func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) error {
-	var one int
-	return tx.QueryRow(ctx, `select 1 from enrollments where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at) for share`, id).Scan(&one)
+//
+// It answers the subject of the launcher login that enrolled it (launcher_credentials.subject),
+// "" for a login that proved none, whose account the request's Legion epoch is checked under
+// (CreateWithEpoch). The login's row is read and not locked (for share of e), so nothing that
+// writes the login, its revoke or its next token login, waits on a request.
+func lockLiveEnrollment(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+	var subject string
+	err := tx.QueryRow(ctx, `select coalesce(c.subject, '') from enrollments e
+		left join launcher_credentials c on c.id = e.launcher_credential_id
+		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		for share of e`, id).Scan(&subject)
+	return subject, err
 }
 
 // anyServiceOwned reports whether set serves any of granted as a service's secret, whose grant is

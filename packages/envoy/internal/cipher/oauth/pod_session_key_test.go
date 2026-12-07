@@ -31,7 +31,7 @@ const (
 // role.
 func (f *exchangeFixture) registersBound(t *testing.T, of, uid, session, jkt string) {
 	t.Helper()
-	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, of, uid, session, jkt, 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, of, uid, session, jkt, 0, nil); err != nil {
 		t.Fatalf("register %s's pod %s for %s bound to %s: %v", of, uid, session, jkt, err)
 	}
 }

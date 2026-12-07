@@ -61,6 +61,13 @@ type legionEpochRaised struct {
 // legionEpochRaised. The raise works for at most 25 seconds (legionEpochRaiseBound) and is then a
 // 500, which a retry with the same epoch repeats safely. Each raise is logged at Info, naming the
 // service, the account, the project, the epoch and what it revoked and ended.
+//
+// From the raise's commit on, each of the daemon's five fenced writes that sends a lower epoch of
+// the project is refused 409 STALE_EPOCH and writes nothing (readEpoch, writeEpochRefusal): a
+// credential request (POST /v1/requests), an enrolment and a revoke (POST /v1/enrollments, DELETE
+// /v1/enrollments/{id}), and a pod-session registration and release (POST
+// /v1/oauth/exchange/pod-sessions and its release). Each checks the fence in its own transaction,
+// so none that read the fence before the raise commits after it.
 func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller machine.ServiceAccount) {
 	epoch, err := epochfence.FromHeader(r.Header)
 	switch {
@@ -95,4 +102,37 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 		GrantsRevoked: append([]string{}, raised.GrantsRevoked...), RequestsEnded: append([]string{}, raised.RequestsEnded...),
 		WaitedFor: []string{},
 	})
+}
+
+// readEpoch reads a fenced write's Legion-Epoch header (epochfence.FromHeader): nil for none, a
+// write served as before. A header that is not one field line of a project key, a slash and a
+// decimal epoch from 1 to 2^63-1 (an empty value, two field lines, a comma list, a sign, a larger
+// number) is answered 400 EPOCH_INPUT, and readEpoch reports false. Each fenced route reads it
+// first, before the account its login proved, so a malformed header is refused whatever login
+// sent it.
+func readEpoch(w http.ResponseWriter, r *http.Request) (*epochfence.Epoch, bool) {
+	epoch, err := epochfence.FromHeader(r.Header)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", err.Error())
+		return nil, false
+	}
+	return epoch, true
+}
+
+// writeEpochRefusal answers a fenced write the fence refused (*epochfence.Refusal) 409 under its
+// code, STALE_EPOCH for an epoch below the account's fence for the project and EPOCH_NOT_RAISED for
+// one above it or for any epoch where the account holds no fence row for it, each naming the
+// project, the sent epoch and the fence's, and reports whether err was one. The write wrote
+// nothing. Each code is a literal at its call, which cmd/cipher-refgen reads the codes from.
+func writeEpochRefusal(w http.ResponseWriter, err error) bool {
+	var refusal *epochfence.Refusal
+	if !errors.As(err, &refusal) {
+		return false
+	}
+	if refusal.Code == epochfence.StaleEpoch {
+		writeError(w, http.StatusConflict, "STALE_EPOCH", refusal.Error())
+	} else {
+		writeError(w, http.StatusConflict, "EPOCH_NOT_RAISED", refusal.Error())
+	}
+	return true
 }
