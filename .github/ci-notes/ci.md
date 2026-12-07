@@ -4345,6 +4345,26 @@ get a database of their own, since they truncate it. The called file's dispatch-
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
 
+Both jobs fetch the migration base for their tagged Go tests with
+`.github/scripts/edited-migrations-base.sh`, as envoy-go-race's apply-order test does.
+Each selector step writes its one SHA to `steps.migration-base.outputs.sha`; only the existing
+Go test step receives it as `DISPATCH_MIGRATION_BASE`, not through `$GITHUB_ENV`.
+In the ordinary job, the selector has the Go step's existing `dispatch_two_builds_go` gate,
+so a browser-only run fetches no migration base.
+The same-build job fetches it whenever that job runs; its job condition is unchanged.
+This base is independent of the previous release or same-build pairing and changes neither
+the tagged test selection nor either browser invocation.
+`two_builds_go_reads` in `.github/scripts/ci_job_reads.py` declares the selector and its
+`fetch-depth-if-shallow.sh` helper for both existing two-build filters.
+
+The selector keeps its existing event rules: the checked commit's first parent on a pull
+request, an approval run or a schedule, and its complete merge base with main on a merge group.
+On `workflow_dispatch`, ci.yaml forwards its existing optional `migration-base` input to the
+called workflow's input of the same name, which each selector step passes as `MIGRATION_BASE`.
+An explicit value is used as supplied; without one, a dispatch on main fails and a dispatch
+on another ref uses its merge base with main.
+No new caller or history mode is involved.
+
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as

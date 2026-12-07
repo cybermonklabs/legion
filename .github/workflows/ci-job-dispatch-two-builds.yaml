@@ -47,6 +47,14 @@ on:
           history.
         type: string
         required: true
+      migration-base:
+        description: >-
+          ci.yaml's migration-base input: on workflow_dispatch, the base the two-build tests
+          read. A dispatch on main must name it; a dispatch on another ref that names none
+          uses the merge base with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -170,6 +178,17 @@ jobs:
           done
           echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
           exit 1
+      # Use the same selector and step-output flow as envoy-go-race's apply-order test.
+      # Browser-only runs need no migration base; keep this behind the Go step's gate.
+      - name: Fetch the migration base for the two-build tests
+        id: migration-base
+        if: inputs.dispatch_two_builds_go == 'true'
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -274,6 +293,7 @@ jobs:
       - name: Two-build tests of the Dispatch server
         if: inputs.dispatch_two_builds_go == 'true'
         env:
+          DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: |
@@ -483,6 +503,14 @@ jobs:
           done
           echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
           exit 1
+      - name: Fetch the migration base for the two-build tests
+        id: migration-base
+        timeout-minutes: 3
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -522,6 +550,7 @@ jobs:
       # The job above's Go step, its -run read the same way, against this tree's own build.
       - name: Two-build tests of the Dispatch server against its own build
         env:
+          DISPATCH_MIGRATION_BASE: ${{ steps.migration-base.outputs.sha }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)

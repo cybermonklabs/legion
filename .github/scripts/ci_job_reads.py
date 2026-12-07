@@ -829,6 +829,7 @@ pattern=$(../../{TAGGED_TESTS} twobuild ./cmd/dispatch)
 # TAG_RUNS entry are the Go step's.
 TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
+TWO_BUILDS_BASE_STEP = "Fetch the migration base for the two-build tests"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 BROKER_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
@@ -1010,9 +1011,9 @@ def two_builds_same_step():
 
 def two_builds_go_reads():
     """What the two-build job's Go step reads beyond its closure and the //ci:reads lines of the
-    twobuild files: the script its -run comes from, the script that wrote the previous build it
-    runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
-    test runs this tree's dispatch command with."""
+    twobuild files: the script its -run comes from, the selector and fetch helper for its migration
+    base, the script that wrote the previous build it runs against, the checks of the Postgres it
+    runs on, and the Go and the Bun install its CLI test runs this tree's dispatch command with."""
     event_reads = (
         install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
@@ -1020,6 +1021,12 @@ def two_builds_go_reads():
     )
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),
+        (EDITED_MIGRATIONS_BASE,
+         f"{at(TWO_BUILDS_JOB, TWO_BUILDS_BASE_STEP)} and "
+         f"{at(TWO_BUILDS_SAME_JOB, TWO_BUILDS_BASE_STEP, job_file(TWO_BUILDS_JOB))} "
+         "select and fetch the base their Go steps read as DISPATCH_MIGRATION_BASE"),
+        (FETCH_DEPTH_IF_SHALLOW,
+         "edited-migrations-base.sh fetches the two-build tests' migration base through it"),
         (f"{ENVOY}/scripts/build-dispatch-build.sh",
          f"{at(TWO_BUILDS_JOB, 'Build the previous build')} writes the previous build "
          f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} runs against (DISPATCH_PREVIOUS_BUILD), whose parts "
