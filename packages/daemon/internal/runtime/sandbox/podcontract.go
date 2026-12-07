@@ -102,35 +102,27 @@ func (c Contracts) BelowTaskBranch(pod PodContract) bool {
 // the reason a start of role waits by in pod, whose template records its maker's contract, and
 // whether it waits. The built-in reviewer never waits here: the floor alone governs it (Below),
 // since every pod at or above the floor makes its clone. Any other role waits where pod was made
-// below ReviewRoles, read as every capability is read (belowCapability), so its role-init and
-// launcher cannot be shown to give that role its own clone. The reason names the role, the
-// capability and the contract the pod records: no record, a record that cannot be read, or the
-// number. A launch (reviewerAwaitsFloor), the drift read (reviewCloneDrift), the targeted read
-// (Runtime.PodLacksReviewClone) and the daemon's waits (internal/daemon's reviewerPods) each read
-// it. Each of them first checks that role works in its own clone. A zero ReviewRoles holds no pod
-// below it.
+// below ReviewRoles by belowCapability's rule, the one every capability is read by, so its
+// role-init and launcher cannot be shown to give that role its own clone. The reason names the
+// role, the capability and the contract the pod records: no record, a record that cannot be read,
+// or the number. A launch (reviewerAwaitsFloor), the drift read (reviewCloneDrift), the targeted
+// read (Runtime.PodLacksReviewClone) and the daemon's waits (internal/daemon's reviewerPods) each
+// read it. Each of them first checks that role works in its own clone. A zero ReviewRoles holds no
+// pod below it.
 func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.DriftReason, bool) {
-	minimum := c.ReviewRoles
-	if role == claim.RoleReviewer || minimum <= 0 {
+	if role == claim.RoleReviewer || !c.belowCapability(pod, c.ReviewRoles) {
 		return runtime.DriftReason{}, false
 	}
+	var made string
 	if !pod.Present {
-		if c.FirstFloor >= minimum {
-			return runtime.DriftReason{}, false
-		}
-		return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract (no record, read as the first floor %d)",
-			role, minimum, c.FirstFloor)}, true
+		made = fmt.Sprintf("(no record, read as the first floor %d)", c.FirstFloor)
+	} else if number, err := strconv.Atoi(pod.Recorded); err != nil {
+		made = fmt.Sprintf("%q (cannot be read)", pod.Recorded)
+	} else {
+		made = strconv.Itoa(number)
 	}
-	made, err := strconv.Atoi(pod.Recorded)
-	if err != nil {
-		return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract %q (cannot be read)",
-			role, minimum, pod.Recorded)}, true
-	}
-	if made >= minimum {
-		return runtime.DriftReason{}, false
-	}
-	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract %d",
-		role, minimum, made)}, true
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs clone capability %d, and its pod was made at contract %s",
+		role, c.ReviewRoles, made)}, true
 }
 
 // belowCapability is whether pod was made below minimum, the first contract whose pods carry a
