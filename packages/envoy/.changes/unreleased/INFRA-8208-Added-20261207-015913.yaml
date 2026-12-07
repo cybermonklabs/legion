@@ -13,9 +13,20 @@ body: |-
   the check the stored read does not hold asks for one direct read of the pull request, once per
   run id, and each complete pass also reads each pull request whose head's checks name such a run.
   While the head's checks name a run of the check that no read has answered, newer than the stored
-  run or the stored run with another conclusion than the read holds, the window takes the check as
-  unread rather than the stored read, and a refresh whose read of the pull request fails leaves it unread until the next
-  complete pass. With neither setting set, the window asks GitHub nothing more than before.
+  run or the stored run with another conclusion than the read holds (one that completed after the
+  read, one whose App changed its conclusion, or one the read holds completed while the listener's
+  CI record still holds it running), the window takes the check as unread rather than the stored
+  read. A settlement asks no read of a changed conclusion of the stored run once the read holds it
+  completed, nor of a run id asked for before, so the next complete pass reads the change. The
+  refresh that took an ask ends it, and where its read of the pull request fails it leaves the
+  check unread: no wake repeats the read of that run, but a settlement of a newer run id still
+  asks, and a refresh that reads the pull request for another reason reads the check too. The
+  listener's CI record keeps only the newest run id of each check name, so where another App's run
+  of the check's name is newer than the trusted App's run at the same head, no settlement asks a
+  read of a later change of the trusted App's run, and the window keeps the stored read until a
+  read of the pull request, the next complete pass at the latest. The bound is one complete pass,
+  which starts every `WindowReconcileInterval` (5 minutes) and ends within `windowPassTimeout` (4
+  minutes). With neither setting set, the window asks GitHub nothing more than before.
 time: 2026-12-07T01:59:13Z
 custom:
     Issue: INFRA-8208

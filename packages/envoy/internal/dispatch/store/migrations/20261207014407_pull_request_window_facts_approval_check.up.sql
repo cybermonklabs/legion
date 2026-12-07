@@ -8,7 +8,7 @@
 -- and commit. A run counts only where the answer itself names the App, the head and the check's
 -- name (delivery.windowApprovalCheckOf), and in a repository whose rules require the check
 -- (mergewindow.Ready's check mode) approval is that run, concluded success. The reconcile writes
--- the first six columns in the write that writes head_sha, under the same fence against events
+-- the first seven columns in the write that writes head_sha, under the same fence against events
 -- (delivery.WindowReconcile.writePull), and only from an answer that is a read of the check:
 --   approval_check_head          the head that read was at; null while no read of this release has
 --                                answered one.
@@ -20,21 +20,24 @@
 --   approval_check_conclusion    GitHub's conclusion of that run, lower-cased (success, failure,
 --                                ...), null while the run has not completed.
 --   approval_check_completed_at  when that run completed, null while it has not.
+--   approval_check_answered      the greatest run id of the check's name that a read has answered,
+--                                null while none has; only writePull writes it, raising it to the
+--                                greatest id the head's checks named before the read began, so a
+--                                read answers those runs only where the head's checks did not
+--                                change during the read (delivery.windowApprovalCheckOvertaken).
 -- An answer GitHub refused a part of, or whose last commit is not the head, writes none of them and
 -- adds approval_check to unread instead; a read that answers clears it.
 -- The other two are written by the intake (delivery.recordWindowChecks) when a checks settlement
--- at the facts row's head, in a repository in check mode, names a run of the check that the stored
--- read does not hold, and approval_check_asked also by a read of the check
--- (delivery.WindowReconcile.writePull):
---   approval_check_asked         the greatest run id a settlement asked a read for or a read
---                                answered, a read answering each run of the check's name that the
---                                head's checks named before it began; a settlement of an id no
---                                greater asks nothing, so each run id is read at most once.
---   approval_check_asked_at      when the last ask was recorded, null once a read that began after
---                                it answered it or a refresh that read it ended
---                                (delivery.WindowReconcile.Refresh), which adds approval_check to
---                                unread where no read answered it; an event that fenced that read
---                                off stamps it again.
+-- at the facts row's head, in a repository in check mode, names a run of the check whose id is
+-- greater than approval_check_asked and that the stored read does not hold; no read writes
+-- approval_check_asked:
+--   approval_check_asked         the greatest run id a settlement asked a read for; a settlement of
+--                                an id no greater asks nothing, so each run id asks at most once.
+--   approval_check_asked_at      when the last ask was recorded, null once a read of the open pull
+--                                request that began after it, or the refresh that took it
+--                                (delivery.WindowReconcile.Refresh), ended it; either adds
+--                                approval_check to unread where no read answered it. An event that
+--                                fenced that read off stamps it again.
 -- The ask moves no updated_at, so it fences no read. The window reads the read only at the head
 -- row's head (delivery.readWindowPullRequests). It writes nothing in pull_request_heads.
 --
@@ -53,5 +56,6 @@ alter table pull_request_window_facts
     add column approval_check_app_id bigint,
     add column approval_check_conclusion text,
     add column approval_check_completed_at timestamptz,
+    add column approval_check_answered bigint,
     add column approval_check_asked bigint,
     add column approval_check_asked_at timestamptz;

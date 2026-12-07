@@ -850,10 +850,8 @@ const windowPullSelection = `number state updatedAt headRefOid headRefName baseR
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
 // none the window can read whole (windowApprovalCheckOf), and leaves the check unread. An App has
 // one suite at a commit unless it creates more, and the runs' filter (CheckRunType LATEST, by the
-// check's name) answers one run in a suite, so a second suite or run is rare. On 2026-12-07
-// GitHub's dry run priced a list page of 100 pull requests that asks the selection alone at 4
-// points with two of each, 7 with five of each, and 1 without the selection
-// (cmd/dispatch/README.md).
+// check's name) answers one run in a suite, so a second suite or run is rare. What GitHub prices
+// the selection at is measured in cmd/dispatch/README.md.
 const windowApprovalCheckPage = 2
 
 // windowApprovalCheckSelection is what the list and the direct read also ask of each pull
@@ -1594,13 +1592,18 @@ func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowR
 // a read of it, the write records GitHub's newest run of it by its App there, or none, and takes
 // the check from unread; where it is not, it adds mergewindow.UnreadApprovalCheck and writes
 // nothing of the check, so the last read stands as the read of the head it was made at. A read of
-// it also raises approval_check_asked, the greatest run id a read has answered, to the greatest id
-// of a run of the check's name in the head's checks as they stood before this read began (a
-// pull_request_window_checks row written before started): GitHub answered after each of those
-// runs, so its answer holds the trusted App's newest run, and a run of another App among them is
-// answered too (windowApprovalCheckOvertaken). Either way the write of an open pull request ends a
-// settlement's ask recorded before this read began (approval_check_asked_at, recordWindowChecks):
-// the read answered what the ask asked for, and one that is no read leaves the check to the next
+// it also raises approval_check_answered, the greatest run id a read has answered, which no other
+// write writes, to the greatest id of a run of the check's name in the head's checks as they stood
+// before this read began (a pull_request_window_checks row written before started): GitHub
+// answered after each of those runs, so its answer holds the trusted App's newest run, and a run
+// of another App among them is answered too (windowApprovalCheckOvertaken). That time is the whole
+// row's, so a read answers those runs only where the head's checks did not change during the read:
+// a settlement written during it leaves each of them to a later read. The read writes no
+// approval_check_asked, which the asks alone write (askWindowApprovalCheckRead), so it stops no
+// ask: the settlement of the completion of a run this read found still running asks a read as it
+// would without this read. Either way the write of an open pull request ends a settlement's ask
+// recorded before this read began (approval_check_asked_at, recordWindowChecks): the read
+// answered what the ask asked for, and one that is no read leaves the check to the next
 // complete pass (readRetained). With none configured, this read asks GitHub nothing of it and
 // writes nothing of it.
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
@@ -1740,11 +1743,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			approval_check_app_id = case when $17 then $20::bigint else approval_check_app_id end,
 			approval_check_conclusion = case when $17 then $21::text else approval_check_conclusion end,
 			approval_check_completed_at = case when $17 then $22::timestamptz else approval_check_completed_at end,
-			approval_check_asked = case when $17 then greatest(approval_check_asked, (
+			approval_check_answered = case when $17 then greatest(approval_check_answered, (
 				select max((run->>'id')::bigint) from pull_request_window_checks c
 				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
 				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $24 and run->>'name' = $18))
-				else approval_check_asked end,
+				else approval_check_answered end,
 			approval_check_asked_at = case when $23 and approval_check_asked_at < $24 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,

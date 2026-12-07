@@ -254,6 +254,10 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //     that refresh; a second settlement of the same run asks none; a newer run id, another App's
 //     that the filtered read never returns, asks one; and a second settlement of that one asks
 //     none.
+//   - A run two reads stored running: while the listener's CI record holds the trusted App's run
+//     701 in progress, two complete passes store it running, and the second finds the head's
+//     checks naming it before it began; the settlement of 701's completion still asks a read, and
+//     the refresh reads #7 directly once and makes it ready on 701.
 //   - A newer run: after a read stored run 701's success, the trusted App's run 702 fails at the
 //     same head. Its settlement leaves #7's check unread, not ready on 701, before any read; a
 //     refresh whose direct read GitHub refuses ends the ask and leaves the check unread, and a
@@ -263,6 +267,11 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //     the check, the trusted App changes run 801 to failure at the same head, as GitHub lets the
 //     App that made a run change its conclusion. Its settlement leaves #8 not ready, before any
 //     read, and the complete pass reads run 801's failure.
+//   - Another App's newer run of the check's name: after a read stored run 701's success, another
+//     App's run 705 of that name settles at the same head, and the read it asks answers it. The
+//     trusted App then changes run 701 to failure, which the CI record, keeping the newest run id
+//     of each name, does not show: a refresh reads nothing and #7 stays ready on 701's success,
+//     and the next complete pass reads the failure. The bound is that one complete pass.
 //   - Review mode: once the rules no longer require the check, the snapshot holds every pull
 //     request as with no approval check configured, a mark of an unread approval check included,
 //     and the window gives every head the same verdict.
@@ -276,8 +285,10 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 // stored read whatever the head's checks name makes #7 ready on run 701 after run 702's settlement,
 // and still running after the settlement that says run 701 completed; a refresh that ends the ask
 // of a failed read without the unread mark leaves #7 ready on run 701; a read that leaves the mark
-// keeps #7 unread after the read of run 702; and a read that raises no answered id leaves #7 unread
-// on the other App's run.
+// keeps #7 unread after the read of run 702; a read that raises no answered id leaves #7 unread
+// on the other App's run; and a read that raises approval_check_asked, the asks' id, rather than
+// approval_check_answered stops the ask of run 701's completion after two passes read it running:
+// the refresh does not read #7.
 func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	t.Parallel()
 	check := windowTestApprovalCheck
@@ -440,6 +451,101 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		refresh("run 702, another App's, settles", record(702), 1)
 		requireApprovalCheck(t, "after run 702's settlement", r, 7, passed, ready)
 		refresh("run 702 settles again", record(702), 0)
+	})
+
+	t.Run("the completion of a run two reads stored running asks a read", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newApprovalCheckReconcile(t)
+		ctx := t.Context()
+		// record is the listener's CI record of head-7 holding ci-ok's and CodeQL's passed runs and
+		// the approval check's run 701, in progress where conclusion is "", keyed by its name alone.
+		record := func(generation uint64, conclusion string) cistore.State {
+			checks := maps.Clone(windowGreenRecord.Checks)
+			status := "completed"
+			if conclusion == "" {
+				status = "in_progress"
+			}
+			checks[check.Name] = cistore.Check{Name: check.Name, CheckRunID: 701, Status: status, Conclusion: conclusion}
+			return cistore.State{Generation: generation, Checks: checks}
+		}
+		ci := r.ci.(*windowTestCI)
+		ci.set(record(2, ""), true, nil)
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{answer(approvalCheckRun(701, ""))}
+		fake.mu.Unlock()
+		running := &mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 701}
+		stillRunning := mergewindow.Readiness{Reason: "the approval check legion-approval is still running at head-7"}
+		// The first pass writes the head's checks with run 701 running after its read, and the
+		// second reads #7 over that row.
+		for _, step := range []string{"the first pass", "the second pass"} {
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("%s: Pass: %v", step, err)
+			}
+			requireApprovalCheck(t, "after "+step, r, 7, running, stillRunning)
+		}
+
+		done := answer(approvalCheckRun(701, "success"))
+		fake.mu.Lock()
+		fake.pulls, fake.direct[7] = []map[string]any{done}, done
+		fake.mu.Unlock()
+		ci.set(record(3, "success"), true, nil)
+		before := directReadsOf(fake)
+		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 701, "success")
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 1 {
+			t.Fatalf("the refresh after run 701's completion read #7 directly %d times, want once", got)
+		}
+		requireApprovalCheck(t, "after run 701's completion", r, 7, passed, ready)
+	})
+
+	t.Run("another App's newer run of the check's name hides the trusted App's change until the next complete pass", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newApprovalCheckReconcile(t)
+		ctx := t.Context()
+		succeeded := answer(approvalCheckRun(701, "success"))
+		fake.mu.Lock()
+		fake.pulls, fake.direct[7] = []map[string]any{succeeded}, succeeded
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the read of run 701", r, 7, passed, ready)
+
+		// Another App's run 705 of the check's name settles at head-7. GitHub's filtered read
+		// answers the trusted App's run 701 alone, and the read answers 705.
+		before := directReadsOf(fake)
+		recordApprovalSettlement(t, ctx, r.pool, 7, "head-7", 705, "success")
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the refresh after run 705's settlement: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 1 {
+			t.Fatalf("the refresh after run 705's settlement read #7 directly %d times, want once", got)
+		}
+		requireApprovalCheck(t, "after the read of run 705", r, 7, passed, ready)
+
+		// The trusted App changes run 701 to failure. The CI record keeps the newest run id of
+		// each name, 705, so it drops the change and no settlement names it.
+		failed := answer(approvalCheckRun(701, "failure"))
+		fake.mu.Lock()
+		fake.pulls, fake.direct[7] = []map[string]any{failed}, failed
+		fake.mu.Unlock()
+		before = directReadsOf(fake)
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the refresh after run 701's change: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 0 {
+			t.Fatalf("the refresh after run 701's change read #7 directly %d times, want none", got)
+		}
+		requireApprovalCheck(t, "after run 701's change, before the complete pass", r, 7, passed, ready)
+
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("the next complete pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the next complete pass", r, 7,
+			&mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 701, Conclusion: "failure", CompletedAt: windowTestApprovalCompleted},
+			mergewindow.Readiness{Reason: "the approval check legion-approval concluded failure at head-7"})
 	})
 
 	t.Run("a newer run of the trusted App at the same head", func(t *testing.T) {

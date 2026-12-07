@@ -70,9 +70,9 @@ type PullRequestReview struct {
 // UNKNOWN answer changes nothing, and a conflict at another head or on another base is none.
 // approvalCheck is the reconcile's last read of the approval check (approval_check_head and the
 // rest, WindowReconcile.writePull), nil while none is stored; approvalCheckAnswered the greatest
-// run id of the check a read has answered, 0 for none: approval_check_asked while no ask of a read
-// is due (approval_check_asked_at null); and checkRuns the check runs of the view ChecksHead's
-// checks are read from. windowApprovalCheck reads the three.
+// run id of the check a read has answered, 0 for none (approval_check_answered, which only
+// WindowReconcile.writePull writes); and checkRuns the check runs of the view ChecksHead's checks
+// are read from. windowApprovalCheck reads the three.
 type WindowFacts struct {
 	HeadSHA               string
 	Draft                 *bool
@@ -513,13 +513,13 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 // approval_check_asked and the time as its approval_check_asked_at, which the refresh's read ends
 // (WindowReconcile.answerApprovalCheckAsks, WindowReconcile.writePull). It asks only where head is
 // the facts row's head, the repository's rules as its last complete read recorded them require the
-// check (check mode), run's id is greater than every id asked for before or a read answered
-// (approval_check_asked, which a read raises: WindowReconcile.writePull), and the read stored at
-// that head holds no newer run, nor this one completed where the settlement says it completed. So
-// each run id is read at most once, a newer one asks again, and a run of that name by another App,
-// which no read holds, asks at most once. The ask moves no updated_at, so it fences off no read in
-// flight, whose write ends only an ask recorded before that read began: this one stays due. It
-// answers whether it asked.
+// check (check mode), run's id is greater than every id asked for before (approval_check_asked,
+// which only this writes), and the read stored at that head holds no newer run, nor this one
+// completed where the settlement says it completed. So each run id asks at most once, a newer one
+// asks again, and a run of that name by another App, which no read holds, asks at most once. No
+// read writes approval_check_asked, so a read that stored run still running stops no ask of its
+// completion. The ask moves no updated_at, so it fences off no read in flight, whose write ends
+// only an ask recorded before that read began: this one stays due. It answers whether it asked.
 func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run cistore.CheckRunRef) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		with asked as (
@@ -808,11 +808,19 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // named name that no read has answered, run being the newest run the read stored at head found
 // (nil for none): one whose id is greater than run's and than every id a read has answered
 // (WindowFacts.approvalCheckAnswered), or run's own with another conclusion in the checks than the
-// read holds: one that completed after the read, or whose App changed its conclusion, as GitHub
-// lets the App that made a run do. The listener's CI record keys runs by name and names no App, so
-// a run of that name by another App is unanswered too until one read answers its id: that read
+// read holds: one that completed after the read, one whose App changed its conclusion, as GitHub
+// lets the App that made a run do, or one the read holds completed while the listener's CI record
+// still holds it running. A settlement asks no read of a changed conclusion of run once the read
+// holds run completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the
+// next complete pass reads it. The listener's CI record keys runs by name and names no App, so a
+// run of that name by another App is unanswered too until one read answers its id: that read
 // returns the trusted App's newest run alone, and raises the ids answered past the other App's
-// (WindowReconcile.writePull).
+// (WindowReconcile.writePull). The record also keeps only the newest run id of each name, so where
+// another App's run of the name is newer than run, the checks name run no longer: no settlement
+// asks a read of a later change of run, so the window takes the stored read until a read of the
+// pull request reads run from GitHub, the next complete pass at the latest. The bound is one
+// complete pass, which starts every WindowReconcileInterval (5 minutes) and ends within
+// windowPassTimeout (4 minutes).
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
 	if f.ChecksHead != head {
 		return false
@@ -980,7 +988,7 @@ func readWindowPullRequests(ctx context.Context, q refs.Queryer, pulls, repo str
 // link names a head row h (windowLinkedFrom); then the approval history, null unless it is current
 // (approval_history_at equals the facts row's updated_at); and last the reconcile's last read of
 // the approval check, its head, name and run, null where none is stored, and the greatest run id
-// of the check a read has answered: approval_check_asked while no ask is due, else 0. One
+// of the check a read has answered (approval_check_answered), 0 where none is. One
 // statement reads that issue beside the row's own issue, its read time and whether a link's read
 // of it is owed, so a link change, which writes the link and owes the read in one commit
 // (Attributor.QueueLinkedReads), is either read whole or not at all.
@@ -1003,7 +1011,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			case when f.approval_history_at = f.updated_at then f.approval_history end,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
-			coalesce(case when f.approval_check_asked_at is null then f.approval_check_asked end, 0)
+			coalesce(f.approval_check_answered, 0)
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo
