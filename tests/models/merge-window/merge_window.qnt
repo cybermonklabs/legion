@@ -597,14 +597,20 @@ module merge_window {
   // The order the cap gives the heads hs places: ready heads first; among them, each head before every head whose
   // ranks its own are above, at the ranks of the sources given under the dominance dom; among the heads none is
   // above, the lowest number first.
-  pure def capOrder(f: Facts, dom: int -> Set[int], hs: Set[int], sources: int -> Set[int], faults: Faults): List[int] =
+  // The heads that go before each head of hs (capBefore), the ready heads of hs and each head's number (head 0, the pick before the first, included) do not change
+  // from one round to the next, so each is computed once and the rounds read them by membership.
+  pure def capOrder(f: Facts, dom: int -> Set[int], hs: Set[int], sources: int -> Set[int], faults: Faults): List[int] = {
+    val before = hs.mapBy(h => hs.filter(o => capBefore(f, dom, sources, faults, o, h)))
+    val readyHs = hs.filter(h => capReadyAt(f, h))
+    val number = Set(0).union(HEADS).mapBy(h => headNumber(f, h))
     hs.fold({ left: hs, order: List() }, (acc, _) => {
-      val readyLeft = acc.left.filter(h => capReadyAt(f, h))
+      val readyLeft = acc.left.filter(h => readyHs.contains(h))
       val pool = if (readyLeft != Set()) readyLeft else acc.left
-      val firsts = pool.filter(h => not(pool.exists(o => capBefore(f, dom, sources, faults, o, h))))
-      val pick = HEADS.fold(0, (best, h) => if (firsts.contains(h) and (best == 0 or headNumber(f, h) < headNumber(f, best))) h else best)
+      val firsts = pool.filter(h => not(pool.exists(o => before.get(h).contains(o))))
+      val pick = HEADS.fold(0, (best, h) => if (firsts.contains(h) and (best == 0 or number.get(h) < number.get(best))) h else best)
       { left: acc.left.exclude(Set(pick)), order: acc.order.append(pick) }
     }).order
+  }
   // The candidates among cands that wait for a layer below them: a layer at a head that is neither a candidate, nor
   // one whose check a queued request keeps a success, nor free of such a wait itself. A fixed point over the heads.
   pure def capBlocked(f: Facts, cands: Set[int], below: int -> Set[int]): Set[int] =
