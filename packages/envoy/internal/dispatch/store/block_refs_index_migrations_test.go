@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -53,10 +52,11 @@ type blockRefsDropWait struct {
 // lock_timeout of 120 s is what lets it wait the reader out.
 //
 // The store runs under shortLockTimeout on a fake clock. The reader holds ACCESS SHARE on
-// block_refs, on a connection of its own, and the test reads the drop's wait for that lock on the
-// database's clock (pg_locks' waitstart against clock_timestamp()). Once the drop has waited past
-// the runner's lock_timeout, with no pause armed on the store's clock, the test moves that clock on
-// by the drop's own 120 s. The reader then holds on until the drop has waited 30 s
+// block_refs, on a connection of its own, which the runner's first lock, SHARE UPDATE EXCLUSIVE on
+// block_refs, does not wait for. The test reads the drop's wait for that lock on the database's
+// clock (pg_locks' waitstart against clock_timestamp()). Once the drop has waited past the
+// runner's lock_timeout, with no pause armed on the store's clock, the test moves that clock on by
+// the drop's own 120 s. The reader then holds on until the drop has waited 30 s
 // (blockRefsReaderHold), past the runner's 21 s of attempts at production, and commits. The runner
 // arms its pause only once an attempt has given up at a lock_timeout, and the test never moves the
 // clock past that pause, so the runner makes no attempt after one. Once the reader has committed,
@@ -118,7 +118,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	// pausing reports whether pending holds the runner's pause after an attempt that gave up, armed
 	// at the fake's moment now: no other timer of the runner's is armed that far ahead.
 	pausing := func(now time.Time, pending []time.Time) bool {
-		return slices.ContainsFunc(pending, now.Add(pgmigrate.LockTimeoutRetryPause).Equal)
+		return slices.ContainsFunc(pending, now.Add(retryPause(1)).Equal)
 	}
 	// dropWait reads the drop's wait for block_refs from pg_locks, and reports false when pg_locks
 	// holds none.

@@ -75,7 +75,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	go func() { migrated <- store.migrate(ctx, withOwedTrigger()) }()
 	// The trigger's wait for the writer, which the runner's pause after the first attempt, or
 	// migrate's return, says is over.
-	pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause)
+	pause := fake.Now().Add(retryPause(1))
 	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	watchReadsTheWait(t, store, fake, "things", "ShareRowExclusiveLock")
 	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
@@ -87,7 +87,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(pgmigrate.LockTimeoutRetryPause)
+	fake.Advance(retryPause(1))
 	if err := testwait.Receive(t, "migrate to return once the writer committed", migrated); err != nil {
 		t.Fatalf("migrate once the writer committed: %v", err)
 	}

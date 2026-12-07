@@ -569,6 +569,7 @@ const linkReadsSelected = `
 // the rows it wrote and logs no deletion; and sjawhar/legion-smoke#9 stays as it was, still ended
 // by a read that selected it.
 func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
+	// Not parallel: it swaps the default logger (capturePassLogs, logtest.SetDefault) to read the lines the pass logs.
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	const seeded = "cybermonklabs/legion#7 40 00:01:00 | cybermonklabs/legion#8 43 00:00:30 | sjawhar/legion#7 41 00:00:00 | " +
@@ -626,6 +627,7 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 // read the old name owed, which no read selected, is then owed under the new name with its own
 // generation and due time. #7 and #9 are written as with no read in flight.
 func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T) {
+	t.Parallel()
 	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
 	// Every statement below runs on a context cancelled when the test ends, and the pass has
 	// returned before the cleanups end.

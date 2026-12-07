@@ -650,7 +650,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	leftover := waitForInvalidIndex(t, store, "things_kind")
 	// The build waits for the writer's virtualxid, which it must see out. The runner's pause after
 	// the attempt says the wait is over.
-	pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause)
+	pause := fake.Now().Add(retryPause(1))
 	began := lockWaitBegan(t, store, "virtualxid", func() bool { return slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
@@ -662,7 +662,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitTheMigrationKeyFree(t, store)
-	fake.Advance(pgmigrate.LockTimeoutRetryPause)
+	fake.Advance(retryPause(1))
 	if err := testwait.Receive(t, "migrate to return once the writer committed", migrated); err != nil {
 		t.Fatalf("migrate after the timed-out concurrent build: %v", err)
 	}

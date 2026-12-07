@@ -145,6 +145,7 @@ func priorityMembersPassLogs(t *testing.T, pass *CursorFill) {
 // holds off until every transaction whose xid is at or below priority_members_fill.migration_xid
 // has ended, keeping priority_members_fill.done false throughout that wait.
 func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the line the fill logs while it waits.
 	ctx := context.Background()
 	beforeVersion := migrationBefore(t, priorityMembersTableVersion)
 	database := openMigratedTestStore(t, beforeVersion)
