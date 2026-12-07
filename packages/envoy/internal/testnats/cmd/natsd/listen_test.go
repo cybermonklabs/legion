@@ -119,13 +119,26 @@ func startNatsd(t *testing.T, args ...string) (*exec.Cmd, string) {
 	return startNatsdWith(t, nil, args...)
 }
 
-// startNatsdWith is startNatsd with env added to natsd's environment. It keeps everything natsd
-// writes, and the wait for its address ends on one of two facts: the line names an address, or
-// natsd's output ends (natsd has exited). The second fails at once with natsd's own output and its
-// exit status, so a natsd that refuses to start (a claims directory it refuses, say) is named by
-// its own message. The wait has no span of its own: testwait.Receive bounds it by the binary's
-// deadline.
+// startNatsdWith is startNatsd with env added to natsd's environment. It fails the test on
+// natsdStart's error, which names natsd's own message and its exit status.
 func startNatsdWith(t *testing.T, env []string, args ...string) (*exec.Cmd, string) {
+	t.Helper()
+	cmd, address, err := natsdStart(t, env, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd, address
+}
+
+// natsdStart starts this test binary as natsd on args, with env added to its environment, and
+// returns it with the address its log names on the line a script reads, or an error when natsd
+// exits before it names one. It keeps everything natsd writes, and the wait for the address ends
+// on one of two facts: the line names an address, or natsd's output ends (natsd has exited). The
+// second returns at once an error that holds natsd's own output and its exit status (what
+// cmd.Wait() returns), so a natsd that refuses to start (a claims directory it refuses, say) is
+// named by its own message. The wait has no span of its own: testwait.Receive bounds it by the
+// binary's deadline.
+func natsdStart(t *testing.T, env []string, args ...string) (*exec.Cmd, string, error) {
 	t.Helper()
 	cmd := exec.Command(natsdCopy(t))
 	cmd.Env = append(append(os.Environ(), env...), natsdArgsEnv+"="+strings.Join(args, "\n"))
@@ -157,9 +170,20 @@ func startNatsdWith(t *testing.T, env []string, args ...string) (*exec.Cmd, stri
 	}()
 	address := testwait.Receive(t, fmt.Sprintf("natsd %q to name its client address", args), found)
 	if address == "" {
-		t.Fatalf("natsd %q exited before it named a client address (%v); its output:\n%s", args, cmd.Wait(), output.String())
+		return nil, "", fmt.Errorf("natsd %q exited before it named a client address (%v); its output:\n%s", args, cmd.Wait(), output.String())
 	}
-	return cmd, address
+	return cmd, address, nil
+}
+
+// A natsd that exits before it names an address ends its start at once, and natsdStart's error
+// names natsd's own message and its exit status: given -a 192.0.2.1, an address that is no
+// loopback address, listenHost refuses it and natsd exits 1 naming the refusal. A start that
+// waited for the address line alone would wait until testwait.Receive gave up, naming neither.
+func TestAStartThatEndsBeforeAnAddressReturnsNatsdsMessage(t *testing.T) {
+	t.Parallel()
+	_, _, err := natsdStart(t, nil, "-a", "192.0.2.1")
+	require.ErrorContains(t, err, "-a 192.0.2.1 is no loopback address", "natsd's own refusal")
+	require.ErrorContains(t, err, "exit status 1", "natsd's exit status")
 }
 
 // natsInfoWithin dials address and reads its first line, each step bounded by span (none when
