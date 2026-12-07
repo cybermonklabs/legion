@@ -2,9 +2,9 @@ package pmdoc
 
 import "strings"
 
-// A code span's text is written as it is, but for a line ending before a line that would open a
-// block at a line's start. Markdown reads each line ending in a code span as a space, so the
-// browser editor's writer writes such a line ending as a space, and a CRLF as one space
+// A code span's text is written as it is, but for a line ending before a line that one of the
+// browser editor's writer's `atBreak` patterns matches. Markdown reads each line ending in a code
+// span as a space, so that writer writes such a line ending as a space, and a CRLF as one space
 // (mdast-util-to-markdown's inlineCode, as the root patch of mdast-util-to-markdown@2.1.2 has it).
 // This writer does the same in the tree asWritten gives (writtenLineBreaks), so both write the same
 // bytes of the span, and it reads back in its paragraph and its containers with a space in its text
@@ -73,7 +73,7 @@ func codeSpanAsWritten(value string) string {
 		switch {
 		case char == ' ' || char == '\t':
 			blank++
-		case !isCodeDigit(char):
+		case !isASCIIDigit(char):
 			blank, digits = 0, 0
 		case blank == 0:
 			digits++
@@ -146,10 +146,10 @@ func codeMarkerBefore[T string | []byte](line T, at int, after string, padded bo
 
 func leadingDigits(text string) int {
 	count := 0
-	for count < len(text) && isCodeDigit(text[count]) {
+	for count < len(text) && isASCIIDigit(text[count]) {
 		count++
 	}
 	return count
 }
 
-func isCodeDigit(char byte) bool { return '0' <= char && char <= '9' }
+func isASCIIDigit(char byte) bool { return '0' <= char && char <= '9' }

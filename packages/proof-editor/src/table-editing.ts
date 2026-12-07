@@ -262,7 +262,9 @@ function keptFrom(
  * prosemirror-tables' `fixTables` for the tables that `transactions`, which took `before` to
  * `state`'s document, changed (`eachTableOfChangedDescendants`, its walk), each repaired by its
  * `fixTable` with the rows the edit made shorter (`keptFrom`): those keep prosemirror-tables'
- * placement, and every other short row takes its missing cells at its end.
+ * placement, and every other short row takes its missing cells at its end. `fixTable` asks only
+ * about a row that misses cells (`wasCut`), so only such a row is traced back to `before`, and the
+ * map back is made at the first such question.
  */
 function repairChangedTables(
   transactions: readonly Transaction[],
@@ -274,21 +276,24 @@ function repairChangedTables(
   let tr: Transaction | undefined;
   eachTableOfChangedDescendants(before, state.doc, 0, (table, pos) => {
     if (TableMap.get(table).problems === null) return true;
-    back ??= mappingBack(transactions);
-    const oldTable = keptFrom(table, pos, back, before, "table");
-    const cut: boolean[] = [];
+    const rowStarts: number[] = [];
     for (let index = 0, at = pos + 1; index < table.childCount; index++) {
+      rowStarts.push(at);
+      at += table.child(index).nodeSize;
+    }
+    tr = __fixTable(state, table, pos, tr, (index) => {
+      back ??= mappingBack(transactions);
       const row = table.child(index);
       // A table's header row has one place, its first. Where the edit kept neither token of that
       // row but kept the table and left an empty header, ProseMirror's fitting restored it after
       // deleting the old header. A nonempty row brought in whole has no old row.
       const old =
-        keptFrom(row, at, back, before, "row") ??
-        (index === 0 && row.childCount === 0 ? (oldTable?.firstChild ?? null) : null);
-      cut.push(old !== null && old.childCount > row.childCount);
-      at += row.nodeSize;
-    }
-    tr = __fixTable(state, table, pos, tr, (index) => cut[index]);
+        keptFrom(row, rowStarts[index], back, before, "row") ??
+        (index === 0 && row.childCount === 0
+          ? (keptFrom(table, pos, back, before, "table")?.firstChild ?? null)
+          : null);
+      return old !== null && old.childCount > row.childCount;
+    });
     return true;
   });
   return tr;

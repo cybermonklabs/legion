@@ -8,4 +8,4 @@ body: |-
   stopping after the first table.
 time: 2026-12-07T19:37:29Z
 custom:
-  Issue: short-row-padding-at-end
+  Issue: pr7795

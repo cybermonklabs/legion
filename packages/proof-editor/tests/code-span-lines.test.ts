@@ -1,8 +1,8 @@
 /**
- * How the editor writes a code span's line endings. A line ending before a line that would open a
- * block - a heading, a list item, a quote, a fence, an HTML tag - is written as a space, a CRLF as
- * one space, and the span reads back in its paragraph and its containers with that space in its
- * text. mdast-util-to-markdown's `inlineCode` scan skipped a line whose line ending a match took as
+ * How the editor writes a code span's line endings. A line ending before a line matched by the
+ * writer's `atBreak` patterns is written as a space, a CRLF as one space, and the span reads back
+ * in its paragraph and its containers with a space at each matched line ending.
+ * mdast-util-to-markdown's `inlineCode` scan skipped a line whose line ending a match took as
  * the character after its marker, and a line right after a CRLF it made one space; the root patch
  * of `mdast-util-to-markdown@2.1.2` decides each line ending from the last back instead, as Go's
  * renderer does (`codeSpanAsWritten`, `packages/envoy/internal/dispatch/pmdoc/code_span_lines.go`).

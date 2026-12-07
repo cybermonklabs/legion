@@ -2,14 +2,15 @@ package pmdoc
 
 import "testing"
 
-// A code span's line ending before a line that would open a block - a heading, a list item, a
-// quote, a fence, an HTML tag - is written as a space, a CRLF as one space, and the span reads back
-// in its paragraph and its containers with that space in its text. The browser editor's writer
-// writes each row of roundTrips as the same bytes (packages/proof-editor/tests/code-span-lines.test.ts).
-// That writer writes a code span's later line in a container behind the container's prefix, and
-// this one as a lazy continuation line, so the rows that keep a line ending in a container are this
-// writer's alone. Each row's bytes, and the tree they read as, are given as they are, not derived
-// from either writer.
+// A code span's line ending before a line that one of the browser editor's writer's `atBreak`
+// patterns matches - a heading's marker or a number sign before text, a list item's marker, a
+// quote's, a fence's, an HTML tag - is written as a space, a CRLF as one space, and the span reads
+// back in its paragraph and its containers with that space in its text. The browser editor's
+// writer writes each row of roundTrips as the same bytes
+// (packages/proof-editor/tests/code-span-lines.test.ts). That writer writes a code span's later
+// line in a container behind the container's prefix, and this one as a lazy continuation line, so
+// the rows that keep a line ending in a container are this writer's alone. Each row's bytes, and
+// the tree they read as, are given as they are, not derived from either writer.
 func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
@@ -100,35 +101,43 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	}
 
 	empty := doc(paragraph())
+	// roundTrip renders tree, wants markdown, reads that back as reads, and wants NewMisread to find
+	// that the write reads back as written.
+	roundTrip := func(t *testing.T, tree *Node, markdown string, reads *Node) {
+		t.Helper()
+		written, err := Render(tree)
+		if err != nil {
+			t.Fatalf("Render() = %v", err)
+		}
+		if written != markdown {
+			t.Fatalf("Render() = %q, want %q", written, markdown)
+		}
+		back, err := Parse(written)
+		if err != nil {
+			t.Fatalf("Parse(%q) = %v", written, err)
+		}
+		if !back.Equal(reads) {
+			got, _ := back.JSON()
+			want, _ := reads.JSON()
+			t.Fatalf("%q reads back otherwise\n got: %s\nwant: %s", written, got, want)
+		}
+		if misread, err := NewMisread(empty, tree); err != nil || misread != "" {
+			t.Fatalf("NewMisread() = %q, %v, want the write to read back as written", misread, err)
+		}
+	}
 	for _, test := range roundTrips {
 		t.Run(test.place.name+": "+test.row.name, func(t *testing.T) {
 			t.Parallel()
-			tree := test.place.holding(paragraph(text("a "), code(test.row.value)))
-			want := test.place.written(test.row.line)
-			markdown, err := Render(tree)
-			if err != nil {
-				t.Fatalf("Render() = %v", err)
-			}
-			if markdown != want {
-				t.Fatalf("Render() = %q, want %q", markdown, want)
-			}
-			back, err := Parse(markdown)
-			if err != nil {
-				t.Fatalf("Parse(%q) = %v", markdown, err)
-			}
-			if read := test.place.holding(paragraph(text("a "), code(test.row.reads))); !back.Equal(read) {
-				got, _ := back.JSON()
-				wantJSON, _ := read.JSON()
-				t.Fatalf("%q reads back otherwise\n got: %s\nwant: %s", markdown, got, wantJSON)
-			}
-			if misread, err := NewMisread(empty, tree); err != nil || misread != "" {
-				t.Fatalf("NewMisread() = %q, %v, want the write to read back as written", misread, err)
-			}
+			roundTrip(t,
+				test.place.holding(paragraph(text("a "), code(test.row.value))),
+				test.place.written(test.row.line),
+				test.place.holding(paragraph(text("a "), code(test.row.reads))),
+			)
 		})
 	}
 
 	// A line holding one HTML tag is joined in a container as anywhere; a later line no pattern
-	// matches is written as a lazy continuation line, as before.
+	// matches is written as a lazy continuation line.
 	tagged := func(container func(...*Node) *Node, words, value, after string) *Node {
 		return doc(container(paragraph(text(words), code(value), text(after))))
 	}
@@ -162,31 +171,13 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	} {
 		t.Run("a tag line in "+test.name, func(t *testing.T) {
 			t.Parallel()
-			markdown, err := Render(test.tree)
-			if err != nil {
-				t.Fatalf("Render() = %v", err)
-			}
-			if markdown != test.markdown {
-				t.Fatalf("Render() = %q, want %q", markdown, test.markdown)
-			}
-			back, err := Parse(markdown)
-			if err != nil {
-				t.Fatalf("Parse(%q) = %v", markdown, err)
-			}
-			if !back.Equal(test.reads) {
-				got, _ := back.JSON()
-				want, _ := test.reads.JSON()
-				t.Fatalf("%q reads back otherwise\n got: %s\nwant: %s", markdown, got, want)
-			}
-			if misread, err := NewMisread(empty, test.tree); err != nil || misread != "" {
-				t.Fatalf("NewMisread() = %q, %v, want the write to read back as written", misread, err)
-			}
+			roundTrip(t, test.tree, test.markdown, test.reads)
 		})
 	}
 
 	// Code holding a blank line is written as it was: no line ending of it is joined, and a line
-	// holding one HTML tag is still written behind the quote's prefix. These bytes are this
-	// writer's; the browser editor's writer keeps its own.
+	// holding one HTML tag is written behind the quote's prefix. These bytes are this writer's; the
+	// browser editor's writer keeps its own.
 	for _, test := range []struct{ name, value, markdown string }{
 		{"text", "b\n\nc", "> a `b\n\nc`\n"},
 		{"a heading's marker", "b\n\n# c", "> a `b\n\n# c`\n"},

@@ -31,17 +31,26 @@
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
-import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
+import { cellAround } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
-import { type Clipboard, pasteHtml, pastePlainText, placeCaret, withDomGlobals } from "./paste";
+import {
+  type Clipboard,
+  pasteHtml,
+  pastePlainText,
+  placeCaret,
+  selectCells,
+  tableRows,
+  withDomGlobals,
+} from "./paste";
 
-/** A table whose short rows the editor holds as written once `setMarkdown` has loaded it. */
-interface ShortRowTable {
+/** A table a test loads with `setMarkdown`, which keeps its short rows as written, and what the
+ *  editor's repair makes of it. */
+interface TableFixture {
   name: string;
   markdown: string;
   /** The cells each row holds as loaded. */
@@ -53,28 +62,30 @@ interface ShortRowTable {
 const header = (...texts: string[]) => texts.map((text) => `table_header:${text}`);
 const row = (...texts: string[]) => texts.map((text) => `table_cell:${text}`);
 
-const ONE_MISSING_CELL: ShortRowTable = {
+const ONE_MISSING_CELL: TableFixture = {
   loaded: [2, 2, 1, 2],
   markdown: "| h1 | h2 |\n| --- | --- |\n| a | b |\n| x |\n| c | d |\n",
   name: "a row missing one cell",
   repaired: [header("h1", "h2"), row("a", "b"), row("x", ""), row("c", "d")],
 };
 
-const TWO_ADJACENT_MISSING_CELLS: ShortRowTable = {
+const TWO_ADJACENT_MISSING_CELLS: TableFixture = {
   loaded: [3, 3, 1, 3],
   markdown: "| h1 | h2 | h3 |\n| --- | --- | --- |\n| a | b | c |\n| x |\n| d | e | f |\n",
   name: "a row missing two adjacent cells",
   repaired: [header("h1", "h2", "h3"), row("a", "b", "c"), row("x", "", ""), row("d", "e", "f")],
 };
 
-const TWO_SHORT_ROWS: ShortRowTable = {
+const TWO_SHORT_ROWS: TableFixture = {
   loaded: [2, 2, 1, 1, 2],
   markdown: "| h1 | h2 |\n| --- | --- |\n| a | b |\n| x |\n| y |\n| c | d |\n",
   name: "two short rows one after the other",
   repaired: [header("h1", "h2"), row("a", "b"), row("x", ""), row("y", ""), row("c", "d")],
 };
 
-const TABLES: ShortRowTable[] = [ONE_MISSING_CELL, TWO_ADJACENT_MISSING_CELLS, TWO_SHORT_ROWS];
+/** The tables whose short rows the editor holds as written once `setMarkdown` has loaded them,
+ *  each with its rows after an edit of the table (`editTheTable`) as `repaired`. */
+const TABLES: TableFixture[] = [ONE_MISSING_CELL, TWO_ADJACENT_MISSING_CELLS, TWO_SHORT_ROWS];
 
 /** The document's second table, a full one: the clipboard is copied from it, and one paste
  *  lands in its cell `1`. */
@@ -156,27 +167,18 @@ function cellsAndText({ editor, yjsDocument }: Blocks) {
   return { editor: read(editor), yjsDocument: read(yjsDocument) };
 }
 
-/** Each row of `table`, each cell as its type and its text. */
-function rowsOf(table: ProseMirrorNode): string[][] {
-  const rows: string[][] = [];
-  table.forEach((tableRow) => {
-    rows.push(tableRow.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
-  });
-  return rows;
-}
-
 /** Each row of `doc`'s first table, each cell as its type and its text. */
 function firstTable(doc: ProseMirrorNode): string[][] {
   const table = doc.firstChild;
   if (table?.type.spec.tableRole !== "table") throw new Error("the document opens with no table");
-  return rowsOf(table);
+  return tableRows(table);
 }
 
-/** Each table among `doc`'s blocks, as its rows (`rowsOf`). */
+/** Each table among `doc`'s blocks, as its rows (`tableRows`). */
 function tablesOf(doc: ProseMirrorNode): string[][][] {
   const tables: string[][][] = [];
   doc.forEach((block) => {
-    if (block.type.spec.tableRole === "table") tables.push(rowsOf(block));
+    if (block.type.spec.tableRole === "table") tables.push(tableRows(block));
   });
   return tables;
 }
@@ -212,9 +214,7 @@ async function theClipboard(): Promise<Required<Clipboard>> {
     ({ handle, view }) => {
       handle.setMarkdown(SECOND_TABLE);
       const doc = view.state.doc;
-      view.dispatch(
-        view.state.tr.setSelection(new CellSelection(cellHolding(doc, "1"), cellHolding(doc, "6")))
-      );
+      selectCells(view, cellHolding(doc, "1").pos, cellHolding(doc, "6").pos);
       const clipboardData = new window.DataTransfer();
       withDomGlobals(DOM_GLOBALS, () =>
         view.dom.dispatchEvent(
@@ -256,7 +256,7 @@ interface Run {
  * (`pasteHtml`), with the caret at the end of `target`'s text.
  */
 async function paste(
-  table: ShortRowTable,
+  table: TableFixture,
   target: Target,
   clipboard: Required<Clipboard>,
   repaired: boolean
@@ -377,17 +377,9 @@ test("two short rows that one transaction inserts above a full table's body rows
   );
 });
 
-/** A table that a deletion from the paragraph before it into its first header cell cuts. */
-interface CutTable {
-  name: string;
-  markdown: string;
-  /** The cells each row of the table holds as loaded. */
-  loaded: number[];
-  /** Each row of the table after the deletion, each cell as its type and its text. */
-  repaired: string[][];
-}
-
-const CUT_TABLES: CutTable[] = [
+/** Tables that a deletion from the paragraph before each into its first header cell cuts, each
+ *  with its rows after the deletion as `repaired`. */
+const CUT_TABLES: TableFixture[] = [
   {
     loaded: [2, 2],
     markdown: "Intro QQ\n\n| ZZNext | b |\n| --- | --- |\n| c | d |\n",

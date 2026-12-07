@@ -32,20 +32,29 @@ type cutRow struct {
 	cells int
 }
 
-// keepStart and keepEnd record a boundary row while its remainder is built, and keepHeader the
-// empty header row that stands for original, a header row the splice removed.
-func (rows *CutRows) keepStart(node, out *Node) {
+// keep records out, the remainder a splice builds of node, where node is a row: the boundary row
+// at its range's start (CutRows.start) or end (CutRows.end).
+func (c *cutRow) keep(node, out *Node) {
 	if isTableRow(node) {
-		rows.start = cutRow{row: out, cells: len(node.Children)}
+		*c = cutRow{row: out, cells: len(node.Children)}
 	}
 }
 
-func (rows *CutRows) keepEnd(node, out *Node) {
-	if isTableRow(node) {
-		rows.end = cutRow{row: out, cells: len(node.Children)}
+// shortened is the row the splice built, where it holds fewer cells than the row it was built
+// from held, and nil otherwise.
+func (c cutRow) shortened() *Node {
+	if c.row == nil || len(c.row.Children) >= c.cells {
+		return nil
 	}
+	return c.row
 }
 
+func isTableRow(node *Node) bool {
+	return node.Type == "table_row" || node.Type == "table_header_row"
+}
+
+// keepHeader records the empty header row that stands for original, a header row the splice
+// removed.
 func (rows *CutRows) keepHeader(original, header *Node) {
 	rows.header = cutRow{row: header, cells: len(original.Children)}
 }
@@ -737,8 +746,8 @@ func joinSiblingsAtBoundary(doc *Node, parentPath, leftPath, rightPath []int, me
 	}
 	children = append(children, outParent.Children[rightIndex+1:]...)
 	outParent.Children = children
-	cut.keepStart(parent, outParent)
-	cut.keepEnd(parent, outParent)
+	cut.start.keep(parent, outParent)
+	cut.end.keep(parent, outParent)
 	if err := out.Validate(); err != nil {
 		return nil, false, err
 	}
@@ -771,7 +780,7 @@ func closeOpenSide(node *Node, path []int, replacement *Node, rows *CutRows) (*N
 	out := cloneNode(node)
 	out.Children = out.Children[:index]
 	out.Children = append(out.Children, child)
-	rows.keepStart(node, out)
+	rows.start.keep(node, out)
 	return out, true
 }
 
@@ -793,7 +802,7 @@ func closeSideRemainder(node *Node, path []int, rows *CutRows) *Node {
 		out.Children = append(out.Children, cloneNode(sibling))
 	}
 	if out = normalizeCut(out, node, rows); out != nil {
-		rows.keepEnd(node, out)
+		rows.end.keep(node, out)
 	}
 	return out
 }
@@ -825,7 +834,7 @@ func beforeRange(node *Node, path []int, textblockStart, cut int, rows *CutRows)
 		return nil, nil
 	}
 	out = normalizeCut(out, node, rows)
-	rows.keepStart(node, out)
+	rows.start.keep(node, out)
 	return out, nil
 }
 
@@ -856,7 +865,7 @@ func afterRange(node *Node, path []int, textblockStart, cut int, rows *CutRows) 
 		return nil, nil
 	}
 	out = normalizeCut(out, node, rows)
-	rows.keepEnd(node, out)
+	rows.end.keep(node, out)
 	return out, nil
 }
 

@@ -410,37 +410,36 @@ func marksInNodes(nodes []*Node) []MarkRef {
 // table keeps each column's alignment. The shared write budget refuses excessive padding before
 // any empty cells are allocated. Blocks outside first through last are not walked or cloned.
 func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
-	rows := cutRows{cut.start.shortened(), cut.end.shortened(), cut.header.shortened()}
+	rows := shortenedRows{cut.start.shortened(), cut.end.shortened(), cut.header.shortened()}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
 	for index := first; index <= last && index < len(out.Children); index++ {
 		block := cloneFollowing(out.Children[index], &rows)
-		var paddingErr error
-		Walk(block, func(node *Node) bool {
-			if node.Type == "table" {
-				paddingErr = padTable(node, rows, budget)
-			}
-			return paddingErr == nil
-		})
-		if paddingErr != nil {
-			return nil, paddingErr
+		if err := padTables(block, rows, budget); err != nil {
+			return nil, err
 		}
 		out.Children[index] = block
 	}
 	return out, nil
 }
 
-// shortened is the row the splice built, where it holds fewer cells than the row it was built
-// from held, and nil otherwise.
-func (c cutRow) shortened() *Node {
-	if c.row == nil || len(c.row.Children) >= c.cells {
-		return nil
+// padTables pads node, where it is a table, and else each table inside it, in document order
+// (padTable), and stops at the first refusal. It does not look inside a table, which holds none:
+// each cell of a valid table holds exactly one paragraph (validateNode).
+func padTables(node *Node, rows shortenedRows, budget *WriteBudget) error {
+	if node.Type == "table" {
+		return padTable(node, rows, budget)
 	}
-	return c.row
+	for _, child := range node.Children {
+		if err := padTables(child, rows, budget); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cloneFollowing is cloneNode of node, pointing each of rows it copies at its copy.
-func cloneFollowing(node *Node, rows *cutRows) *Node {
-	if *rows == (cutRows{}) {
+func cloneFollowing(node *Node, rows *shortenedRows) *Node {
+	if *rows == (shortenedRows{}) {
 		return cloneNode(node)
 	}
 	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
@@ -455,26 +454,14 @@ func cloneFollowing(node *Node, rows *cutRows) *Node {
 	return out
 }
 
-func isTableRow(node *Node) bool {
-	return node.Type == "table_row" || node.Type == "table_header_row"
-}
+// shortenedRows is the rows of a table a splice cut and shortened (PadTables), nil for each it
+// did not.
+type shortenedRows [3]*Node
 
-// cutRows is the rows of a table a splice cut and shortened (PadTables), nil for each it did not.
-type cutRows [3]*Node
-
-func (rows cutRows) hold(row *Node) bool {
-	for _, cut := range rows {
-		if cut == row {
-			return true
-		}
-	}
-	return false
-}
-
-// padTable pads table's short rows in place (PadTables). Of the rows cut holds that need cells,
-// the last takes them at its start when it is the table's first row or follows the first of them,
-// as fixTables places a row it cut; every other row takes its cells at its end.
-func padTable(table *Node, cut cutRows, budget *WriteBudget) error {
+// padTable pads table's short rows in place (PadTables). Of the rows shortened holds that need
+// cells, the last takes them at its start when it is the table's first row or follows the first of
+// them, as fixTables places a row it cut; every other row takes its cells at its end.
+func padTable(table *Node, shortened shortenedRows, budget *WriteBudget) error {
 	widths := make([]int, len(table.Children))
 	width := 0
 	var widest *Node
@@ -495,7 +482,7 @@ func padTable(table *Node, cut cutRows, budget *WriteBudget) error {
 	}
 	firstCut, lastCut := -1, -1
 	for index, row := range table.Children {
-		if widths[index] < width && cut.hold(row) {
+		if widths[index] < width && slices.Contains(shortened[:], row) {
 			if firstCut < 0 {
 				firstCut = index
 			}
