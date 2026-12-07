@@ -121,9 +121,11 @@ func IsUniqueViolation(err error) bool {
 // between dials: what this bounds is dials in flight, not connections held.
 const listenerPoolSize = 1
 
-// workPoolSize bounds WorkPool: four connections of its own, which never borrow request
-// capacity.
-const workPoolSize = 4
+// WorkPoolSize bounds WorkPool: four connections of its own, which never borrow request
+// capacity. The grant-log route builds fewer pages than this at once (api's grantLogPageBound,
+// which Register holds to at most WorkPoolSize-1), so pages always leave the audit exporter a
+// work connection.
+const WorkPoolSize = 4
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from
 // the shared pool's own configuration and hijacked, so it holds no connection of the shared pool
@@ -183,7 +185,7 @@ func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 }
 
 // WorkPool returns the Store's one pool for work beside the requests: the audit exporter, an
-// audit projection's fills, the audit facts backfill and the grant-log read. Its workPoolSize
+// audit projection's fills, the audit facts backfill and the grant-log read. Its WorkPoolSize
 // connections never borrow request capacity. Copying the request pool's configuration keeps its
 // connection hooks, sign-in and session defaults.
 func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
@@ -199,7 +201,7 @@ func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
 		return s.work, nil
 	}
 	config := s.Pool.Config().Copy()
-	config.MaxConns = workPoolSize
+	config.MaxConns = WorkPoolSize
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	// The pool outlives the request that first asks for it, as listenerPool does.

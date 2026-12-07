@@ -5,7 +5,7 @@
 @@ -201,5 +201,6 @@
  	config := s.Pool.Config().Copy()
 +	config.BeforeConnect = nil
- 	config.MaxConns = workPoolSize
+ 	config.MaxConns = WorkPoolSize
  	config.MinConns = 0
  	config.MinIdleConns = 0
  	// The pool outlives the request that first asks for it, as listenerPool does.

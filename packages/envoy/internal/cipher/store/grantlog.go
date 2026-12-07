@@ -181,6 +181,14 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 // row's ID, and has read the period whole when a page comes back short. A limit of zero or less
 // is refused (ErrGrantLogLimit): a quarter's audit rows are more than one answer should hold, so
 // the size of the page is the caller's to state and not this read's to guess.
+//
+// It holds a work connection (WorkPool) only while it reads the page's rows: it scans every row,
+// closes the rows, which gives the connection back to the pool, and only then projects each
+// event. The projection parses and writes each row's detail whole, so it is most of the page's
+// work for a row of megabytes, and a page that projects with no connection held leaves that
+// connection to the audit exporter meanwhile. The answer and its order are those of projecting
+// each row as it is read. The grant-log route bounds how many pages of one process read at once
+// (api's grantLogPageBound, at most WorkPoolSize-1), so pages never hold every work connection.
 func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEvent, error) {
 	if q.Limit <= 0 {
 		return nil, fmt.Errorf("%w: %d", ErrGrantLogLimit, q.Limit)
@@ -214,12 +222,19 @@ func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEv
 			}
 		}
 		ev.Raw = json.RawMessage(raw)
-		if ev, err = ev.projected(); err != nil {
-			return nil, fmt.Errorf("store: the grant log's audit row %d: %w", ev.ID, err)
-		}
 		events = append(events, ev)
 	}
-	return events, rows.Err()
+	// Every row is read: closing the rows gives the work connection back before any projection.
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range events {
+		if events[i], err = events[i].projected(); err != nil {
+			return nil, fmt.Errorf("store: the grant log's audit row %d: %w", events[i].ID, err)
+		}
+	}
+	return events, nil
 }
 
 // projected is ev as a record projection answers and logs it: the reason the session signed and

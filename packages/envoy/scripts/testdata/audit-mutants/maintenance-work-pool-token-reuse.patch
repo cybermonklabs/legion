@@ -22,6 +22,6 @@
 +			return nil
 +		}
 +	}
- 	config.MaxConns = workPoolSize
+ 	config.MaxConns = WorkPoolSize
  	config.MinConns = 0
  	config.MinIdleConns = 0
