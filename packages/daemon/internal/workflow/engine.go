@@ -411,6 +411,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:
 		return e.closeChecksRead(ctx, tx, fact)
+	case intake.MergeSnapshotRead:
+		return e.mergeSnapshotRead(ctx, tx, fact)
 	case intake.DispatchResultChanged:
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
