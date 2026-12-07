@@ -1123,6 +1123,8 @@ What each part is for:
   A catch-up released by an older daemon has no such record.
   Its line uses `legacyPacing: true` and preserves its stored release time and turns.
   It omits class, queue, pre-turn counts, priority fields and `joinedAt`.
+  A missing turn count means zero, so a zero-turn copy written by the previous daemon logs no wait.
+  The line keeps `turnLate` when the stored turn delay plus the time until publication exceeds one pacing interval.
   A message wake released more than 45 minutes after its message mark logs a warning with `lateForMessage`.
 
   The arithmetic behind the defaults: 8

@@ -37,6 +37,8 @@ The catch-up notice keeps its release metadata through delayed or retried public
 
 The log of an older daemon's already-released catch-up uses `legacyPacing: true` and keeps its stored time and turns.
 It omits unavailable class, queue, pre-turn counts, priority metadata and `joinedAt`.
+An absent turn count reads as zero, so a zero-turn copy written by the previous daemon logs no wait.
+The legacy line keeps `turnLate` when the stored turn delay plus the time until publication exceeds one pacing interval.
 The class and queue rules change no rate or burst.
 An operator's direct retry of a launch that still waits runs immediately.
 

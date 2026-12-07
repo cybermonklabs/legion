@@ -13,6 +13,8 @@ body: |-
   Catch-up logs keep that release record when publication is delayed or retried.
   On publications soon after an upgrade, `legacyPacing` marks catch-ups released by the previous daemon.
   These lines keep the stored release time and turn count and omit the class and priority fields that the previous daemon did not store.
+  A missing turn count means zero, as in the previous release, so an old re-held zero-turn catch-up logs no wait.
+  Legacy catch-up lines keep `turnLate`, calculated from the stored turn delay and the time until publication.
 time: 2026-12-06T16:10:22Z
 custom:
   Issue: pr7580

@@ -13400,6 +13400,8 @@ each issue's pod (every role of it alike) and the image probe's.
     A catch-up already released by an older daemon has no full turn record.
     Its line names `legacyPacing: true` and keeps the stored `letOutAt` and `turnsWaited`.
     It omits class, queue, priority observations, pre-turn counts and `joinedAt` instead of inferring them from the current issue.
+    A missing turn count means zero, so a zero-turn copy written by the previous daemon logs no wait.
+    The line also keeps `turnLate` when the stored turn delay plus the time until publication exceeds one pacing interval.
 
 - **AskGate's time limit** is the operator's too.
   Every pod loads pi-envoy, whose AskGate reviews each gated write that a role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands).
