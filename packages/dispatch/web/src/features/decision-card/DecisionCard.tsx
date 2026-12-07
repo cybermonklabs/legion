@@ -596,10 +596,11 @@ function DecisionActs({
       )}
       {/* A Change a reload kept is the decision's, whether or not its form is open. One that
           was not sent offers Retry under its own key, since nothing of it went out, held while
-          any write of the decision is out; one Dispatch has not confirmed may have been posted,
-          so its Send is a new comment, as the form's is (`useChangeSend`), and the form opens to
-          show how that send goes. Its Discard holds as its Send does. Where Dispatch refused the
-          card's own Retry of it, either says Dispatch's words of why (`keptNote`). */}
+          any write of the decision is out; where Dispatch refused that Retry, the line says
+          Dispatch's words of why (`keptNote`), and its Retry goes under a new key. One Dispatch
+          has not confirmed may have been posted, so its Send is a new comment, as the form's is
+          (`useChangeSend`), and the form opens to show how that send goes. Its Discard holds as
+          its Send does. */}
       {change?.kept === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           {change.kept.refusal instanceof SendInterruptedError ? (
@@ -613,14 +614,10 @@ function DecisionActs({
             <>
               <QueryError
                 alert={change.kept.alert}
-                message={
-                  change.kept.refused === undefined
-                    ? stoppedWriteNote(stopped.change, stopped.change_done, {
-                        anew: stopped.change_anew,
-                        stopped: change.kept.refusal,
-                      })
-                    : keptNote(change.kept, stopped.change, stopped.change_done)
-                }
+                message={stoppedWriteNote(stopped.change, stopped.change_done, {
+                  anew: stopped.change_anew,
+                  stopped: change.kept.refusal,
+                })}
               />
               {change.kept.body === undefined ? null : (
                 <button

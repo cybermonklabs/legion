@@ -188,12 +188,13 @@ export function dismissStoppedText(
 }
 
 /** What the page says about a press a reload ended without Dispatch's verdict, read back from
- *  the body of the request it was kept as (`body`, `undefined` where it names none): that it was
- *  not sent, or that Dispatch has not confirmed it and it may have been made, and what its Retry
- *  does - the same press asked again under its own key (`keptNote`, by its `method`). */
+ *  the body of the request it was kept as (`body`, `undefined` where it names none), as
+ *  `keptNote` says it: that it was not sent, or that Dispatch has not confirmed it and it may
+ *  have been made, and what its Retry does, by its `method` and `refusal`; or, where Dispatch
+ *  refused the list's own Retry of it (`refused`), Dispatch's words of why. */
 export function dismissKeptText(
   body: Partial<InboxDismissRequest> | undefined,
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal">
+  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">
 ): string {
   return keptNote(kept, dismissalOf(body?.threads?.length, body?.restore === true), DISMISS_MADE);
 }
@@ -281,8 +282,8 @@ export interface InboxDismiss {
   readonly refusal: string | undefined;
   /** A press of this list's view a reload ended without Dispatch's verdict, which the list shows
    *  while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what it says - not
-   *  sent, or not confirmed - and its Retry, under its own key, and Discard; `undefined` while
-   *  none is kept. */
+   *  sent, not confirmed, or Dispatch's refusal of the list's own Retry of it - and its Retry and
+   *  Discard; `undefined` while none is kept. */
   readonly kept: KeptNote | undefined;
   /** Dismisses, or restores, the rows one press names, which are `pending` from the press until
    *  Dispatch has decided it. No press is dropped: one made while another of the list's presses,
@@ -304,7 +305,7 @@ export interface InboxDismiss {
  * Each press is the view's it was made in (`dismiss:inbox` for a dismissal, `dismiss:dismissed`
  * for a move back): a list drawn for that view (`show`) takes up a press of it a reload ended
  * without Dispatch's verdict, says it was not sent, or that Dispatch has not confirmed it, and
- * offers Retry under its own key and Discard (`kept`). A list drawn for no view takes none.
+ * offers Retry and Discard (`kept`). A list drawn for no view takes none.
  */
 export function useInboxDismiss({
   onSettled,

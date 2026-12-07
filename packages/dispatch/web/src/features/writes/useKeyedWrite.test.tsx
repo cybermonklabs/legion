@@ -1936,7 +1936,7 @@ test("a kept stopped write the store holds no request of is no kept write of the
 // itself (`onKeptError`) has the store let the refused write go before it does, so Pending
 // changes holds no row of it to say it again; a surface that names no `onKeptError` says it in its
 // kept note (`KeptSurfaceWrite.refused`), and the row stays in Pending changes.
-test("a kept write's Retry that Dispatch refuses leaves the store where the surface says the refusal, and stays where it does not", async () => {
+test("a kept write's Retry that Dispatch refuses leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise

@@ -25,8 +25,8 @@ export interface AskSnoozeWrite {
   failed: boolean;
   /** A snooze of this ask a reload ended without Dispatch's verdict, which the control drawn for
    *  the ask shows while it is drawn, as Pending changes does too (`KeyedWriteResult.kept`): what
-   *  it says - not sent, or not confirmed - and its Retry and Discard; `undefined` while none is
-   *  kept. */
+   *  it says - not sent, not confirmed, or Dispatch's refusal of the control's own Retry of it -
+   *  and its Retry and Discard; `undefined` while none is kept. */
   kept: KeptNote | undefined;
   /** True while a save of this ask is out: the Inbox's own, or one no control of it pressed
    *  (`KeyedWriteResult.keptPending`). */
@@ -139,10 +139,11 @@ export function AskSnoozeWritesProvider({ children }: { children: ReactNode }): 
 /**
  * The snooze write of `askId` in the Inbox around the control (`AskSnoozeContext`), with what the
  * control reads of the ask's snoozes beside it (`snooze:<ask id>`, `useInboxSubject`): a save a
- * reload ended without Dispatch's verdict, which it says - not sent, or not confirmed - with
- * Retry and Discard (`kept`), beside its row in Pending changes; and one no control of the Inbox
- * pressed that is out - a reload's resume, Pending changes' Retry, the control's own Retry of a
- * kept one - which holds the control as its own does, with its direction read from its request.
+ * reload ended without Dispatch's verdict, which it says - not sent, not confirmed, or Dispatch's
+ * refusal of the control's own Retry of it - with Retry and Discard (`kept`), beside its row in
+ * Pending changes; and one no control of the Inbox pressed that is out - a reload's resume,
+ * Pending changes' Retry, the control's own Retry of a kept one - which holds the control as its
+ * own does, with its direction read from its request.
  * No snooze control draws a late state (the shell's Pending changes says a late save), so no
  * control takes the Inbox's save as its own live one.
  */

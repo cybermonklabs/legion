@@ -40,7 +40,6 @@ import {
   decisionBlockId,
   keptDecisions,
 } from "../decision-card/change-anchor";
-import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
   fieldAfterChangeError,
   useChangeField,
@@ -53,7 +52,7 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -359,22 +358,19 @@ function DecisionControls({
       {kept !== undefined ? (
         // One sentence, as every answer of the page is (R22): not sent, with Retry, which sends
         // what never went out; or not confirmed, with Send, a new comment, since the first may
-        // have been posted; or, where Dispatch refused the line's own Retry, Dispatch's words of
-        // why (`KeptSurfaceWrite.refused`), with the same controls. A line a reader acts on, as
-        // the open form is, so its controls take the tab order while it is drawn. Its Retry and
-        // Discard hold as its Send does, so a kept Change never goes out beside another write of
-        // the decision, and this line never drops one whose replacement is about to go out.
+        // have been posted; or, where Dispatch refused that Retry, Dispatch's words of why
+        // (`KeptSurfaceWrite.refused`), with the same Retry, which makes it again under a new key.
+        // A line a reader acts on, as the open form is, so its controls take the tab order while
+        // it is drawn. Its Retry and Discard hold as its Send does, so a kept Change never goes
+        // out beside another write of the decision, and this line never drops one whose
+        // replacement is about to go out.
         <div
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
             {kept.refused !== undefined
-              ? keptNote(
-                  kept,
-                  DECISION_ACT_WORDS.stopped.change,
-                  DECISION_ACT_WORDS.stopped.change_done
-                )
+              ? refusedRetryNote(kept.refused)
               : kept.refusal instanceof SendInterruptedError
                 ? ANSWER_LINES.change_interrupted
                 : ANSWER_LINES.change_not_confirmed}

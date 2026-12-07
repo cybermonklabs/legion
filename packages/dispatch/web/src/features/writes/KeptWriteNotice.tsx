@@ -36,9 +36,9 @@ export function KeptWriteNotice({
 }
 
 /** A kept write as a control's own hook reads it for the subject it controls (`useAskHandOn`,
- *  `useAskSnooze`, `useInboxDismiss`): what the control says of it - not sent, or not confirmed -
- *  whether that note is an `alert` (the control's own Retry ended in this page), and its Retry,
- *  under its own key, and Discard. */
+ *  `useAskSnooze`, `useInboxDismiss`): what the control says of it (`keptNote`) - not sent, not
+ *  confirmed, or Dispatch's refusal of the control's own Retry of it - whether that note is an
+ *  `alert` (the control's own Retry ended in this page), and its Retry and Discard. */
 export interface KeptNote {
   readonly alert: boolean;
   readonly discard: () => void;
