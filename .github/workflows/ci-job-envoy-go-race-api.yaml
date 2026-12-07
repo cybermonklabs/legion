@@ -32,7 +32,7 @@ env:
   # wrapper, which records its CPU time and each Postgres server's checkpoint counters around it;
   # go vet, list and build ignore -exec, and the ceiling check's go run runs its program through it
   # unchanged.
-  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
@@ -169,7 +169,7 @@ jobs:
               exit 1
             fi
           done
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1

@@ -16,13 +16,16 @@
 // decimal, but for each run of eight or more printable ASCII bytes, which reads as one Go string
 // literal, as a text value does), the result formats and the row limit; each Bind the client never
 // executes; each FunctionCall; and the length and SHA-256 of each COPY's data, whatever messages
-// carried it. It changes no byte it forwards. Once the copy has exited and every connection through
-// the proxy has closed, Run compares the two modes' value lines exactly, and their records, each
-// normalized (Normalize) and with each version-4 UUID read as <uuidN>, N the order in which that
-// UUID first appears in its connection, as the sorted multiset of each connection's sequence, since
-// connections that run beside each other can open in either order. A UUID of any other version, or
-// one a letter or digit adjoins, is compared as it is. No record is omitted and no repetition
-// collapsed.
+// carried it. Of a session the server refuses after authentication, which asks for no work, it
+// records the database and user the client asked for and each error's SQLSTATE and message
+// (recordRefusal). It changes no byte it forwards. Once the copy has exited and every connection
+// through the proxy has closed, Run compares the two modes' value lines exactly, and their records,
+// each normalized (Normalize) and with each version-4 UUID read as <uuidN>, N the order in which
+// that UUID first appears in its connection, as the sorted multiset of each connection's sequence,
+// since connections that run beside each other can open in either order; and it requires the
+// refused sessions' records in the same order in both modes (refusals). A UUID of any other
+// version, or one a letter or digit adjoins, is compared as it is. No record is omitted and no
+// repetition collapsed.
 // Any difference fails the test, naming the first value or record that differs and both modes'
 // text; so does a copy that fails, prints no value, or, with the recorder set, records no span of
 // a helper the scenario names.

@@ -42,7 +42,7 @@ env:
   # Every go test of these jobs, the scripts' among them, runs each test binary through the
   # wrapper, which records its CPU time and each Postgres server's checkpoint counters around it,
   # read with the pg-counters each job builds first; go vet, list and build ignore -exec.
-  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
@@ -112,7 +112,7 @@ jobs:
       - name: Build pg-counters for envoy-go-legs
         run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
         working-directory: packages/envoy
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -154,7 +154,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1
@@ -296,7 +296,7 @@ jobs:
         run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
         working-directory: packages/envoy
       # No sampler: nothing but the rows that a load on the runner can fail may load this runner.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -323,7 +323,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start --alone "postgres=${{ job.services.postgres.id }}:5432"
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1
@@ -459,7 +459,7 @@ jobs:
       - name: Build pg-counters for envoy-go-race-impossible
         run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
         working-directory: packages/envoy
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -496,7 +496,7 @@ jobs:
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
       # The step below runs on two servers, so its readings name both: the service through
       # BROKER_TEST_DATABASE_URL, and the Postgres started above through PG_STAT_STATEMENTS_URL.
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1
@@ -610,7 +610,7 @@ jobs:
       - name: Build pg-counters for envoy-go-skips
         run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
         working-directory: packages/envoy
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -635,7 +635,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}" }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1
@@ -782,7 +782,7 @@ jobs:
       - name: Build pg-counters for envoy-go-natslive
         run: go build -o "$RUNNER_TEMP/pg-counters" ./testdbcost/pgcounters
         working-directory: packages/envoy
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
         timeout-minutes: 1
@@ -822,7 +822,7 @@ jobs:
         timeout-minutes: 5
         env: { ROUND_TRIPS_MODE: "${{ inputs.round-trips }}", ROUND_TRIPS_EVERY: 1s }
         run: .github/scripts/postgres-roundtrips.sh start "postgres=${{ job.services.postgres.id }}:5432"
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1

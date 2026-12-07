@@ -62,7 +62,7 @@ env:
   # server are as before, and the twobuild tests start those releases' binaries themselves, not
   # through go; a go run (the ceiling check's, the connections step's) runs its program through
   # the wrapper unchanged.
-  # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+  # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
@@ -283,7 +283,7 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The service is the Go step's alone: the browser steps below run on the harness's own
       # Postgres, so the readings bound the Go step.
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         if: inputs.dispatch_two_builds_go == 'true'
         continue-on-error: true
@@ -555,7 +555,7 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1

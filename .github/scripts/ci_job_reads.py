@@ -2918,7 +2918,7 @@ def harness_pool_reads(job):
 
 
 # The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
-# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+# envoy-go-checks (.github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary).
 GO_CPU_START = "Record the runner's facts and start its CPU sample"
 GO_CPU_REPORT = "Report the CPU time of each test binary"
 
@@ -2962,7 +2962,7 @@ def pg_counters_step(job, workflow=""):
 
 # The two steps of each wrapped job with a Postgres service that read that service right before
 # the job's first test and right after its last, so the job's record holds the log its service
-# wrote over its tests (.github/ci-notes/ci.md#each-jobs-own-service-over-its-tests). Both run
+# wrote over its tests (.github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests). Both run
 # SERVICE_READINGS, which reads with the wrapper's own reader and the job's pg-counters.
 SERVICE_BEFORE = "Read the service's counters before the tests"
 SERVICE_AFTER = "Read the service's counters after the tests"

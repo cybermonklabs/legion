@@ -292,7 +292,7 @@ func writeValues(b *strings.Builder, m *fields) {
 // textLiteral is text as a Go string literal with each single quote written \x27, so that no text
 // reads as part of an SQL literal, Normalize replaces only a generated suffix after an underscore
 // and a time in it, a number keeps its digits, and the comparison numbers a version-4 UUID in it.
-func textLiteral(text []byte) string {
+func textLiteral[T string | []byte](text T) string {
 	return strings.ReplaceAll(strconv.Quote(string(text)), "'", `\x27`)
 }
 

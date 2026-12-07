@@ -12,8 +12,9 @@ import (
 )
 
 // run is what one copy of the test binary gave in one mode: the value lines its scenario printed,
-// in order, and for each connection through the proxy the records of the work its client asked
-// for (session), raw.
+// in order, and for each connection through the proxy, in the order the proxies accepted them, the
+// records of the work its client asked for (session), or of a session the server refused after
+// authentication (recordRefusal), raw.
 type run struct {
 	mode        string
 	pid         int
@@ -158,14 +159,21 @@ func digit(c byte) bool { return '0' <= c && c <= '9' }
 
 func alphanumeric(c byte) bool { return digit(c) || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
-// sequences normalizes every record and sorts the per-connection sequences. Each version-4 UUID
-// in a connection's records reads <uuidN>, N the order in which that UUID first appears in the
-// connection, so a random id a run makes compares equal to the other run's in the same place, and
-// a connection that uses one id twice differs from one that uses two. It retains empty
-// connections, liveness queries and each repeated execution: no record is exempt from the
+// sequences normalizes every record and sorts the per-connection sequences (normalized). It retains
+// empty connections, liveness queries and each repeated execution: no record is exempt from the
 // comparison.
 func (r run) sequences() [][]string {
-	var sequences [][]string
+	sequences := r.normalized()
+	slices.SortFunc(sequences, slices.Compare)
+	return sequences
+}
+
+// normalized is each connection's records, normalized, in the order of r.connections. Each
+// version-4 UUID in a connection's records reads <uuidN>, N the order in which that UUID first
+// appears in the connection, so a random id a run makes compares equal to the other run's in the
+// same place, and a connection that uses one id twice differs from one that uses two.
+func (r run) normalized() [][]string {
+	sequences := make([][]string, 0, len(r.connections))
 	for _, records := range r.connections {
 		numbers := map[string]int{}
 		var sequence []string
@@ -174,7 +182,6 @@ func (r run) sequences() [][]string {
 		}
 		sequences = append(sequences, sequence)
 	}
-	slices.SortFunc(sequences, slices.Compare)
 	return sequences
 }
 
@@ -221,10 +228,13 @@ func normalizeRecord(record string, pid int, numbers map[string]int) string {
 
 func letterOrDigit(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
-// compare answers nil where set and unset printed the same value lines and their connections sent
-// the same multiset of normalized statement sequences, and otherwise an error naming the first
-// value line that differs, or the first statement where the nearest pair of differing connections
-// part, with both modes' text.
+// compare answers nil where set and unset printed the same value lines, their connections sent
+// the same multiset of normalized statement sequences, and their sessions the server refused
+// after authentication came in the same order (refusals), the order the proxies accepted them,
+// which holds only where a scenario opens its refused sessions one after another, as every
+// scenario does today; and otherwise an error naming the first value line that differs, the first
+// statement where the nearest pair of differing connections part, or the first refused session
+// out of its place, with both modes' text.
 func compare(set, unset run) error {
 	for i := range max(len(set.values), len(unset.values)) {
 		a, b := line(set.values, i), line(unset.values, i)
@@ -232,11 +242,17 @@ func compare(set, unset run) error {
 			return fmt.Errorf("value line %d differs between the modes:\n  recorder set:   %s\n  recorder unset: %s", i+1, a, b)
 		}
 	}
-	extraSet, extraUnset := difference(set.sequences(), unset.sequences())
-	if len(extraSet) == 0 && len(extraUnset) == 0 {
-		return nil
+	setConnections, unsetConnections := set.normalized(), unset.normalized()
+	setRefusals, unsetRefusals := refusals(setConnections), refusals(unsetConnections)
+	slices.SortFunc(setConnections, slices.Compare)
+	slices.SortFunc(unsetConnections, slices.Compare)
+	extraSet, extraUnset := difference(setConnections, unsetConnections)
+	if len(extraSet) != 0 && len(extraUnset) != 0 {
+		a, b, at := nearest(extraSet, extraUnset)
+		return fmt.Errorf("a connection sent other statements with the recorder set than its nearest with the recorder unset, from statement %d:\n  recorder set:   %s\n  recorder unset: %s\nthe connection with the recorder set:\n%s\nits nearest with the recorder unset:\n%s",
+			at+1, line(a, at), line(b, at), numbered(a, at), numbered(b, at))
 	}
-	if len(extraSet) == 0 || len(extraUnset) == 0 {
+	if len(extraSet) != 0 || len(extraUnset) != 0 {
 		mode, other, extra := set.mode, unset.mode, extraSet
 		if len(extraSet) == 0 {
 			mode, other, extra = unset.mode, set.mode, extraUnset
@@ -244,9 +260,31 @@ func compare(set, unset run) error {
 		return fmt.Errorf("with the recorder %s, %d connection(s) sent statements no connection sent with the recorder %s; first statement with the recorder %s: %s; with the recorder %s: <none>:\n%s",
 			mode, len(extra), other, mode, line(extra[0], 0), other, numbered(extra[0], 0))
 	}
-	a, b, at := nearest(extraSet, extraUnset)
-	return fmt.Errorf("a connection sent other statements with the recorder set than its nearest with the recorder unset, from statement %d:\n  recorder set:   %s\n  recorder unset: %s\nthe connection with the recorder set:\n%s\nits nearest with the recorder unset:\n%s",
-		at+1, line(a, at), line(b, at), numbered(a, at), numbered(b, at))
+	for i := range max(len(setRefusals), len(unsetRefusals)) {
+		a, b := line(setRefusals, i), line(unsetRefusals, i)
+		if a != b {
+			return fmt.Errorf("the sessions the server refused after authentication come in another order with the recorder set than with it unset, from refused session %d:\n  recorder set:   %s\n  recorder unset: %s", i+1, a, b)
+		}
+	}
+	return nil
+}
+
+// refusals is each record of a session the server refused after authentication (refusedPrefix) in
+// connections, as normalized gives them, in their order, the order the proxies accepted them. The
+// comparison of connections is a multiset, since connections that run beside each other reach a
+// proxy in no fixed order, and compare requires the two modes' refusals to be equal lists besides:
+// this order holds only where a scenario opens its refused sessions one after another, as every
+// scenario does today.
+func refusals(connections [][]string) []string {
+	var refused []string
+	for _, records := range connections {
+		for _, record := range records {
+			if strings.HasPrefix(record, refusedPrefix) {
+				refused = append(refused, record)
+			}
+		}
+	}
+	return refused
 }
 
 // line is lines[i] quoted, or <none> past its end.

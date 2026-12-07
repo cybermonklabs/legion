@@ -30,9 +30,13 @@ const (
 // byte in decimal; each authentication status code the server sent, and whether it sent
 // AuthenticationOk and a ReadyForQuery of a valid status; and how each read, write and close
 // ended (Ends), a short or malformed frame among them. It holds no message body, no startup
-// parameter, no password, no key and no address but loopback ports. No comparison reads it, and
-// nothing in it takes a connection out of one: a connection that sent no statement is compared as
-// an empty sequence whatever it says here.
+// parameter, no password, no key and no address but loopback ports. Of a session the server
+// refused after authentication alone, the proxy keeps the values of the startup message's database
+// and user parameters and each ErrorResponse's SQLSTATE and message, not here but as the
+// connection's records (recordRefusal), which the comparison reads; TrafficClass then says
+// refused_after_authentication, and RecordCount counts those records. No comparison reads the
+// diagnostic, and nothing in it takes a connection out of one: every other connection that sent
+// no statement is compared as an empty sequence whatever it says here, and its RecordCount is 0.
 //
 // StartupComplete says a whole non-probe startup packet was read, not that the server accepted it.
 // RecordCount is final only where HandlerComplete is true. FrontendFinished says session.finish
@@ -69,6 +73,7 @@ type connectionDiagnostic struct {
 	Ends                   []diagnosticEnd
 	frontend               [256]uint64
 	backend                [256]uint64
+	refused                bool
 }
 
 // startupDiagnostic is one startup packet the proxy read, by its code, the class of that code,
@@ -196,18 +201,22 @@ func (c *connection) diagnosticFinishSession(s *session) {
 	c.mu.Unlock()
 }
 
-// diagnosticFinish notes that the proxy's handler of the connection returned.
+// diagnosticFinish notes that the proxy's handler of the connection returned, and then records the
+// connection where it is a session the server refused after authentication (recordRefusal).
 func (c *connection) diagnosticFinish() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.diagnostic.HandlerComplete = true
+	c.recordRefusal()
 }
 
 // diagnosticServerWriter is the client as the server's bytes are copied to it: it reads the
 // server's message framing from each chunk and then writes that chunk to the client in one Write,
-// unchanged, buffering and splitting nothing. It keeps only the header of the message it is in and
-// the four bytes of an authentication status, and stops reading the framing, while it goes on
-// writing, at a length no message has.
+// unchanged, buffering and splitting nothing. It keeps only the header of the message it is in,
+// the four bytes of an authentication status and, from AuthenticationOk until a ReadyForQuery,
+// the body of each ErrorResponse of no more than refusalBodyLimit bytes, of which the connection
+// keeps the SQLSTATE and message alone (refusal.keepError); and it stops reading the framing,
+// while it goes on writing, at a length no message has.
 type diagnosticServerWriter struct {
 	io.Writer
 	c         *connection
@@ -218,6 +227,8 @@ type diagnosticServerWriter struct {
 	status    [4]byte
 	statusN   int
 	ready     bool
+	keeping   bool
+	errorBody []byte
 	disabled  bool
 }
 
@@ -232,7 +243,7 @@ func (w *diagnosticServerWriter) Write(data []byte) (int, error) {
 }
 
 // observe counts each server message data ends, reading its framing on from the messages earlier
-// chunks began.
+// chunks began, and hands the connection's refusal each ErrorResponse body it kept, once whole.
 func (w *diagnosticServerWriter) observe(data []byte) {
 	w.c.mu.Lock()
 	defer w.c.mu.Unlock()
@@ -253,6 +264,11 @@ func (w *diagnosticServerWriter) observe(data []byte) {
 			}
 			w.remaining, w.bodySize = length-4, length-4
 			w.statusN, w.ready = 0, false
+			w.keeping = w.header[0] == 'E' && d.AuthenticationOK && d.backend['Z'] == 0
+			if w.keeping && w.bodySize > refusalBodyLimit {
+				w.c.refusal.unreadable, w.keeping = true, false
+			}
+			w.errorBody = w.errorBody[:0]
 		}
 		n := int(min(uint64(len(data)), uint64(w.remaining)))
 		if w.header[0] == 'R' && w.statusN < len(w.status) {
@@ -261,12 +277,19 @@ func (w *diagnosticServerWriter) observe(data []byte) {
 		if w.header[0] == 'Z' && w.bodySize == 1 && n == 1 {
 			w.ready = data[0] == 'I' || data[0] == 'T' || data[0] == 'E'
 		}
+		if w.keeping {
+			w.errorBody = append(w.errorBody, data[:n]...)
+		}
 		data = data[n:]
 		w.remaining -= uint32(n)
 		if w.remaining != 0 {
 			continue
 		}
 		d.backend[w.header[0]]++
+		if w.keeping {
+			w.c.refusal.keepError(w.errorBody)
+			w.keeping = false
+		}
 		if w.header[0] == 'R' {
 			if w.statusN == len(w.status) {
 				code := binary.BigEndian.Uint32(w.status[:])
@@ -319,14 +342,23 @@ func diagnosticTypeCounts(counts *[256]uint64) map[string]uint64 {
 	return result
 }
 
-// logProxyDiagnostics logs, for each connection p accepted and in its order, one line
-// "setunset diag connection: mode=<mode> proxy=<proxyID> <JSON>" of what p observed of it
-// (connectionDiagnostic). It logs every connection, those that sent no statement among them, and
-// changes nothing the comparison reads.
+// logProxyDiagnostics logs, for each connection p accepted and in its order, its line of
+// diagnosticLines. It logs every connection, those that sent no statement among them, and changes
+// nothing the comparison reads.
 func logProxyDiagnostics(t *testing.T, mode string, proxyID int, p *proxy) {
 	t.Helper()
+	for _, line := range diagnosticLines(mode, proxyID, p) {
+		t.Log(line)
+	}
+}
+
+// diagnosticLines is, for each connection p accepted and in its order, one line
+// "setunset diag connection: mode=<mode> proxy=<proxyID> <JSON>" of what p observed of it
+// (connectionDiagnostic).
+func diagnosticLines(mode string, proxyID int, p *proxy) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	lines := make([]string, 0, len(p.connections))
 	for _, c := range p.connections {
 		c.mu.Lock()
 		d := &c.diagnostic
@@ -352,6 +384,9 @@ func logProxyDiagnostics(t *testing.T, mode string, proxyID int, p *proxy) {
 		if d.RecordCount > 0 {
 			d.TrafficClass = "recorded_operations"
 		}
+		if d.refused {
+			d.TrafficClass = "refused_after_authentication"
+		}
 		d.CompletionState = "framing_observation_ended"
 		switch {
 		case !d.HandlerComplete:
@@ -366,11 +401,12 @@ func logProxyDiagnostics(t *testing.T, mode string, proxyID int, p *proxy) {
 		encoded, err := json.Marshal(d)
 		c.mu.Unlock()
 		if err != nil {
-			t.Logf("setunset diag connection: mode=%s proxy=%d class=metadata_encoding_unknown", mode, proxyID)
+			lines = append(lines, "setunset diag connection: mode="+mode+" proxy="+strconv.Itoa(proxyID)+" class=metadata_encoding_unknown")
 			continue
 		}
-		t.Logf("setunset diag connection: mode=%s proxy=%d %s", mode, proxyID, encoded)
+		lines = append(lines, "setunset diag connection: mode="+mode+" proxy="+strconv.Itoa(proxyID)+" "+string(encoded))
 	}
+	return lines
 }
 
 // diagnosticRecordMalformed is whether record is session.malformed's record of a message that

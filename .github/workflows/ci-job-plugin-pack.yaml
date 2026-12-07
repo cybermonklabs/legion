@@ -219,7 +219,7 @@ jobs:
       # and each Postgres server's checkpoint counters around it; go vet, list and build ignore
       # -exec, and the ceiling check's go run runs its program through it unchanged. It is this
       # job's alone: the grant is per job, and plugin-pack's gate reads no wrapper.
-      # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
+      # why: .github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary
       GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
     steps:
@@ -302,7 +302,7 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
-      # why: .github/ci-notes/ci.md#each-jobs-own-service-over-its-tests
+      # why: .github/ci-notes/ci-database-cost.md#each-jobs-own-service-over-its-tests
       - name: Read the service's counters before the tests
         continue-on-error: true
         timeout-minutes: 1

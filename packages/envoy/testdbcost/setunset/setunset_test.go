@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -629,6 +630,154 @@ func TestTheProxyWritesTheTextInABinaryValueAsText(t *testing.T) {
 	}
 }
 
+// The databases the harness's tests ask for that no server holds, so that the server refuses each
+// session asking for one after authentication, with SQLSTATE 3D000.
+const (
+	absentDatabase      = "setunset_absent"
+	otherAbsentDatabase = "setunset_absent_other"
+)
+
+// serverUser is the user a pgx client of serverEnv's URL signs in as.
+func serverUser(t *testing.T) string {
+	t.Helper()
+	config, err := pgx.ParseConfig(os.Getenv(serverEnv))
+	if err != nil {
+		// The error can quote the URL's password, so none of it is printed.
+		t.Fatalf("%s does not parse as pgx's configuration", serverEnv)
+	}
+	return config.User
+}
+
+// refusedRecord is what the proxy records of a session asking for database as user that the server
+// refused after authentication, database being one that does not exist.
+func refusedRecord(database, user string) string {
+	return refusedPrefix + "database " + textLiteral(database) + ", user " + textLiteral(user) + `: SQLSTATE "3D000": ` + textLiteral(`database "`+database+`" does not exist`)
+}
+
+// connectRefused connects to the server at raw, a URL, asking for database, which does not exist,
+// and fails t unless the server refused the session for that, with SQLSTATE 3D000.
+func connectRefused(t *testing.T, raw, database string) {
+	t.Helper()
+	server, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse's error can quote the URL's password, so none of it is printed.
+		t.Fatal("the server's URL does not parse")
+	}
+	server.Path = "/" + database
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, server.String())
+	if err == nil {
+		conn.Close(ctx)
+	}
+	if refused := (*pgconn.PgError)(nil); !errors.As(err, &refused) || refused.Code != "3D000" {
+		t.Fatalf("connect to the database %s, which does not exist: %v; want the server's refusal, SQLSTATE 3D000", database, err)
+	}
+}
+
+// A session the server refuses after authentication runs no statement, and the proxy records it by
+// what the client asked for and what the server refused it with. A pgx client asks, once through
+// each of two proxies, as the two copies of a scenario would, for a database that does not exist:
+// the server signs it in and then refuses it with SQLSTATE 3D000. Each proxy records that one
+// connection as one record of the database and user the client's startup message asked for and of
+// the error's SQLSTATE and message; its diagnostic line says refused_after_authentication and counts
+// that one record, and holds neither the database nor the user; and the two runs compare as the
+// same work.
+func TestTheProxyRecordsASessionTheServerRefusesAfterAuthentication(t *testing.T) {
+	t.Parallel()
+	address, server := serverAddress(t)
+	want := refusedRecord(absentDatabase, serverUser(t))
+	runs := map[string]run{}
+	for pid, mode := range []string{modeSet, modeUnset} {
+		p, err := startProxy(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.close(0)
+		connectRefused(t, throughProxy(server, p, "disable"), absentDatabase)
+		recorded, err := p.close(connectionsBound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(recorded, [][]string{{want}}, slices.Equal) {
+			t.Fatalf("with the recorder %s the proxy recorded, by connection:\n%q\nwant:\n%q", mode, recorded, [][]string{{want}})
+		}
+		if got, want := loggedOf(t, mode, p, absentDatabase, textLiteral(serverUser(t))), []logged{{"refused_after_authentication", 1}}; !slices.Equal(got, want) {
+			t.Errorf("with the recorder %s the diagnostic lines say %+v; want %+v", mode, got, want)
+		}
+		runs[mode] = run{mode: mode, pid: 4242 + pid, values: []string{"1"}, connections: recorded}
+	}
+	if err := compare(runs[modeSet], runs[modeUnset]); err != nil {
+		t.Errorf("two runs whose one session the server refused alike compare as different: %v", err)
+	}
+}
+
+// The comparison reads a session the server refused after authentication by its record, and the
+// refused sessions of each mode in the order the proxies accepted them. Two runs whose refused
+// sessions asked for the same databases, as logins of other random names, and were refused with
+// the same SQLSTATE and message, in the same order among connections that come in another order,
+// compare as the same work. It fails, naming the first record that differs and both modes' text,
+// where one run's session was refused with another SQLSTATE; and, naming the first refused session
+// out of its place and both modes' text, where the two runs' refused sessions are the same but in
+// the other order.
+func TestTheComparisonReadsEachRefusedSessionByItsContentAndOrder(t *testing.T) {
+	t.Parallel()
+	refused := func(database, login, code string) string {
+		return refusedPrefix + "database " + textLiteral(database) + ", user " + textLiteral(login) + ": SQLSTATE " + textLiteral(code) + ": " + textLiteral(`database "`+database+`" does not exist`)
+	}
+	const (
+		noBuild = "broker_setunset_no_build"
+		setUser = "broker_setunset_0f3a5b6c7d8e9f01"
+	)
+	set := run{mode: modeSet, pid: 4242, values: []string{"17 issues"}, connections: [][]string{
+		{"query: select 1"},
+		{refused(noBuild, setUser, "3D000")},
+		{"query: select 2"},
+		{refused(absentDatabase, setUser, "3D000")},
+	}}
+	unset := func(user string) run {
+		return run{mode: modeUnset, pid: 977, values: []string{"17 issues"}, connections: [][]string{
+			{"query: select 2"},
+			{refused(noBuild, user, "3D000")},
+			{refused(absentDatabase, user, "3D000")},
+			{"query: select 1"},
+		}}
+	}
+	const unsetUser = "broker_setunset_a1b2c3d4e5f60718"
+	if err := compare(set, unset(unsetUser)); err != nil {
+		t.Fatalf("two runs whose refused sessions are the same compare as different: %v", err)
+	}
+
+	for _, row := range []struct {
+		name  string
+		edit  func(r *run)
+		wants []string
+	}{
+		{"a refused session's SQLSTATE differs", func(r *run) {
+			r.connections[1][0] = refused(noBuild, unsetUser, "28000")
+		}, []string{"from statement 1:", strconv.Quote(normalize(refused(noBuild, setUser, "3D000"), 0)), strconv.Quote(normalize(refused(noBuild, unsetUser, "28000"), 0))}},
+		{"the refused sessions come in the other order", func(r *run) {
+			r.connections[1], r.connections[2] = r.connections[2], r.connections[1]
+		}, []string{"come in another order", "from refused session 1:",
+			"recorder set:   " + strconv.Quote(normalize(refused(noBuild, setUser, "3D000"), 0)),
+			"recorder unset: " + strconv.Quote(normalize(refused(absentDatabase, unsetUser, "3D000"), 0))}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := unset(unsetUser)
+			row.edit(&changed)
+			err := compare(set, changed)
+			if err == nil {
+				t.Fatal("the comparison found no difference")
+			}
+			t.Log(err)
+			for _, want := range row.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("the comparison's failure does not name %s:\n%v", want, err)
+				}
+			}
+		})
+	}
+}
+
 // Normalize replaces a random suffix after an underscore or in a quote, a time and a quoted pid of
 // its process, and leaves a hex run inside a word, a short one, a number outside a quote and a
 // number that only holds the pid's digits.
@@ -688,18 +837,20 @@ func TestNormalizeReplacesOnlyWhatDiffersFromRunToRun(t *testing.T) {
 func inCopy() bool { return os.Getenv(modeEnv) != "" }
 
 // The ways the end-to-end scenario below can go wrong, each only in the mode with the recorder set.
-// The first five change no value the scenario prints, so only the records of its work tell them.
+// The first seven change no value the scenario prints, so only the records of its work tell them.
 const (
-	noDefect         = ""
-	addsAStatement   = "adds a statement"
-	executesAgain    = "executes again"
-	bindsAnotherKey  = "binds another key"
-	copiesOtherRows  = "copies other rows"
-	bindsAnotherUUID = "binds another uuid"
-	changesAValue    = "changes a value"
-	printsNoValue    = "prints no value"
-	failsItsTest     = "fails its test"
-	recordsNoSpanFor = "records no span"
+	noDefect                  = ""
+	addsAStatement            = "adds a statement"
+	executesAgain             = "executes again"
+	bindsAnotherKey           = "binds another key"
+	copiesOtherRows           = "copies other rows"
+	bindsAnotherUUID          = "binds another uuid"
+	refusesOnlyWhileRecording = "opens a refused session"
+	refusesAnotherDatabase    = "asks a refused session for another database"
+	changesAValue             = "changes a value"
+	printsNoValue             = "prints no value"
+	failsItsTest              = "fails its test"
+	recordsNoSpanFor          = "records no span"
 )
 
 // scenarioKey is the key the scenario counts the rows of, bound as an int8 in binary; no row holds
@@ -711,8 +862,9 @@ const scenarioKey = 20261206010203
 // setunset.scenario), and prints what it read: it inserts two rows with bound values, copies two
 // rows that sum to zero, counts the rows that hold scenarioKey, reads the sum, has the server make
 // two random ids (version-4 UUIDs, other in each run), binds the first of them twice, and binds it
-// once more inside a text[] array, which pgx sends in binary. defect names what it does otherwise,
-// only while its span records.
+// once more inside a text[] array, which pgx sends in binary. On a connection of its own it then
+// asks for absentDatabase, which the server refuses after authentication, and prints nothing of
+// that. defect names what it does otherwise, only while its span records.
 func scenarioWith(defect string) Scenario {
 	return Scenario{
 		Variables: []string{serverEnv},
@@ -793,6 +945,15 @@ func scenarioWith(defect string) Scenario {
 			if err := conn.QueryRow(ctx, "select cardinality($1::text[])", []string{"comment/" + ids[0]}).Scan(&ownerKeys); err != nil {
 				t.Fatal(err)
 			}
+			// Where the defect is refusesOnlyWhileRecording, only the recorder set asks for the
+			// database; where it is refusesAnotherDatabase, the recorder set asks for another.
+			if defect != refusesOnlyWhileRecording || span != nil {
+				database := absentDatabase
+				if defect == refusesAnotherDatabase && span != nil {
+					database = otherAbsentDatabase
+				}
+				connectRefused(t, os.Getenv(serverEnv), database)
+			}
 			span.End(nil)
 			if defect == failsItsTest && span != nil {
 				t.Fatal("the scenario fails while its span records")
@@ -826,12 +987,46 @@ func proveScenario(t *testing.T, defect string) error {
 // Run finds no difference where a scenario does the same work in both modes: the same values, a
 // random table name and the proxy's address among them, and the same records, the same executions
 // with the same values and the same COPY data among them, the random ids the server makes in each
-// run bound in the same places.
+// run bound in the same places, and the same session the server refused after authentication.
 func TestRunFindsNoDifferenceWhereTheModesDoTheSameWork(t *testing.T) {
 	t.Parallel()
 	if err := proveScenario(t, noDefect); err != nil {
 		t.Fatalf("a scenario that does the same work in both modes: %v", err)
 	}
+}
+
+// Run fails a scenario that opens a session the server refuses after authentication only while
+// its span records, though every value it prints is the same; the failure names the refused
+// session's record, and none with the recorder unset.
+func TestRunFailsWhereTheRecorderOpensASessionTheServerRefuses(t *testing.T) {
+	t.Parallel()
+	err := proveScenario(t, refusesOnlyWhileRecording)
+	if inCopy() {
+		return
+	}
+	want := "first statement with the recorder set: " + strconv.Quote(normalize(refusedRecord(absentDatabase, serverUser(t)), 0)) + "; with the recorder unset: <none>"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a scenario that opens a refused session only with the recorder set: prove answered %v, want a failure naming %s", err, want)
+	}
+	t.Log(err)
+}
+
+// Run fails a scenario whose session the server refuses after authentication asks, only while its
+// span records, for another database that does not exist, though every value it prints is the
+// same; the failure names both refused sessions' records.
+func TestRunFailsWhereTheRecorderAsksARefusedSessionForAnotherDatabase(t *testing.T) {
+	t.Parallel()
+	err := proveScenario(t, refusesAnotherDatabase)
+	if inCopy() {
+		return
+	}
+	user := serverUser(t)
+	want := fmt.Sprintf("from statement 1:\n  recorder set:   %s\n  recorder unset: %s",
+		strconv.Quote(normalize(refusedRecord(otherAbsentDatabase, user), 0)), strconv.Quote(normalize(refusedRecord(absentDatabase, user), 0)))
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a scenario whose refused session asks for another database only with the recorder set: prove answered %v, want a failure naming %s", err, want)
+	}
+	t.Log(err)
 }
 
 // Run fails a scenario that sends a statement only while its span records, naming the statement.

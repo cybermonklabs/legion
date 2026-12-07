@@ -24,14 +24,23 @@ const (
 // startup packet over 10,000 bytes (MAX_STARTUP_PACKET_LENGTH), so a larger length is no client's.
 const startupPacketLimit = 10_000
 
+// refusedPrefix opens each record of a session the server refused after authentication
+// (recordRefusal), which no record of the work a client asks for (session) opens.
+const refusedPrefix = "refused after authentication: "
+
+// refusalBodyLimit is the largest ErrorResponse body the proxy reads toward the record of a session
+// the server refused after authentication; one over it leaves the connection no such session.
+const refusalBodyLimit = 64 << 10
+
 // proxy is a PostgreSQL wire-protocol proxy on 127.0.0.1 that forwards each client connection to
 // upstream, a host:port, and records, for each connection and in its order, the work the client
 // asks of the server (session): each Query's SQL text, each Parse's, each execution of a prepared
 // statement with the values it was bound with and its row limit, each Bind never executed, each
-// FunctionCall, and the length and SHA-256 of each COPY's data. It answers an SSLRequest or a
-// GSSENCRequest with 'N' itself and forwards every other byte unchanged in both directions: the
-// startup message, authentication, COPY data and every other message the client sends, and all
-// the server sends.
+// FunctionCall, and the length and SHA-256 of each COPY's data; and, of a session the server
+// refused after authentication, which asks for no work, what the client asked for and what the
+// server refused it with (recordRefusal). It answers an SSLRequest or a GSSENCRequest with 'N'
+// itself and forwards every other byte unchanged in both directions: the startup message,
+// authentication, COPY data and every other message the client sends, and all the server sends.
 type proxy struct {
 	listener net.Listener
 	upstream string
@@ -44,12 +53,127 @@ type proxy struct {
 }
 
 // connection is what the proxy recorded of one client connection: the work its client asked for, in
-// the order the client sent it (session), and, apart from it, what the proxy observed of how the
-// connection went (diagnostic), which Run logs and no comparison reads.
+// the order the client sent it (session), or the record of a session the server refused after
+// authentication (recordRefusal), toward which refusal holds what the proxy keeps until the
+// connection ends; and, apart from them, what the proxy observed of how the connection went
+// (diagnostic), which Run logs and no comparison reads.
 type connection struct {
 	mu         sync.Mutex
 	records    []string
+	refusal    refusal
 	diagnostic connectionDiagnostic
+}
+
+// refusal is what the proxy keeps of a connection toward the record of a session the server
+// refused after authentication: whether the client's startup message was one of protocol 3.0 or 3.2
+// whose parameters read whole (startup), and of its parameters only the values of database and
+// user, each where the client sent it, never another, which can carry a secret; the SQLSTATE and
+// message of each ErrorResponse the server sent after AuthenticationOk and before any
+// ReadyForQuery, in order (errors); and whether such an ErrorResponse was over refusalBodyLimit or
+// did not read (unreadable).
+type refusal struct {
+	startup        bool
+	database, user *string
+	errors         []refusalError
+	unreadable     bool
+}
+
+// refusalError is the SQLSTATE (field C) and the message (field M) of one ErrorResponse.
+type refusalError struct{ code, message string }
+
+// keepStartup keeps what refusal holds of packet, the whole startup packet the client sent, and
+// nothing where it is no startup message of protocol 3.0 or 3.2 or its parameters do not read.
+func (c *connection) keepStartup(packet []byte) {
+	code := binary.BigEndian.Uint32(packet[4:8])
+	if code != protocolVersion30 && code != protocolVersion32 {
+		return
+	}
+	m := fields{rest: packet[8:]}
+	var database, user *string
+	for {
+		name := m.cstring()
+		if name == "" {
+			break
+		}
+		value := m.cstring()
+		switch name {
+		case "database":
+			database = &value
+		case "user":
+			user = &value
+		}
+	}
+	if !m.whole() {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refusal.startup, c.refusal.database, c.refusal.user = true, database, user
+}
+
+// keepError keeps the SQLSTATE and message of body, an ErrorResponse's, or notes the refusal
+// unreadable where body's fields do not read or lack either. c.mu is held.
+func (r *refusal) keepError(body []byte) {
+	m := fields{rest: body}
+	var e refusalError
+	var code, message bool
+	for {
+		kind := m.octet()
+		if kind == 0 {
+			break
+		}
+		value := m.cstring()
+		switch kind {
+		case 'C':
+			e.code, code = value, true
+		case 'M':
+			e.message, message = value, true
+		}
+	}
+	if !m.whole() || !code || !message {
+		r.unreadable = true
+		return
+	}
+	r.errors = append(r.errors, e)
+}
+
+// recordRefusal records c, where it is a session the server refused after authentication, as one
+// record of each ErrorResponse the server refused it with, in order: the database and user the
+// client's startup message asked for, each a Go string literal as textLiteral writes it or "no
+// database" or "no user" where it named none, and the error's SQLSTATE and message, each a literal
+// too. Such a session is one whose startup is a whole startup message of protocol 3.0 or 3.2 whose
+// parameters read (normal_startup); that the server signed in (AuthenticationOk) and then refused
+// with one or more ErrorResponse, each read whole within refusalBodyLimit, sending no ReadyForQuery
+// at any point; whose client sent no whole message but password messages ('p'), and so no work;
+// whose framing the proxy read whole on both sides, so that no message of either went unseen; and
+// whose handler has returned. Whether c is one or not, it then drops what refusal kept. c.mu is
+// held.
+func (c *connection) recordRefusal() {
+	r, d := c.refusal, &c.diagnostic
+	c.refusal = refusal{}
+	if !r.startup || r.unreadable || len(r.errors) == 0 || len(c.records) != 0 ||
+		d.StartupClass != "normal_startup" || !d.StartupComplete || !d.AuthenticationOK || d.backend['Z'] != 0 ||
+		d.Incomplete || !d.HandlerComplete {
+		return
+	}
+	for kind, count := range d.frontend {
+		if count != 0 && kind != 'p' {
+			return
+		}
+	}
+	asked := "no database, "
+	if r.database != nil {
+		asked = "database " + textLiteral(*r.database) + ", "
+	}
+	if r.user != nil {
+		asked += "user " + textLiteral(*r.user)
+	} else {
+		asked += "no user"
+	}
+	for _, e := range r.errors {
+		c.records = append(c.records, refusedPrefix+asked+": SQLSTATE "+textLiteral(e.code)+": "+textLiteral(e.message))
+	}
+	d.refused = true
 }
 
 // startProxy starts a proxy to upstream on a port of 127.0.0.1 the system picks.
@@ -150,7 +274,8 @@ func (c *connection) record(record string) {
 // recording the work each asks for. It answers an error only where it could not reach upstream; a
 // side that closes ends the connection, which is how every connection ends. On the way it notes on
 // c what it observes of the connection's startup, framing and end, which changes no byte it
-// forwards, no record and no answer.
+// forwards, no record and no answer, and keeps what refusal holds; as it returns, it records a
+// session the server refused after authentication (diagnosticFinish, recordRefusal).
 func (p *proxy) handle(client net.Conn, c *connection) error {
 	defer c.diagnosticFinish()
 	defer func() {
@@ -174,6 +299,7 @@ func (p *proxy) handle(client net.Conn, c *connection) error {
 		startup = packet
 		break
 	}
+	c.keepStartup(startup)
 	c.mu.Lock()
 	c.diagnostic.UpstreamDial = true
 	c.mu.Unlock()

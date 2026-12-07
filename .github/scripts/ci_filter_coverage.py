@@ -2185,7 +2185,7 @@ ENV_ALLOWED = frozenset({
 })
 
 # The wrapper ci-job-envoy-go.yaml's jobs run each Go test binary through, which records the CPU
-# each binary took (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary), and the
+# each binary took (.github/ci-notes/ci-database-cost.md#the-cpu-time-of-each-envoy-go-test-binary), and the
 # one GOFLAGS value env_reason takes: `-exec` naming it. With -exec go compiles the same files,
 # and the wrapper hands the test binary its arguments unchanged, so the same tests run - the rule
 # ENV_ALLOWED's comment states - and .github/scripts/go-cpu.test.sh holds the wrapper to that. It
