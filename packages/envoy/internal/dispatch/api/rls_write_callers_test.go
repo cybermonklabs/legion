@@ -432,7 +432,9 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 	v2(http.MethodPut, "/issues/{key}/decisions/{block_id}/state", personScope(fromTour("PUT /api/v2/issues/{key}/decisions/{block_id}/state")))
 	v1(http.MethodPost, "/artifacts/{id}/blocks/{block_id}/keep", personScope(onSetup(func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		issue := sweep.issue(t)
-		document := sweep.issueDocument(t, issue.Key, "decisions.md", "## Keep the sweep short\n\nThe sweep reads one decision and keeps it.\n")
+		// A decision is a `decision` block of a document, never a decisions.md heading, which an
+		// upload is refused (409 DECISIONS_ARE_NODES).
+		document := sweep.issueDocument(t, issue.Key, "choices.md", ":::decision{#keep-the-sweep-short}\nThe sweep reads one decision and keeps it.\n:::\n")
 		read := dispatchRequest(t, sweep.handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
 		if read.Code != http.StatusOK {
 			t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())

@@ -287,8 +287,10 @@ func (w *actorAnswerWorld) targets(t *testing.T, route, login string) []string {
 		query.Set("state", "all")
 		query.Set("limit", "100")
 	case "/api/v2/issues/{key}/asks", "/api/v2/artifacts/{id}/asks":
+		// include=thread renders each listed row, so v2 takes at most 20 rows a page with it
+		// (envelope_v2.go, 400 INVALID_LIMIT); the world's asks fit in one such page.
 		query.Set("include", "thread")
-		query.Set("limit", "100")
+		query.Set("limit", "20")
 	}
 	page.RawQuery = query.Encode()
 	targets := []string{page.String()}
