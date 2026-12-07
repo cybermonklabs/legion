@@ -29,7 +29,14 @@ import { parseArgs } from "node:util";
 
 import type { ClientUpload } from "./drive-client";
 import type { PageUpload } from "./drive-page";
-import { type DriverAsks, type DriverAttempt, KIT_TREE, wholeArgument } from "./kit";
+import {
+  boundMs,
+  commitOf,
+  type DriverAsks,
+  type DriverAttempt,
+  KIT_TREE,
+  wholeArgument,
+} from "./kit";
 import { type BodyRecord, type ReceivedRoute, startStandIn } from "./stand-in";
 
 const KiB = 1 << 10;
@@ -198,27 +205,6 @@ export interface CaseLine {
   readonly bodies: readonly BodyRecord[];
 }
 
-/** The commit `root` is checked out at, or null where git cannot say. */
-function commitOf(root: string): string | null {
-  const read = Bun.spawnSync(["git", "-C", root, "rev-parse", "HEAD"], { stderr: "ignore" });
-  return read.exitCode === 0 ? read.stdout.toString().trim() : null;
-}
-
-/** The page's silence bound in `tree` (`KEYED_SEND_ATTEMPT_MS`, web/src/features/writes/
- *  keyed-write.ts), read from its source rather than loaded, since the module is the page's. */
-function pageBoundMs(tree: string): number | null {
-  try {
-    const source = readFileSync(
-      join(tree, "packages/dispatch/web/src/features/writes/keyed-write.ts"),
-      "utf8"
-    );
-    const bound = /export const KEYED_SEND_ATTEMPT_MS = ([\d_]+);/.exec(source)?.[1];
-    return bound === undefined ? null : Number(bound.replaceAll("_", ""));
-  } catch {
-    return null;
-  }
-}
-
 /** The last line of `output` that is a driver's JSON line, or undefined. */
 function driverLine(output: string): ClientUpload | PageUpload | undefined {
   const lines = output.trim().split("\n");
@@ -276,7 +262,7 @@ export async function runCase(upload: UploadCase, tree: string, issue: string): 
     stopAfter: upload.stopAfter ?? null,
     route: upload.route,
     patienceMs: patience,
-    boundMs: page ? pageBoundMs(tree) : line?.client === "DispatchClient" ? line.boundMs : null,
+    boundMs: page ? boundMs(tree, "page") : line?.client === "DispatchClient" ? line.boundMs : null,
     kit: { root: KIT_TREE, commit: commitOf(KIT_TREE) },
     tree: { root: tree, commit: commitOf(tree) },
     ended: line?.ended ?? "driver printed no line",

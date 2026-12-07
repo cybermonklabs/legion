@@ -9,7 +9,8 @@
  *  `--stop-after=<bytes>` is a line that stops: once a connection has forwarded that many of its
  *  client's bytes it forwards no more and reads no more of them, and holds both ends open. A held
  *  connection hears no close from its client, since it reads nothing more from it; both ends close
- *  when the proxy stops.
+ *  when the proxy stops. A caller of `startProxy` moves the stop of the connections the proxy
+ *  takes from then on with `stopEach` (`run-e2e.ts` stops the line between its two rounds).
  *
  *  It listens on `--host` (127.0.0.1 by default) at a port the kernel chooses, and prints
  *  `upload-line proxy: listening <host>:<port> -> <to>`, then one JSON line for each connection
@@ -49,6 +50,9 @@ export interface LineProxy {
   readonly port: number;
   /** Every connection it took, in the order they opened. */
   readonly connections: readonly ConnectionRecord[];
+  /** Stops each connection the proxy takes from now on after `bytes` of its client's bytes, or
+   *  none of them where `bytes` is undefined; a connection it holds already keeps its own stop. */
+  stopEach(bytes: number | undefined): void;
   /** Stops it: every connection it still holds is closed. */
   close(): Promise<void>;
 }
@@ -63,12 +67,14 @@ function drained(socket: Socket, wrote: boolean): Promise<void> {
 }
 
 export async function startProxy(options: ProxyOptions): Promise<LineProxy> {
-  const { rate, stopAfter, to, onRecord } = options;
+  const { rate, to, onRecord } = options;
+  let stopEach = options.stopAfter;
   const step = stepBytes(rate);
   const connections: Mutable<ConnectionRecord>[] = [];
   const sockets = new Set<Socket>();
 
   const server = createServer((client) => {
+    const stopAfter = stopEach;
     const record: Mutable<ConnectionRecord> = {
       connection: connections.length + 1,
       openedAt: Date.now(),
@@ -152,6 +158,9 @@ export async function startProxy(options: ProxyOptions): Promise<LineProxy> {
     host: address.address,
     port: address.port,
     connections,
+    stopEach(bytes) {
+      stopEach = bytes;
+    },
     async close() {
       const { promise, resolve } = Promise.withResolvers<void>();
       server.close(() => resolve());

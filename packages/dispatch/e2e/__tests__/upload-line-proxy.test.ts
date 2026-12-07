@@ -118,3 +118,30 @@ test("the proxy forwards no more of a connection than its stop, and the target g
   await until("the held connection closed at the target", () => held.closed());
   expect(held.received()).toBe(stopAfter);
 });
+
+test("a stop set while the proxy runs holds each connection it takes from then on, and none it held already", async () => {
+  const host = loopbackHost();
+  const stopAfter = 100 * KiB;
+  const held = await target(host);
+  const proxy = await proxyTo(host, held.port, 4 * MiB);
+  const before = clientOf(proxy);
+  before.socket.write(Buffer.alloc(200 * KiB, 97));
+  await until("the first connection's bytes forwarded", () => {
+    return proxy.connections[0]?.forwarded === 200 * KiB;
+  });
+
+  proxy.stopEach(stopAfter);
+  const after = clientOf(proxy);
+  after.socket.write(Buffer.alloc(MiB, 97));
+  await until(
+    "the later connection's stop",
+    () => (proxy.connections[1]?.stoppedAt ?? null) !== null
+  );
+  expect(proxy.connections[1]).toMatchObject({ forwarded: stopAfter });
+
+  before.socket.write(Buffer.alloc(200 * KiB, 97));
+  await until("the earlier connection forwarding on past the stop", () => {
+    return proxy.connections[0]?.forwarded === 400 * KiB;
+  });
+  expect(proxy.connections[0]?.stoppedAt).toBeNull();
+});
