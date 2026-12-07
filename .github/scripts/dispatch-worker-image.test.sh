@@ -29,7 +29,7 @@
 # on stderr, and gh's exit status. `gh api rate_limit`, which gh-read.sh asks after a call gh
 # refused, is answered apart (no budget at 0) and recorded under its own file, so a refused
 # dispatch that went through gh_wait_reset shows one such question, and one that went through
-# gh_read's ladder would show three dispatches.
+# retry_fetch's ladder would show five dispatches.
 #
 # The cases:
 #   1. no run of SHA listed, and a dispatched run whose jobs list no build job while the run is
@@ -38,8 +38,9 @@
 #      build job's printed, one list read, one dispatch, the run read at first and once while its
 #      jobs listed no build job, and the jobs read until the build job succeeded and not after;
 #   2. a first read of the list, of the run and of its jobs, each refused with a 502, are read
-#      again (each read goes through gh_read); a list whose every read is refused: exit 1 naming
-#      it, and no dispatch; jobs whose every read is refused: exit 1 naming the run;
+#      again (each read goes through retry_fetch's ladder, run through gh_wait_reset); a list
+#      whose five reads are refused: exit 1 naming it, and no dispatch; jobs whose five reads are
+#      refused: exit 1 naming the run;
 #   3. a listed run of SHA in progress: no dispatch, the reuse printed with the run's id, and
 #      its jobs read until the build job succeeded: exit 0;
 #   4. a listed run of SHA that succeeded: no dispatch, exit 0;
@@ -55,10 +56,12 @@
 #      naming the run and its conclusion;
 #  10. a dispatch GitHub refuses with HTTP 422: exit 1 naming it, one attempt, and no run read;
 #  11. an answer with no workflow_run_id (an empty answer, or one without the key): exit 1.
-# WAIT_SECONDS is 0 and GH_RETRY_SECONDS is 0 in every case, and every case runs under
-# `timeout`, so a script that waits for ever fails its case rather than hanging the job.
+# WAIT_SECONDS is 0 in every case, `sleep` is a stand-in that returns at once (below), and every
+# case runs under `timeout`, so a script that waits for ever fails its case rather than hanging
+# the job.
 #
-# NO CASE REACHES THE NETWORK: every case is the captured files, the stand-in gh and the script.
+# NO CASE REACHES THE NETWORK: every case is the captured files, the stand-in gh and `sleep`, and
+# the script.
 #
 # Run from anywhere: .github/scripts/dispatch-worker-image.test.sh
 # CI runs it in ci.yaml's test job.
@@ -217,6 +220,18 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
+# The script reads through retry_fetch (.github/scripts/ci-retry.sh), which sleeps 10, 20, 40 and
+# 80 seconds between its five attempts. Those waits are ci-retry.test.sh's to prove, by measuring
+# them; here they would add 150 s to each case that exhausts a read, so `sleep` is a stand-in on
+# this PATH that returns at once and records the seconds each call asked for, one line a call, so
+# that `waited` reads which waits a case made without waiting them. The script's own
+# `sleep "$WAIT_SECONDS"` between two reads of the jobs is recorded the same way.
+cat > "$work/bin/sleep" <<SLEEP
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$work/sleeps"
+SLEEP
+chmod +x "$work/bin/sleep"
+
 # drive <ref> <sha> <dispatch answer> <run answer>...: stages the ref, the SHA and the stand-in's
 # answers, and runs the real script with the stand-in first on PATH, in the environment e2e.yaml's
 # head-worker-image step gives it (its job's and its step's limits for gh-read.sh). RUNS_LIST,
@@ -249,9 +264,10 @@ drive() {
   : > "$work/refused-jobs-calls"
   : > "$work/rate-calls"
   : > "$work/unexpected"
+  : > "$work/sleeps"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY="$repo" REF="$ref" SHA="$sha" \
-    WAIT_SECONDS=0 GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=45 STEP_TIMEOUT_MINUTES=42 \
+    WAIT_SECONDS=0 JOB_TIMEOUT_MINUTES=45 STEP_TIMEOUT_MINUTES=42 \
     timeout 60 "$dispatch_script" 2>&1)
   status=$?
   set -e
@@ -262,10 +278,18 @@ count() {
   wc -l < "$work/$1" | tr -d ' '
 }
 
-# error_names <text> <text>: true when one ::error:: line the drive printed holds both texts.
+# waited: the seconds the drive asked `sleep` for, in the order it asked, as one line.
+waited() {
+  paste -sd ' ' "$work/sleeps"
+}
+
+# error_names <text> <text>: true when one ::error:: line of the script's own holds both texts:
+# a line but the ladder's own `<what> failed to download after 5 attempts`, whose <what> can
+# name the same run.
 error_names() {
   python3 -c 'import sys
-print("true" if any(line.startswith("::error::") and sys.argv[2] in line and sys.argv[3] in line
+print("true" if any(line.startswith("::error::") and "failed to download after" not in line
+                    and sys.argv[2] in line and sys.argv[3] in line
                     for line in sys.argv[1].splitlines()) else "false")' "$out" "$1" "$2"
 }
 
@@ -302,20 +326,26 @@ check "the refused read of the jobs was made" "$(is "$(count refused-jobs-calls)
 check "and the jobs were read again, to the build job's success" "$(is "$(count jobs-calls)" 2)"
 check "  printing the run's html_url" "$(contains "$out" "$run_url")"
 check "dispatches once all the same" "$(is "$(count dispatch-calls)" 1)"
+check "the ladder waited its first 10 s before each read again, and the script its WAIT_SECONDS, 0, between two reads of the jobs" \
+  "$(is "$(waited)" '10 10 10 0')"
 
 echo "case: a list of runs GitHub refuses at every read"
-REFUSE_LIST_READS=3 drive legion/INFRA-7989 "$head_sha" accepted run-success.json
+REFUSE_LIST_READS=5 drive legion/INFRA-7989 "$head_sha" accepted run-success.json
 check "exits 1" "$(is "$status" 1)"
 check "names the list of SHA's runs it could not read" "$(error_names worker-image.yaml "$head_sha")"
+check "the list was read at each of the ladder's five attempts, each refused" "$(is "$(count refused-list-calls)" 5)"
 check "dispatches nothing, since a build of SHA may already run" "$(is "$(count dispatch-calls)" 0)"
 check "reads no run" "$(is "$(count run-calls)" 0)"
 
 echo "case: a run's jobs GitHub refuses at every read"
-REFUSE_JOBS_READS=3 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
+REFUSE_JOBS_READS=5 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-in-progress.json
 check "exits 1" "$(is "$status" 1)"
-check "prints one ::error:: line" "$(is "$(error_count)" 1)"
-check "  naming the run whose jobs it could not read" "$(error_names "$run_id" jobs)"
-check "the jobs were read three times, each refused" "$(is "$(count refused-jobs-calls)" 3)"
+check "prints its own ::error:: line and the ladder's, and no third" "$(is "$(error_count)" 2)"
+check "  the ladder's naming the jobs it exhausted its five attempts on" \
+  "$(contains "$out" "^::error::the jobs of worker-image.yaml run $run_id failed to download after 5 attempts")"
+check "  its own naming the run whose jobs it could not read" "$(error_names "$run_id" jobs)"
+check "the jobs were read at each of the ladder's five attempts, each refused" "$(is "$(count refused-jobs-calls)" 5)"
+check "  with the ladder's waits of 10, 20, 40 and 80 s between them" "$(is "$(waited)" '10 20 40 80')"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
 
 echo "case: a listed run of SHA in progress is waited on, and nothing is dispatched"

@@ -150,9 +150,10 @@
 # post-check-run.sh and runner-shutdown.sh, ci-ok-hold.sh's run read and `git ls-remote` ref
 # reads, dispatch-browser-run-reads.sh's jobs read, large-pr-lanes.sh's pull request read, label
 # writes and reads of the earlier approval-time runs, priority-conflicts.sh's label read, fetch
-# and read of the queue's branches, and the steps of ci-caches.yaml and main-bypass-check.yaml,
-# each in the form above; and,
-# with no ladder, the release calls of release-push.sh, which R2's exception (d) leaves unretried
+# and read of the queue's branches, dispatch-worker-image.sh's reads of the runs it waits on, and
+# the steps of ci-caches.yaml and main-bypass-check.yaml, each in the form above; and, with no
+# ladder, dispatch-worker-image.sh's one dispatch, the release calls of release-push.sh, which R2's
+# exception (d) leaves unretried
 # in the credentialed publish jobs, and check-daemon-api-contract.sh's reads.
 
 if ! command -v ci_log_block_open > /dev/null 2>&1; then

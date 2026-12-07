@@ -315,7 +315,7 @@ Every other proof skips that job and runs as it did, and a failure or a cancella
 Only a row that is `dispatch_only` may carry the key, and the selector refuses it on any other row.
 A label run checks out a pull request's merge commit and the nightly main's head, and neither is a branch to dispatch the build on.
 
-Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
+Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/ci-retry.sh#retry_fetch`, run through `.github/scripts/gh-read.sh#gh_wait_reset`.
 It waits on the first of them that is queued, in progress or completed with success, and dispatches nothing.
 A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.
@@ -330,12 +330,12 @@ Two proofs at one head dispatched within the same few seconds can both find no r
 
 The dispatch is one POST to the workflow's dispatches route with `return_run_details=true`.
 GitHub answers it with the id of the run it started (GitHub's changelog, "Workflow dispatch API now returns run IDs", 2026-02-19), so after a dispatch the script reads the run it started rather than look for it in a list.
-The POST goes through `.github/scripts/gh-read.sh#gh_wait_reset` once, as the dispatch of ci.yaml in `.github/workflows/main-bypass-check.yaml#bypass-check` does.
+The POST goes through `.github/scripts/gh-read.sh#gh_wait_reset` once, and through no ladder.
 That helper waits out a spent API budget and never repeats a call GitHub answered.
 A retry ladder would send the POST again after a refusal, and a dispatch GitHub took but whose answer was lost would then start a second build.
 So when the POST fails, the script cannot confirm the dispatch: GitHub may have taken it and lost its answer.
 The script passes gh's error on, says that it cannot confirm the dispatch, and exits 1.
-Each read of the run, like each read of the list, goes through `.github/scripts/gh-read.sh#gh_read`, whose ladder reads it again after a refusal such as a 502.
+Each read of the run and of its jobs, like each read of the list, goes through `.github/scripts/ci-retry.sh#retry_fetch`, run through `.github/scripts/gh-read.sh#gh_wait_reset`: the ladder reads it again after a refusal such as a 502, five attempts at most, each bounded at 30 s, the last starting 150 s after the first.
 
 The run's `head_sha` is checked at its first read, the reused run's as the dispatched run's.
 The dispatch builds the branch's head at the moment GitHub takes it, and a push to the branch after the e2e run started makes that another commit than the proof checks out (`github.sha`).
@@ -350,6 +350,7 @@ The proof job runs the branch's scripts, the binaries it builds and a kind clust
 
 The step's limit is 42 minutes, set while the script waited for the whole run: worker-image.yaml's build job allows 30 and its attest job 10, which left 2 for runners when both jobs ran to their limits.
 The script now waits for the build job alone, so the limit leaves 12 for runners.
+Each of the script's reads goes through `retry_fetch`'s ladder, which outlasts a minute of 504s in its first three waits, 10 + 20 + 40 = 70 s, so such an outage takes about a minute of those 12.
 A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
 The job's 45 minutes add the checkout's 3.
