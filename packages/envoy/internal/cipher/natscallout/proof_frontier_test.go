@@ -26,6 +26,7 @@ import (
 
 // Exercise the grant on an embedded JetStream server, not a deployed hub.
 func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *testing.T) {
+	t.Parallel()
 	const (
 		audience        = "envoy-nats"
 		otherStream     = "PROOF_FRONTIER_OTHER"

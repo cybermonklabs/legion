@@ -1,3 +1,7 @@
+/** @stack real every row reads a refusal: the taken title the control checks against the owner's
+ *  own list, the role slug and the duplicate the server refuses in its own words, and the closed
+ *  issue's one sentence; each then reads the issue's documents again to prove nothing was
+ *  written */
 import { writeFile } from "node:fs/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 

@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
+  type AgentStreamReplayNeededFrame,
+  agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
@@ -25,17 +28,19 @@ function timed(interval: number): AgentStreamContextTiming {
 
 const SUBJECT = "agentstream.s1.frames";
 
+type LiveFrame = AgentStreamFrame | AgentStreamReplayNeededFrame;
+
 /** The sequence number a `harness()` publisher counts on from: its clock's milliseconds at
  *  construction, a thousand to each. */
 const SEQ_START = 1_000 * 1_000;
 
 function harness(startAt = 1_000) {
-  const published: AgentStreamFrame[] = [];
+  const published: LiveFrame[] = [];
   let clock = startAt;
   const publisher = new AgentStreamPublisher({
     now: () => clock,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as AgentStreamFrame);
+      published.push(JSON.parse(payload) as LiveFrame);
     },
   });
   return {
@@ -54,28 +59,43 @@ function assistant(timestamp: number, content: unknown[]) {
 
 describe("AgentStreamPublisher", () => {
   test("a streamed assistant reply is one message the viewer can key by id", () => {
-    const { advance, published, publisher } = harness();
+    const startAt = 1_000;
+    const interval = AGENT_STREAM_LIMITS.snapshotIntervalMs;
+    const { advance, published, publisher } = harness(startAt);
     publisher.noteViewer();
     publisher.record(SUBJECT, assistant(50, []), true);
-    advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
+    advance(1);
+    publisher.record(SUBJECT, assistant(50, [{ text: "H", type: "text" }]), true);
+    advance(interval - 1);
     publisher.record(SUBJECT, assistant(50, [{ text: "Hel", type: "text" }]), true);
-    advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
+    advance(interval);
     publisher.record(SUBJECT, assistant(50, [{ text: "Hello", type: "text" }]), false);
 
     const ids = new Set(
       published.map((frame) => (frame.kind === "message" ? frame.message.id : "tool"))
     );
     expect(ids.size).toBe(1);
+    expect(published.map((frame) => (frame.kind === "message" ? frame.message.at : null))).toEqual([
+      50, 50, 50,
+    ]);
+    expect(published.map((frame) => (frame.kind === "message" ? frame.publishedAt : null))).toEqual(
+      [startAt, startAt + interval, startAt + 2 * interval]
+    );
     expect(published.map((frame) => frame.seq)).toEqual([
       SEQ_START + 1,
-      SEQ_START + 2,
       SEQ_START + 3,
+      SEQ_START + 4,
     ]);
     const last = published.at(-1);
     expect(last?.kind === "message" && last.message.streaming).toBe(false);
     expect(last?.kind === "message" && last.message.parts).toEqual([
       { text: "Hello", type: "text" },
     ]);
+
+    advance(interval);
+    const [replayed] = publisher.replay("s1").frames;
+    expect(replayed).toMatchObject({ kind: "message", message: { at: 50 }, seq: last?.seq });
+    expect(replayed).not.toHaveProperty("publishedAt");
   });
 
   // The Agents page's guard on what a streamed row may say of a person's message reads this one
@@ -113,29 +133,57 @@ describe("AgentStreamPublisher", () => {
     expect(published).toEqual([]);
     // Handing the ring to a caller is publishing too: one bare replay request must not draw
     // the conversation out of a session nobody has opened.
-    expect(publisher.replay("s1").frames).toEqual([]);
+    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
 
     // The ring kept filling while nobody watched, which is what lets the first viewer to open
     // this session see the turn it is already in.
     publisher.noteViewer();
+    const replay = publisher.replay("s1");
     expect(
-      publisher
-        .replay("s1")
-        .frames.map((frame) => (frame.kind === "message" ? frame.message.role : "tool"))
+      replay.frames.map((frame) => (frame.kind === "message" ? frame.message.role : "tool"))
     ).toEqual(["user", "assistant"]);
+    // Hosts without a history source keep the prior watch and replay behavior.
+    expect(replay).not.toHaveProperty("unwatchedThrough");
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([]);
   });
 
   test("the watch window expires, and a fresh viewer re-arms it", () => {
     const { advance, published, publisher } = harness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.restore([assistant(5, [{ text: "native restore", type: "text" }])]);
+    publisher.record(agentStreamFramesSubject("other"), assistant(6, []), false);
     publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([{ kind: "replay-needed", seq: SEQ_START + 1, v: 1 }]);
+    // A restore or a write to another session did not advance the attachment's notice.
+    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 1);
     publisher.record(SUBJECT, assistant(10, [{ text: "one", type: "text" }]), false);
-    advance(60_000);
+    advance(AGENT_STREAM_WATCH_TTL_MS);
     publisher.record(SUBJECT, assistant(20, [{ text: "two", type: "text" }]), false);
-    expect(published).toHaveLength(1);
+    publisher.record(SUBJECT, assistant(25, [{ text: "also unwatched", type: "text" }]), false);
+    expect(published).toHaveLength(2);
+    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
 
     publisher.noteViewer();
+    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 6);
+    // The same watch can accompany an explicit replay; its queued notice carries no turn bodies.
+    publisher.publishState(SUBJECT);
+    publisher.publishState(SUBJECT);
+    expect(published.slice(2)).toEqual([{ kind: "replay-needed", seq: SEQ_START + 6, v: 1 }]);
     publisher.record(SUBJECT, assistant(30, [{ text: "three", type: "text" }]), false);
-    expect(published).toHaveLength(2);
+    expect(published.map(({ kind }) => kind)).toEqual([
+      "replay-needed",
+      "message",
+      "replay-needed",
+      "message",
+    ]);
+    expect(publisher.replay("s1").unwatchedThrough).toBe(published[2]?.seq);
+
+    advance(AGENT_STREAM_WATCH_TTL_MS);
+    publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(published).toHaveLength(4);
   });
 
   test("token deltas coalesce, and the settled message is always published", () => {
@@ -195,6 +243,7 @@ describe("AgentStreamPublisher", () => {
       toolCallId: "call-1",
       toolName: "bash",
     });
+    expect(result?.kind === "tool-result" && result.publishedAt).toBe(1_000);
   });
 
   test("a huge tool output is cut to the cap before it leaves the session", () => {
@@ -405,6 +454,156 @@ describe("AgentStreamPublisher", () => {
       frame?.kind === "commands" &&
         frame.commands.some((command) => command.name === "after-the-cap")
     ).toBe(false);
+  });
+});
+
+describe("the session's turn state", () => {
+  const idle = { reason: "No turn is running.", running: false, stoppable: false } as const;
+  const running = { running: true, stoppable: true, turnId: "turn-1" } as const;
+
+  test("a turn state opens every replay's tail, before the settings, the context and the commands, which stay last", () => {
+    const { publisher } = harness();
+    publisher.record(SUBJECT, assistant(50, [{ text: "Working on it.", type: "text" }]), false);
+    publisher.setTurn(SUBJECT, idle);
+    publisher.setSettings(SUBJECT, { reported: false });
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
+    publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
+    publisher.setTurn(SUBJECT, running);
+    publisher.noteViewer();
+
+    const { frames } = publisher.replay("s1");
+    expect(frames.map((frame) => frame.kind)).toEqual([
+      "message",
+      "turn",
+      "settings",
+      "context",
+      "commands",
+    ]);
+    expect(frames[1]).toEqual({
+      ...running,
+      kind: "turn",
+      seq: SEQ_START + 6,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+  });
+
+  test("a turn state that differs is published at once to a watched session, kept unpublished otherwise, and sent to a viewer that arms the publisher", () => {
+    const { published, publisher } = harness();
+    publisher.setTurn(SUBJECT, running);
+    publisher.setTurn(SUBJECT, idle);
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([]);
+    expect(publisher.replay("s1").frames).toEqual([]);
+
+    publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([
+      { ...idle, kind: "turn", seq: SEQ_START + 2, v: AGENT_STREAM_PROTOCOL },
+    ]);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published);
+
+    const changed = { ...idle, reason: "This session cannot stop turns." };
+    publisher.setTurn(SUBJECT, changed);
+    expect(published).toHaveLength(2);
+    expect(published[1]).toEqual({
+      ...changed,
+      kind: "turn",
+      seq: SEQ_START + 3,
+      v: AGENT_STREAM_PROTOCOL,
+    });
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published.slice(1));
+  });
+
+  test("a turn state equal to the slot publishes nothing", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setTurn(SUBJECT, running);
+    publisher.setTurn(SUBJECT, { turnId: running.turnId, stoppable: true, running: true });
+    expect(published).toHaveLength(1);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published);
+
+    publisher.setTurn(SUBJECT, { ...running, turnId: "turn-2" });
+    expect(published).toHaveLength(2);
+    expect(published[1]).toMatchObject({ seq: SEQ_START + 2, turnId: "turn-2" });
+  });
+
+  test("the commands keep the prefix that fits the budget after the turn frame", () => {
+    const state = { ...idle, reason: "界".repeat(AGENT_STREAM_LIMITS.stopReasonChars) };
+    const settings: AgentStreamSettingsState = {
+      models: ["custom/model"],
+      reported: true,
+      thinking: null,
+    };
+    const commands = [
+      { name: "compact", source: "builtin" },
+      { name: "resume", source: "builtin" },
+    ] as const;
+    const encoder = new TextEncoder();
+
+    const sizing = harness().publisher;
+    sizing.noteViewer();
+    sizing.setSettings(SUBJECT, settings);
+    sizing.setCommands(SUBJECT, commands);
+    sizing.setTurn(SUBJECT, state);
+    const fullTailBytes = encoder.encode(JSON.stringify(sizing.replay("s1").frames)).length;
+    // Pad the settings so the full tail would exceed the budget by exactly one byte.
+    const padding = AGENT_STREAM_LIMITS.historyBytes - fullTailBytes + 1;
+
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setSettings(SUBJECT, { ...settings, models: [`custom/model${"x".repeat(padding)}`] });
+    publisher.setCommands(SUBJECT, commands);
+    publisher.record(SUBJECT, assistant(50, [{ text: "Working on it.", type: "text" }]), false);
+    const beforeTurn = publisher.replay("s1").frames;
+    expect(beforeTurn.map((frame) => frame.kind)).toEqual(["message", "settings", "commands"]);
+    expect(beforeTurn.at(-1)).toMatchObject({ commands });
+
+    publisher.setTurn(SUBJECT, state);
+    const { frames } = publisher.replay("s1");
+    expect(frames.map((frame) => frame.kind)).toEqual(["turn", "settings", "commands"]);
+    const last = frames.at(-1);
+    expect(last?.kind === "commands" && last.commands).toEqual(commands.slice(0, 1));
+    expect(published.slice(-2)).toEqual([frames[0], frames[2]]);
+    expect(encoder.encode(JSON.stringify(frames)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+
+    publisher.setTurn(SUBJECT, running);
+    const restored = publisher.replay("s1").frames;
+    const restoredTurn = restored.find((frame) => frame.kind === "turn");
+    const restoredCommands = restored.at(-1);
+    if (restoredTurn === undefined || restoredCommands?.kind !== "commands") {
+      throw new Error("The replay lost the turn or command frame");
+    }
+    expect(restoredCommands.commands).toEqual(commands);
+    expect(published.slice(-2)).toEqual([restoredTurn, restoredCommands]);
+    expect(encoder.encode(JSON.stringify(restored)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+
+    const beforeIdle = published.length;
+    publisher.setTurn(SUBJECT, idle);
+    const unchanged = publisher.replay("s1").frames;
+    const idleTurn = unchanged.find((frame) => frame.kind === "turn");
+    if (idleTurn === undefined) throw new Error("The replay lost the idle turn frame");
+    expect(published.slice(beforeIdle)).toEqual([idleTurn]);
+    expect(unchanged.at(-1)).toEqual(restoredCommands);
+  });
+
+  test("reset forgets the turn state, and the sequence keeps rising", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setTurn(SUBJECT, running);
+    publisher.reset();
+
+    publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(publisher.replay("s2").frames).toEqual([]);
+    expect(published).toHaveLength(1);
+
+    publisher.setTurn(SUBJECT, running);
+    expect(published.map((frame) => frame.seq)).toEqual([SEQ_START + 1, SEQ_START + 2]);
+    expect<readonly LiveFrame[]>(publisher.replay("s2").frames).toEqual(published.slice(1));
   });
 });
 
@@ -1006,18 +1205,43 @@ describe("a message the host has settled", () => {
 });
 
 describe("the session this publisher serves", () => {
-  test("takes none of the previous session's conversation into the next one", () => {
-    const { publisher } = harness();
-    publisher.noteViewer();
-    publisher.record(SUBJECT, assistant(50, [{ text: "the old session", type: "text" }]), false);
-    expect(publisher.replay("s1").frames).toHaveLength(1);
+  test.each(["branch", "session"])(
+    "takes none of the previous conversation into a new %s",
+    (change) => {
+      const { published, publisher } = harness();
+      const history = { read: () => undefined };
+      publisher.attachHistory("s1", history);
+      publisher.record(SUBJECT, assistant(50, [{ text: "the old session", type: "text" }]), false);
+      publisher.noteViewer();
+      expect(publisher.replay("s1").frames).toHaveLength(1);
+      expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 2);
 
-    // What `/new`, `/resume`, a fork or a tree navigation does to the extension instance.
-    publisher.reset();
-    expect(publisher.watched).toBe(false);
-    publisher.noteViewer();
-    expect(publisher.replay("s2").frames).toEqual([]);
-  });
+      if (change === "session") {
+        publisher.reset();
+        expect(publisher.watched).toBe(false);
+        publisher.noteViewer();
+      } else {
+        publisher.resetConversation();
+        expect(publisher.watched).toBe(true);
+      }
+      const next = change === "session" ? "s2" : "s1";
+      publisher.attachHistory(next, history);
+      publisher.publishState(agentStreamFramesSubject(next));
+      const notice: AgentStreamReplayNeededFrame = {
+        kind: "replay-needed",
+        seq: SEQ_START + 3,
+        v: 1,
+      };
+      expect(published).toEqual([notice]);
+      expect(publisher.replay(next)).toEqual({
+        earlier: null,
+        frames: [],
+        session_id: next,
+        unwatchedThrough: notice.seq,
+        v: 1,
+      });
+    }
+  );
 
   // A page held open while its session is relaunched with `--resume` keeps every frame the earlier
   // process sent, and keeps a later `settings` or `commands` frame only when its `seq` beats the one
@@ -1117,7 +1341,7 @@ function user(timestamp: number, text: string) {
   return { content: [{ text, type: "text" }], role: "user", timestamp };
 }
 
-function dispatchIds(frames: readonly AgentStreamFrame[]): (string | undefined)[] {
+function dispatchIds(frames: readonly LiveFrame[]): (string | undefined)[] {
   return frames.map((frame) =>
     frame.kind === "message" ? frame.message.dispatchMessageId : undefined
   );
@@ -1321,7 +1545,7 @@ function card(timestamp: number, content: unknown, details: object = {}, display
 }
 
 /** The text of a message frame's parts, joined. */
-function textOf(frame: AgentStreamFrame | undefined): string | undefined {
+function textOf(frame: LiveFrame | undefined): string | undefined {
   if (frame?.kind !== "message") return undefined;
   return frame.message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
 }

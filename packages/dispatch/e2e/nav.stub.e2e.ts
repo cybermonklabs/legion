@@ -1,14 +1,15 @@
-/** Where the application's own routing takes a reader: the issue tabs and their addresses, the
+/** @stack stub
+ *  Where the application's own routing takes a reader: the issue tabs and their addresses, the
  *  page a missing issue draws after the reads it is allowed, the dialog the rail's New issue
  *  button opens, and the Inbox badge a phone draws twice.
  *
  *  Every row reads only what the page draws over fixed answers, so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only` tag is
- *  what keeps it out of `stub`, which runs at a desktop width. The sidebar row of `nav.e2e.ts`
- *  stayed there: its badges are counts the server computes over the twenty issues and three
- *  asks it seeds, and it asserts the exact set of requests the page makes of that server,
- *  which a recording that answers only what it holds cannot be read for.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). The phone row runs under `stub-phone`, which emulates the phone; its ` @phone-only`
+ *  tag is what keeps it out of `stub`, which runs at a desktop width. The sidebar row of
+ *  `nav.e2e.ts` stayed there: its badges are counts the server computes over the twenty issues
+ *  and three asks it seeds, and it asserts the exact set of requests the page makes of that
+ *  server, which a recording that answers only what it holds cannot be read for.
  */
 import { expect, type Page } from "@playwright/test";
 

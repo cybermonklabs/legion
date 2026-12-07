@@ -16,11 +16,12 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, askThreadQuery, issueQuery, myRepliesKey } from "../../api/queries";
+import { agentMessagesQuery, issueQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
   CommentWithTrees,
@@ -51,6 +52,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
+import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
@@ -75,6 +77,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
@@ -344,13 +347,30 @@ function CommentThreadBody({
   // The reads the issue's Conversation and the document's margin already hold, under their own
   // keys: the same request, shared rather than made a second time.
   const commentsKey = commentListKey(owner);
+  const timing = useInboxOpenRead(
+    commentsKey,
+    owner.kind === "issue"
+      ? DISPATCH_TIMING_GET_ROUTES.issueComments
+      : DISPATCH_TIMING_GET_ROUTES.artifactComments
+  );
   const comments = useQuery({
     queryKey: commentsKey,
     queryFn: () =>
-      owner.kind === "issue"
-        ? api.listComments(owner.issueKey)
-        : api.listArtifactComments(owner.artifactId),
+      timing.read((press) =>
+        owner.kind === "issue"
+          ? api.listComments(owner.issueKey, undefined, press)
+          : api.listArtifactComments(owner.artifactId, press)
+      ),
   });
+  useInboxOpenResult(
+    timing.open,
+    comments.isSuccess &&
+      timing.open !== undefined &&
+      comments.data.some((comment) => comment.id === thread.thread_id)
+      ? comments.data
+      : undefined,
+    thread.thread_id
+  );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -462,15 +482,21 @@ function MessageThreadBody({
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messagesKey = ["issue-messages", issueKey];
+  const timing = useInboxOpenRead(messagesKey, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
     queryKey: messagesKey,
-    queryFn: () => api.listIssueMessages(issueKey),
+    queryFn: () => timing.read((press) => api.listIssueMessages(issueKey, press)),
   });
+  const read = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
-  const read = messages.data.find((candidate) => candidate.message.id === thread.thread_id);
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
   const replies = (read?.replies ?? []).map((message) => messageTurn(message));
@@ -551,7 +577,12 @@ function AskThreadBody({
         ? undefined
         : { artifact: artifactId }
   );
-  const read = useQuery(askThreadQuery(thread.thread_id));
+  const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  useInboxOpenResult(
+    open,
+    read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
+    thread.thread_id
+  );
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
@@ -580,12 +611,21 @@ function AskThreadBody({
 /** What the live view says of a session its list no longer holds. */
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-/** Said under a reply the session took as its user's own turn: the answer is streamed in the live
- *  view rather than stored under the reply. */
-function AcceptedAsTurn({ sessionId }: { sessionId: string }): ReactNode {
+/** Links the live view for a message the session accepted or a stop withdrew. */
+function LiveTurnNote({
+  sessionId,
+  withdrawn,
+}: {
+  sessionId: string;
+  withdrawn: boolean;
+}): ReactNode {
   return (
     <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      {withdrawn ? (
+        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
+      ) : (
+        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
+      )}
       <WorkspaceLink
         className={`${linkText} ${linkHoverText}`}
         to={buildAgentLivePath({ left: sessionId, right: null })}
@@ -610,7 +650,12 @@ function AgentThreadBody({
   thread: MyReplyAgentRow;
 }): ReactNode {
   const sessionId = thread.session.id;
-  const messages = useQuery(agentMessagesQuery(sessionId));
+  const options = agentMessagesQuery(sessionId);
+  const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
+  const messages = useQuery({
+    ...options,
+    queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
+  });
   const live = useQuery(agentsQuery());
   const agent = live.data?.find((candidate) => candidate.session_id === sessionId);
   const sendKey = threadSendKey(thread.thread_id);
@@ -620,19 +665,27 @@ function AgentThreadBody({
   const read: MessageRead | undefined = messages.data?.find(
     (candidate) => candidate.message.id === thread.thread_id
   );
+  useInboxOpenResult(
+    timing.open,
+    messages.isSuccess && read !== undefined ? messages.data : undefined,
+    thread.thread_id
+  );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
   if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
-  const turn = (message: MessageWithTrees): ThreadTurn =>
-    messageTurn(
+  const turn = (message: MessageWithTrees): ThreadTurn => {
+    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
+    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
+    return messageTurn(
       message,
-      (message.deliveries ?? []).some((attempt) => attempt.accepted_as === "user_turn") ? (
-        <AcceptedAsTurn sessionId={sessionId} />
+      withdrawn || accepted ? (
+        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
       ) : undefined
     );
+  };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that
   // takes a mode.

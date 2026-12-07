@@ -1,3 +1,5 @@
+/** @stack real names resolve from the live registry; an edit after load arrives live; the prefilled
+ *  mention is sent and checked */
 import {
   type FakeSession,
   getSentMessages,

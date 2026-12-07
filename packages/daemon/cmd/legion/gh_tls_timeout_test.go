@@ -56,94 +56,27 @@ func tlsCurlStandIn(t *testing.T, answer string) (program, probe string) {
 // curlReadsPublic is the leak guard's read through curl answered by GitHub with public.
 const curlReadsPublic = "printf '%s\\r\\n' 'HTTP/2 200' ''\nprintf '%s\\n' '{\"visibility\":\"public\"}'\nexit 0\n"
 
-// `legion gh` around the real gh: a call whose output is the caller's, a read the shared check
-// alone clears, a write the guard reads whole and the exact rate-limit read, whose gh fails with
-// `Get "https://<host>/graphql": net/http: TLS handshake timeout` at a peer that never answers TLS,
-// exits gh's 1 with gh's line on standard error and, after it, one record line naming legion-gh and
-// that host and port, nothing of the path, and gh's own CPU (child_user_s). A gh that exits 1 with
-// GitHub's 500 and one that succeeds write no record, and neither does the guard's own visibility
-// read, which the guard reads gh's line of: its standard error is that line alone.
-func TestLegionGhRecordsATLSHandshakeTimeoutOfTheRealGh(t *testing.T) {
+// The timeout must come from the relay's own transport, not a line a gh stand-in prints.
+// HTTPS_PROXY is a TLS peer that never answers, so no request or probe reaches the network.
+func TestTheRelayRecordsItsOwnTLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
-	root, defaultDir := gitCredentialBundle(t)
-	help, err := filepath.Abs(ghHelpDir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	env, _ := ghRelayRig(t)
 	silent := tlstimeouttest.Silent(t)
-	timedOut := `Get "https://` + silent + `/graphql": net/http: TLS handshake timeout`
-	serverError := "HTTP 500: Internal Server Error (https://" + silent + "/graphql)"
-	readCall := []string{"api", "graphql", "-f", "query={viewer{login}}", "--jq", ".data.viewer.login"}
-	writeCall := []string{"pr", "create", "-R", "acme/widgets", "--title", "a title the rules pass"}
-	for _, tc := range []struct {
-		name string
-		args []string
-		// then is what the stand-in real gh does for the call, after it answered gh's help and
-		// the guard's visibility reads (ghStandInPrefix); visibilityRead is a stand-in of its own
-		// for a row whose call is one of those reads.
-		then           string
-		visibilityRead bool
-		code           int
-		// printed is what gh printed on its standard error, which `legion gh` passes on whole;
-		// records is whether a record line follows it.
-		printed string
-		records bool
-	}{
-		{name: "a read whose gh cannot finish its handshake", args: readCall, then: "echo '" + timedOut + "' >&2\nexit 1\n", code: 1, printed: timedOut, records: true},
-		{name: "a write whose gh cannot finish its handshake", args: writeCall, then: "echo '" + timedOut + "' >&2\nexit 1\n", code: 1, printed: timedOut, records: true},
-		{name: "the rate-limit read whose gh cannot finish its handshake", args: []string{"api", "rate_limit"}, then: "echo '" + timedOut + "' >&2\nexit 1\n", code: 1, printed: timedOut, records: true},
-		{name: "a read GitHub answers 500", args: readCall, then: "echo '" + serverError + "' >&2\nexit 1\n", code: 1, printed: serverError},
-		{name: "a read that succeeds", args: readCall, then: "echo legion-implementer\nexit 0\n"},
-		{
-			name: "the guard's own visibility read", args: leakguard.VisibilityReadWithHeadersArgs("acme/widgets"), visibilityRead: true,
-			then: "echo 'Get \"https://" + silent + "/repos/acme/widgets\": net/http: TLS handshake timeout' >&2\nexit 1\n",
-			code: 1, printed: `Get "https://` + silent + `/repos/acme/widgets": net/http: TLS handshake timeout`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			stub := filepath.Join(t.TempDir(), "real-gh")
-			script := ghStandInPrefix(help) + tc.then
-			if tc.visibilityRead {
-				script = ghStandInHelp(help) + tc.then
-			}
-			if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			env := tlsRecordEnv(t, map[string]string{
-				"GH_CONFIG_DIR":        defaultDir,
-				"LEGION_GH_OWNERS_DIR": root,
-				"LEGION_GH_PATH":       stub,
-				"PUBLIC_LEAK_CHECK":    ghCheckAt(t, ghCheckPasses),
-				testProvenCheckEnv:     ghProvenProgramSHA256,
-				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
-			})
-			if tc.visibilityRead {
-				env[leakguard.VisibilityReadVar] = "acme/widgets"
-			}
-			code, _, stderr := legionGh(t, env, tc.args...)
-			if code != tc.code {
-				t.Fatalf("legion gh %q = exit %d, stderr %q; want gh's own %d", tc.args, code, stderr, tc.code)
-			}
-			lines := slices.DeleteFunc(strings.Split(stderr, "\n"), func(line string) bool { return line == "" })
-			var want []string
-			if tc.printed != "" {
-				want = append(want, tc.printed)
-			}
-			if tc.records {
-				if len(lines) != 2 || !strings.HasPrefix(lines[1], tlsRecordLine(silent, "handshake_timeout")) || !strings.Contains(lines[1], " child_user_s=") {
-					t.Fatalf("legion gh wrote %q, want gh's line and then one record line naming %q and gh's CPU", stderr, tlsRecordLine(silent, "handshake_timeout"))
-				}
-				if strings.Contains(lines[1], "/graphql") {
-					t.Errorf("the record line names the call's path: %q", lines[1])
-				}
-				lines = lines[:1]
-			}
-			if !slices.Equal(lines, want) {
-				t.Errorf("legion gh wrote %q on standard error, want gh's own %q and no record", stderr, want)
-			}
-		})
+	env["HTTPS_PROXY"], env["https_proxy"] = "https://"+silent, "https://"+silent
+	curl, _ := tlsCurlStandIn(t, "")
+	env[testCurlEnv] = curl
+	tlsRecordEnv(t, env)
+	run := ghRelayRun(t, env, "api", "rate_limit")
+	if run.code != 1 {
+		t.Fatalf("legion gh exited %d, want gh's 1: %s", run.code, run.stderr)
 	}
+	if strings.Count(run.stderr, tlsRecordLine("api.github.com", "handshake_timeout")) != 1 {
+		t.Errorf("want one record of the relay's TLS handshake timeout: %s", run.stderr)
+	}
+	if strings.Contains(run.stderr, "child_user_s=") || strings.Contains(run.stderr, "child_sys_s=") {
+		t.Errorf("the relay recorded a child's CPU: %s", run.stderr)
+	}
+	ghRelayRequireSocket(t, env)
 }
 
 // The leak guard's own gh read: where the guard's REST visibility read of a write's destination
@@ -336,9 +269,8 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 // waits on a peer that never answers TLS, so only the signal ends the record before the row gives
 // up. The signal goes to the command's own pid, as a stop sends it. The record still writes its
 // line, the last the command prints, after the call's own output, and its curl is gone once the
-// command has exited. The rows are the three places a record is made: after the real gh's own
-// timeout (runGhChild), and after the leak guard's own gh read met one, once a `legion gh` call
-// is over and once a pre-push has been refused (recordGuardTLSTimeout).
+// command has exited. The rows cover the relay's own TLS record, and the guard callback
+// once a legion gh call is over and once a pre-push has been refused (recordGuardTLSTimeout).
 func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -366,13 +298,11 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 		gh                   func(t *testing.T) string
 		answer, host, before string
 		seconds              string
+		relay                bool
 	}{
 		{
-			name: "the real gh's own timeout", args: []string{"gh", "api", "rate_limit"}, host: silent, seconds: "86387",
-			gh: func(t *testing.T) string {
-				return standIn(t, ghStandInPrefix(help)+"echo 'Get \"https://"+silent+"/rate_limit\": net/http: TLS handshake timeout' >&2\nexit 1\n")
-			},
-			before: "net/http: TLS handshake timeout",
+			name: "the relay's own timeout", args: []string{"gh", "api", "rate_limit"},
+			host: "api.github.com", seconds: "86387", relay: true, gh: ghRelayStandInProgram,
 		},
 		{
 			name: "the guard's gh read's timeout, once the call is over", args: []string{"gh", "pr", "create", "-R", "acme/widgets", "--title", "a title the rules pass"},
@@ -403,14 +333,20 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 			if err := execfile.Write(curl, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			capture, err := filepath.Abs("testdata/gh-relay/gh-2.98.0-request.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
 			command := legionCommand(t, t.TempDir(), map[string]string{
 				"GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "LEGION_GH_PATH": tc.gh(t), "XDG_STATE_HOME": t.TempDir(),
-				"PUBLIC_LEAK_CHECK":    leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
-				leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
-				testCurlEnv:            curl,
-				"HTTPS_PROXY":          "http://" + silent,
-				testTLSStampsEnv:       filepath.Join(t.TempDir(), "stamps"),
-				testTLSBoundEnv:        "48h",
+				"PUBLIC_LEAK_CHECK":        leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes),
+				leakguard.RulesFileVar:     leakguardtest.WriteRules(t, t.TempDir()),
+				testCurlEnv:                curl,
+				"HTTPS_PROXY":              "https://" + silent,
+				testTLSStampsEnv:           filepath.Join(t.TempDir(), "stamps"),
+				testTLSBoundEnv:            "48h",
+				"GH_STANDIN_RELAY_CAPTURE": capture,
+				"GH_STANDIN_RELAY_SEEN":    filepath.Join(t.TempDir(), "relay-seen"),
 			}, tc.args...)
 			command.Stdin = strings.NewReader(tc.stdin)
 			// Standard output and standard error are a file rather than a pipe, so nothing of the
@@ -468,9 +404,15 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 			if exit, ok := waited.(*exec.ExitError); !ok || exit.ExitCode() != 143 {
 				t.Errorf("legion %s after a SIGTERM during its record = %v; want exit 143: %s", tc.args[0], waited, out)
 			}
-			lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-			if last := lines[len(lines)-1]; !strings.HasPrefix(last, tlsRecordLine(tc.host, "handshake_timeout")) || !strings.Contains(strings.Join(lines[:len(lines)-1], "\n"), tc.before) {
-				t.Errorf("legion %s printed %q; want %q and then the record line, naming %q", tc.args[0], out, tc.before, tlsRecordLine(tc.host, "handshake_timeout"))
+			if tc.relay {
+				if strings.Count(out, tlsRecordLine(tc.host, "handshake_timeout")) != 1 {
+					t.Errorf("the relay lost its record during a signal: %s", out)
+				}
+			} else {
+				lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+				if last := lines[len(lines)-1]; !strings.HasPrefix(last, tlsRecordLine(tc.host, "handshake_timeout")) || !strings.Contains(strings.Join(lines[:len(lines)-1], "\n"), tc.before) {
+					t.Errorf("legion %s printed %q; want %q and then the record line, naming %q", tc.args[0], out, tc.before, tlsRecordLine(tc.host, "handshake_timeout"))
+				}
 			}
 			if ghroutetest.HelperRunning(pid, tc.seconds) {
 				t.Errorf("the record's curl (pid %d) still runs after legion %s exited; want it stopped with the record", pid, tc.args[0])

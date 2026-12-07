@@ -294,7 +294,10 @@ func CommentUnchangedAfter(comment, cut string) string {
 //   - search: what the messages_search trigger computes, from the body at the cut.
 //   - Every other column: the row's, which no write changes after the insert. replies_to_quote and
 //     replies_to_occurrence (20261125133328) are among them: the reply's insert writes them beside
-//     replies_to_block, and no edit changes them.
+//     replies_to_block, and no edit changes them. A direct Send's request key is not in messages: a
+//     read at a cut reads it from message_send_request_keys (CutReadTables). The shadow does not
+//     answer the old column of the key that a database which ran the first text of 20261204090404
+//     keeps, which nothing reads (20261206082611).
 func messagesShadow(cut string) string {
 	return `select m.id as id,
 		m.issue_key as issue_key,
@@ -398,6 +401,7 @@ func commentDeliveriesShadow(cut string) string {
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/message_delivery.go).
+//   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
 //   - urgency and connected_only: the row's, which the attempt's insert writes.
 //   - An attempt no event dates: state, delivery and session_id the empty string (the two last
 //     are not null, with no default); envelope_id, error, reply_id and requested_by null;
@@ -422,7 +426,8 @@ func messageDeliveriesShadow(cut string) string {
 		case when d.accepted_at <= ` + cut + ` then d.accepted_at end as accepted_at,
 		case when d.accepted_at <= ` + cut + ` then d.accepted_as end as accepted_as,
 		d.urgency as urgency,
-		d.connected_only as connected_only
+		d.connected_only as connected_only,
+		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (
