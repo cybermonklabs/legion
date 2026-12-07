@@ -3,6 +3,7 @@ package store
 import "testing"
 
 func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
+	t.Parallel()
 	const version = 20261201141645
 	ctx := t.Context()
 	database := openEmptyTestStore(t)
