@@ -1,7 +1,5 @@
 /** One thread order everywhere: the three threads the rows are read over, the parts
- *  of a collapsing thread, and the control that picks the order. Shared by
- *  `threads-order.e2e.ts` and the rows of that family which run against a recording
- *  (`threads-order.stub.e2e.ts`).
+ *  of a collapsing thread, and the control that picks the order. The browser rows share them.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host
  *  or project.
@@ -64,8 +62,8 @@ export interface Seeded {
 
 /**
  * Three threads of a root and six replies: a comment thread the reader wrote in, an answered
- * ask's thread, and the thread of an answered decision block in an issue's spec. Each comment
- * thread is read through its fourth reply, so replies 5 and 6 are the unread ones.
+ * ask's thread, and the thread of an answered decision block in an issue's spec. It writes no
+ * read mark: the caller chooses where each thread's read stops (`readThrough`, `readAskThrough`).
  */
 export async function seedThreads(replies: readonly string[] = REPLIES): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION]);

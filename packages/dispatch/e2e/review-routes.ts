@@ -740,15 +740,12 @@ export async function waitForRouteSettled(
   }
 }
 
-/** How long the Inbox number has to hold one value, with nothing it is read from in flight,
- *  before the page counts as settled (`waitForInboxCountQuiet`). On a page a real server answers
- *  the write that moves the number reaches the rail as a refetch the live socket's event starts
- *  (`user_agent_state.updated`, `web/src/api/event-refresh.ts`), so there is a gap after the
- *  write has answered and before the next read is sent, in which no request is out and the
- *  number is not marked; this window has to be longer than that gap, which is tens of milliseconds
- *  over a local socket. A page answered from routes takes the window only after a resize
- *  (`checkLayout` in `e2e/layout-check.ts`), where it is the time a page that redraws for the new
- *  width has to draw before the reading. */
+/** The Inbox-count quiet window (`waitForInboxCountQuiet`), also the redraw window of a resized
+ *  layout page (`checkLayout`). On a page a real server answers, the write that moves the number
+ *  reaches the rail as a refetch the live socket's event starts (`user_agent_state.updated`,
+ *  `web/src/api/event-refresh.ts`), so there is a gap after the write has answered and before the
+ *  next read is sent, in which no request is out and the number is not marked; this window has to
+ *  be longer than that gap, which is tens of milliseconds over a local socket. */
 const INBOX_COUNT_QUIET_MS = 500;
 
 /** The mark the app puts on every element that draws the shell's Inbox number while a read the

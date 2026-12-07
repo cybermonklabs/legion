@@ -808,9 +808,10 @@ const redrawingRoute: LayoutRoute = {
 // The delay. `waitForInboxCountQuiet` holds the Inbox number's quiet window, 500 ms, before it
 // lets the reading be taken; the page's observer runs in the first frame drawn at the new
 // width, and the redraw comes 250 ms after it, in an animation frame. So a reading taken after
-// the wait comes about 250 ms after the redraw, and one taken without it - three evaluations
-// after the resize, tens of milliseconds on a quiet runner - about 250 ms before it.
-// SLOW(>=2s): five readings, two of them after `waitForInboxCountQuiet`'s 500 ms window.
+// the wait comes about 250 ms after the redraw. One taken without it comes after
+// `waitForRouteSettled` (the ready heading, no pending mark, and two unmarked readings of the
+// Inbox number at least 20 ms apart) and then the reading's three evaluations: on a quiet
+// runner, tens of milliseconds after the resize and about 250 ms before the redraw.
 test("checkLayout reads a resized width only once the page has redrawn for it @pr", async ({
   page,
 }) => {

@@ -241,10 +241,10 @@ in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagr
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
-case, and holds the instrument to reporting the one and not the other. It holds the settle wait
-after a resize too: on a page whose size observer redraws 250 ms after a resize, `checkLayout`
-must report what it drew at 1440 and at 1920 px, which a reading taken without
-`waitForInboxCountQuiet` misses.
+case, and holds the instrument to reporting the one and not the other. It holds
+`waitForInboxCountQuiet` after a resize too: on a page whose size observer redraws 250 ms after a
+resize, `checkLayout` must report what it drew at 1440 and at 1920 px, which a reading taken
+without it misses.
 `e2e/issue-header-layout.stub.e2e.ts` holds today's issue header below its title to a height at
 360 and 1280 px, and each issue tab whole inside its list and the viewport.
 `e2e/inbox-approval-layout.stub.e2e.ts` reads every frame of an approval the Inbox opens, at 360
