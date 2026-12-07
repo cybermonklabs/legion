@@ -18,11 +18,13 @@ import (
 )
 
 // The budgets of the accounting fixtures: acme/widgets' repository token on its core and GraphQL
-// resources, a controller's App installation, and the dedicated shared reader's installation.
+// resources, a controller's App installation, the webhook canceller's App installation, which the
+// request fixtures' installation callers name too, and the dedicated shared reader's installation.
 var (
 	widgetsCore    = BudgetKey{OwnerKind: "actions_repository", OwnerID: widgetsRepo, Resource: "core"}
 	widgetsGraphQL = BudgetKey{OwnerKind: "actions_repository", OwnerID: widgetsRepo, Resource: "graphql"}
 	controllerCore = BudgetKey{OwnerKind: "app_installation", OwnerID: "200000002", Resource: "core"}
+	cancellerCore  = BudgetKey{OwnerKind: "app_installation", OwnerID: "100000002", Resource: "core"}
 	readerCore     = BudgetKey{OwnerKind: "app_installation", OwnerID: "100000001", Resource: "core"}
 	readerGraphQL  = BudgetKey{OwnerKind: "app_installation", OwnerID: "100000001", Resource: "graphql"}
 )
@@ -434,15 +436,11 @@ func TestAccounting(t *testing.T) {
 		}
 	})
 
-	canceller := func(t *testing.T) BackgroundCaller {
-		t.Helper()
-		m, _, err := ReadBackgroundManifest(filepath.Join(requestFixtures, "background.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		c, _ := m.Caller("dispatch-webhook-canceller")
-		return c
-	}
+	// canceller is the webhook canceller's caller, of cancellerCore: arrival_driven, its calls
+	// played by the cancellation policy, with one recorded call of a unit at 10:00:05 of day 1 that
+	// the week's per-call record covers.
+	canceller := callerOf("dispatch-webhook-canceller", cancellerCore, RelationArrivalDriven, event(day(1, "10:00:05"), 1, false))
+	canceller.ArrivalMapping = &ArrivalMapping{Unit: UnitCancellationPolicy, Basis: "the replay's cancellation policy plays this caller's calls", EvidenceRef: weekEvidence}
 	// webhookPolicy is a cancellation policy whose webhook act carries #7310's per-event bound,
 	// as every policy does, and names caller as the canceller's (nil for none).
 	webhookPolicy := func(caller *string) CancellationPolicy {
@@ -465,11 +463,11 @@ func TestAccounting(t *testing.T) {
 	t.Run("three simulated cancels under the webhook policy each take #7310's bound at the worst point of its own call interval", func(t *testing.T) {
 		in := recordedLoad()
 		in.Mode = modeSimulatedHistorical
-		in.Background = backgroundOf(canceller(t), callerOf("installation-reads", webhookBudget, RelationFixed, event(day(2, "11:40:00"), 100, false)))
+		in.Background = backgroundOf(canceller, callerOf("installation-reads", cancellerCore, RelationFixed, event(day(2, "11:40:00"), 100, false)))
 		in.Cancellation = webhookPolicy(new("dispatch-webhook-canceller"))
 		in.Cancels = cancels("group_replaced", "group_replaced", "group_removed")
-		in.Limits = limits(contentLimits(webhookBudget, 12500))
-		b := budgetIn(t, accounted(t, in), webhookBudget)
+		in.Limits = limits(contentLimits(cancellerCore, 12500))
+		b := budgetIn(t, accounted(t, in), cancellerCore)
 		// The per-call records carry no per-cancel grouping, so each cancel takes #7310's per-event
 		// bound, 16 calls for a replacement's checks_requested and 12 for a removal's destroyed,
 		// bounded, never observed, over its call interval from its request (10:00, 10:20 and 10:40 of
@@ -481,7 +479,7 @@ func TestAccounting(t *testing.T) {
 		peakIs(t, "the busiest hour", b.RollingPeak, day(2, "10:50:00").Add(-time.Nanosecond), hour, 144)
 		if b.RawRequests != 100 || b.BoundedUnits != 44 || b.CancellationCalls != 44 || b.PrimaryVerdict != VerdictPass || b.Verdict != VerdictIncomplete ||
 			len(b.Bounded) != 3 || slices.ContainsFunc(b.Callers, func(c CallerCoverage) bool { return c.CallerID == "dispatch-webhook-canceller" }) {
-			t.Fatalf("installation 177587268's budget is %+v", b)
+			t.Fatalf("the canceller's budget is %+v", b)
 		}
 		for i, c := range b.Bounded {
 			start := day(2, "10:00:00").Add(time.Duration(i) * 20 * time.Minute)
@@ -493,43 +491,103 @@ func TestAccounting(t *testing.T) {
 
 	t.Run("in recorded-schedule mode the canceller's records play once and the cancels add nothing", func(t *testing.T) {
 		in := recordedLoad()
-		in.Background = backgroundOf(canceller(t))
+		in.Background = backgroundOf(canceller)
 		in.Cancellation = webhookPolicy(new("dispatch-webhook-canceller"))
 		in.Cancels = cancels("group_replaced", "group_replaced", "group_removed")
-		in.Limits = limits(contentLimits(webhookBudget, 12500))
-		b := budgetIn(t, accounted(t, in), webhookBudget)
+		in.Limits = limits(contentLimits(cancellerCore, 12500))
+		b := budgetIn(t, accounted(t, in), cancellerCore)
 		peakIs(t, "the busiest hour", b.RollingPeak, day(1, "10:00:05"), hour, 1)
 		if b.RawRequests != 1 || b.BoundedUnits != 0 || b.CancellationCalls != 1 || b.Verdict != VerdictPass {
-			t.Fatalf("installation 177587268's budget is %+v", b)
+			t.Fatalf("the canceller's budget is %+v", b)
 		}
 	})
 
-	t.Run("the webhook canceller absent from the background manifest keeps #7310's bound, and its content is incomplete", func(t *testing.T) {
+	t.Run("a held canceller's two simulated cancels keep #7310's bound, and its content is incomplete", func(t *testing.T) {
 		in := recordedLoad()
-		in.Cancellation = webhookPolicy(nil)
+		in.Mode = modeSimulatedHistorical
+		in.Background = backgroundOf(canceller)
+		in.Cancellation = webhookPolicy(new("dispatch-webhook-canceller"))
 		in.Cancels = cancels("group_replaced", "group_removed")
-		in.Limits = limits(contentLimits(webhookBudget, 12500))
-		b := budgetIn(t, accounted(t, in), webhookBudget)
-		// checks_requested bounds 16 calls, destroyed 12: 28 bounded, in the busiest hour, which
-		// passes; the bound states no content count, so the content comparison and the budget are
-		// incomplete, never zero.
+		in.Limits = limits(contentLimits(cancellerCore, 12500))
+		b := budgetIn(t, accounted(t, in), cancellerCore)
+		// checks_requested bounds 16 calls over [10:00, 10:50) of day 2, destroyed 12 over
+		// [10:20, 11:10): 28 bounded, both in the busiest hour [10:00, 11:00), which passes. The
+		// canceller's recorded call of day 1 is not played, and the bound states no content count,
+		// so the content comparison and the budget are incomplete, never zero.
 		peakIs(t, "the busiest hour", b.RollingPeak, day(2, "10:00:00"), hour, 28)
 		if b.BoundedUnits != 28 || b.RawRequests != 0 || b.CancellationCalls != 28 || b.PrimaryVerdict != VerdictPass || b.ContentVerdict != VerdictIncomplete ||
 			b.Verdict != VerdictIncomplete || !missing(b, "states no count of content-creating calls") {
-			t.Fatalf("installation 177587268's budget is %+v", b)
+			t.Fatalf("the canceller's budget is %+v", b)
 		}
 	})
 
-	t.Run("a cancellation policy that holds no bound of the webhook canceller's calls leaves the installation's budget incomplete", func(t *testing.T) {
+	t.Run("a cancellation policy that holds no bound of the held canceller's calls leaves its budget incomplete", func(t *testing.T) {
 		in := recordedLoad()
 		in.Mode = modeSimulatedHistorical
-		in.Cancellation = CancellationPolicy{Acts: []CancelActPolicy{{Act: ActWebhook, APICalls: CancelCalls{Source: "none", Status: CallsNone}}}}
+		in.Background = backgroundOf(canceller)
+		in.Cancellation = CancellationPolicy{Acts: []CancelActPolicy{{Act: ActWebhook, APICalls: CancelCalls{Source: "none", Status: CallsNone}}},
+			CancellerCaller: new("dispatch-webhook-canceller")}
 		in.Cancels = cancels("group_replaced")
-		in.Limits = limits(contentLimits(webhookBudget, 12500))
-		if b := budgetIn(t, accounted(t, in), webhookBudget); b.Verdict != VerdictIncomplete || !missing(b, "holds no bound") {
-			t.Fatalf("installation 177587268's budget is %+v", b)
+		in.Limits = limits(contentLimits(cancellerCore, 12500))
+		b := budgetIn(t, accounted(t, in), cancellerCore)
+		// The canceller is not played in a simulated mode, so its budget holds nothing but the
+		// one cancel's calls, which the policy does not bound.
+		if b.Verdict != VerdictIncomplete || b.RawRequests != 0 || b.BoundedUnits != 0 || !missing(b, "holds no bound of its act's calls, so the calls of 1 cancels") {
+			t.Fatalf("the canceller's budget is %+v", b)
 		}
 	})
+
+	// A policy that names no canceller caller, or names one the background manifest does not
+	// hold, declares no budget for the webhook canceller's calls, so the run's two cancels charge
+	// none. The run's budgets are the two its inputs declare: acme/widgets' core, of 3 traced reads
+	// of a unit at 10:00, 10:01 and 10:02 of day 2, busiest in [10:00, 11:00), and the
+	// controller's, of its fixed caller's 5 requests at 10:30, busiest in [10:30, 11:30). Neither
+	// holds a bound or a cancellation call of #7310's 16 + 12, and each is incomplete, its primary
+	// comparison too, naming the canceller's calls of the 2 cancels as all it lacks; no budget of an
+	// installation the inputs do not declare appears.
+	for _, row := range []struct {
+		name   string
+		caller *string
+		says   string
+	}{
+		{"names no canceller caller", nil, "the cancellation policy names no canceller_caller"},
+		{"names a canceller caller the background manifest does not hold", new("dispatch-webhook-canceller"),
+			"the cancellation policy's canceller_caller dispatch-webhook-canceller is no caller of the background manifest"},
+	} {
+		t.Run("webhook cancels whose policy "+row.name+" leave every budget incomplete and charge none", func(t *testing.T) {
+			in := recordedLoad()
+			in.Mode = modeSimulatedHistorical
+			in.Contributions = []TraceContribution{played("reads", rest(widgetsCore), every(day(2, "10:00:00"), 3, minute)...)}
+			in.Background = backgroundOf(callerOf("controller-polls", controllerCore, RelationFixed, event(day(2, "10:30:00"), 5, false)))
+			in.Cancellation = webhookPolicy(row.caller)
+			in.Cancels = cancels("group_replaced", "group_removed")
+			in.Limits = limits(contentLimits(widgetsCore, 1000), contentLimits(controllerCore, 1000))
+			a := accounted(t, in)
+			var keys []BudgetKey
+			for _, b := range a.Budgets {
+				keys = append(keys, b.Budget)
+			}
+			if want := []BudgetKey{widgetsCore, controllerCore}; !reflect.DeepEqual(keys, want) {
+				t.Fatalf("the run's budgets are %v, want only the declared %v", keys, want)
+			}
+			for _, want := range []struct {
+				k     BudgetKey
+				units int64
+				start time.Time
+			}{{widgetsCore, 3, day(2, "10:00:00")}, {controllerCore, 5, day(2, "10:30:00")}} {
+				b := budgetIn(t, a, want.k)
+				peakIs(t, want.k.String()+"'s busiest hour", b.RollingPeak, want.start, hour, want.units)
+				if b.RawRequests != want.units || b.ChargedRESTUnits != want.units || b.BoundedUnits != 0 || len(b.Bounded) != 0 || b.CancellationCalls != 0 ||
+					b.PrimaryVerdict != VerdictIncomplete || b.Verdict != VerdictIncomplete || len(b.MissingContributions) != 1 {
+					t.Fatalf("%s's budget is %+v", want.k, b)
+				}
+				if m := b.MissingContributions[0]; m.Source != "the webhook canceller's calls" || m.Content || !strings.Contains(m.Reason, row.says) ||
+					!strings.Contains(m.Reason, "the calls of 2 cancels") {
+					t.Errorf("%s lacks %+v, want the webhook canceller's calls of 2 cancels, since %s", want.k, m, row.says)
+				}
+			}
+		})
+	}
 
 	for _, row := range []struct {
 		units   int64

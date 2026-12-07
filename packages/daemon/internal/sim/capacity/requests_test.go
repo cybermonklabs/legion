@@ -516,8 +516,8 @@ func TestTheWebhookCancellerIsPlayedOnce(t *testing.T) {
 		}
 		run := recordedLoad()
 		run.Mode, run.Background, run.Cancellation, run.Cancels = modeCandidate, background, p, cancels
-		run.Limits = limits(limitOf(webhookBudget, 12500, new(int64(80)), new(int64(500))))
-		b := budgetIn(t, accounted(t, run), webhookBudget)
+		run.Limits = limits(limitOf(cancellerCore, 12500, new(int64(80)), new(int64(500))))
+		b := budgetIn(t, accounted(t, run), cancellerCore)
 		// In candidate mode under multiplicity one the caller's one recorded call, at
 		// 2026-11-23T10:00:05Z, is not played as background: each cancel takes #7310's bound of a
 		// replacement's checks_requested, 16 calls inside its own call interval, 48 in [10:00, 11:00)
@@ -526,7 +526,7 @@ func TestTheWebhookCancellerIsPlayedOnce(t *testing.T) {
 		peakIs(t, "the installation's busiest hour", b.RollingPeak, day(2, "10:00:00"), time.Hour, 48)
 		if b.RawRequests != 2 || b.ChargedRESTUnits != 0 || b.UnknownRequests != 2 || b.BoundedUnits != 50 || b.CancellationCalls != 48 || len(b.Bounded) != 3 ||
 			slices.ContainsFunc(b.Callers, func(c CallerCoverage) bool { return c.CallerID == "dispatch-webhook-canceller" }) {
-			t.Fatalf("installation 177587268's budget is %+v", b)
+			t.Fatalf("the canceller's budget is %+v", b)
 		}
 	})
 }

@@ -27,10 +27,6 @@ const (
 	minuteWindow = time.Minute
 )
 
-// webhookBudget is App installation 177587268's core budget, which Dispatch's merge-group webhook
-// canceller (cybermonklabs/legion#7310) is charged to.
-var webhookBudget = BudgetKey{OwnerKind: "app_installation", OwnerID: "177587268", Resource: "core"}
-
 // The bound of a webhook cancel's calls (webhookBound) per the event that makes it: the queue's
 // replacement of a group is its merge_group checks_requested, its removal of one its destroyed.
 var webhookEvents = map[string]string{"group_replaced": "merge_group checks_requested", "group_removed": "merge_group destroyed"}
@@ -561,17 +557,20 @@ func Uncovered(spans []CoverageSpan) string {
 }
 
 // playCancels gives each webhook cancel the run requested its calls under the cancellation
-// policy, which carries cybermonklabs/legion#7310's per-event bound whether or not the background
-// manifest holds the canceller's caller, since v9 per-call records carry no per-cancel grouping.
-// In recorded-schedule mode, where the policy names that caller, its per-call records are the calls
-// of the recorded cancels (playBackground plays them at their recorded times) and the cancels add
-// nothing. Otherwise each cancel takes the per-event bound, all its calls (Calls) on installation
-// 177587268's core budget (the caller's own where the policy names one the manifest holds),
-// bounded, never observed, with the basis WebhookCallsBasis, and placed inside that cancel's own
-// call interval, from its request to its effective stop, where it raises each peak most; the bound
-// states no count of content-creating calls, which leaves the content comparison incomplete. An act
-// whose calls are not bounded leaves that installation's budget incomplete. The started, removal
-// and dequeued acts' calls are their own jobs' traces, and GitHub's concurrency cancel makes none.
+// policy, which carries cybermonklabs/legion#7310's per-event bound, since v9 per-call records
+// carry no per-cancel grouping. The calls charge the budget of the caller the policy names
+// (canceller_caller) and the background manifest holds, and no other: where the policy names no
+// caller, or one the manifest does not hold, no declared input gives the budget they charge, so
+// they are charged to none and leave every budget of the run incomplete, named with the count of
+// cancels. In recorded-schedule mode the held caller's per-call records are the calls of the
+// recorded cancels (playBackground plays them at their recorded times) and the cancels add
+// nothing. Otherwise each cancel takes the per-event bound, all its calls (Calls) on that caller's
+// budget, bounded, never observed, with the basis WebhookCallsBasis, and placed inside that
+// cancel's own call interval, from its request to its effective stop, where it raises each peak
+// most; the bound states no count of content-creating calls, which leaves the content comparison
+// incomplete. An act whose calls are not bounded leaves that caller's budget incomplete. The
+// started, removal and dequeued acts' calls are their own jobs' traces, and GitHub's concurrency
+// cancel makes none.
 func (a *accountant) playCancels(in AccountingInputs) {
 	var cancels []SimulatedCancel
 	for _, c := range in.Cancels {
@@ -582,26 +581,34 @@ func (a *accountant) playCancels(in AccountingInputs) {
 	if len(cancels) == 0 {
 		return
 	}
+	id := in.Cancellation.CancellerCaller
+	caller, held := BackgroundCaller{}, false
+	if id != nil {
+		caller, held = in.Background.Caller(*id)
+	}
+	if !held {
+		why := "the cancellation policy names no canceller_caller"
+		if id != nil {
+			why = fmt.Sprintf("the cancellation policy's canceller_caller %s is no caller of the background manifest", *id)
+		}
+		a.every = append(a.every, MissingContribution{Source: "the webhook canceller's calls", Reason: fmt.Sprintf("%s, so no declared caller gives the budget "+
+			"that the calls of %d cancels charge: they are charged to no budget, and any budget may hold them", why, len(cancels))})
+		return
+	}
+	if in.Mode == modeRecordedSchedule {
+		return
+	}
 	i := slices.IndexFunc(in.Cancellation.Acts, func(act CancelActPolicy) bool { return act.Act == ActWebhook })
 	var calls CancelCalls
 	if i >= 0 {
 		calls = in.Cancellation.Acts[i].APICalls
 	}
-	budget := webhookBudget
-	if id := in.Cancellation.CancellerCaller; id != nil {
-		if caller, held := in.Background.Caller(*id); held {
-			if in.Mode == modeRecordedSchedule {
-				return
-			}
-			budget = caller.Budget()
-		}
-	}
+	l := a.ledger(caller.Budget())
 	if calls.Status != CallsBounded || calls.Bound == nil {
-		a.ledger(budget).miss("the webhook canceller's calls", fmt.Sprintf("the cancellation policy holds no bound of its act's calls, so the calls of %d cancels are not known",
+		l.miss("the webhook canceller's calls", fmt.Sprintf("the cancellation policy holds no bound of its act's calls, so the calls of %d cancels are not known",
 			len(cancels)))
 		return
 	}
-	l := a.ledger(budget)
 	for _, c := range cancels {
 		event := webhookEvents[c.Reason]
 		j := slices.IndexFunc(calls.Bound.PerEvent, func(b EventBound) bool { return b.Event == event })

@@ -522,7 +522,7 @@ func TestTheReplayInputsDecodeStrictly(t *testing.T) {
 		if zero.Bound == nil || zero.Bound.Value != 6 || !zero.Bound.Interval.Start.Equal(utc("2026-11-23T08:00:00Z")) || zero.ObservationCoverage != nil {
 			t.Fatalf("the bounded caller reads as %+v", zero)
 		}
-		budget := BudgetKey{OwnerKind: "app_installation", OwnerID: "177587268", Resource: "core"}
+		budget := cancellerCore
 		if got := m.ContentIncomplete(); !reflect.DeepEqual(got, map[BudgetKey][]string{budget: {"bounded-unknown"}}) {
 			t.Fatalf("the budgets whose content comparison is incomplete are %v, want %s for bounded-unknown", got, budget)
 		}

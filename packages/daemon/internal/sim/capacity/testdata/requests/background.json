@@ -21,7 +21,7 @@
         "window_seconds": null
       },
       "bound": null,
-      "budget_owner_id": "177587268",
+      "budget_owner_id": "100000002",
       "budget_owner_kind": "app_installation",
       "caller_id": "dispatch-webhook-canceller",
       "content_creating_units": null,
@@ -77,7 +77,7 @@
         "justification": "the reading's schedule: one window of at most six reads",
         "value": 6
       },
-      "budget_owner_id": "177587268",
+      "budget_owner_id": "100000002",
       "budget_owner_kind": "app_installation",
       "caller_id": "bounded-zero",
       "content_creating_units": 0,
@@ -105,7 +105,7 @@
         "justification": "the controller's posts: at most six calls, three of them comments",
         "value": 6
       },
-      "budget_owner_id": "177587268",
+      "budget_owner_id": "100000002",
       "budget_owner_kind": "app_installation",
       "caller_id": "bounded-three",
       "content_creating_units": 3,
@@ -134,7 +134,7 @@
         "justification": "the controller's polls: at most six calls",
         "value": 6
       },
-      "budget_owner_id": "177587268",
+      "budget_owner_id": "100000002",
       "budget_owner_kind": "app_installation",
       "caller_id": "bounded-unknown",
       "content_creating_units": null,
@@ -165,7 +165,7 @@
         "window_seconds": 600
       },
       "bound": null,
-      "budget_owner_id": "177587268",
+      "budget_owner_id": "100000002",
       "budget_owner_kind": "app_installation",
       "caller_id": "arrival-copies",
       "content_creating_units": null,
