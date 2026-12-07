@@ -288,6 +288,14 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{"\\text{\\LaTeX%c\n b}", false, `\text{\LaTeX b}`},
 		{`\text{\verb|$| $a$}`, false, `\text{\verb|$| $a$}`},
 		{`\verb|$|`, false, `\verb|\$|`},
+		// A verb that starts inside a held group and ends past it, where a `}` of its content closes
+		// the group, holds each dollar after the group as any verb region does.
+		{`\text{\verb|}$a$|}`, false, `\text{\verb|}\$a\$|}`},
+		{`\text{\verb|}$a$|}`, true, `\text{\verb|}\$a\$|}`},
+		{`\text{\verb}+{$$x}}`, false, `\text{\verb}+{\$\$x}}`},
+		{`\text{\verb}+{$$x}}`, true, `\text{\verb}+{\$\$x}}`},
+		{`\text{\verb|}$|}`, false, `\text{\verb|}\$|}`},
+		{`\text{\verb|}$|}`, true, `\text{\verb|}\$|}`},
 		{`\text {if $x$}`, false, `\text {if \(x\)}`},
 		{`\textrm{if $x$}`, false, `\textrm{if \(x\)}`},
 		{`a\\text{b$c$}`, false, `a\\text{b\(c\)}`},
@@ -332,6 +340,13 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{"\\verb\u2028)\u2028", false, "\\verb\u2028)\u2028{}"},
 		{"\\verb\u2028)\u2028x", false, "\\verb\u2028)\u2028x"},
 		{"\\verb\n{\\verb*\r\t\r\n)", false, "\\verb {\\verb*|\t| )"},
+		// No delimiter the fold takes is that of a `\verb` earlier on the joined line that no
+		// delimiter closes on its own line, up to a U+2028 or U+2029 the joined line keeps.
+		{"\\verb|x\n\\verb\na\n", false, `\verb|x \verb!a!`},
+		{"\\verb|x\n\\verb\na\n", true, `\verb|x \verb!a!`},
+		{"\\verb|x\u2028\\verb\na\n", false, "\\verb|x\u2028\\verb|a|"},
+		{"\\verb|x\u2028\n\\verb\na\n", false, `\verb|x \verb!a!`},
+		{"\\verb|x\\verb\u2028b\u2028\n\\verb\na\n", false, "\\verb|x\\verb\u2028b\u2028 \\verb|a|"},
 		// A `\verb` whose delimiter is a dollar, or a backslash with a dollar in its content, takes
 		// the first of `|!+/:;=` its content does not hold, and a dollar left in it is written
 		// `\$`; where the content holds all seven it takes the first code point from U+00A1 on.

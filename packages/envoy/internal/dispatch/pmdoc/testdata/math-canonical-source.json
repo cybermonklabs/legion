@@ -736,6 +736,36 @@
       "canonical": "\\verb|\\$|"
     },
     {
+      "source": "\\text{\\verb|}$a$|}",
+      "cell": false,
+      "canonical": "\\text{\\verb|}\\$a\\$|}"
+    },
+    {
+      "source": "\\text{\\verb|}$a$|}",
+      "cell": true,
+      "canonical": "\\text{\\verb|}\\$a\\$|}"
+    },
+    {
+      "source": "\\text{\\verb}+{$$x}}",
+      "cell": false,
+      "canonical": "\\text{\\verb}+{\\$\\$x}}"
+    },
+    {
+      "source": "\\text{\\verb}+{$$x}}",
+      "cell": true,
+      "canonical": "\\text{\\verb}+{\\$\\$x}}"
+    },
+    {
+      "source": "\\text{\\verb|}$|}",
+      "cell": false,
+      "canonical": "\\text{\\verb|}\\$|}"
+    },
+    {
+      "source": "\\text{\\verb|}$|}",
+      "cell": true,
+      "canonical": "\\text{\\verb|}\\$|}"
+    },
+    {
       "source": "\\text {if $x$}",
       "cell": false,
       "canonical": "\\text {if \\(x\\)}"
@@ -909,6 +939,31 @@
       "source": "\\verb\n{\\verb*\r\t\r\n)",
       "cell": false,
       "canonical": "\\verb {\\verb*|\t| )"
+    },
+    {
+      "source": "\\verb|x\n\\verb\na\n",
+      "cell": false,
+      "canonical": "\\verb|x \\verb!a!"
+    },
+    {
+      "source": "\\verb|x\n\\verb\na\n",
+      "cell": true,
+      "canonical": "\\verb|x \\verb!a!"
+    },
+    {
+      "source": "\\verb|x\u2028\\verb\na\n",
+      "cell": false,
+      "canonical": "\\verb|x\u2028\\verb|a|"
+    },
+    {
+      "source": "\\verb|x\u2028\n\\verb\na\n",
+      "cell": false,
+      "canonical": "\\verb|x \\verb!a!"
+    },
+    {
+      "source": "\\verb|x\\verb\u2028b\u2028\n\\verb\na\n",
+      "cell": false,
+      "canonical": "\\verb|x\\verb\u2028b\u2028 \\verb|a|"
     },
     {
       "source": "\\verb\\a$b\\",

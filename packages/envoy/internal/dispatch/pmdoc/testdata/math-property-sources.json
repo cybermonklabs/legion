@@ -3660,6 +3660,36 @@
     "cell_canonical": "\\text{\\verb|$| $a$}"
   },
   {
+    "source": "\\text{\\verb|}$a$|}",
+    "canonical": "\\text{\\verb|}\\$a\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$a\\$|}"
+  },
+  {
+    "source": "\\text{\\verb|}$a$|}",
+    "canonical": "\\text{\\verb|}\\$a\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$a\\$|}"
+  },
+  {
+    "source": "\\text{\\verb}+{$$x}}",
+    "canonical": "\\text{\\verb}+{\\$\\$x}}",
+    "cell_canonical": "\\text{\\verb}+{\\$\\$x}}"
+  },
+  {
+    "source": "\\text{\\verb}+{$$x}}",
+    "canonical": "\\text{\\verb}+{\\$\\$x}}",
+    "cell_canonical": "\\text{\\verb}+{\\$\\$x}}"
+  },
+  {
+    "source": "\\text{\\verb|}$|}",
+    "canonical": "\\text{\\verb|}\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$|}"
+  },
+  {
+    "source": "\\text{\\verb|}$|}",
+    "canonical": "\\text{\\verb|}\\$|}",
+    "cell_canonical": "\\text{\\verb|}\\$|}"
+  },
+  {
     "source": "\\text {if $x$}",
     "canonical": "\\text {if \\(x\\)}",
     "cell_canonical": "\\text {if \\(x\\)}"
@@ -3833,6 +3863,31 @@
     "source": "\\verb\n{\\verb*\r\t\r\n)",
     "canonical": "\\verb {\\verb*|\t| )",
     "cell_canonical": "\\verb {\\verb*|\t| )"
+  },
+  {
+    "source": "\\verb|x\n\\verb\na\n",
+    "canonical": "\\verb|x \\verb!a!",
+    "cell_canonical": "\\verb|x \\verb!a!"
+  },
+  {
+    "source": "\\verb|x\n\\verb\na\n",
+    "canonical": "\\verb|x \\verb!a!",
+    "cell_canonical": "\\verb|x \\verb!a!"
+  },
+  {
+    "source": "\\verb|x\u2028\\verb\na\n",
+    "canonical": "\\verb|x\u2028\\verb|a|",
+    "cell_canonical": "\\verb|x\u2028\\verb|a|"
+  },
+  {
+    "source": "\\verb|x\u2028\n\\verb\na\n",
+    "canonical": "\\verb|x \\verb!a!",
+    "cell_canonical": "\\verb|x \\verb!a!"
+  },
+  {
+    "source": "\\verb|x\\verb\u2028b\u2028\n\\verb\na\n",
+    "canonical": "\\verb|x\\verb\u2028b\u2028 \\verb|a|",
+    "cell_canonical": "\\verb|x\\verb\u2028b\u2028 \\verb|a|"
   },
   {
     "source": "\\verb\\a$b\\",

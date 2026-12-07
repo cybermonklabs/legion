@@ -99,13 +99,19 @@ function cellVerts(source: string): string {
  * Folds each LF or CR, with the whitespace around it outside verb regions, into one space, and
  * writes each verb whose delimiter is a line feed or a carriage return, which one line cannot hold,
  * with `freeVerbDelimiter` of its content: a verb's whitespace delimiter before a line ending
- * stays. It reads the regions once, so the line it writes holds no LF or CR.
+ * stays. It reads the regions once, so the line it writes holds no LF or CR. No delimiter it takes
+ * is that of a `\verb` earlier on the line it writes that no delimiter closes on its own line of
+ * the source, which the taken one would close on the next read (a `\verb` that only the join makes
+ * is not read: pmdoc's `CanonicalInlineSource`); a U+2028 or U+2029 that line keeps ends a line
+ * there, as `respelledVerbs` reads it.
  */
 function oneLineSource(source: string): string {
   const verbs: VerbToken[] = [];
   eachVerb(source, (verb) => {
-    if (verb.end >= 0) verbs.push(verb);
+    verbs.push(verb);
   });
+  // The delimiters of the unclosed verbs before `index` on the line being written.
+  const open = new Set<string>();
   let line = "";
   let written = 0;
   let next = 0;
@@ -113,14 +119,20 @@ function oneLineSource(source: string): string {
     const verb = verbs[next];
     if (verb?.start === index) {
       next++;
-      if (verb.delimiter === "\n" || verb.delimiter === "\r") {
-        const content = verbContent(source, verb);
-        const delimiter = freeVerbDelimiter(content, true);
-        line += `${source.slice(written, verb.at)}${delimiter}${content}${delimiter}`;
-        written = verb.end;
+      if (verb.end < 0) {
+        open.add(verb.delimiter);
+      } else {
+        if (verb.delimiter === "\n" || verb.delimiter === "\r") {
+          const content = verbContent(source, verb);
+          const delimiter = freeVerbDelimiter(content, true, open);
+          line += `${source.slice(written, verb.at)}${delimiter}${content}${delimiter}`;
+          written = verb.end;
+        } else if (verb.delimiter === "\u2028" || verb.delimiter === "\u2029") {
+          open.clear();
+        }
+        index = verb.end;
+        continue;
       }
-      index = verb.end;
-      continue;
     }
     if (!whiteSpace.test(source.charAt(index))) {
       index++;
@@ -128,13 +140,18 @@ function oneLineSource(source: string): string {
     }
     let end = index;
     let breaks = false;
+    let ends = false;
     while (end < source.length && whiteSpace.test(source.charAt(end))) {
-      breaks ||= source.charAt(end) === "\n" || source.charAt(end) === "\r";
+      const space = source.charAt(end);
+      breaks ||= space === "\n" || space === "\r";
+      ends ||= space === "\u2028" || space === "\u2029";
       end++;
     }
     if (breaks) {
       line += `${source.slice(written, index)} `;
       written = end;
+    } else if (ends) {
+      open.clear();
     }
     index = end;
   }
@@ -493,34 +510,40 @@ interface InlineDollar {
 
 /**
  * Locates the dollars the canonical form writes with a backslash before them: outside held text
- * groups each pairs at its brace depth, and inside verb regions each stays a dollar. A run of
- * backslashes counts every unit here, a verb region's too, as Markdown's dollar rule reads it: a
- * `$` it reads as escaped needs no backslash, and one it reads bare gets one. A `\verb` that no
- * `(` or `)` closes yet reads to the end, since a parenthesis written after it would close it on
- * the next read.
+ * groups each pairs at its brace depth, and inside verb regions each stays a dollar. A held group
+ * holds only its own units: where a `}` of a verb region's content closes the group, that region
+ * holds each dollar after the group's end as any verb region does. A run of backslashes counts
+ * every unit here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
+ * escaped needs no backslash, and one it reads bare gets one. A `\verb` that no `(` or `)` closes
+ * yet reads to the end, since a parenthesis written after it would close it on the next read.
  */
 function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
   if (!source.includes("$")) return dollars;
   const held = heldTextGroups(source);
-  const regions = new Map<number, number>();
+  // The verb regions in order, each read once: by the loop where it starts, or by the jump over
+  // the held group it starts in.
+  const verbs: VerbToken[] = [];
   eachVerb(source, (verb) => {
-    if (verb.end >= 0) regions.set(verb.start, verb.end);
+    if (verb.end >= 0) verbs.push(verb);
     else if (verb.delimiter === "(" || verb.delimiter === ")")
-      regions.set(verb.start, source.length);
+      verbs.push({ ...verb, end: source.length });
   });
   const pending = [-1];
   let backslashes = 0;
   let verbEnd = 0;
+  let next = 0;
   for (let index = 0; index < source.length; index++) {
-    const regionEnd = index >= verbEnd ? regions.get(index) : undefined;
-    if (regionEnd !== undefined) verbEnd = regionEnd;
+    if (verbs[next]?.start === index) verbEnd = Math.max(verbEnd, verbs[next++].end);
     const char = source.charAt(index);
     if (index < verbEnd) {
       if (char === "$" && backslashes % 2 === 0) dollars.push({ at: index, replacement: "$" });
     } else if (backslashes % 2 === 0) {
       const end = held?.get(index);
       if (end !== undefined) {
+        for (; next < verbs.length && verbs[next].start < end; next++) {
+          verbEnd = Math.max(verbEnd, verbs[next].end);
+        }
         index = end - 1;
         backslashes = 0;
         continue;

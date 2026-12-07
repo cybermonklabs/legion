@@ -361,19 +361,26 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // (`\verb!a\|b!` is `\verb!a\!\verb!|b!`), unless its delimiter lies above U+FFFF; and a `\verb`
 // that no delimiter closes, whose delimiter is a space or a letter of `Vert`, takes another where
 // its content holds such a `|`, which `\Vert ` replaces below. Where no delimiter closes a `\verb`
-// on its line, its content is the rest of the line, and no delimiter taken on that line after it
-// is its delimiter. Then `{}` follows a verb whose closing delimiter is a backslash wherever a
-// backslash comes right after it, a backslash written before a dollar that Markdown reads bare
-// included, or in a table cell a `|`, so that neither the dollar rule nor the cell rule reads that
-// delimiter as an escape (`\verb\a\\$` is `\verb\a\{}\$`, and `\verb\a\|b` in a cell is
-// `\verb\a\{}|b`, whose `|` the cell escapes). So it does after a verb whose closing delimiter is
-// a backslash or White_Space and ends the source (`\verb\a\` and `\verb\a\ ` are `\verb\a\{}`, and
-// `\verb a ` is `\verb a {}`): neither delimiter can stand before the closing `$`.
+// on its own line of the source, its content is the rest of the line, and no delimiter taken after
+// it, as the lines join or on the one line, is its delimiter, up to a U+2028 or U+2029 that ends
+// the line (`\verb|x` then LF, `\verb`, LF, `a` and LF is `\verb|x \verb!a!`). A `\verb` that only
+// the join makes, out of the content of a verb the source closes on its own line, is not read
+// for this: its source is a KaTeX error, since a `\verb` before it closes on no line, and its
+// canonical form is still a fixed point. Then `{}` follows a verb whose closing delimiter is a
+// backslash wherever a backslash comes right after it, a backslash written before a dollar that
+// Markdown reads bare included, or in a table cell a `|`, so that
+// neither the dollar rule nor the cell rule reads that delimiter as an escape (`\verb\a\\$` is
+// `\verb\a\{}\$`, and `\verb\a\|b` in a cell is `\verb\a\{}|b`, whose `|` the cell escapes). So it
+// does after a verb whose closing delimiter is a backslash or White_Space and ends the source
+// (`\verb\a\` and `\verb\a\ ` are `\verb\a\{}`, and `\verb a ` is `\verb a {}`): neither delimiter
+// can stand before the closing `$`.
 //
 // On that one-line source an unescaped `\text{` whose group balances is kept whole, including
 // every dollar inside it. For this test, every `{` adds depth and every `}` takes one; a run of
 // backslashes and the character after it count nothing. The scan resumes after the held group's
-// closing brace. No other control word or spacing before `{` holds a group.
+// closing brace; where that brace is a `}` of a verb's content, the rest of that verb is a verb
+// region outside the group (`\text{\verb|}$a$|}` holds `\text{\verb|}`, and is
+// `\text{\verb|}\$a\$|}`). No other control word or spacing before `{` holds a group.
 //
 // Outside held groups each unescaped `$` is paired with the next one at the same brace depth in
 // the same group, and the pair is written `\(` and `\)`. An unescaped `{` opens a group; an
@@ -459,14 +466,16 @@ func escapedDollars(source string) string {
 // oneLineSource folds each LF or CR, with the whitespace around it outside verb regions, into one
 // space, and writes each verb whose delimiter is a line feed or a carriage return, which one line
 // cannot hold, with freeVerbDelimiter of its content: a verb's whitespace delimiter before a line
-// ending stays. It reads the regions once, so the line it writes holds no LF or CR.
+// ending stays. It reads the regions once, so the line it writes holds no LF or CR. No delimiter it
+// takes is that of a `\verb` earlier on the line it writes that no delimiter closes on its own line
+// of the source, which the taken one would close on the next read (a `\verb` that only the join
+// makes is not read: CanonicalInlineSource); a U+2028 or U+2029 that line keeps ends a line there,
+// as respelledVerbs reads it.
 func oneLineSource(source string) string {
 	var verbs []verbToken
-	eachVerb(source, func(verb verbToken) {
-		if verb.end >= 0 {
-			verbs = append(verbs, verb)
-		}
-	})
+	eachVerb(source, func(verb verbToken) { verbs = append(verbs, verb) })
+	// open holds the delimiters of the unclosed verbs before index on the line being written.
+	var open map[rune]bool
 	var out strings.Builder
 	out.Grow(len(source))
 	written := 0
@@ -474,36 +483,49 @@ func oneLineSource(source string) string {
 		if len(verbs) > 0 && verbs[0].start == index {
 			verb := verbs[0]
 			verbs = verbs[1:]
-			if verb.delimiter == '\n' || verb.delimiter == '\r' {
-				content := verb.content(source)
-				delimiter := freeVerbDelimiter(content, true, nil)
-				out.WriteString(source[written:verb.at])
-				out.WriteRune(delimiter)
-				out.WriteString(content)
-				out.WriteRune(delimiter)
-				written = verb.end
+			if verb.end < 0 {
+				if open == nil {
+					open = make(map[rune]bool)
+				}
+				open[verbUnit(verb.delimiter)] = true
+			} else {
+				switch verb.delimiter {
+				case '\n', '\r':
+					content := verb.content(source)
+					delimiter := freeVerbDelimiter(content, true, open)
+					out.WriteString(source[written:verb.at])
+					out.WriteRune(delimiter)
+					out.WriteString(content)
+					out.WriteRune(delimiter)
+					written = verb.end
+				case '\u2028', '\u2029':
+					clear(open)
+				}
+				index = verb.end
+				continue
 			}
-			index = verb.end
-			continue
 		}
 		char, width := utf8.DecodeRuneInString(source[index:])
 		if !unicode.IsSpace(char) {
 			index += width
 			continue
 		}
-		end, breaks := index, false
+		end, breaks, ends := index, false, false
 		for end < len(source) {
 			space, size := utf8.DecodeRuneInString(source[end:])
 			if !unicode.IsSpace(space) {
 				break
 			}
 			breaks = breaks || space == '\n' || space == '\r'
+			ends = ends || space == '\u2028' || space == '\u2029'
 			end += size
 		}
 		if breaks {
 			out.WriteString(source[written:index])
 			out.WriteByte(' ')
 			written = end
+		} else if ends {
+			clear(open)
 		}
 		index = end
 	}
@@ -956,30 +978,37 @@ type inlineDollar struct {
 
 // unescapedDollars locates the dollars the canonical form writes with a backslash before them:
 // outside held text groups each pairs at its brace depth, and inside verb regions each stays a
-// dollar. A run of backslashes counts every byte here, a verb region's too, as Markdown's dollar
-// rule reads it (closingDollar): a `$` it reads as escaped needs no backslash, and one it reads
-// bare gets one. A `\verb` that no `(` or `)` closes yet reads to the end, since a parenthesis
-// written after it would close it on the next read.
+// dollar. A held group holds only its own bytes: where a `}` of a verb region's content closes
+// the group, that region holds each dollar after the group's end as any verb region does. A run
+// of backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it
+// (closingDollar): a `$` it reads as escaped needs no backslash, and one it reads bare gets one. A
+// `\verb` that no `(` or `)` closes yet reads to the end, since a parenthesis written after it
+// would close it on the next read.
 func unescapedDollars(source string) []inlineDollar {
 	if !strings.Contains(source, "$") {
 		return nil
 	}
 	held := heldTextGroups(source)
-	regions := make(map[int]int)
+	// The verb regions in order, each read once: by the loop where it starts, or by the jump over
+	// the held group it starts in.
+	var verbs []verbToken
 	eachVerb(source, func(verb verbToken) {
 		switch {
 		case verb.end >= 0:
-			regions[verb.start] = verb.end
 		case verb.delimiter == '(' || verb.delimiter == ')':
-			regions[verb.start] = len(source)
+			verb.end = len(source)
+		default:
+			return
 		}
+		verbs = append(verbs, verb)
 	})
 	var dollars []inlineDollar
 	pending := []int{-1}
 	backslashes, verbEnd := 0, 0
 	for index := 0; index < len(source); index++ {
-		if end, found := regions[index]; found && index >= verbEnd {
-			verbEnd = end
+		if len(verbs) > 0 && verbs[0].start == index {
+			verbEnd = max(verbEnd, verbs[0].end)
+			verbs = verbs[1:]
 		}
 		char := source[index]
 		switch {
@@ -989,7 +1018,11 @@ func unescapedDollars(source string) []inlineDollar {
 			}
 		case backslashes%2 == 1:
 		case held[index] > index:
-			index, backslashes = held[index]-1, 0
+			end := held[index]
+			for ; len(verbs) > 0 && verbs[0].start < end; verbs = verbs[1:] {
+				verbEnd = max(verbEnd, verbs[0].end)
+			}
+			index, backslashes = end-1, 0
 			continue
 		default:
 			switch char {
