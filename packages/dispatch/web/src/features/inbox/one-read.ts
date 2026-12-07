@@ -33,6 +33,10 @@ export interface InboxAsks {
   readonly pending: boolean;
   /** Whether one of those reads failed. */
   readonly failed: boolean;
+  /** Whether the read of other people's asks failed while the selection needs it. Kept
+   *  separate from the one read's refusal, which the thread list also reports
+   *  (`InboxThreadRows.refused`). */
+  readonly othersFailed: boolean;
   /** When the read `askId` is listed from answered: the one read's time for an ask drawn from it,
    *  the open asks' for every other. A card seeds its thread from its row (`AskCard`'s
    *  `initialThreadUpdatedAt`), and that seed is as old as the read the row came from, not as new
@@ -96,9 +100,11 @@ export function useInboxAsks(
     (askId: string) => (ids.has(askId) ? ownAt : othersAt),
     [ids, othersAt, ownAt]
   );
+  const othersFailed = othersShown && others.isError;
   return {
     asks: listed,
-    failed: (human && own.isError) || (othersShown && others.isError),
+    failed: (human && own.isError) || othersFailed,
+    othersFailed,
     pending: (human && own.isPending) || (othersShown && others.isPending),
     unlisted: othersShown ? NONE_UNLISTED : rest,
     updatedAtOf,

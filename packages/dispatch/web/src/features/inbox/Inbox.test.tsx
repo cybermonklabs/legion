@@ -2697,7 +2697,13 @@ test("the list draws no row to count while the one read is out or refused, and t
             how === "held" ? "pending" : "error"
           )
         );
-        if (how === "refused") await screen.findByText("Could not load your inbox.");
+        if (how === "refused") {
+          await screen.findByText("Could not load your inbox.");
+          expect(await screen.findByText("Could not load your replies.")).toHaveAttribute(
+            "role",
+            "alert"
+          );
+        }
         expect(rowIds(), `one read ${how}`).toEqual([]);
       } finally {
         unmount();
@@ -2729,6 +2735,66 @@ test("the list draws no row to count while the one read is out or refused, and t
     getIssue.mockRestore();
     getAsk.mockRestore();
     listOpenAsks.mockRestore();
+  }
+});
+
+test("a refused one-read refetch keeps cached asks and threads under its alert, but another person's refused read keeps its own error", async () => {
+  const own = issueAsk({ id: "ask-a" });
+  const other = issueAsk({
+    id: "ask-b",
+    issue: { assignee: "bob", key: "CORE-2", title: "Bob's question" },
+  });
+  const thread = replyRow("c1");
+  const getMeInbox = answerOneRead({ asks: [own], threads: [thread] });
+  const listOpenAsks = answerOpenAsks([own, other]);
+  const getAsk = mockAskReads([own, other]);
+  const getIssue = mockIssueReads();
+  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const { queryClient, unmount } = renderInbox("/?assignee=everyone", { pane: false });
+  const expected = ["ask-a", "ask-b", "reply:c1"];
+  try {
+    await waitFor(() => expect(rowIds().sort()).toEqual(expected));
+    getMeInbox.mockRejectedValue(new ApiError(500, { error: "the one read was refused" }));
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: meInboxQuery().queryKey });
+    });
+    expect(screen.getByText("Could not load your replies.")).toHaveAttribute("role", "alert");
+    expect(screen.queryByText("Could not load your inbox.")).not.toBeInTheDocument();
+    expect(rowIds().sort()).toEqual(expected);
+
+    getMeInbox.mockResolvedValue(oneReadAnswer([own, thread]));
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: meInboxQuery().queryKey });
+    });
+    expect(screen.queryByText("Could not load your replies.")).not.toBeInTheDocument();
+    expect(rowIds().sort()).toEqual(expected);
+
+    listOpenAsks.mockRejectedValue(new ApiError(500, { error: "the other read was refused" }));
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: openAsksQuery().queryKey });
+    });
+    expect(screen.getByText("Could not load your inbox.")).toBeInTheDocument();
+    expect(rowIds()).toEqual([]);
+
+    // Both reads refused. The one read's refusal alone keeps its cached rows under its alert, as
+    // above, so only the other people's refused read (`othersFailed`) still says the Inbox could
+    // not load.
+    getMeInbox.mockRejectedValue(new ApiError(500, { error: "the one read was refused again" }));
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: meInboxQuery().queryKey });
+    });
+    expect(queryClient.getQueryState(meInboxQuery().queryKey)?.status).toBe("error");
+    expect(queryClient.getQueryState(openAsksQuery().queryKey)?.status).toBe("error");
+    expect(screen.getByText("Could not load your replies.")).toHaveAttribute("role", "alert");
+    expect(screen.getByText("Could not load your inbox.")).toBeInTheDocument();
+    expect(rowIds()).toEqual([]);
+  } finally {
+    unmount();
+    listComments.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    listOpenAsks.mockRestore();
+    getMeInbox.mockRestore();
   }
 });
 

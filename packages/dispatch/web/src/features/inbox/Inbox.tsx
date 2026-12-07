@@ -1065,6 +1065,35 @@ function emptyStateMessage({
   return selection.length === 0 ? "Nothing needs anyone" : "Nothing matches this filter";
 }
 
+/** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */
+const THREADS_REFUSED_TEXT = "Could not load your replies.";
+
+/**
+ * The list's line for a refused thread read (`InboxThreadRows.refused`): wherever the list asks
+ * that read, which it does not for a list narrowed to asks (an agent filter, `?section=needs-you`).
+ * The reader's own asks and their threads come from the same one read (`useInboxAsks`), so a
+ * refused refetch of it leaves the asks and threads it answered before drawn, and this line stands
+ * in the list beside their rows. Where the Inbox cannot draw its rows, as where the one read never
+ * answered or the read of other people's asks the list shows was refused, it says "Could not load
+ * your inbox." in place of the list, with this line under it while the thread read stands refused.
+ * `focus` is for where no row stands beside it, in the empty state's place or the list's: it then
+ * takes the keyboard focus a bar's press that leaves no row hands on (`EMPTY_ATTRIBUTE`, read by
+ * `pane-selection.ts`), with the empty state's ring, so the Inbox's keys still work from there.
+ */
+function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
+  const focusRing = focus ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
+  return (
+    <p
+      {...(focus ? { [EMPTY_ATTRIBUTE]: "" } : {})}
+      className={`text-sm ${dangerText}${focusRing}`}
+      role="alert"
+      tabIndex={focus ? -1 : undefined}
+    >
+      {THREADS_REFUSED_TEXT}
+    </p>
+  );
+}
+
 /**
  * What the Inbox's header line holds around its search box, by where the Inbox stands. On the
  * page, the title is the page's `h1` and the line ends in the **Answered by you** link: only the
@@ -2823,24 +2852,37 @@ function InboxBody({
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
 
   // The list waits for every read its asks come from and the sign-in read, and says it could not
-  // load where one failed, rather than drawing a list without the rows that read answers for. The
-  // header line stands over it in every state, first in one fragment, so the line is the same
-  // element from the first draw on: the drawer's close button keeps the focus the dialog gave it
-  // as the list lands, and a reader who pressed `f` while the list loaded keeps typing in the
-  // same box.
+  // load where one failed, rather than drawing a list without the rows that read answers for. A
+  // refused refetch of the one read, where the list reads its threads from it, is the exception:
+  // the asks and threads it answered before stay drawn under the thread read's alert
+  // (`ThreadsRefused`), unless the read of other people's asks the list shows failed too
+  // (`othersFailed`). The header line stands over it in every state, first in one fragment, so
+  // the line is the same element from the first draw on: the drawer's close button keeps the
+  // focus the dialog gave it as the list lands, and a reader who pressed `f` while the list loaded
+  // keeps typing in the same box.
   if (whoAmI.isPending || inboxAsks.pending) {
     return (
       <>
         {headerLineOf(false)}
-        <LoadingSkeleton label="Loading your inbox" />
+        {threads.refused ? (
+          <ThreadsRefused focus />
+        ) : (
+          <LoadingSkeleton label="Loading your inbox" />
+        )}
       </>
     );
   }
-  if (inboxAsks.failed || viewer === undefined || place === undefined) {
+  if (
+    (inboxAsks.failed &&
+      (inboxAsks.othersFailed || !threads.refused || inboxAsks.asks === undefined)) ||
+    viewer === undefined ||
+    place === undefined
+  ) {
     return (
       <>
         {headerLineOf(false)}
         <p className={dangerText}>Could not load your inbox.</p>
+        {threads.refused ? <ThreadsRefused focus /> : null}
       </>
     );
   }
@@ -3745,12 +3787,18 @@ function InboxBody({
     // saying that nothing needs the reader before it does is a statement the next commit takes
     // back. A list that can hold none says it is empty at once, rather than waiting for a read
     // that a refusing server can keep out through two retries.
+    //
+    // Where the thread read was refused after its retries (`threads.refused`), the list says so
+    // in place of the skeleton and the empty state, whatever that would have said: "Nothing needs
+    // you" would tell a reader whose threads could not be read that nothing waits on them.
     presented.current = [];
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
       <section aria-label="Inbox list" data-testid="inbox-list" ref={listScroller}>
-        {threadRowsPending ? (
+        {threads.refused ? (
+          <ThreadsRefused focus />
+        ) : threadRowsPending ? (
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
@@ -3871,7 +3919,7 @@ function InboxBody({
   // unmount it on the letter that leaves nothing listed and mount a fresh one, taking the
   // search box out from under the reader's hand and their focus to `document.body` with it, so
   // the rest of the word, and the Backspace that would correct it, would reach the Inbox's own
-  // single-key bindings instead of the box (INFRA-963).
+  // single-key bindings instead of the box.
   //
   // The anchor does not hold the reader's row in place against the rows a press of theirs takes
   // away (`leaving`): the rows after them move up into their place, as the reader asked. Those
@@ -3951,6 +3999,9 @@ function InboxBody({
         rootRef={listRef}
         scroller={mode === "columns" ? listScroller : scroller}
       >
+        {/* Without this line a reader whose threads could not be read would take the ask rows
+            for all that waits on them (`ThreadsRefused`). */}
+        {threads.refused ? <ThreadsRefused /> : null}
         <ul className="space-y-3">
           {drawn.flatMap(({ band, rows: visible }, index) =>
             groupItems({
