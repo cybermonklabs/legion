@@ -17682,6 +17682,16 @@
                 }
               }
             }
+          },
+          "501": {
+            "description": "Not Implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "x-auth": "any",
@@ -17778,6 +17788,16 @@
                       "$ref": "#/components/schemas/ErrorBody"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not Implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -38861,14 +38881,14 @@
           "known": {
             "type": "boolean"
           },
-          "priority": {
+          "project": {
+            "type": "string"
+          },
+          "resolved_priority": {
             "type": [
               "null",
               "integer"
             ]
-          },
-          "project": {
-            "type": "string"
           },
           "unread": {
             "type": "string"
@@ -38880,7 +38900,7 @@
           "has_issue",
           "issue_key",
           "project",
-          "priority",
+          "resolved_priority",
           "board_rank"
         ],
         "type": "object"

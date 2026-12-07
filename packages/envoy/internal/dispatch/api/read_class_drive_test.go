@@ -88,6 +88,10 @@ const searchTook = "how long the search ran, which each read times on its own cl
 // record, which each search makes afresh (storeSearchRecord).
 const searchRecorded = "the id of the search's own record, which each search makes afresh"
 
+// mergeBotNotBuiltRead is why the merge bot's two reads read nothing: neither is built yet, and
+// each answers 501 NOT_BUILT from memory.
+const mergeBotNotBuiltRead = "not built yet, it answers 501 NOT_BUILT from memory"
+
 // postHistoryStatement is the one read of a post's kept bodies (postHistory): the lateral page of
 // post_body_history, in SQL the statement writes itself, which both history rows run on the
 // post the seed corrected once.
@@ -150,6 +154,11 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
+	// The merge bot's reads, not built yet: each answers 501 NOT_BUILT from memory.
+	"GET /api/v2/merge-bot/groups": {target: "/api/v2/merge-bot/groups?repo=" + driveWindowRepo + "&day=2026-12-07",
+		fromMemory: mergeBotNotBuiltRead, status: http.StatusNotImplemented},
+	"GET /api/v2/merge-bot/shadow": {target: "/api/v2/merge-bot/shadow?repo=" + driveWindowRepo + "&day=2026-12-07",
+		fromMemory: mergeBotNotBuiltRead, status: http.StatusNotImplemented},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},

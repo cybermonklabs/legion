@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"p it read and the sample p was read over, the pull requests it left out with why, and its mode.",
 		Handler:  s.mergeBotNotBuilt,
 		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: mergeBotNotBuiltAnswers},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, mergeBotNotBuiltRefusal},
 	}
 })

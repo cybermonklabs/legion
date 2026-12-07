@@ -16,6 +16,11 @@ import (
 // mergeBotNotBuiltRefusal is the one refusal both reads answer while they are not built.
 var mergeBotNotBuiltRefusal = apicode.Refusal{Condition: apicode.RouteNotBuilt, Code: apicode.NotBuilt}
 
+// mergeBotNotBuiltAnswers are both reads' answers beside their success while they are not built:
+// the 501 that NOT_BUILT writes, in writeError's plain body, which the document then declares
+// (routeShape.Also; routeShape.Refusals is for a body richer than that one).
+var mergeBotNotBuiltAnswers = []routeAnswer{{Status: http.StatusNotImplemented}}
+
 // mergeBotDayQuery is the query of both reads: the repository and the UTC day they read.
 type mergeBotDayQuery struct {
 	// Repo is the repository, owner/name, as DISPATCH_MERGE_WINDOW_REPOS names it.
@@ -62,15 +67,16 @@ type mergeBotMemberV2 struct {
 
 // mergeBotRankV2 is a member's delivery rank (mergewindow.DeliveryRank): known is false where its
 // issue could not be read, and unread then says what was not read; has_issue is false for a pull
-// request with no Dispatch issue; priority is null for an issue with none.
+// request with no Dispatch issue; resolved_priority is the priority the issue resolves to, which
+// the rank orders by, null for none.
 type mergeBotRankV2 struct {
-	Known     bool   `json:"known"`
-	Unread    string `json:"unread"`
-	HasIssue  bool   `json:"has_issue"`
-	IssueKey  string `json:"issue_key"`
-	Project   string `json:"project"`
-	Priority  *int   `json:"priority"`
-	BoardRank string `json:"board_rank"`
+	Known            bool   `json:"known"`
+	Unread           string `json:"unread"`
+	HasIssue         bool   `json:"has_issue"`
+	IssueKey         string `json:"issue_key"`
+	Project          string `json:"project"`
+	ResolvedPriority *int   `json:"resolved_priority"`
+	BoardRank        string `json:"board_rank"`
 }
 
 // mergeBotLeftOutV2 is one mergebot.LeftOut: a pull request of the admission list a group does not
