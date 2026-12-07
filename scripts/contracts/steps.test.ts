@@ -107,6 +107,20 @@ describe("graph and isolation", () => {
     expect(done.stderr).toContain("gen-go-fixture");
     expect(done.stderr).toContain("two different invocations");
   }, 120_000);
+
+  test("fails on a step that writes no file at an output it declares, naming the step and the output", () => {
+    const root = suite.copy();
+    const missing = "packages/contracts/generated/fixture-doc/missing.json";
+    edit(
+      root,
+      "contracts/register/fixture-doc.yaml",
+      `      - {path: ${DERIVED}}`,
+      `      - {path: ${DERIVED}}\n      - {path: ${missing}}`
+    );
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain(`step derive-fixture wrote no ${missing}`);
+  }, 120_000);
 });
 
 // An output path and a step's directory are read inside the tree, and in check mode the outputs

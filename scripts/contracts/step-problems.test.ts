@@ -120,6 +120,46 @@ describe("stepProblems", () => {
     expect(stepProblems(root, [step])).toEqual([]);
   });
 
+  // A step input names a file the step reads: one that matches nothing, as a path or as a glob,
+  // and that no step writes, is a problem of the step naming that input.
+  const missingInputs: [string, string, string][] = [
+    [
+      "a path",
+      "packages/contracts/schemas/gone.json",
+      "step gen-go-block-schema: its input packages/contracts/schemas/gone.json matches nothing, and no step writes it",
+    ],
+    [
+      "a glob",
+      "packages/contracts/schemas/*.json",
+      "step gen-go-block-schema: its input packages/contracts/schemas/*.json matches nothing",
+    ],
+  ];
+  for (const [form, input, named] of missingInputs) {
+    test(`refuses a step input, ${form}, that matches nothing, naming it`, () => {
+      const step = {
+        ...genGoStep("bun packages/contracts/scripts/gen-go.ts --out-root {out}"),
+        inputs: { ts_closure: "packages/contracts/scripts/gen-go.ts", paths: [input] },
+      };
+      expect(stepProblems(rootWithGenGo(), [step])).toEqual([
+        expect.objectContaining({ kind: "register", file: input, message: named }),
+      ]);
+    });
+  }
+
+  test("refuses a ts_closure that is no file, naming it", () => {
+    const step = {
+      ...genGoStep("bun packages/contracts/scripts/gen-go.ts --out-root {out}"),
+      inputs: { ts_closure: "packages/contracts/scripts" },
+    };
+    expect(stepProblems(rootWithGenGo(), [step])).toContainEqual(
+      expect.objectContaining({
+        kind: "register",
+        file: "packages/contracts/scripts",
+        message: "step gen-go-block-schema: its ts_closure packages/contracts/scripts is no file",
+      })
+    );
+  });
+
   // In check mode a Go compile reads the regenerated files only through `{overlay}`, and the
   // stamp and the step order know what it reads only through its go_closure: a Go step without
   // either would read the committed Go with no error.

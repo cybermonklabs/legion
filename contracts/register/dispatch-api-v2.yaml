@@ -5,7 +5,12 @@ release: [legion-envoy-v]
 baseline_path: packages/contracts/schemas/dispatch-openapi-v2.json
 source:
   symbol: packages/envoy/internal/dispatch/api/openapi.go#RenderOpenAPI
-  paths: ["packages/envoy/internal/dispatch/**", "packages/envoy/cmd/dispatch/**"]
+  paths:
+    - "packages/envoy/internal/dispatch/**"
+    - "packages/envoy/cmd/dispatch/**"
+    - packages/envoy/internal/cipher/wire/wire.go
+    - packages/envoy/internal/contracts/dispatch_tools_generated.go
+    - packages/envoy/listenerwire/listenerwire.go
 steps:
   - id: dispatch-openapi-v2
     kind: emitter

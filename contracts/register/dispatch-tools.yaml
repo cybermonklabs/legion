@@ -20,7 +20,7 @@ steps:
         - packages/contracts/src/dashboard-pages.json
     outputs:
       - path: packages/envoy/internal/contracts/dispatch_tools_generated.go
-        exception: {child: closed-sets}
+        exception: {child: cli-actions-go}
 writers:
   - {path: packages/envoy/cmd/dispatch, releases: [legion-envoy-v]}
 readers:

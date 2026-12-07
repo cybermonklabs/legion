@@ -15,7 +15,7 @@ import { z } from "zod";
 export const REGISTER_DIR = "contracts/register";
 
 /** The children that end a gen-go.ts step, the one approved way to write Go from TypeScript. */
-export const GEN_GO_CHILDREN = ["envelope", "closed-sets", "events"] as const;
+export const GEN_GO_CHILDREN = ["envelope", "closed-sets", "events", "cli-actions-go"] as const;
 export const GEN_GO_SCRIPT = "packages/contracts/scripts/gen-go.ts";
 export const SCRIPT_GENERATORS = [GEN_GO_SCRIPT, "packages/contracts/scripts/gen-api.ts"] as const;
 
@@ -170,7 +170,8 @@ export function isFile(root: string, path: string): boolean {
 
 /** The repository-relative files `pattern` matches (`**`, `*` and `?`), in order. A pattern with
  * no glob character matches itself when that file or directory exists: a source, a reader or a
- * writer may name a directory, and a step's input may not (scripts/contracts.ts). */
+ * writer may name a directory, and a step's input may not
+ * (scripts/contracts/steps.ts#stepProblems). */
 export function expandGlob(root: string, pattern: string): string[] {
   if (!isGlob(pattern)) return existsSync(join(root, pattern)) ? [pattern] : [];
   const parts = pattern.split("/");

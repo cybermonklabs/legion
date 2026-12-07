@@ -264,6 +264,14 @@ function goClosure(root: string, step: Step, pattern: string): Resolved {
   return { files, listings };
 }
 
+/** The repository Go files a step's Go compile reads: the Go files of its go_closure's package and
+ * of every package it imports, as goClosure lists them, without the files they embed. */
+export function goSourceFiles(root: string, step: Step): string[] {
+  const pattern = step.inputs.go_closure;
+  if (pattern === undefined) return [];
+  return goClosure(root, step, pattern).files.filter((file) => file.endsWith(".go"));
+}
+
 /** The in-repository TypeScript files a step may execute: its `ts_closure`, and each existing
  * TypeScript file its commands name (namedTypeScript) that it does not write. A runner (`bun`,
  * `node`, `bunx tsx`, ...) may start any of them, and stepProblems refuses one the step does not

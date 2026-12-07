@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { type Entry, loadRegister } from "../../packages/contracts/scripts/contracts-register";
 import { DERIVED, edit, fixtureSuite, PAGES_OUTPUT, write } from "./fixture";
+import { resolveInputs } from "./inputs";
+import { checkRegister } from "./register-check";
 
-// Each row plants one fault of the register in a copy of the generated, committed fixture tree
-// (scripts/contracts/fixture.ts) and reads what `bun run contracts:check` says.
+// Each row of "bun run contracts:check" plants one fault of the register in a copy of the
+// generated, committed fixture tree (scripts/contracts/fixture.ts) and reads what
+// `bun run contracts:check` says. The rows after it run checkRegister on the repository's own
+// dispatch-tools entry.
 
 const suite = fixtureSuite("contracts-register-check");
 
@@ -93,6 +98,56 @@ describe("bun run contracts:check", () => {
             ""
           ),
         "fixture-doc: no baseline_path",
+      ],
+      [
+        "an entry without family",
+        (root) =>
+          edit(root, "contracts/register/fixture-doc.yaml", "family: dispatch-document\n", ""),
+        "fixture-doc: no family",
+      ],
+      [
+        "an entry without compatibility",
+        (root) =>
+          edit(
+            root,
+            "contracts/register/fixture-doc.yaml",
+            'compatibility: {none: "a test fixture"}\n',
+            ""
+          ),
+        "fixture-doc: no compatibility",
+      ],
+      [
+        "a compatibility of {none: <reason>} with no reason",
+        (root) =>
+          edit(
+            root,
+            "contracts/register/fixture-doc.yaml",
+            'compatibility: {none: "a test fixture"}',
+            'compatibility: {none: ""}'
+          ),
+        "fixture-doc: compatibility is {none: <reason>} with no reason",
+      ],
+      [
+        "an entry with an empty source.paths",
+        (root) =>
+          edit(
+            root,
+            "contracts/register/fixture-doc.yaml",
+            'paths: ["gomod/cmd/emit/**"]',
+            "paths: []"
+          ),
+        "fixture-doc: no source paths",
+      ],
+      [
+        "a writer in this repository that does not exist",
+        (root) =>
+          edit(
+            root,
+            "contracts/register/fixture-doc.yaml",
+            "writers: [{path: gomod/cmd/emit, releases: [fixture-v]}]",
+            "writers: [{path: gomod/cmd/gone, releases: [fixture-v]}]"
+          ),
+        "fixture-doc: writer gomod/cmd/gone does not exist",
       ],
       [
         "a misspelled key, which a strict schema refuses rather than drops",
@@ -276,6 +331,47 @@ describe("bun run contracts:check", () => {
       expect(done.stdout).toContain("deployment:elsewhere (external, not read)");
     }, 120_000);
 
+    // An emitter entry's source paths cover each Go file of its emitter's Go closure that
+    // declares a type its document carries as a component schema, by name and shape. Here the
+    // emitted document carries Signed, which gomod/lib/lib.go declares outside fixture-doc's
+    // source paths; gomod/pages/pages.go declares a Signed of another shape, which asks for no
+    // source path. The same tree passes once the entry names lib.go.
+    test("fails on a Go file declaring a type the emitted document carries that no source path covers, naming the file and the entry", () => {
+      const root = suite.copy();
+      edit(
+        root,
+        "gomod/lib/lib.go",
+        'json.Marshal(map[string]string{"sign": sign, "pages": pages})',
+        'json.Marshal(map[string]any{"sign": sign, "pages": pages, "components": map[string]any{"schemas": map[string]any{"Signed": map[string]any{"type": "object", "properties": map[string]any{"Sign": map[string]any{"type": "string"}}}}}})'
+      );
+      write(
+        root,
+        "gomod/lib/lib.go",
+        `${readFileSync(join(root, "gomod/lib/lib.go"), "utf8")}\n// Signed is the one component schema of an emitted document.\ntype Signed struct{ Sign string }\n`
+      );
+      write(
+        root,
+        "gomod/pages/pages.go",
+        `${readFileSync(join(root, "gomod/pages/pages.go"), "utf8")}\n// Signed is another shape of the component's name.\ntype Signed struct{ Page string }\n`
+      );
+      const written = suite.run(root, []);
+      expect(written.stderr).toBe("");
+      expect(written.exitCode).toBe(0);
+      const done = suite.run(root, ["--check"]);
+      expect(done.exitCode).not.toBe(0);
+      expect(done.stderr).toContain("fixture-doc: gomod/lib/lib.go declares Signed");
+      expect(done.stderr).not.toContain("gomod/pages/pages.go");
+      edit(
+        root,
+        "contracts/register/fixture-doc.yaml",
+        'paths: ["gomod/cmd/emit/**"]',
+        'paths: ["gomod/cmd/emit/**", gomod/lib/lib.go]'
+      );
+      const covered = suite.run(root, ["--check"]);
+      expect(covered.stderr).toBe("");
+      expect(covered.exitCode).toBe(0);
+    }, 120_000);
+
     // Key order inside a step's mappings is no part of what the step runs. An `env` mapping keeps
     // the order it was written in through its load, so it is the case a text comparison fails.
     test("one step two entries declare with their keys in another order is one invocation", () => {
@@ -316,4 +412,50 @@ describe("bun run contracts:check", () => {
       expect(done.stderr).toContain("exited 3");
     }, 120_000);
   });
+});
+
+// The gen-go.ts steps are the one way to write Go from TypeScript, and each output of one names
+// the child that ends it. The repository's dispatch-tools entry names cli-actions-go.
+describe("the gen-go.ts exception of the repository's dispatch-tools entry", () => {
+  const root = resolve(import.meta.dir, "../..");
+
+  function dispatchTools(): Entry {
+    const entry = loadRegister(root).find((found) => found.id === "dispatch-tools");
+    if (entry === undefined) throw new Error("the register holds no dispatch-tools entry");
+    return entry;
+  }
+
+  function problems(entry: Entry) {
+    return checkRegister(root, [entry], resolveInputs(root, entry.steps, { go: false }));
+  }
+
+  test("passes with the child that ends it, cli-actions-go", () => {
+    const entry = dispatchTools();
+    expect(
+      entry.steps.flatMap((step) => step.outputs.map((output) => output.exception?.child))
+    ).toEqual(["cli-actions-go"]);
+    expect(problems(entry)).toEqual([]);
+  }, 60_000);
+
+  test("fails on a child that is none of those that end a gen-go.ts step, naming the output", () => {
+    const entry = dispatchTools();
+    const unknown: Entry = {
+      ...entry,
+      steps: entry.steps.map((step) => ({
+        ...step,
+        outputs: step.outputs.map((output) => ({
+          ...output,
+          exception: { child: "no-such-child" },
+        })),
+      })),
+    };
+    expect(problems(unknown)).toEqual([
+      expect.objectContaining({
+        kind: "pin",
+        entry: "dispatch-tools",
+        file: "packages/envoy/internal/contracts/dispatch_tools_generated.go",
+        message: expect.stringContaining("writes Go from TypeScript"),
+      }),
+    ]);
+  }, 60_000);
 });

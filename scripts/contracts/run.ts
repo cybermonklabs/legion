@@ -22,6 +22,7 @@ import { drift, inventory } from "./drift";
 import { goDirectoriesOf, resolveInputs, tsClosure } from "./inputs";
 import { formatProblems, type Problem } from "./problems";
 import { checkRegister, NO_ENTRY } from "./register-check";
+import { sourcePathProblems } from "./sources";
 import {
   collectSteps,
   missingTools,
@@ -187,8 +188,9 @@ export function writeContracts(rootArg: string): string {
 
 /** Every problem `contracts:check` reports. The register is checked before any step runs, so a
  * step that fails is named beside every register problem rather than hiding them; then the steps
- * run into a scratch directory, whose outputs are compared with the tree's. The overlay is off
- * only to show what it changes. */
+ * run into a scratch directory, whose emitted documents the source paths are checked against
+ * (sourcePathProblems) and whose outputs are compared with the tree's. The overlay is off only to
+ * show what it changes. */
 export async function checkContracts(
   rootArg: string,
   options: { overlay: boolean } = { overlay: true }
@@ -209,7 +211,12 @@ export async function checkContracts(
       const message = error instanceof Error ? error.message : String(error);
       return [...registered, { kind: "step", message }];
     }
-    return [...registered, ...inventory(root, out, ordered, entries), ...drift(root, out, entries)];
+    return [
+      ...registered,
+      ...sourcePathProblems(root, out, entries),
+      ...inventory(root, out, ordered, entries),
+      ...drift(root, out, entries),
+    ];
   } finally {
     rmSync(out, { force: true, recursive: true });
   }
