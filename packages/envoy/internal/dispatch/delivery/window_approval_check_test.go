@@ -272,6 +272,11 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 //     trusted App then changes run 701 to failure, which the CI record, keeping the newest run id
 //     of each name, does not show: a refresh reads nothing and #7 stays ready on 701's success,
 //     and the next complete pass reads the failure. The bound is that one complete pass.
+//   - The same where the check is the only approval: #8, which has no approving review, so the
+//     list of open pull requests does not read it, keeps run 801's success through another App's
+//     run 805 and through a refresh after the trusted App changes 801 to failure, and the next
+//     complete pass reads it for the run of the check's name the stored read does not hold
+//     (readRetained) and reads the failure. The bound holds there too.
 //   - Review mode: once the rules no longer require the check, the snapshot holds every pull
 //     request as with no approval check configured, a mark of an unread approval check included,
 //     and the window gives every head the same verdict.
@@ -286,9 +291,10 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 // and still running after the settlement that says run 701 completed; a refresh that ends the ask
 // of a failed read without the unread mark leaves #7 ready on run 701; a read that leaves the mark
 // keeps #7 unread after the read of run 702; a read that raises no answered id leaves #7 unread
-// on the other App's run; and a read that raises approval_check_asked, the asks' id, rather than
+// on the other App's run; a read that raises approval_check_asked, the asks' id, rather than
 // approval_check_answered stops the ask of run 701's completion after two passes read it running:
-// the refresh does not read #7.
+// the refresh does not read #7; and a complete pass that skips another App's run a read has
+// answered leaves #8 ready on run 801's success after the trusted App changed it to failure.
 func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 	t.Parallel()
 	check := windowTestApprovalCheck
@@ -546,6 +552,71 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		requireApprovalCheck(t, "after the next complete pass", r, 7,
 			&mergewindow.ApprovalCheckRun{Head: "head-7", AppID: check.AppID, ID: 701, Conclusion: "failure", CompletedAt: windowTestApprovalCompleted},
 			mergewindow.Readiness{Reason: "the approval check legion-approval concluded failure at head-7"})
+	})
+
+	t.Run("where the check is the only approval, another App's newer run hides the trusted App's change until the next complete pass", func(t *testing.T) {
+		// #7 has an approving review, so every complete pass reads it from the list of open pull
+		// requests. #8 has none: in check mode the check is its only approval, and the list does not
+		// read it. Only the complete pass's read of each pull request whose head's checks name a run
+		// of the check's name that the stored read does not hold (readRetained) reads it again, so
+		// that read alone keeps the bound of one complete pass for it.
+		t.Parallel()
+		r, fake := newApprovalCheckReconcile(t)
+		ctx := t.Context()
+		seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+		recordWindowPayload(t, ctx, r.pool, map[string]any{"kind": "pr", "action": "opened", "number": "8", "head_sha": "head-8", "base_ref": "main", "draft": "false"})
+		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 801, "success")
+		only := func(conclusion string) map[string]any {
+			pull := windowTestPull(8, "main")
+			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+			pull["approvalCheck"] = approvalCheckAnswer("head-8", approvalCheckSuite(check.AppID, "head-8", approvalCheckRun(801, conclusion)))
+			return pull
+		}
+		passed8 := &mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "success", CompletedAt: windowTestApprovalCompleted}
+		ready8 := mergewindow.Readiness{Ready: true, Basis: "approval check legion-approval passed at head-8", Since: windowTestApprovalCompleted}
+		fake.mu.Lock()
+		fake.pulls, fake.direct[8] = nil, only("success")
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		requireApprovalCheck(t, "after the read of run 801", r, 8, passed8, ready8)
+
+		// Another App's run 805 of the check's name settles at head-8, and the read it asks answers it.
+		before := directReadsOf(fake)
+		recordApprovalSettlement(t, ctx, r.pool, 8, "head-8", 805, "success")
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the refresh after run 805's settlement: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 1 {
+			t.Fatalf("the refresh after run 805's settlement read #8 directly %d times, want once", got)
+		}
+		requireApprovalCheck(t, "after the read of run 805", r, 8, passed8, ready8)
+
+		// The trusted App changes run 801 to failure. The CI record keeps run 805 for the name, so
+		// no settlement names the change.
+		fake.mu.Lock()
+		fake.direct[8] = only("failure")
+		fake.mu.Unlock()
+		before = directReadsOf(fake)
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the refresh after run 801's change: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 0 {
+			t.Fatalf("the refresh after run 801's change read #8 directly %d times, want none", got)
+		}
+		requireApprovalCheck(t, "after run 801's change, before the complete pass", r, 8, passed8, ready8)
+
+		before = directReadsOf(fake)
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("the next complete pass: %v", err)
+		}
+		if got := directReadsOf(fake) - before; got != 1 {
+			t.Fatalf("the next complete pass read #8 directly %d times, want once", got)
+		}
+		requireApprovalCheck(t, "after the next complete pass", r, 8,
+			&mergewindow.ApprovalCheckRun{Head: "head-8", AppID: check.AppID, ID: 801, Conclusion: "failure", CompletedAt: windowTestApprovalCompleted},
+			mergewindow.Readiness{Reason: "the approval check legion-approval concluded failure at head-8"})
 	})
 
 	t.Run("a newer run of the trusted App at the same head", func(t *testing.T) {
