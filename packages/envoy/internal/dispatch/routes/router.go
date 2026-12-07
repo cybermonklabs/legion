@@ -319,7 +319,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		Renames:                  opts.Renames,
 		MergeWindowRepos:         opts.MergeWindowRepos,
-		MergeWindowQueueCaps:      opts.MergeWindowQueueCaps,
+		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
 		GitHubRate:               opts.GitHubRate,
