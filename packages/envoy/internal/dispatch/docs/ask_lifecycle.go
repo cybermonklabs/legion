@@ -752,10 +752,11 @@ func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 //
 // kept for one release: roll-window-attributes
 func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
-	if node.Attrs["state"] == "resolved" {
+	view := pmdoc.AskOf(node)
+	if state, _ := view.State(); state == pmdoc.AskStateResolved {
 		return false
 	}
-	node.Attrs["state"] = "resolved"
+	view.SetState(pmdoc.AskStateResolved)
 	return true
 }
 
@@ -791,14 +792,14 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 	seen := map[string]struct{}{}
 	index := -1
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		index++
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; repeated {
 			// kept for one release: roll-window-attributes
-			if id != "" && node.Attrs["state"] != "resolved" {
+			if state, _ := pmdoc.AskOf(node).State(); id != "" && state != pmdoc.AskStateResolved {
 				if _, err := parseAskBlock(node); err == nil {
 					repeats = append(repeats, repeatedAskBlock{index: index, id: id})
 				}
@@ -839,7 +840,7 @@ func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeat
 	var marked []BlockRef
 	next, index := 0, -1
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		index++
@@ -848,7 +849,7 @@ func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeat
 		}
 		repeat := repeats[next]
 		next++
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == repeat.id && resolveUnindexedAskBlock(node) {
+		if id := node.ID(); id == repeat.id && resolveUnindexedAskBlock(node) {
 			marked = append(marked, BlockRef{ArtifactID: artifactID, BlockID: repeat.id})
 		}
 		return next < len(repeats)

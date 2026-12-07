@@ -626,7 +626,7 @@ func awaitAcked(t *testing.T, consumers *bus.SessionConsumers, sessionID string,
 func awaitAckState(t *testing.T, consumers *bus.SessionConsumers, sessionID string, pending int, floor uint64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold %d pending ack with everything through %d acked", sessionID, pending, floor), func() (string, bool) {
-		info, err := consumers.Info(context.Background(), sessionID)
+		info, err := consumers.Info(testwait.Context(t), sessionID)
 		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 			return "no consumer yet", false
 		}
