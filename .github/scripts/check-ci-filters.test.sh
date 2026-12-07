@@ -13,7 +13,8 @@
 # an exact entry pins under an env, shell, container or job that could move it is refused naming
 # what does, but for GOFLAGS set to the CPU record's -exec alone in the workflow's or a job's env
 # around the steps of a job whose gate reads that wrapper, which moves nothing, and a change to
-# only the record's wrapper, runner or actions selects the envoy-go jobs that run them, a why that
+# only the record's wrapper, runner or actions selects the envoy-go jobs that run them, a change to
+# only an input of the Dispatch lint step's commands selects go_notices, a why that
 # cites a step must name a workflow file that still holds it,
 # ci-ok-classes.jq's reading of each job's class must be the if:'s own and no job's if: may test
 # two outputs of changes, ci.yaml's env may bind no list of the classes, every job but changes and
@@ -6769,6 +6770,61 @@ check "and one to only .github/scripts/go-cpu-runner.py" \
   "$(contains "$selected" '^.github/scripts/go-cpu-runner.py: envoy_go envoy_go_checks$')"
 check "and one to only .github/actions/go-test-events-check/ selects envoy_go alone" \
   "$(contains "$selected" '^.github/actions/go-test-events-check/action.yml: envoy_go$')"
+
+# The lint job's step "Dispatch reaches Envoy through public packages" runs under the go_notices
+# gate: dispatch-modules check or check --exact, its prove, and golangci-lint over the patterns of
+# the list that cover a package. So a change to only one input of those three commands must select
+# go_notices, read off the same computed filters as the cases above: a module note, the lint file,
+# the list, the baseline, a non-test Go file where a note claims it, under a fixed root no note
+# claims and under a claim outside the fixed roots, the module file, the golangci-lint pin, the
+# script that picks the check and the fetch it runs. A move map is no input of the three: the
+# change that adds one moves a package's Go files, which select the filter. A test file is no input
+# either, so none is named, and a change to only a web file of the dashboard selects nothing of the
+# step.
+echo "case: a change to only an input of the Dispatch lint step's commands selects go_notices, and one to a web file does not"
+selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
+import sys, yaml, workflow_paths as wp
+from pathlib import Path
+from ci_filter_coverage import flatten
+
+filters = yaml.load(Path(sys.argv[1]).read_text(), Loader=wp.UniqueKeyLoader)
+go_notices = wp.PathsFilter(flatten(filters["go_notices"]), "some-with-excludes")
+# Each change by name, and the paths it changes; the changes job selects a filter when any of a
+# change's paths matches it.
+CHANGES = (
+    ("note", [".dispatch/architecture/dispatch-graph.md"]),
+    ("config", ["packages/envoy/.golangci-boundaries.yml"]),
+    ("list", ["packages/envoy/internal/dispatch/tables/lint-packages.txt"]),
+    ("baseline", ["packages/envoy/cmd/dispatch-modules/baseline.txt"]),
+    ("claimed", ["packages/envoy/internal/dispatch/asks/followers.go"]),
+    ("claimed-underscore", ["packages/envoy/internal/dispatch/asks/_child/child.go"]),
+    ("unclaimed-root", ["packages/envoy/cmd/dispatch-unclaimed/main.go"]),
+    ("claimed-outside-roots", ["packages/envoy/internal/cistore/marks.go"]),
+    ("gomod", ["packages/envoy/go.mod"]),
+    ("pin", ["tools/quality/internal/tools/golangci.go"]),
+    ("mode", [".github/scripts/dispatch-modules-mode.sh"]),
+    ("fetch", [".github/scripts/fetch-depth-if-shallow.sh"]),
+    ("web", ["packages/dispatch/web/src/main.tsx"]),
+)
+for name, paths in CHANGES:
+    print(f"{name}: {any(go_notices.covers(path) for path in paths)}")
+PY
+) || selected=""
+check "a change to only a module note selects go_notices" "$(contains "$selected" '^note: True$')"
+check "and one to only packages/envoy/.golangci-boundaries.yml" "$(contains "$selected" '^config: True$')"
+check "and one to only internal/dispatch/tables/lint-packages.txt" "$(contains "$selected" '^list: True$')"
+check "and one to only cmd/dispatch-modules/baseline.txt" "$(contains "$selected" '^baseline: True$')"
+check "and one to only a non-test Go file of internal/dispatch/asks/" "$(contains "$selected" '^claimed: True$')"
+check "and one to only a Go file of internal/dispatch/asks/_child/" "$(contains "$selected" '^claimed-underscore: True$')"
+check "and one to only a Go file under cmd/dispatch*, a fixed root, that no note claims" \
+  "$(contains "$selected" '^unclaimed-root: True$')"
+check "and one to only internal/cistore/marks.go, which dispatch-checks claims outside the fixed roots" \
+  "$(contains "$selected" '^claimed-outside-roots: True$')"
+check "and one to only packages/envoy/go.mod" "$(contains "$selected" '^gomod: True$')"
+check "and one to only tools/quality/internal/tools/golangci.go, the pin" "$(contains "$selected" '^pin: True$')"
+check "and one to only .github/scripts/dispatch-modules-mode.sh" "$(contains "$selected" '^mode: True$')"
+check "and one to only .github/scripts/fetch-depth-if-shallow.sh, which that script runs" "$(contains "$selected" '^fetch: True$')"
+check "a change to only packages/dispatch/web/src/main.tsx does not" "$(contains "$selected" '^web: False$')"
 
 # Rule 13 reads the root manifest as check-bun-workspace-manifests.sh reads it, at every shape:
 # a list it cannot read is named rather than taken for an empty one, which would hold WORKSPACES
