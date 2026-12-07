@@ -26,11 +26,11 @@ export function noteInboxSendPress(client: QueryClient, press: AskPress): void {
  * Whether the Inbox's read no longer holds the row it held for the ask of `press` at the press
  * (`noteInboxSendPress`): it held none then, it holds none now, it holds another row for the ask,
  * or it is in error - a refused view, whose rows the Inbox marks not current and which no frame
- * answers until the next socket's. The read answers from the view's body and sends no request, and
- * each frame that lands in it keeps every row the frame did not change the very object it was
- * (`applyDelta`, and the read's structural sharing), so a row that is not the press's object is
- * one a frame, or a writer's patch, changed. The read exposes no revision of a row, so the object
- * is what is compared.
+ * answers until a socket sends the view again. The read answers from the view's body and sends no
+ * request, and each frame that lands in it keeps every row the frame did not change the very
+ * object it was (`applyDelta`, and the read's structural sharing), so a row that is not the
+ * press's object is one a frame, or a writer's patch, changed. The read exposes no revision of a
+ * row, so the object is what is compared.
  */
 function askRowMoved(client: QueryClient, press: AskPress): boolean {
   const atPress = rowsAtPress.get(press) ?? null;
@@ -66,9 +66,11 @@ function askRowMoves(client: QueryClient, press: AskPress): Promise<void> {
  * moves the ask's row, as `askRowMoves` says - Dispatch reads the view again for the write and
  * sends a frame only where the reader's rows changed. A new answer closes the ask, so its row
  * leaves; a reply on an open ask moves its last reply, so its row changes; and an ask with no row
- * at the press - an answered ask's change of answer or its reply - waits on no frame. A composer's
- * send on a thread moves no ask's row, and waits on the threads alone. Where no frame comes, the
- * hold's bound ends the wait with the reason the Inbox has not refreshed (`INBOX_NOT_REFRESHED`).
+ * at the press - an answered ask's change of answer or its reply - waits on no frame. Where no
+ * frame comes, the hold's bound ends the wait with the reason the Inbox has not refreshed
+ * (`INBOX_NOT_REFRESHED`). A composer's send on a thread waits on the threads alone: the thread
+ * has no ask row of its own to wait on. One that cites an ask the view lists can still move that
+ * ask's row, which the view's own frame carries.
  */
 export async function readInboxAfterSend(client: QueryClient, press?: AskPress): Promise<void> {
   void client.invalidateQueries({

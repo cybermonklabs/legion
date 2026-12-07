@@ -804,7 +804,12 @@ function feedsInboxCount(url: string): boolean {
     // mark, and the mark stays while the credential requests' read is fetching
     // (`credentials.isFetching` in `useDrawnInboxCount`). That read's first fetch ends with the
     // view's first frame or, after a refusal, with this route read's answer, so that wait holds
-    // until one of them lands.
+    // until one of them lands. A replay whose recording holds no answer of that view, or only one
+    // of no frame, sends it no frame and no refusal (`liveReplay`, `e2e/stub/live-frames.ts`), so
+    // that wait would hold until its bound, Playwright's expect timeout (`e2e/expect-timeout.ts`),
+    // and fail; each layout row's recording therefore holds the view's answer, as the inbox row's
+    // holds its snapshot (in `e2e/__recordings__/stub/`,
+    // `layout-rule/inbox-breaks-no-layout-rule-from-360-to-1920-px-pr.live.json`).
     pathname === "/api/v1/credential-requests" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")

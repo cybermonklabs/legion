@@ -170,11 +170,7 @@ function RailInboxLink({ onNavigate }: { onNavigate: (() => void) | undefined })
       to="/"
     >
       <span>Inbox</span>
-      {/* No number at 0, and none while `inboxCountOf` (`useInboxCount.ts`) answers none: while
-          the count of the asks waiting on the reader or the unread total has no answer - each is
-          asked only once the sign-in read names a person, and a first read that failed leaves
-          none - and while the credential list is loading, its first read failed, or its read is
-          in error holding an earlier answer's rows, so the list is not current. */}
+      {/* No number at 0, and none while `inboxCountOf` (`useInboxCount.ts`) answers none. */}
       <InboxCountBadge count={count ?? 0} />
     </Link>
   );

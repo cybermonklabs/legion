@@ -166,8 +166,10 @@ export type HeldSendOutcome =
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
  * caches it is named by its own request. An Inbox reply shares the completion with its host, which
- * holds it through the Inbox's threads read (`readInboxAfterSend`): a send on a thread moves no
- * ask's row in the Inbox, so it waits on no frame of the Inbox's view. */
+ * holds it through the Inbox's threads read (`readInboxAfterSend`) and waits on no frame of the
+ * Inbox's view: the thread has no ask row of its own there to wait on. A send that cites an ask
+ * the view lists can still move that ask's row, as Dispatch reads the view again for the
+ * citation. */
 function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>

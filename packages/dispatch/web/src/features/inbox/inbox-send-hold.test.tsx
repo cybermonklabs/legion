@@ -480,13 +480,13 @@ const emptyReplies: MyRepliesResponse = {
 };
 
 /** Draws an ask's thread in the Inbox's reading column with the Inbox's reads a Send reads again
- *  (`readInboxAfterSend`): its asks, the read of the Inbox's view (`InboxRead`), its threads, and
- *  the replies reads beside them. The ask is the settled ask, on the row of its thread, which the
- *  view does not list; or, given `open`, that open ask, on its own row, which the view lists, its
- *  thread taking a reply as the approval request's does (`repliesWhileOpen`). `reads` counts the
- *  view's frames and the threads' reads. The first read of the threads answers at once, the second
- *  waits on `threadRead` and every later one on `followUp`. `outside`, where given, is drawn beside
- *  the Inbox, under none of its writes. */
+ *  (`readInboxAfterSend`): its asks, as the Inbox's view's read holds them (`InboxRead`), its
+ *  threads, and the replies reads beside them. The ask is the settled ask, on the row of its
+ *  thread, which the view does not list; or, given `open`, that open ask, on its own row, which
+ *  the view lists, its thread taking a reply as the approval request's does (`repliesWhileOpen`).
+ *  `reads` counts the view's frames and the threads' reads. The first read of the threads answers
+ *  at once, the second waits on `threadRead` and every later one on `followUp`. `outside`, where
+ *  given, is drawn beside the Inbox, under none of its writes. */
 function renderInboxReply(
   createReply: CreateReply,
   Recorded?: Commits<null>["Recorded"],

@@ -65,7 +65,6 @@ async function clampedParts(turn: Locator): Promise<string[]> {
   });
 }
 
-// It is no stubbed row: it carries `@phone`, and the `iphone` project runs none.
 test("a long reply shows whole in the reading pane and on a card @phone", async ({ browser }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });

@@ -31,10 +31,7 @@ export function IconRail({
   user,
 }: {
   /** The one number the sidebar's Inbox carries, which is part of the entry's name, as the
-   *  sidebar's: none at zero, and none while `useInboxCount` answers undefined - while the count of
-   *  the asks waiting on the reader or the unread total has no answer (each is asked only once the
-   *  sign-in read names a person, and a first read that failed leaves none), and while the
-   *  credential list is loading, its first read failed, or it is not current (`inboxCountOf`). */
+   *  sidebar's: no number at 0, and none while `inboxCountOf` (`useInboxCount.ts`) answers none. */
   inboxCount: number | undefined;
   navigationOpen: boolean;
   onOpenNavigation: () => void;

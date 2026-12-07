@@ -32,8 +32,8 @@ export function AgentListRefilling({ className }: { className?: string }): React
  * The line a page that keeps an agent list's rows through a failed refresh draws above them: the
  * refilling notice while the listener refills its list (`AgentListRefilling`), which is no failure
  * to report; else the refresh's failure, `error`, as an alert; and nothing while the list's latest
- * answer succeeded. The Agents page and a machine's page both keep their rows that way and say it
- * in the same words, so both draw this one line.
+ * answer succeeded. The Agents page, the Machines page and a machine's page each keep their rows
+ * that way and say it in the same words, so each draws this one line.
  */
 export function AgentListRefreshLine({
   error,
