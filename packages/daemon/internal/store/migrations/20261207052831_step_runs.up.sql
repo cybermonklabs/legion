@@ -96,6 +96,19 @@
 -- as backlog, which its project's daemon writes done; either clears the task's start, and the
 -- upgrade then runs again.
 --
+-- The issue's own state. issues.issue_state holds the state of its own an issue was last moved
+-- into that no task row and no Dispatch fact holds (record.Issue.OwnState): admitted, at a
+-- generation whose tasks have not started or that has no plan rows; verifying, while its merged
+-- work's close waits over its done tasks; done, where it left the workflow or was parked at a
+-- generation no task of which runs; and '' for none. The daemon computes an issue's phase and hold
+-- from its plan rows, this state, its wait on a person and its wait on its children (workflow's
+-- derivedStanding), never from issues.phase, so a generation with no plan rows and no state of its
+-- own stands at admitted; issues.phase, held_from and hold_reason are the copy of that answer for
+-- Dispatch's status and Dispatch's API, which only its one writer writes (workflow's putStanding,
+-- through record.Store.PutIssue). The fill takes each issue's own state from the phase it stands
+-- in: admitted, verifying and done are their own, and every other phase is ''. The check
+-- issues_issue_state_check holds the column to those four values.
+--
 -- The release before names each column of step_starts it reads and writes and writes one row for
 -- each place with an upsert on (issue, task, kind, place), so a daemon of it fails each start on
 -- this table until the way back runs: every daemon of the database moves past this migration
@@ -105,7 +118,8 @@
 -- adds them again. It reads plan rows as this file writes them: the default plans
 -- are the rows its own first step writes for the default steps (version 0, source default, the
 -- task default with steps_by_default), so they stay after the way back, and so do the stamped
--- phases rows, which the release before reads as rows of their step.
+-- phases rows, which the release before reads as rows of their step. It names no issue_state: it
+-- writes the phase itself, and its writes leave the column as it stands until the way back drops it.
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack), run with every project's daemon on the
@@ -113,7 +127,7 @@
 -- ON_ERROR_STOP=1. It folds step_starts back to one row for each place, keeping the latest run of
 -- each (the highest starts), drops the index of the open runs, renames claim back to agent and its
 -- index back to step_starts_running_agent, writes the key (issue, task, kind, place) again, drops
--- every column this file adds, writes claim_agent_from_steps back as
+-- every column this file adds to step_starts and to issues (issue_state), writes claim_agent_from_steps back as
 -- 20261203110224_claim_session_agent wrote it, adds again the seven columns of plan_tasks this
 -- file drops, with the checks 20261204000100_task_held wrote, empty on every task ('' and, for
 -- children_wait_readmission, null), as the release before writes a task that holds no start, and
@@ -175,6 +189,7 @@
 --   add constraint plan_tasks_children_wait_task_check check ((children_wait_start = '') = (children_wait_task = '')),
 --   drop constraint if exists plan_tasks_children_wait_reason_check,
 --   add constraint plan_tasks_children_wait_reason_check check ((children_wait_start = '') = (children_wait_reason = ''));
+-- alter table issues drop column if exists issue_state;
 -- delete from schema_version where version = 20261207052831;
 -- commit;
 create temporary table step_runs_unplanned on commit drop as
@@ -350,3 +365,9 @@ alter table plan_tasks
   drop column children_wait_task,
   drop column children_wait_reason,
   drop column children_wait_readmission;
+
+-- The issue's own state, which no task row and no Dispatch fact holds (record.Issue.OwnState),
+-- filled from the phase each issue stands in.
+alter table issues add column issue_state text not null default ''
+  constraint issues_issue_state_check check (issue_state in ('', 'admitted', 'verifying', 'done'));
+update issues set issue_state = phase where phase in ('admitted', 'verifying', 'done');

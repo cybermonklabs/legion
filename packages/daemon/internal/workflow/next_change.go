@@ -101,7 +101,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started.Generation, started.NextChange, started.NextChangeFollows = next, next, issue.Merge.Number
 	started.NextChanges++
 	started.SetChildrenWait(nil)
-	started.Phase, started.Hold, started.Awaiting = phase.Admitted, nil, nil
+	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"
 	started.MergerCompletionOwed = false
 	started.StandingToldAt = nil
@@ -415,17 +415,21 @@ func changeResolved(issue record.Issue, view closeView) bool {
 // is queued, and a production check of this generation opens at the retained merge where the
 // project runs one and nothing beneath it is in the workflow. A start row of the change's phases
 // is stale from then on, since the phase changed. Each task of the change's run ends where it
-// stands, done (endTasks, as a leave ends them: endTaskWithLeave), so the issue stands in verifying
-// over the done of its tasks (derivedStanding), whatever the change's plan's count of tasks.
+// stands, done (endTasks, as a leave ends them: endTaskWithLeave), which gives the issue its own
+// state verifying once each task is done, so the issue stands in verifying over the done of its
+// tasks (derivedStanding), whatever the change's plan's count of tasks. The close's wait is read
+// on the issue as that write puts it (writeIssue), standing in verifying, so the issues beneath it
+// are read with the issue already there, and the issue is written again with the wait stored.
 func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	ended := issue
 	ended.NextChange = 0
-	// The change's held start goes with it, whichever phase held it: the hold, a wait on a person,
-	// and a start held in awaiting_children (ChildrenWait), which issues_children_wait_shape refuses
-	// outside that phase, as StartNextChange clears them at the change's start.
+	// The change's held start goes with it, whichever phase held it: the hold, which the end of
+	// each task ends on its row (endTasks), a wait on a person, and a start held in
+	// awaiting_children (ChildrenWait), which issues_children_wait_shape refuses outside that
+	// phase, as StartNextChange clears them at the change's start.
 	ended.SetChildrenWait(nil)
-	ended.Phase, ended.Hold, ended.Awaiting = phase.Verifying, nil, nil
+	ended.Awaiting = nil
 	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
 		return err
 	}
@@ -434,6 +438,10 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	}
 	if status := PhaseStatus(phase.Verifying); status != "" {
 		ended.Status = status
+	}
+	ended, err := e.writeIssue(ctx, tx, ended)
+	if err != nil {
+		return err
 	}
 	after, err := e.closeWaitFrom(ctx, tx, ended, now)
 	if err != nil {

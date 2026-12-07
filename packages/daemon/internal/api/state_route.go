@@ -20,18 +20,22 @@ import (
 // repeatable-read read-only snapshot (readSnapshot), one read of the source, and the consumers'
 // lag read after that snapshot commits. It writes its own refusal and answers false where it wrote
 // one, so the two reading routes share the transaction, the read and the refusals and differ only
-// in what each answers from the value.
+// in what each answers from the value. also, where it is not nil, reads more in the same snapshot
+// after the source answered state, as the record route reads the run of the claim its caller names
+// (issueRecordRoute), so the two reads are of one moment; its error is the read's.
 //
 // The claims are the snapshot's own, which is what a caller's contract is read from
 // (writeAnswerFrom): a claim and the state it was projected into cannot come from two moments.
-func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
+func (s *server) projectState(w http.ResponseWriter, r *http.Request, also func(ctx context.Context, tx pgx.Tx, state State) error) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
 	var claims []supervise.Claim
 	read := func(ctx context.Context, tx pgx.Tx) (err error) {
-		state, claims, err = s.state.State(ctx, tx)
-		return err
+		if state, claims, err = s.state.State(ctx, tx); err != nil || also == nil {
+			return err
+		}
+		return also(ctx, tx, state)
 	}
 	if !s.readSnapshot(w, r, reading, "api: state source failed", read) {
 		return State{}, nil, false
@@ -153,7 +157,7 @@ func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswerFrom(w, r, AnswerObservedState, http.StatusOK, view, claims)
 		return
 	}
-	state, claims, ok := s.projectState(w, r)
+	state, claims, ok := s.projectState(w, r, nil)
 	if !ok {
 		return
 	}

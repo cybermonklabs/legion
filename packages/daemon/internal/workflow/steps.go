@@ -17,7 +17,7 @@ import (
 
 // defaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none (plan.DefaultTask): the task of the project's default steps, and
-// of today's steps of a run with no plan rows (todaysSteps), under which the steps of each are
+// of today's steps of a run with no plan rows (record.TodaysSteps), under which the steps of each are
 // recorded.
 const defaultTask = plan.DefaultTask
 
@@ -57,7 +57,7 @@ func stepOfWalk(w Walk, place record.TaskPlace) (role stepRole, typ plan.Type, o
 }
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), and the
-// phase it is the step of (record.PlacedAt).
+// phase it is the step of (the phase of its task's place, TaskScope.placedAt).
 type standing struct {
 	place record.StepPlace
 	role  stepRole
@@ -65,20 +65,21 @@ type standing struct {
 	at    phase.Phase
 }
 
-// standingStep is the step issue stands in on w, the walk of its run: stepAt where its task stands
-// (standingIn the phase of its task's place, record.PlacedAt, so a held issue's is the step of the
-// phase its hold is from). Every writer of a step's record takes the step it found, or, for a phase
-// the issue has left, stepAt's (reportEndedStep). An issue its plan holds stands in no step
-// (planHold): a stopped task's run ended with its stop, and a parent held for its children has not
-// started its retro, so the end rule ends the run each stood in (runOver) and no start is made for
-// either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step has
-// started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start opens
-// one when it is delivered.
-func standingStep(w Walk, issue record.Issue) (standing, bool) {
-	if planHold(issue, w.Stored) || w.Wait != record.StepWaitNone {
+// standingStep is the step s's task stands in on its walk: stepAt where the task stands
+// (standingIn the phase of the place it stands at, TaskScope.placedAt, so a held task's is the step
+// of the phase its hold is from, and a task whose start the issue's wait on its children holds, or
+// that waits on a person, stands in none). Every writer of a step's record takes the step it found,
+// or, for a phase the issue has left, stepAt's (reportEndedStep). A task its plan holds stands in
+// no step (planHold): a stopped task's run ended with its stop, and a parent held for its children
+// has not started its retro, so the end rule ends the run each stood in (runOver) and no start is
+// made for either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step
+// has started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start
+// opens one when it is delivered.
+func standingStep(s TaskScope) (standing, bool) {
+	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(w, issue, standingIn(record.PlacedAt(issue)))
+	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))
 }
 
 // stepSite is the place a caller of stepAt asks for, made by standingIn or placeNamed, with at,
@@ -138,7 +139,7 @@ func stepAt(w Walk, issue record.Issue, site stepSite) (standing, bool) {
 // task at the site's place on the task's line (stepOfWalk), under the task's id. An owner's plan
 // of `implementer reviewer` records its implementer at step 1 of its own task and has no step 3,
 // 4 or 5, of two steps that run as step it is the one the site names, and a run with no plan rows
-// runs today's steps of the task default (todaysSteps), so an issue that ran before plan rows
+// runs today's steps of the task default (record.TodaysSteps), so an issue that ran before plan rows
 // keeps the ids of its records.
 func placeOnWalk(w Walk, site stepSite) (place record.StepPlace, role stepRole, typ plan.Type, ok bool) {
 	stands, ok := w.resolveSite(site)
@@ -396,7 +397,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 	if at == phase.Merging {
 		// The retro's completion is recorded on the row of the role that works the retro, its row
 		// at the retro.
-		retro := phaseRowIn(rows, issue, w, phase.RoleFor(phase.Retro))
+		retro := phaseRowIn(rows, issue, w, record.PlaceRole(record.PlaceRetro, record.PlanStep{}))
 		if row.EntryRaisedAt.IsZero() || row.EntryRaisedAt.Before(retro.CompletedAt) {
 			agent, err := e.startAgent(ctx, tx, s, at)
 			return agent, time.Time{}, err
@@ -406,7 +407,7 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 	return agent, row.EntryRaisedAt.UTC(), err
 }
 
-// startAgent is the agent a start of the step s's copy stands in at names: for accepting, the
+// startAgent is the agent a start of the step s's task stands in at names: for accepting, the
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody ("") for a merge
 // GitHub has already made, where no merger starts and no run is started (startNamedStep, which
 // writes its record whole: recordMadeMerge), and the claim of the role of the step at s's task's
@@ -425,10 +426,8 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 	case phase.Accepting:
 		return record.OwnerClaim(issue)
 	case phase.Merging:
-		standing := issue
-		standing.Phase = at
-		merged, err := PhaseFinished(ctx, e.store, tx, standing)
-		if err != nil || merged {
+		merged, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, at)
+		if err != nil || merged != nil {
 			return "", err
 		}
 	}
@@ -439,7 +438,8 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 // stepOf finds for it).
 func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 	step, planned := stepOf(w, place)
-	return record.PlaceAgent(step, planned, record.PhaseAt(w.Line, place, record.TaskRunning))
+	at, _ := record.StepAt(w.Steps, place)
+	return record.PlaceAgent(step, planned, record.PlaceRole(place.Kind, at))
 }
 
 // stepOf is the plan step whose agent works place on w, and whether the walk holds one: the step
@@ -580,9 +580,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 // the next fact moves the issue on (sweepMerged). A merge into another issue's branch, where the
 // issue stays in merging and this release's move wrote the record already, writes nothing.
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing) error {
-	merging := issue
-	merging.Phase = phase.Merging
-	pr, err := phaseFinishedBy(ctx, e.store, tx, merging)
+	pr, err := phaseFinishedBy(ctx, e.store, tx, issue.Key, phase.Merging)
 	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
 		return err
 	}
@@ -649,7 +647,7 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 	if into, _, _, ok := placeOnWalk(w, to); returns && ok {
 		end.ReturnedTo = new(into.Place)
 	}
-	if handoff.Role == phase.RoleFor(from) {
+	if handoff.Role == w.endingRole(from) {
 		end.Report = handoff.HandoffRecord
 	}
 	return end
@@ -678,7 +676,7 @@ func (e *Engine) StartStepRecord(ctx context.Context, tx pgx.Tx, issue record.Is
 	var runs []record.Run
 	read := false
 	for _, s := range scopes {
-		step, ok := standingStep(s.walk, s.issue)
+		step, ok := standingStep(s)
 		if !ok {
 			continue
 		}

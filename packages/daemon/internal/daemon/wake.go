@@ -742,7 +742,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		if err != nil {
 			return err
 		}
-		facts, gets, err = getsBackstop(ctx, r.records, tx, issue, whole)
+		facts, gets, err = getsBackstop(ctx, r.records, tx, issue, issue.Phase, whole)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
@@ -800,9 +800,10 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
 }
 
-// getsBackstop is whether c, a claim of the role that works the phase issue stands at (at,
-// issue.Phase, of its run generation, issue.Generation, with the running steps issue carries,
-// whose role works it at step),
+// getsBackstop is whether c, a claim of the role that works the phase at the issue stands at (the
+// copy of its phase the workflow's one writer keeps, which every caller reads with the issue or
+// from the store), of its run generation, issue.Generation, with the running steps issue carries,
+// whose role works it at step,
 // gets a backstop when its pod is released or a pause stops it: it owes that phase its
 // completion, by the rule the owed answer and the idle release's reminder hold read
 // (record.PhaseOwed), or it is of one of the two kinds of claim that owe nothing and
@@ -817,7 +818,7 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run
 // and entry and owes its phase, and a claim kept across a new run of its issue whose first task of
 // that run is not yet delivered still serves the earlier run. It reads, through tx as the idle
-// view reads them (record.FillIdleClaims), the entry its role's phases row stands on, whether that
+// view reads them (record.FillIdleClaimsAt), the entry its role's phases row stands on, whether that
 // row records its completion, whether a merge forward of the issue's pull request holds its role
 // (at step, read of issue's running steps, the worker the hold reaches: record.MergeForwardHolds)
 // and whether
@@ -836,11 +837,11 @@ func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role cla
 // delivery the store holds: the release, the cancel and the decline read the claim whole
 // (store.ClaimTx), and the stop hands it the claim it writes, with that delivery, in the same
 // transaction.
-func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, c supervise.Claim) (pods.IdleClaim, bool, error) {
-	at, generation := issue.Phase, issue.Generation
+func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, at phase.Phase, c supervise.Claim) (pods.IdleClaim, bool, error) {
+	generation := issue.Generation
 	facts := []pods.IdleClaim{{Role: c.Role}}
 	facts[0].ReadServing(c, generation, at)
-	if err := record.FillIdleClaims(ctx, records, tx, issue, facts); err != nil {
+	if err := record.FillIdleClaimsAt(ctx, records, tx, issue, at, facts); err != nil {
 		return pods.IdleClaim{}, false, err
 	}
 	f := facts[0]
@@ -938,13 +939,15 @@ func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint
 // by pausedCancel for outbox.cancelRelease and outbox.declineRelease), through the outbox's
 // records. The store hands it the phase and the run of the issue it read in tx and no running
 // step, so the running steps of c's issue standing at at are read here, in the same tx
-// (record.Store.RunningSteps).
+// (record.Store.RunningSteps, at at with no hold).
 func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, generation uint64, c supervise.Claim) (bool, error) {
-	running, err := r.records.RunningSteps(ctx, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation})
+	issue := record.Issue{Key: c.Issue, Generation: generation}
+	running, err := r.records.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at})
 	if err != nil {
 		return false, err
 	}
-	_, gets, err := getsBackstop(ctx, r.records, tx, record.Issue{Key: c.Issue, Phase: at, Generation: generation, Running: running}, c)
+	issue.Running = running
+	_, gets, err := getsBackstop(ctx, r.records, tx, issue, at, c)
 	return gets, err
 }
 

@@ -103,8 +103,9 @@ type ObservedInputs struct {
 
 // Project joins durable issue facts to current supervision claims for GET /legion/v1/state. The
 // role whose phase entry and given entry each issue's view carries is the role that works its
-// current phase (its running step there, record.Issue.RunningAt, or phase.RoleFor where none runs),
-// and the two handshake times beside them are that role's claim's,
+// current phase (its running step's open run there, record.Issue.RunWorkerAt, or the role of
+// that phase on today's line where none runs), the phase entry is the one that role's open run
+// raised, and the two handshake times beside them are that role's claim's,
 // but for a tree's own root, whose times are its architect's claim's in every phase
 // (supervise.Claim.Handshake).
 func Project(ctx context.Context, in Inputs) (api.State, error) {
@@ -375,19 +376,20 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// GitHub (mergeWaitView). The zero row is an issue whose reviewer has never had one.
 		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
 		// The entry the role of this issue's current phase stands on and the entry that role was
-		// given: what a reader tells a role holding the work its row names from one the daemon has
+		// given: what a reader tells a role holding the work its run names from one the daemon has
 		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
 		// the open run of the issue's running step at its phase (record.Issue.RunWorkerAt), the
 		// first in task id order, else of the running step the plan names there, and of the phase
-		// itself where no step runs at it (phase.RoleFor): so a root carries them as a child does,
-		// the architect at admitted and accepting, a phase role for each phase of Legion's after,
-		// and at step the role of the step's open run; a phase no role works carries neither, where
-		// no row would be read and a difference written for one would never close. No row of a
-		// role the issue has moved past is read either, since that role keeps its entry and is sent
-		// nothing.
-		// The entry is 0 where the rows hold none of that role (record.PhaseRowOf), a role no
-		// transition has ever handed work on, which is the number admit's owedEntryRoles weighs
-		// the same role's claim against, so the state shows what the admission pass weighs.
+		// itself where no step runs at it (the architect at admitted, record.TodaysRole after): so
+		// a root carries them as a child does, the architect at admitted and accepting, a phase
+		// role for each phase of Legion's after, and at step the role of the step's open run; a
+		// phase no role works carries neither, where no run would be read and a difference written
+		// for one would never close. No run of a role the issue has moved past is read either,
+		// since that role keeps its entry and is sent nothing.
+		// The phase entry is the one the start of that role's open run raised (record.Run.Entry,
+		// record.RunOfRole, the run whose claim's given entry is read beside it), and 0 where the
+		// role works no open run: a role no start has opened a run for, the architect at
+		// admitted among them.
 		role := issue.RunWorkerAt(runs, "", issue.Phase)
 		workerEntry := func(role claim.Role) claimEntry {
 			if run, works := record.RunOfRole(runs, issue.Key, role); works {
@@ -404,7 +406,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return entries[token]
 		}
 		if role != "" {
-			view.PhaseEntry, view.GivenEntry = record.PhaseRowOf(rows, role).Entry, workerEntry(role).given
+			run, _ := record.RunOfRole(runs, issue.Key, role)
+			view.PhaseEntry, view.GivenEntry = run.Entry.Entry, workerEntry(role).given
 		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
@@ -1144,7 +1147,7 @@ func checkView(check record.ProductionCheck) *api.CheckView {
 // that carried no clock are each a fact of their own, which a zero instant on the wire would read
 // as a moment in 1 CE.
 func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue, reviewer, pr) {
+	if !classify.RoundWaitsOnMergeState(issue.Phase, reviewer, pr) {
 		return nil
 	}
 	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}

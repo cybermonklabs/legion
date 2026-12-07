@@ -1183,7 +1183,8 @@ type phaseWorker struct {
 // An issue whose key yields no claim token has no run to read, so it is passed over rather
 // than failing the whole fact, as the wait reconcile passes over such a root (workflow's
 // ReconcileAwaiting). A claim that works two of the issue's steps is one candidate, and each
-// candidate's issue stands at the phase its step runs as (workflow.IssueAtStep).
+// candidate's issue is the issue as the project's live read gave it, standing where the copy of
+// its phase the workflow's one writer keeps puts it (record.Issue.Phase, putStanding).
 func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map[string]record.Issue,
 	facts record.LineFacts, runs []record.Run,
 ) []phaseWorker {
@@ -1201,7 +1202,7 @@ func (a *Admission) phaseWorkersOf(project string, issue record.Issue, byKey map
 		if err != nil || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
 			continue
 		}
-		workers = append(workers, phaseWorker{issue: workflow.IssueAtStep(issue, step), root: root, role: step.Role, token: token})
+		workers = append(workers, phaseWorker{issue: issue, root: root, role: step.Role, token: token})
 	}
 	return workers
 }
@@ -1509,7 +1510,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		Project:         a.project,
 		Title:           observation.Title,
 		Parent:          record.ParentOf(observation.Parent),
-		Phase:           phase.Admitted,
+		OwnState:        record.IssueAdmitted,
 		Generation:      1,
 		Status:          "todo",
 		Rank:            observation.Rank,
@@ -2064,7 +2065,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
 		}
 		stored.SetChildrenWait(nil)
-		stored.Phase, stored.Hold, stored.Awaiting = phase.Admitted, nil, nil
+		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
 		// Another tree's work arriving without its run: the run it had was that tree's.
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
 			stored.TakenBack = false
@@ -3401,7 +3402,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// unless a person set it back to todo while it waited: then, like a fresh root,
 				// it is written in_progress.
 				writeInProgress := issue.Status == "todo"
-				issue.Phase, issue.Awaiting = phase.Admitted, nil
+				issue.OwnState, issue.Awaiting = record.IssueAdmitted, nil
 				if writeInProgress {
 					issue.Status = "in_progress"
 				}
@@ -4477,12 +4478,17 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// task this start could carry, and the one it would make could only ever be woken by
 			// a message. Each start is the re-admission's, which a person's or the controller's todo
 			// made, so it names the root's re-admission and starts the hour of the claim's failed
-			// launches over once (record.SuperviseRequest.Readmission).
+			// launches over once (record.SuperviseRequest.Readmission). It names no phase, as a
+			// wake's start names none (workflow's wakeRow): it brings back a session and carries no
+			// work of a step, and its role runs no run of the member's steps that take work, so the
+			// fence of a start that names a phase, which asks whether the claim's run of that phase
+			// still stands (record.Store.StepStands), would finish it unrun. The generation fence
+			// holds it to the member's run.
 			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,
-				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
+				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}, now); err != nil {
 				return err
 			}
 		}

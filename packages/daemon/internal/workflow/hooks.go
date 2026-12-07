@@ -134,8 +134,13 @@ func hookReaches(s TaskScope, role claim.Role) bool {
 	return !hookReachesTaskAlone(s) || taskWorks(s.walk, role)
 }
 
-// taskWorks says whether role works a phase of w's line, its retro and its merge among them where
-// the line holds them (phase.RoleFor).
+// taskWorks says whether role works a place of w's line: a step of w's task, its retro and its
+// merge among them where the line holds them, each by the role that works that place
+// (record.PlaceRole over the plan step there).
 func taskWorks(w Walk, role claim.Role) bool {
-	return slices.ContainsFunc(w.Line, func(p phase.Phase) bool { return phase.RoleFor(p) == role })
+	if slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool { return record.PlaceRole(record.PlaceStep, step) == role }) {
+		return true
+	}
+	merges := slices.Contains(w.Line, phase.Merging)
+	return merges && (role == record.PlaceRole(record.PlaceRetro, record.PlanStep{}) || role == record.PlaceRole(record.PlaceMerge, record.PlanStep{}))
 }

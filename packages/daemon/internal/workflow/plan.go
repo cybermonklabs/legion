@@ -37,7 +37,7 @@ func PlanID(issue string, generation uint64) string {
 // Legion takes (planGiven): Dispatch replaces all four fields for a version above the one it
 // holds. Both read w with its plan rows: the start's first step writes them (planFirstStep), and a
 // version taken is one. A run with no plan rows walks today's line, so its node is the task
-// default of todaysSteps, which needs none: a hand-over's carry of an orphan that ran before plans
+// default of today's steps (record.TodaysSteps), which needs none: a hand-over's carry of an orphan that ran before plans
 // (WritePlan).
 func planNode(issue record.Issue, w Walk) record.PlanRecord {
 	node := record.PlanRecord{ID: PlanID(issue.Key, issue.Generation), Generation: issue.Generation, Source: record.PlanSourceDefault}
@@ -402,18 +402,16 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold says whether issue is held by its plan rather than by a failure: its owner stopped its
-// task (record.HoldTaskStopped), or, as a parent whose last step is not the owner's acceptance, it
-// waits in place of its retro while a hold on its acceptance holds it (record.HoldForChildren). No
-// path that resumes the work of a held issue resumes such a hold: a later version of the plan or a
-// person's todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task
-// stopped before its first step), and the parent's retro starts once nothing holds it
-// (StartHeldRetro).
-// stored says whether the issue's run has plan rows: no plan holds a run that has none, so a hold
-// of either reason on such a run, which the roll-forward of a way back that left its reason finds,
-// is a plain hold that a retry releases.
-func planHold(issue record.Issue, stored bool) bool {
-	return stored && (record.HeldFor(issue, record.HoldTaskStopped) || record.HeldForChildren(issue))
+// planHold says whether s's task is held by its plan rather than by a failure: its owner stopped
+// it (record.HoldTaskStopped), or, as the task of a parent whose last step is not the owner's
+// acceptance, it waits in place of its retro while a hold on its acceptance holds it
+// (record.HoldForChildren), each read on the task's own standing (TaskScope.heldFor). No path that
+// resumes the work of a held task resumes such a hold: a later version of the plan or a person's
+// todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
+// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
+// run with no plan rows holds no task, so no plan holds it.
+func planHold(s TaskScope) bool {
+	return s.walk.Stored && (s.heldFor(record.HoldTaskStopped) || s.heldFor(record.HoldForChildren))
 }
 
 // planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
@@ -424,11 +422,11 @@ func planHold(issue record.Issue, stored bool) bool {
 // for its children why it still waits (heldParentWait's refusal).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
 	issue, w := s.issue, s.walk
-	if !planHold(issue, w.Stored) {
+	if !planHold(s) {
 		return nil, nil
 	}
-	if record.HeldForChildren(issue) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue)
+	if s.heldFor(record.HoldForChildren) {
+		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
 		if err != nil {
 			return nil, err
 		}
@@ -465,16 +463,15 @@ const (
 // merely a claim that may have been created to look at a production check. row is the role's row
 // where s's task stands, as the caller read it.
 func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
-	issue := s.issue
-	left, err := e.leftItsPhase(ctx, tx, issue, row, fact.Role, fact.Claim)
+	left, err := e.leftItsPhase(ctx, tx, s, row, fact.Role, fact.Claim)
 	if err != nil {
 		return noRunReported, err
 	}
 	switch {
 	case left:
 		return leftPhaseReported, nil
-	case record.HeldFor(issue, record.HoldTaskStopped) && record.PlacedAt(issue) == reported:
-		if !planHold(issue, s.walk.Stored) {
+	case s.heldFor(record.HoldTaskStopped) && s.placedAt() == reported:
+		if !planHold(s) {
 			return noRunReported, nil
 		}
 		return stoppedStepReported, nil

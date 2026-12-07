@@ -1784,19 +1784,23 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	return nil
 }
 
-// phaseHolds answers supervise's Deps.PhaseHolds from the issue record: a task carries the phase
-// and the run (generation) it was queued for, so once the issue is in another phase, or on another
-// run, a delivery still queued for that one is finished work and is dropped rather than sent. The
-// phase is compared, not the role that works it: one role runs several phases — the implementer
+// stepStands answers supervise's Deps.StepStands from the record, in one read-only transaction: a
+// task carries the phase and the run (generation) it was queued for, and it is still the work of
+// its claim while the claim runs an open run of the issue at that phase and run whose task is
+// neither held nor stopped (stepStandsIn, over record.Store.StepStands). Once that run ended — its
+// task moved to another step, or a stop ended it — or its task is held, or the issue is on another
+// run, a delivery still queued for it is finished work and is dropped rather than sent. The step
+// is read by the run, never by the issue's phase: one role runs several phases — the implementer
 // runs implementing and retro, and the role the project's `production_check` named at the open
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third. The run is compared because a re-admission can restart the issue in the phase
-// it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
-// it the operator's resume would send the run that is over's task into the new run, ahead of the
-// new run's own. A task of no run (generation 0) is held to its phase alone.
+// not the work of the third; two tasks of one plan stand at two phases at once, each of its own
+// run. The run is compared too, against the issue's, because a re-admission can restart the
+// issue in the phase it stood in: an operator suspension keeps a claim's queued task (supervise's
+// settle), so without it the operator's resume would send the run that is over's task into the
+// new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
-// by hand through the API is not dropped for the phase its issue is in: the operator asked for
+// by hand through the API is not dropped for the step its issue stands at: the operator asked for
 // it, was answered 200, and dropping it would make the work silently not happen. An architect's
 // task belongs to no phase and names none for the same reason. This predicate is not the only
 // way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
@@ -1808,39 +1812,60 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
-// test that wires this answer without a daemon calls too.
-//
-// One task holds although its issue has left its phase: a task of the retro phase of run g while
-// the retro after the close of run g that was running at the close is open (record.RunRetro, its
-// Entry set), read with the issue in the same read. The close keeps that retro's turn and sends it
-// no task of its own (workflow's retroAtClose, P4 of dispatch://INFRA-5602), so this task is the
-// retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
-// resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
-// took back from the turn that had it, which goes again on the ladder. Dropped, it would leave the
-// retro to end at its bound with no rating; held, its turn's completion is the retro's report
-// (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
-// sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
-// handed the retro twice.
-func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var issue *record.Issue
-	var retro *record.RunRetro
+// issue key need not be an issue key at all.
+func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
 			return err
 		}
-		if d.Phase == phase.Retro && d.Generation > 0 && !record.PhaseHolds(issue, d.Phase, d.Generation) {
-			retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
+		generation := d.Generation
+		switch {
+		case generation == 0:
+			generation = issue.Generation
+		case generation != issue.Generation:
+			stands = false
+			return nil
 		}
+		stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read %s for the phase of its task: %w", c.Issue, err)
+		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
-	if retro != nil && retro.Open() && retro.Entry > 0 {
-		return true, nil
+	return stands, nil
+}
+
+// stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
+// for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
+// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
+// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
+// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
+// (outbox's supervise).
+//
+// The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
+// its run open while the issue has left its phases, and decides a task of the retro phase on its
+// own: such a task stands where that retro was running at the close (its Entry set). The close
+// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose, P4 of
+// dispatch://INFRA-5602), so this task is the retro's whole work: one the claim holds and no turn
+// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
+// send's backoff, and one a provider error took back from the turn that had it, which goes again
+// on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
+// turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
+// the close or the move into merging opened instead (Entry 0) is sent its own task of no phase,
+// and a task of the retro phase does not stand, though that retro's run is open, so the agent is
+// not handed the retro twice.
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+	if at == phase.Retro {
+		retro, err := records.RunRetro(ctx, tx, issue, generation)
+		if err != nil {
+			return false, err
+		}
+		if retro != nil && retro.Open() {
+			return retro.Entry > 0, nil
+		}
 	}
-	return record.PhaseHolds(issue, d.Phase, d.Generation), nil
+	return records.StepStands(ctx, tx, issue, generation, token, at)
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -1862,7 +1887,7 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look superv
 // retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
 // key, whose architect's claim holds the task of a retro's wake, still takes that wake
 // (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
-// daemon's clock. A root the record does not hold holds the task, as phaseHolds holds a task of an
+// daemon's clock. A root the record does not hold holds the task, as stepStands holds a task of an
 // issue it does not record.
 func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
 	stands := true
@@ -1890,7 +1915,7 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
 // report or its bound ended has nothing left to ask either. A run of which the record holds no
 // retro is none open, as the outbox's fence of the retro's start reads it (retroHolds). An issue
-// the record does not hold holds the task, as phaseHolds holds a task of an issue it does not
+// the record does not hold holds the task, as stepStands holds a task of an issue it does not
 // record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
 	open := true
@@ -2914,7 +2939,7 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
 	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, standing pods.StepStanding, claims []pods.IdleClaim) error {
-		return record.FillIdleClaims(ctx, w.records, tx, record.IssueStanding(issue, standing), claims)
+		return record.FillIdleClaims(ctx, w.records, tx, issue, standing, claims)
 	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)

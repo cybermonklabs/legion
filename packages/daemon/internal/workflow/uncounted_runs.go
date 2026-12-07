@@ -61,7 +61,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		drawnRead := false
 		for _, s := range scopes {
 			view := s.issue
-			step, ok := standingStep(s.walk, view)
+			step, ok := standingStep(s)
 			if !ok || counted[runAt{issue: issue.Key, place: step.place}] {
 				continue
 			}

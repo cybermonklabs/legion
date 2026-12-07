@@ -45,11 +45,14 @@ export interface LegionToolRuntime {
   readonly daemon: LegionDaemonClient
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** What a completion by `role` reports beside its summary while the issue stands at `phase`
-   * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
-   * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
+  /** What a completion by `role` reports beside its summary, read from the daemon's record of the
+   * issue for the claim (`findHandoffReport` with the pane's environment and Dispatch): the newest
+   * record of the phase the record names for the claim's completion (`completionPhase`; from a
+   * daemon before that key, the issue's phase where the role works it), or `@-` alone where that
+   * phase writes none, where its run has left it and Dispatch holds none of it, or where the
+   * implementer's left record names no head. Throws naming the remedy when the phase the claim's
+   * run stands in has no handoff record, Dispatch does not answer, a daemon that names no phase
+   * leaves the role at a phase it does not work, or, while the issue stands in implementing, the
    * implementer's record names no head, the commit its workspace stands on is not pushed (save at
    * the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
    * that commit. */

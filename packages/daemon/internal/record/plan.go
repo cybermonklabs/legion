@@ -603,8 +603,7 @@ func StepAt(steps []PlanStep, place TaskPlace) (PlanStep, bool) {
 }
 
 // StepRoleAt is the role the plan names for the step at place (StepAt), and none where steps hold
-// no step there. It is the role roleAt reads beside PhaseAt's phase where Running reads a running
-// task's act.
+// no step there.
 func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 	if step, ok := StepAt(steps, place); ok {
 		return claim.Role(step.Role)
@@ -616,26 +615,20 @@ func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 // it stands, in the order of p's tasks, which is the order of their ids; nil where no task runs. A
 // held task is read as a running one (TaskState.RunningOrHeld). Each RunningStep holds the task,
 // its place and the role that works its act, by the rule an issue's own read of its running steps
-// reads (roleAt, as stepOfRow reads it for RunningOf): at the phase the act runs as (PhaseAt on
-// the task's Line, whose retro and merge are the task that merges' alone), with the role the plan
-// names for the step there (StepRoleAt). register_plan's answer names those three, the agent an
-// owner tells of a decision for the act that runs now, since the task's text carries the decision
-// to every later start of the task, and the agent already at work reads no new start. A running
-// task at no act, which PhaseAt reads as admitted and so as the architect's, or at a step its steps
-// do not hold, is an error: no plan this release takes writes one, and no answer names a running
-// task with no role.
+// reads (PlaceRole, as stepOfRow reads it for RunningOf), over the plan step at the task's place
+// (StepAt). register_plan's answer names those three, the agent an owner tells of a decision for
+// the act that runs now, since the task's text carries the decision to every later start of the
+// task, and the agent already at work reads no new start. A running task at no act, or at a step
+// its steps do not hold, is an error: no plan this release takes writes one, and no answer names a
+// running task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
-	merging, merges := p.MergingTask()
 	for _, task := range p.Tasks {
 		if !task.State.RunningOrHeld() {
 			continue
 		}
-		var role claim.Role
-		if task.Place.Started() {
-			steps := p.Steps[task.Task]
-			role = roleAt(PhaseAt(Line(steps, merges && task.Task == merging), task.Place, task.State), StepRoleAt(steps, task.Place))
-		}
+		step, _ := StepAt(p.Steps[task.Task], task.Place)
+		role := PlaceRole(task.Place.Kind, step)
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)
 		}

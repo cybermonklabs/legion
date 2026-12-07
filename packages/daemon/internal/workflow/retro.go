@@ -75,9 +75,9 @@ func LingerAfterRetrosEventID(root string, generation uint64, ended time.Time) s
 
 // retroAgentRole is the role whose agent does issue's retro after its close: the one place that
 // chooses it, so the close, the start and the claim the close keeps all name the same agent. It is
-// the role that works the retro phase (phase.RoleFor), the implementer.
+// the role that works the retro (record.PlaceRole at the retro), the implementer.
 func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
-	return phase.RoleFor(phase.Retro)
+	return record.PlaceRole(record.PlaceRetro, record.PlanStep{})
 }
 
 // retroAgent is the role (retroAgentRole) and the claim of the agent that does issue's retro of no
@@ -389,21 +389,22 @@ func (e *Engine) taskPullRequest(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.store.MergePullRequestRow(ctx, tx, issue.Key)
 }
 
-// retroStood is issue as it stood in the retro of run: at that generation, in phase.Retro, with no
-// hold and no wait on a person. The retro's step row, its walk, its task and its rating are all
-// of that run, whichever generation the issue has reached since (a todo).
+// retroStood is issue as it stood in the retro of run: at that generation, with no wait on a
+// person. The retro's step row, its walk, its task and its rating are all of that run, whichever
+// generation the issue has reached since (a todo). It names no phase: the phase the retro's task
+// names is its walk's, standing at the retro (retroWalk, Walk.workPhase), and the retro's step is
+// named by its place (retroStep).
 func retroStood(issue record.Issue, run uint64) record.Issue {
-	issue.Generation, issue.Phase, issue.Hold, issue.Awaiting = run, phase.Retro, nil, nil
+	issue.Generation, issue.Awaiting = run, nil
 	return issue
 }
 
 // retroStep is the retro's step on w, the walk of issue's run, and false where the walk holds no
 // retro or the run's steps are not recorded (stepAt). The retro's place is named, not read from
-// where the task stands: retroStood moves only the phase, and on a walk with plan rows the task's
-// stored place is still the step it stood at when the issue closed — the implementer's, say, for a
-// child an architect ended mid-run — where no step runs as retro. A walk with no plan rows finds
-// the retro on today's line either way. The retro's rating is written at the same place
-// (rateRetro).
+// where the task stands: on a walk with plan rows the task's stored place is still the step it
+// stood at when the issue closed — the implementer's, say, for a child an architect ended mid-run
+// — where no step runs as retro. A walk with no plan rows finds the retro on today's line either
+// way. The retro's rating is written at the same place (rateRetro).
 func retroStep(w Walk, issue record.Issue) (standing, bool) {
 	return stepAt(w, issue, placeNamed(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro))
 }
@@ -412,13 +413,11 @@ func retroStep(w Walk, issue record.Issue) (standing, bool) {
 // its merge beside the retro (the retro beside the merge), with its task standing at the retro.
 // Neither the close nor the move into merging moves the task to its retro, so a walk with plan
 // rows still holds the place its task stood at then, and the retro's task, which standingPart
-// composes from where the walk's task stands in the issue's phase (Walk.placeIn), would find no
-// retro there. A walk with no plan rows finds the retro on today's line by its phase, and is left
-// as it is.
+// composes from where the walk's task stands (Walk.workPhase, Walk.placeIn), would find no retro
+// there. A walk with no plan rows finds the retro on today's line by its phase, and takes the
+// retro's place too, so the phase its task names is the retro's (Walk.workPhase).
 func retroWalk(w Walk) Walk {
-	if w.Stored {
-		w.Place = record.TaskPlace{Kind: record.PlaceRetro}
-	}
+	w.Place = record.TaskPlace{Kind: record.PlaceRetro}
 	return w
 }
 
