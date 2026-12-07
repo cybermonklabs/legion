@@ -13784,6 +13784,7 @@
           "DOC_NEWER_CONTENT": 409,
           "DOC_SCHEMA": 409,
           "DOC_SERVICE_UNAVAILABLE": 503,
+          "GOING_REQUEST_NOT_FOUND": 404,
           "IDENTITY_ERROR": 500,
           "INTERNAL": 500,
           "INVALID_ISSUE": 400,

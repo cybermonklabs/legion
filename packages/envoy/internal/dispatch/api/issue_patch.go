@@ -77,21 +77,15 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.patchIssueAs(w, r, input, nil)
-}
-
-// patchIssueAs serves the plain issue PATCH of both versions through writeIssue; the status-change
-// form of PATCH /api/v2/issues/{key} goes to changeIssueStatusFrom. Only /api/v2 takes
-// design_gates alongside the other issue fields.
-func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
-	s.answerIssueWrite(w, r, issueWriteCall{fields: input, gates: gates})
+	s.answerIssueWrite(w, r, issueWriteCall{fields: input})
 }
 
 // answerIssueWrite serves one write of the issue the request's path names through writeIssue: it
 // resolves who writes from the request and the actor the call's fields name, writes, and answers
 // the issue with its advice, or the write's refusal. The plain PATCH of both versions and the
 // marked status write (POST /api/v2/issues/{key}/status-writes) answer through it, so the two
-// answer alike.
+// answer alike; the status-change form of PATCH /api/v2/issues/{key} goes to
+// changeIssueStatusFrom. Only /api/v2 takes design_gates alongside the other issue fields.
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
 	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
