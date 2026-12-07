@@ -35,7 +35,7 @@ A fork pull request inside the activation record's scope stays due while it has 
 - Its current head was accepted, and a run at that head is held and not approved: a run of its first decision, a later one (an `edited` or a `ready_for_review` run), or no run yet (step 9).
   Read the runs at each accepted head every turn, under step 9's rule for a list past one page.
 
-- Its current head, open or closed, has a first decision of any kind and no technical verdict, until the verdict is on the pull request and on its fork record.
+- Its current head, open or closed, has a first decision of any kind and no technical verdict, or one whose public object step 14 found missing or not matching, until the verdict is on the pull request and on its fork record.
   Or it is open and accepted, with a verdict and no owner ask.
   The next turn commissions a fresh review at the current head, or asks the owner.
   A closed pull request keeps its technical review, and its closed-state comment stays its first decision.
@@ -51,7 +51,7 @@ A fork record is an issue of your project, a child of the report issue, found or
 It is `in_progress` while the pull request is open, `done` once it closes, with no `legion` label and no route.
 Repeated events reuse it.
 
-Its comments are one line each, opening with its kind: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `diff` (digest, time), `runs` (each id, status and conclusion), `decision` (kind, time, link), `approve` (run, answer), `verdict`, `ask`, `owner`, `merge` (action, answer), each with its SHA, or `outside the scope`.
+Its comments are one line each, opening with its kind: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (the head's R2 deadline: 24 hours from its opening, or from activation for one open then), `diff` (digest, time), `runs` (each id, status and conclusion), `decision` (kind, time, link), `approve` (run, answer), `verdict` (verdict, its public object's kind and node id), `ask`, `owner`, `merge` (action, answer), each with its SHA, or `outside the scope`.
 
 ## Units and spacing
 
@@ -64,7 +64,9 @@ The list unit holds the lists and the reads of route work.
 Register each unit of work on one due pull request, from an event or a reconcile, with `--subject` before its first request.
 A pull request whose unit was registered less than half the tick interval earlier, complete or not, waits for the first turn past that spacing.
 A pull request outside the due population gets no GitHub request.
-Step 2's spacing counts list units alone.
+Each turn, tick or start, skips its reconcile while the published journal holds a list unit registered less than half the tick interval earlier, complete or not.
+The first turn past that spacing reconciles, and recovers missed work.
+That spacing counts list units alone.
 Spacing, here and at step 2, reads the published journal's newest two days' files, not only a local copy: each unit's start, `--subject` and close.
 
 ## The lists
