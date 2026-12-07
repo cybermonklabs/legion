@@ -38,7 +38,7 @@ import {
   provenanceOf,
 } from "../acceptance/outside-agent-codex-provenance";
 import { commentAuthor } from "../acceptance/outside-agent-probe";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { bounds, rowLimit, runBounded } from "./bounded-subprocess";
 import {
   codexLeg,
   codexRows,
@@ -65,9 +65,18 @@ const release = "5.0.1";
  *  directory; a run of the leg whose cleanup took minutes (the deletion of a tree of 80 879
  *  entries) went unseen before this row. */
 const exitAfterRows = 60_000;
-/** OUTSIDE_CODEX_START_SECONDS for a run that names none: the leg's own default, 90 s
- *  (`start_seconds` in e2e/acceptance/outside-agent-codex.sh). */
-const startSeconds = 90;
+/** The limit every row that runs a leg states, its leg alone or beside others started at once
+ *  (`rowLimit("codexRun")`, `rowLimit({ atOnce: ["codexRun", …] })`), in ms. Each such row runs
+ *  its legs as its first act, so a leg's run starts with the row. */
+const legRowLimit = rowLimit("codexRun");
+/** What a row keeps of `legRowLimit` past a start's window, in ms, so a start that a screen holds
+ *  fails by the leg's own row and the row's assertion on it, not by the leg's `codexRun` bound or
+ *  Bun's kill: the 30 s `rowLimit` adds above that bound, and 25 s for the leg's work after the
+ *  window closes and the row's checks after the leg. The reading behind the 25 s: the slowest
+ *  whole row, 7,976 ms (its leg 7,491 ms), of 120 runs of the C0-C7 row beside 3 to 8 other
+ *  workers' Bun tests in a 2-CPU pod on 2026-12-07 (4,684 ms in build Job i8090-o1-startwin's pod
+ *  of its own the same day); three times that, 23.9 s, rounded up to the next 5 s. */
+const afterWindowMs = legRowLimit - bounds.codexRun + 25_000;
 /** The screens a run that passes answers, as each row's evidence names them: the folder trust of a
  *  first start in a git repository, the two first-run screens, and the envoy_send approval. */
 const answeredScreens =
@@ -139,14 +148,15 @@ interface CodexScenario {
   readonly tarballMismatch?: boolean;
   /** The integrity npm records for @openai/codex is not the pinned one. */
   readonly codexIntegrity?: "other";
-  /** OUTSIDE_CODEX_START_SECONDS (default `startSeconds`, the real leg's own): how long each start
-   *  may hold before its turn. The leg's `drive` ends at the turn's first logged request, so only
-   *  a run held by a screen waits the window out, and a run whose start nothing holds ends as
-   *  soon under 90 s as under 30.
-   *  Under a loaded lane 30 s was too short: in k5's loaded Job at 1582cf67
-   *  (infra983-k5-head32c-68z46), the row "answering the first start otherwise than the outside
-   *  person is told to fails the rows it breaks..." failed when the screen 'Hooks need review'
-   *  drew its move after the 30 s window had closed. */
+  /** OUTSIDE_CODEX_START_SECONDS: how long each start may hold before its turn. Where the row names
+   *  none, it is the time left on the row's limit as the leg starts, less `afterWindowMs`, rounded
+   *  up to the whole second the leg's clock reads, so the row's limit is the window's one guard.
+   *  The leg's `drive` ends at the turn's first logged request, so only a start a screen holds
+   *  waits the window out. The normal time of a start, from its spawn to the leg's read of its
+   *  turn, in 120 runs of the C0-C7 row on 2026-12-07: the main start, which answers four screens,
+   *  read 977 ms at p50, 1,392 ms at p99 and 1,557 ms at most in build Job i8090-o1-startwin's pod
+   *  of its own, whose edge-refused and inside starts read at most 445 ms and 200 ms; and 1,080
+   *  ms, 1,279 ms and 1,308 ms beside 3 to 8 other workers' Bun tests in a 2-CPU pod. */
   readonly startSeconds?: number;
   /** The first-run menus draw each move late, 2.5 s after the keys, as a slow machine's Codex can:
    *  a key sent before the last move is drawn is one move more. A move comes sooner than that
@@ -570,6 +580,7 @@ writeFileSync(out + "/.codex-plugin/plugin.json", "{}");
 
 /** One run of a copy of the Codex leg against the stand-ins, as `scenario` says. */
 async function codexStandInRun(scenario: CodexScenario): Promise<CodexRun> {
+  const started = performance.now();
   const leg = copyLeg(scratch, codexLeg);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
   const state = scratch("state");
@@ -681,7 +692,10 @@ writeFileSync(join(prefix, "node_modules", ".package-lock.json"), ${JSON.stringi
       OUTSIDE_DEVICE_LOGIN_HOME: loginHome,
       OUTSIDE_LEGION_CHECKOUT: repo.dir,
       OUTSIDE_CODEX_LIST_SECONDS: "3",
-      OUTSIDE_CODEX_START_SECONDS: String(scenario.startSeconds ?? startSeconds),
+      OUTSIDE_CODEX_START_SECONDS: String(
+        scenario.startSeconds ??
+          Math.ceil((legRowLimit - (performance.now() - started) - afterWindowMs) / 1000)
+      ),
       OUTSIDE_CODEX_TSV: rows,
       // An input the leg no longer takes: the pass row reads that its provenance helper got none.
       OUTSIDE_NPM_REGISTRY: "http://registry.invalid",
@@ -1149,8 +1163,7 @@ describe.skipIf(skipWithout("bash", "bun"))("the Codex leg, against stand-ins", 
   test(
     "a first-run menu that draws each move late is answered with the entry it names, never one past it",
     async () => {
-      // The leg's own default start window (`startSeconds`): four screens drawn 2.5 s late are no
-      // start held.
+      // The window the row's time left gives: four screens drawn 2.5 s late are no start held.
       const run = await codexStandInRun({ slowScreens: true });
       expect({ verdicts: verdictsOf(run.stdout), stdout: run.stdout }).toMatchObject({
         verdicts: Object.fromEntries(codexRows.map((name) => [name, "PASS"])),
