@@ -187,7 +187,8 @@ func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (con
 }
 
 // WithPublishAcknowledgementClock overrides the clock that bounds stored publishes and the
-// waits for a stream acknowledgement in a publish window.
+// waits for a stream acknowledgement in a publish window, with a Request's read of the
+// connection's state before its send (window.requestTimeout).
 func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
 }

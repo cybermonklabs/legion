@@ -806,17 +806,20 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // the row at once and prints it), the row holds the reconnect's handshake under a connect timeout
 // of the test's own (HoldReconnectUntilEnded), so the attempt ends only when the row releases the
 // hold, and then lets the request, with a timeout of 300 ms, go on to read the connection's state.
-// It answers `bus: NATS is reconnecting`, ErrUnavailable with its deadline's error, within the
-// attempt held when it read (HandshakeHold.AnswersWithinAttempt). The deadline's error is what the
-// request read from its own ctx once the read had not answered, so it answered only once its
-// 300 ms had passed. That deadline is the request's own on the wall clock (window.request,
-// observeToSend), the bound under test, which bounds the read before the send and which no clock
-// of a test's reaches. The window's requestDeadlineSet seam reports that deadline when the
-// request sets it, before the read, so a request that answered with no deadline set never began
-// its read. Nothing reaches the subject's subscriber: once the hold is released, the
-// inbox the request left is gone, and a marker the client then publishes on the same connection
-// is the first message the subscriber gets, since NATS hands a subscriber one connection's
-// messages in the order that connection sent them.
+// That timeout, the bound under test, is the request's own, and it runs on the client's
+// acknowledgement clock (WithPublishAcknowledgementClock, window.requestTimeout): a fake that
+// stands at the control's end, where nothing moves it but the row. The read arms its 300 ms there
+// as it begins; the row waits for that arm (the wait reads the request's answer too, so a request
+// that answered first fails the row at once and prints it), stands the fake just before its end,
+// where the request has not answered yet, and only then moves the fake to it. So the request
+// answers at its timeout and no sooner, and no clock the row reads decides when. It answers
+// `bus: NATS is reconnecting`, ErrUnavailable with its timeout's error, within the attempt held
+// when it read (HandshakeHold.AnswersWithinAttempt). The window's requestDeadlineSet seam reports
+// the request's deadline when the request sets it, before the read, so a request that answered
+// with no deadline set never began its read. Nothing reaches the subject's subscriber: once the
+// hold is released, the inbox the request left is gone, and a marker the client then publishes on
+// the same connection is the first message the subscriber gets, since NATS hands a subscriber one
+// connection's messages in the order that connection sent them.
 //
 // The controls: before the hold, a request of the same window reaches the subscriber, and ends at
 // its timeout and no sooner: its wait for an answer times out on a fake clock
@@ -871,39 +874,39 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	deadlineSet := func(at time.Time) { deadline = at }
 	w.requestSubscribed.Store(&stop)
 	w.requestDeadlineSet.Store(&deadlineSet)
-	type requested struct {
-		wait func() error
-		err  error
-	}
-	requests := make(chan requested, 1)
-	go func() {
-		wait, err := w.request(subject, item, RequestOptions{MsgID: "held-handshake-window", Timeout: heldBound})
-		requests <- requested{wait: wait, err: err}
-	}()
+	requested := runCall(func() (func() error, error) {
+		return w.request(subject, item, RequestOptions{MsgID: "held-handshake-window", Timeout: heldBound})
+	})
 	select {
 	case <-subscribed:
-	case request := <-requests:
-		t.Fatalf("the request returned before its inbox was subscribed (requestSubscribed), and answered %v", request.err)
+	case <-requested.done:
+		t.Fatalf("the request returned before its inbox was subscribed (requestSubscribed), and answered %v", requested.err)
 	case <-testwait.Context(t).Done():
 		t.Fatal("gave up waiting for the request's inbox to be subscribed (requestSubscribed) at the test's deadline")
 	}
 	w.requestSubscribed.Store(nil)
 	hold.HoldReconnectUntilEnded(t, conn)
-	var request requested
+	// Nothing has moved the acknowledgement clock since the control's end, so the read arms its
+	// timeout heldBound past where the clock stands as the request goes on.
+	readDue := acknowledgements.Now().Add(heldBound)
+	letGo()
+	awaitArmedWhileRunning(t, acknowledgements, readDue, "the request whose read met the held handshake to arm its read's timeout, its own 300 ms on the acknowledgement clock", requested)
+	standJustBefore(t, acknowledgements, readDue, "the timeout of the read of the request whose read met the held handshake")
+	requireNothingYet(t, requested.done, "the answer of the request whose read met the held handshake")
+	acknowledgements.Set(readDue)
 	hold.AnswersWithinAttempt(t, conn, "the request whose read of the connection's state met the held handshake", func() error {
-		letGo()
-		request = <-requests
-		return request.err
+		<-requested.done
+		return requested.err
 	})
 	w.requestDeadlineSet.Store(nil)
-	if request.wait != nil {
+	if requested.value != nil {
 		t.Fatal("the request was sent although its read of the connection's state met a held handshake")
 	}
 	if deadline.IsZero() {
 		t.Fatal("the request answered before it set its deadline: its read of the connection's state never began")
 	}
-	if err := request.err; !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != "bus: "+ErrReconnecting.Error() {
-		t.Errorf("the request whose read met a held handshake answered %v, want `bus: NATS is reconnecting` wrapping ErrUnavailable and its deadline's error", err)
+	if err := requested.err; !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != "bus: "+ErrReconnecting.Error() {
+		t.Errorf("the request whose read met a held handshake answered %v, want `bus: NATS is reconnecting` wrapping ErrUnavailable and its timeout's error", err)
 	}
 
 	releaseUntilConnected(t, hold, conn)
