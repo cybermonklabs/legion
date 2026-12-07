@@ -120,22 +120,17 @@ It reads both under one checker, so it is UNKNOWN where the two programs check u
 ```bash
 bun run census:data --group wire
 bun run census:data --group reads
-bun run census:data --group wire --baseline
-bun run census:data --group reads --against origin/main
 ```
 
 - **Groups (`--group wire|reads`, required):** `wire` counts 12 breach kinds (`assertion-of-any-or-unknown`, `hand-written-wire-type`, `api-path-literal`, `e2e-api-route-literal`, `fetch-to-dispatch`, `client-route-method`, `api-types-export`, `tab-storage-shape-import`, `zod-import`, `ajv-import`, `api-types-file`, `hand-written-shapes-file`) plus the `fetch-url-not-read` inventory.
   `reads` counts 6 breach kinds (`query-key-literal`, `api-singleton-import`, `event-refresh-rule`, `api-imports-feature`, `event-head-read`, `shared-worker`) plus the `timer-read` inventory (not a breach).
-- **Flags:**
-  - `--baseline`: compares each count against `web/src/api/data-census-baseline.json` and exits 1 if any count exceeds its baseline.
-  - `--against <ref>`: archives `<ref>` into a temporary directory under `$TMPDIR`, runs `bun install --frozen-lockfile`, runs this head's census code on `<ref>`, prints `at <ref> <kind> <count>` for each kind, and exits 1 if any value in the head's baseline file exceeds the same kind's value in `<ref>`'s baseline file, or `<ref>`'s census count for a kind that `<ref>`'s baseline file lacks (every kind, where `<ref>` holds no baseline file).
-    The temporary directory is removed when the run ends, on SIGINT or SIGTERM too.
-    Its git subprocesses ignore every inherited `GIT_*` variable, so they resolve and archive `<ref>` in this package's repository.
-  - `--json`: prints the report as JSON.
-- **Exit codes:** `0` when clean (or within baseline/ref bounds under `--baseline`/`--against`); `1` when any breach kind is above `0` (or exceeds baseline / rises against `<ref>`); `2` when the arguments are invalid, which prints `error: …` and the usage.
-  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse, an import failed to resolve, or running the census failed (a baseline file that cannot be read, a `<ref>` git cannot resolve, a failed `bun install`).
-- **Baseline and unit row:** `web/src/api/data-census-baseline.json` holds every kind's committed count, which only goes down; a pull request that lowers a count lowers its value in the same pull request.
-  `web/src/__tests__/data-census.test.ts` runs in `bun run test:web` (one program and checker shared across both groups) and fails whenever any count is either above or below its committed baseline, naming the kind, count, baseline, and hits.
+- **Output:** the count of files read (`files read: …`); one line that says what a breach is (`breach: a place where the web app reads server data in a way that INFRA-7103 removes`); each hit of a breach kind, with its kind, file, line and symbol; one `count <kind> <n>: …` line for each kind of the group, which gives after the count the kind's sentence that says what it counts; and each inventory, `inventory <kind> (<n>): …` with its sentence, followed by its entries.
+  `--json` prints the same report as JSON, with each kind's role, sentence and count in `kinds`.
+- **Exit codes:** `0` when no breach kind is above `0` (an inventory never counts); `1` when any breach kind is above `0`; `2` when the arguments are invalid, which prints `error: …` and the usage.
+  `--baseline` and `--against` are invalid arguments: no file keeps the counts.
+  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse, an import failed to resolve, or a `tsconfig.json` it reads cannot be read or parsed.
+- **The counts of a pull request:** no file keeps the counts, and no test compares them with any.
+  Each pull request of INFRA-7103 shows the counts of the same two commands run in a checkout of its base and in its head.
 
 ## Measuring a tab's work
 

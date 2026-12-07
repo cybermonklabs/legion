@@ -1,8 +1,6 @@
 // The signals this process was started with ignored, read for e2e/harness-up.ts,
-// e2e/harness-pool.ts, e2e/tools/tab-work.ts, e2e/tools/capture-live.ts and the census's
-// web/scripts/data-census/against.ts, each of which arms listeners that stop its work on a signal.
-// It is in the scripts program, which the browser tests' program references, so that the
-// census's script reaches it as the harness does.
+// e2e/harness-pool.ts, e2e/tools/tab-work.ts and e2e/tools/capture-live.ts, each of which arms
+// listeners that stop its work on a signal.
 //
 // A listener for a signal undoes an inherited ignore for good: Bun, as Node does, takes the signal
 // over while a listener is armed, and puts back the default action, not the ignore, when the last
