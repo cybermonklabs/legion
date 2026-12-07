@@ -340,3 +340,97 @@ func TestPerSecondKeepsAnExactRate(t *testing.T) {
 		}
 	}
 }
+
+// TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice pins the bucket against the order in which
+// concurrent callers reach its lock. Each caller reads the clock before it takes the lock (the
+// broker's refuseAccountAddress passes time.Now() to AllowAt), so a take can carry a stamp before
+// the bucket's last update. Such a take spends one request and leaves that update where it is:
+// moving it back to the take's stamp refills the time between the two stamps again at the next
+// take. Under R2 of INFRA-7125 the introspection bucket is 2,800 a second for each process, and a
+// drain by 64 concurrent senders from one address was admitted at 3,400 to 4,600 a second.
+func TestATakeStampedBeforeTheLastTakeRefillsNoTimeTwice(t *testing.T) {
+	t.Run("one take stamped before the last", func(t *testing.T) {
+		limit := Limit{Every: time.Second, Burst: 60}
+		k := NewKeyed(limit)
+		for range limit.Burst - 1 {
+			k.AllowAt("a", t0)
+		}
+		// 1 request left at t0 and 4 at t0+3s, which this take leaves at 3.
+		later := t0.Add(3 * time.Second)
+		if !k.AllowAt("a", later) {
+			t.Fatal("the take at t0+3s was refused")
+		}
+		// A caller that read the clock a second earlier and won the lock second spends one more.
+		if !k.AllowAt("a", later.Add(-time.Second)) {
+			t.Fatal("the take stamped t0+2s was refused")
+		}
+		taken := 0
+		for taken <= limit.Burst && k.AllowAt("a", later) {
+			taken++
+		}
+		if taken != 2 {
+			t.Fatalf("at t0+3s a's bucket allowed %d more requests, want 2: a take stamped before the last one refilled its second again", taken)
+		}
+	})
+	// SetRatesAt reads the clock before the lock too (the reread limiter passes time.Now()), so a
+	// rate change stamped before the bucket's last take keeps that take's update as well.
+	t.Run("a rate change stamped before the last take", func(t *testing.T) {
+		limit := Limit{Every: time.Second, Burst: 60}
+		k, shared := NewKeyed(limit), NewBucket(limit)
+		for range limit.Burst - 1 {
+			k.AllowAt("a", t0)
+		}
+		later := t0.Add(3 * time.Second)
+		if !k.AllowAt("a", later) {
+			t.Fatal("the take at t0+3s was refused")
+		}
+		k.SetRatesAt(later.Add(-time.Second), limit, shared, limit)
+		taken := 0
+		for taken <= limit.Burst && k.AllowAt("a", later) {
+			taken++
+		}
+		if taken != 3 {
+			t.Fatalf("at t0+3s a's bucket allowed %d more requests, want 3: a rate change stamped before the last take refilled its second again", taken)
+		}
+	})
+	// Rounds 100 ms apart of 20 takes each, stamped in turn at the round's moment and 50 ms before
+	// it, as callers whose clock reads cross at the lock while a burst drains. The bucket allows at
+	// most its burst plus its refill over the span of the stamps, whichever bucket holds the limit.
+	limit := PerSecond(10, 1000)
+	for _, row := range []struct {
+		name string
+		take func(at time.Time) bool
+	}{
+		{"a key's bucket", func() func(time.Time) bool {
+			k := NewKeyed(limit)
+			return func(at time.Time) bool { return k.AllowAt("a", at) }
+		}()},
+		{"the shared bucket", func() func(time.Time) bool {
+			k, shared := NewKeyed(PerSecond(0, 1)), NewBucket(limit)
+			return func(at time.Time) bool { _, ok := k.AllowBothAt("a", shared, at); return ok }
+		}()},
+	} {
+		t.Run("interleaved stamps, "+row.name, func(t *testing.T) {
+			const rounds = 1000
+			step := 100 * time.Millisecond
+			allowed := 0
+			for i := 1; i <= rounds; i++ {
+				at := t0.Add(time.Duration(i) * step)
+				for j := range 20 {
+					stamp := at
+					if j%2 == 1 {
+						stamp = at.Add(-step / 2)
+					}
+					if row.take(stamp) {
+						allowed++
+					}
+				}
+			}
+			span := time.Duration(rounds)*step - step/2
+			bound := limit.Burst + int(span.Seconds()*10)
+			if allowed > bound {
+				t.Fatalf("%d requests allowed over %s of stamps, more than the burst of %d plus 10 a second (%d)", allowed, span, limit.Burst, bound)
+			}
+		})
+	}
+}
