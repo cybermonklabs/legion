@@ -4100,6 +4100,7 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		publishDeadLetter:     client.PublishStoredAs,
 		publishExpiryNotice:   client.PublishKeptCopyExpiry,
 		keepPublish:           client.PublishStoredAck,
+		keepRecoveryPublish:   client.PublishRecoveryCopy,
 		// The handler refuses a config without its set of held-back agent messages, its kept-lane
 		// drain guards or its followed-topic wake memo, as main.go's always has all three; the
 		// harness's two handlers share these as main.go's do. The harness sets no agent wait, so

@@ -72,9 +72,20 @@ type crashRig struct {
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 }
 
+type crashRigOptions struct {
+	takeoverRecovery bool
+}
+
 func newCrashRig(t *testing.T) *crashRig {
 	t.Helper()
 	return newCrashRigOn(t, testnats.URL(t))
+}
+
+func newRecoveryCrashRig(t *testing.T) (*crashRig, *testnats.Cluster) {
+	t.Helper()
+	cluster := testnats.StartCluster(t, 3)
+	url := cluster.Servers[0].URL()
+	return newCrashRigAs(t, url, url, crashRigOptions{takeoverRecovery: true}), cluster
 }
 
 // newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries.
@@ -83,13 +94,19 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 	return newCrashRigAs(t, url, url)
 }
 
-// newCrashRigAs is newCrashRig over one server as two of its users: the listener's connections as
-// the user listenerURL carries, and the row's own - its sessions' stand-ins, its session's
-// connection and its view of the session consumers - as the user sessionsURL carries, so a row can
-// hold the listener to a grant its sessions and its reads do not share.
-func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
+// newCrashRigAs is newCrashRig over one NATS endpoint as two of its users: the listener's
+// connections as the user listenerURL carries, and the row's own - its sessions' stand-ins, its
+// session's connection and its view of the session consumers - as the user sessionsURL carries,
+// so a row can hold the listener to a grant its sessions and its reads do not share. Recovery
+// scenarios create their stream with the three replicas the deployed stream has.
+func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...crashRigOptions) *crashRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
+	recovery := len(options) != 0 && options[0].takeoverRecovery
+	replicas := 1
+	if recovery {
+		replicas = 3
+	}
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(replicas))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -98,6 +115,10 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
+	cfg.takeoverRecovery = recovery
+	if cfg.takeoverRecovery {
+		cfg.machineID = "gke"
+	}
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
@@ -438,6 +459,7 @@ type crashRecord struct {
 	Role      string `json:"role"`
 	Previous  string `json:"previous"`
 	ClaimedAt int64  `json:"claimed_at"`
+	Bound     bool   `json:"bound"`
 	Next      uint64 `json:"next"`
 	Finished  bool   `json:"finished"`
 }
