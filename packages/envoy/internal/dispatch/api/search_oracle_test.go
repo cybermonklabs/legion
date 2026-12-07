@@ -3003,18 +3003,17 @@ const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan
 // no later page holds anything. The first page of a search whose filters keep the oldest item
 // must hold it.
 //
-// Main's answer to a search read at both offsets is read once, from offset 0 at a limit of 70,
-// the last offset plus the page's limit, and each of this build's two pages must be its slice:
-// rows 0-19 for offset 0 and rows 50-69 for offset 50. That slice is main's page at the offset
-// byte for byte. Main's texts read the limit ($3) and the offset ($6) only in the page's
-// `limit $3 offset $6`, and the totals never read the page, so each row carries the same total
-// and reachable at any limit and offset. The page's order and the final order both end in the
-// id, which no two rows of a page share, so the order is total and main's page at offset 50 is
-// rows 50-69 of its answer from offset 0. Reading main again at each offset only ran its exact
-// candidate scans twice for one answer. The read must hold all 70 rows, or the test fails: a
-// page past the last row is one row of totals and no item, which no slice of a longer read
-// holds. A search naming only other kinds is read at offset 0 alone, and reads main at its own
-// limit and offset.
+// Main's answer to a search read at both offsets is read once, by the first of its two subtests
+// that runs, from offset 0 at a limit of 70, the last offset plus the page's limit, and each of
+// this build's two pages must be its slice: rows 0-19 for offset 0 and rows 50-69 for offset 50.
+// That slice is main's page at the offset byte for byte. Main's texts read the limit ($3) and the
+// offset ($6) only in the page's `limit $3 offset $6`, and the totals never read the page, so
+// each row carries the same total and reachable at any limit and offset. The page's order and the
+// final order both end in the id, which no two rows of a page share, so the order is total and
+// main's page at offset 50 is rows 50-69 of its answer from offset 0. The read must hold all 70
+// rows, or the test fails: a page past the last row is one row of totals and no item, which no
+// slice of a longer read holds. A search naming only other kinds reads main at its own limit and
+// offset.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -3034,10 +3033,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
 		// text and this build's alike, with no kind named too - past the 15-second bound, and
 		// its generic plan for about a quarter of a second. The live statement keeps that
-		// generic plan. Main's reference takes none, so Postgres plans it with the search's
-		// values, with index scans off for an exact candidate sort and no SQL timeout
-		// (referenceSettings): the order is total, so the plan that reads main's answer changes
-		// no row of it.
+		// generic plan. Main's reference forces no plan (referenceSettings), so
+		// plan_cache_mode = auto picks it: the order is total, so whichever plan reads main's
+		// answer changes no row of it.
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -3078,11 +3076,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						scope = project
 					}
 					settings := searchScanSettings(searchKeywordScan, searchStatementBound)
-					if statement.meaning {
-						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-					}
 					referenceSettings := settings
 					if statement.meaning {
+						settings = searchScanSettings(searchMeaningScan, searchStatementBound)
 						// Main's reference finds a meaning statement's candidates exactly, so it disables
 						// index scans: an index scan of an HNSW index on embeddings is an approximate walk
 						// that can miss a nearer vector. Exact work is no production latency check, so it
@@ -3092,8 +3088,8 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						// pg_index_has_property(<an hnsw index>, 'bitmap_scan') is false on pgvector
 						// 0.8.7 under Postgres 18, and true for a btree, a hash or a GIN index. So a bitmap
 						// scan serves only exact lookups, the visibility predicate's of graph_nodes and the
-						// keyword arms' of the search vectors among them, and turning bitmap scans off
-						// too only took those lookups off their indexes.
+						// keyword arms' of the search vectors among them, so turning bitmap scans off
+						// as well would only take those lookups off their indexes.
 						referenceSettings = append(slices.Clone(settings),
 							"set local statement_timeout = 0",
 							"set local enable_indexscan = off")
@@ -3112,18 +3108,24 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 						if filter.total == totalNone {
 							offsets = offsets[:1]
 						}
-						// whole is main's answer from offset 0 through the last offset's page, read once
-						// for a search read at both offsets, since each of its pages is a slice of it (the
-						// test's comment says why).
+						// whole is main's answer from offset 0 through the last offset's page, for a
+						// search read at both offsets, since each of its pages is a slice of it (the test's
+						// comment says why). The first of the filter's subtests that runs reads it, through
+						// reference with its own t, and it is kept for the other.
 						var whole []string
-						if len(offsets) > 1 {
-							through := parameters
-							through.limit = offsets[len(offsets)-1] + parameters.limit
-							whole = readStatementAnswer(t, ctx, fixture.database, main, bind(through), referenceSettings).rows
-							if len(whole) < through.limit {
-								t.Fatalf("main's %s for %s, %s answered %d rows from offset 0, want the %d its pages at offsets %v cover: a page past the last row is one row of totals, which no slice of this read holds:\n%s",
-									statement.name, scope, filter.name, len(whole), through.limit, offsets, strings.Join(whole, "\n"))
+						reference := func(t *testing.T) []string {
+							t.Helper()
+							if whole == nil {
+								through := parameters
+								through.limit = offsets[len(offsets)-1] + parameters.limit
+								rows := readStatementAnswer(t, ctx, fixture.database, main, bind(through), referenceSettings).rows
+								if len(rows) < through.limit {
+									t.Fatalf("main's %s for %s, %s answered %d rows from offset 0, want the %d its pages at offsets %v cover: a page past the last row is one row of totals, which no slice of this read holds:\n%s",
+										statement.name, scope, filter.name, len(rows), through.limit, offsets, strings.Join(rows, "\n"))
+								}
+								whole = rows
 							}
+							return whole
 						}
 						for _, offset := range offsets {
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
@@ -3132,7 +3134,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								arguments := bind(page)
 								var want []string
 								if len(offsets) > 1 {
-									want = whole[offset : offset+page.limit]
+									want = reference(t)[offset : offset+page.limit]
 								} else {
 									want = readStatementAnswer(t, ctx, fixture.database, main, arguments, referenceSettings).rows
 								}
