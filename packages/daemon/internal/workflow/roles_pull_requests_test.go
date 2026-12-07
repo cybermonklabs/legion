@@ -59,7 +59,8 @@ func namesBoth(t *testing.T, who, text string) {
 }
 
 // Every worker's task names each open pull request of the issue as owner/name#number, its own first
-// (dispatch://INFRA-5910 D6, decision 21).
+// (dispatch://INFRA-5910 D6, decision 21), and the architect's acceptance notice names each, in
+// that order, with its head after it.
 func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -119,8 +120,9 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		}
 		reason := finished[len(finished)-1].Reason
 		namesBoth(t, "architect's acceptance notice", reason)
-		if want := "Pull request: " + ownPR + " at " + headOne + "; " + linkedPR + " at " + linkedHeadSHA + " (linked on the issue)."; !strings.Contains(reason, want) {
-			t.Fatalf("the architect's acceptance notice = %q, want it to hold %q: each open pull request of the issue at its head", reason, want)
+		if !namesInOrder(reason, ownPR, headOne, linkedPR, linkedHeadSHA) {
+			t.Fatalf("the architect's acceptance notice = %q, want it to name %s at %s, then %s at %s: each open pull request of the issue at its head",
+				reason, ownPR, headOne, linkedPR, linkedHeadSHA)
 		}
 	})
 

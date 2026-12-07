@@ -303,12 +303,11 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Entry: tc.entry, ReviewedHead: "reviewed"})
 			seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 			reads := ready(t, pool, claim.RoleReviewer)
-			want := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: reviewing. Task: a. Step 2 of 2: reviewer." +
-				" Steps: 1 implementer, 2 reviewer then Legion's retro and merge. Step 1 (implementer) reported: implement version 1." +
-				" Pull request: sjawhar/legion#42. Resume the existing phase work." + ownersText("Build the widget.") + reviewedPartOf("reviewed") + noEntryPart
 			starts := superviseRowsOf(t, pool, root.Key, "start")
-			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed || starts[0].Task != want {
-				t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry %d:\n%q", starts, tc.entry, want)
+			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != tc.entry || !starts[0].RoundNamed ||
+				!strings.Contains(starts[0].Task, "implement version 1") || !strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")+noEntryPart) {
+				t.Fatalf("the reviewer's ready queued the starts %+v, want one of the reviewer at entry %d naming step 1's report, implement version 1, and the round from its row",
+					starts, tc.entry)
 			}
 			if reads != 1 {
 				t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)

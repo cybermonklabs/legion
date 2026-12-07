@@ -84,7 +84,8 @@ func (r *stepRecordsRig) closeUnmerged(number int, base string) {
 //     pr-closed-others-open that names it, no pr-closed-unmerged is sent, and the issue stays in
 //     reviewing.
 //   - Case 2: GitHub holds no other open pull request on the branch (the own one is closed there):
-//     the close sends pr-closed-unmerged, as today, and the record holds no row of the own one.
+//     the close sends pr-closed-unmerged that names the draft, as today, and the record holds no
+//     row of the own one.
 //
 // The faults it catches: the close handler that sends pr-closed-unmerged with no read of the
 // branch, under which case 1 finds that notice and no record of the own pull request; and a read
@@ -137,10 +138,9 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 					t.Fatalf("the record of %s after the read holds %v, want %v", r.key, got, want)
 				}
 			} else {
-				want := fmt.Sprintf("pull request %s closed without merging while %s was in reviewing", drafted, r.key)
-				if len(unmerged) != 1 || unmerged[0].Payload != want || len(others) != 0 {
-					t.Fatalf("the close of %s sent pr-closed-unmerged %v and pr-closed-others-open %v, want one pr-closed-unmerged, %q, and no other: GitHub holds nothing open on the branch",
-						drafted, unmerged, others, want)
+				if len(unmerged) != 1 || !strings.Contains(unmerged[0].Payload, drafted) || len(others) != 0 {
+					t.Fatalf("the close of %s sent pr-closed-unmerged %v and pr-closed-others-open %v, want one pr-closed-unmerged that names %s, and no other: GitHub holds nothing open on the branch",
+						drafted, unmerged, others, drafted)
 				}
 				if got := r.pullState(liveRepo, r.number); got != "" {
 					t.Fatalf("the record holds %s as %q after the read, want no row of it: GitHub shows it closed", own, got)

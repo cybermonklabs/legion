@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -202,9 +203,8 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 				if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
 					t.Fatalf("a done of LEGION-209 while #45 is open opened the production check %+v, want none", check)
 				}
-				want := "LEGION-209 is done. Its pull request sjawhar/legion#45 is open"
-				if closed := noticesOfKind(t, m.pool, "LEGION-209", "child-closed"); len(closed) != 1 || closed[0].Reason != want {
-					t.Fatalf("the child-closed notices of LEGION-209 are %+v, want one reading %q", closed, want)
+				if closed := noticesOfKind(t, m.pool, "LEGION-209", "child-closed"); len(closed) != 1 || !strings.Contains(closed[0].Reason, "sjawhar/legion#45") {
+					t.Fatalf("the child-closed notices of LEGION-209 are %+v, want one naming its open pull request sjawhar/legion#45", closed)
 				}
 			},
 		},

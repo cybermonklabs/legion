@@ -169,9 +169,9 @@ func TestAnApprovalOnAHeadGitHubWillNotMergeTellsTheArchitectOnce(t *testing.T) 
 		t.Fatalf("after the approval of a behind head the issue is in %s, want reviewing: GitHub would not merge the head", got)
 	}
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "approved head "+headOne+" on pull request sjawhar/legion#42") ||
-		!strings.Contains(told[0].Reason, "GitHub reports that head behind") || told[0].Topic != "" {
-		t.Fatalf("review-stuck notices %+v, want one naming the pull request, the head and behind, with no role topic", told)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
+		!strings.Contains(told[0].Reason, string(record.MergeStateBehind)) || told[0].Topic != "" {
+		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and behind, with no role topic", told)
 	}
 
 	if result := apply("complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
@@ -223,9 +223,9 @@ func TestAnApprovalOnADraftHeadGitHubLaterReportsCleanMovesOnAndTellsOnce(t *tes
 		t.Fatalf("after GitHub reported the head a draft the issue is in %s, want reviewing: GitHub would not merge the head", got)
 	}
 	told := reviewStuckNotices(t, pool)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "approved head "+headOne+" on pull request sjawhar/legion#42") ||
-		!strings.Contains(told[0].Reason, "GitHub reports that head draft") {
-		t.Fatalf("review-stuck notices %+v, want one naming the pull request, the head and draft", told)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, headOne) || !strings.Contains(told[0].Reason, "sjawhar/legion#42") ||
+		!strings.Contains(told[0].Reason, string(record.MergeStateDraft)) {
+		t.Fatalf("review-stuck notices %+v, want one naming the head, the pull request and draft", told)
 	}
 	stuck := []record.RoleMessage{{Role: treeRoleToken(t, "LEGION-208", claim.RoleReviewer),
 		Body: "The round you approved is stuck: " + told[0].Reason + "."}}

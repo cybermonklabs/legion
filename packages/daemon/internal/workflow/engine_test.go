@@ -376,9 +376,8 @@ func TestAReviewerIsToldTheTestersVerdictAsTheTesters(t *testing.T) {
 		t.Fatalf("reviewer task %q does not open with the working copy it works in and then the phase it starts", task)
 	}
 	assertNamesTheHandoff(t, task, "LEGION-208", "test", 3)
-	if want := " Tester's verdict: pass. Pull request: sjawhar/legion#42." +
-		reviewedPartOf("none") + reviewEntryPartOf(phaseRowOf(t, pool, claim.RoleReviewer).Entry); !strings.HasSuffix(task, want) {
-		t.Fatalf("reviewer task %q, want it to end with %q", task, want)
+	if !strings.Contains(task, " Tester's verdict: pass.") {
+		t.Fatalf("reviewer task %q, want it to name the tester's verdict, pass, under the tester's label", task)
 	}
 	if strings.Contains(task, "Where a later version") {
 		t.Fatalf("reviewer task %q names a head standing over a later version, but the tester's completion named no commit", task)

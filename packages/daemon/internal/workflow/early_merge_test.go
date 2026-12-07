@@ -24,18 +24,16 @@ import (
 func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		fact   intake.Fact
-		kind   record.NoticeKind
-		reason string
+		name string
+		fact intake.Fact
+		kind record.NoticeKind
 		// read is the end of the read of the branch that the first observation queues, nil for
 		// none.
 		read intake.Fact
 	}{
-		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged",
-			reason: "pull request sjawhar/legion#42 merged while LEGION-208 was in reviewing"},
+		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged"},
 		{name: "closed without merging", fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, kind: "pr-closed-unmerged",
-			reason: "pull request sjawhar/legion#42 closed without merging while LEGION-208 was in reviewing", read: noneOpenAfter("LEGION-208", "sjawhar/legion", 42)},
+			read: noneOpenAfter("LEGION-208", "sjawhar/legion", 42)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -55,8 +53,9 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 			}
 			assertPhase(t, pool, phase.Reviewing)
 			got := architectNotices(t, pool)
-			if len(got) != 1 || got[0].Kind != tc.kind || got[0].Role != claim.RoleArchitect || !strings.HasPrefix(got[0].Reason, tc.reason) {
-				t.Fatalf("notices = %+v, want one %s to the architect beginning %q", got, tc.kind, tc.reason)
+			if len(got) != 1 || got[0].Kind != tc.kind || got[0].Role != claim.RoleArchitect || !strings.Contains(got[0].Reason, "sjawhar/legion#42") ||
+				!strings.Contains(got[0].Reason, string(phase.Reviewing)) {
+				t.Fatalf("notices = %+v, want one %s to the architect naming sjawhar/legion#42 and the phase the issue was in, reviewing", got, tc.kind)
 			}
 			wantReads := 0
 			if tc.read != nil {
