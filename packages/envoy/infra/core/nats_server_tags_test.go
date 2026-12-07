@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -139,20 +140,14 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	requests := make(chan *jwt.AuthorizationRequestClaims, 1)
 	_, err = service.Subscribe("$SYS.REQ.USER.AUTH", refuseEachClient(curve, issuer, requests, t.Errorf))
 	require.NoError(t, err)
-	require.NoError(t, service.Flush())
+	require.NoError(t, service.FlushWithContext(testnats.Context(t)))
 
 	client, err := natsgo.Connect(server.ClientURL(), natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
 	if err == nil {
 		client.Close()
 	}
 	require.Error(t, err, "the stub refuses every client")
-	select {
-	case claims := <-requests:
-		return claims.Server.Tags
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server sent the auth service no authorization request for the client")
-		return nil
-	}
+	return testwait.Receive(t, "the authorization request the server sends the auth service for the client", requests).Server.Tags
 }
 
 // refuseEachClient is the stub auth service: it opens each sealed authorization request, answers
