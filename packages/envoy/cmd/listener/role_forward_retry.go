@@ -67,7 +67,10 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), storedAt.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, time.Time{})
+	// The withdrawal's steps take the send's context with its cancel and deadline off, each with a
+	// bound of its own (withdrawLateForward): the send's window may have ended while the stream
+	// stored the forward.
+	withdrawn, err := withdrawLateForward(context.WithoutCancel(ctx), *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq)
 	switch {
 	case err != nil:
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
@@ -119,7 +122,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, false, true
 	}
-	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	withdrawn, err := lateFrameWithdrawn(context.WithoutCancel(ctx), *s.d.delivery, held, seq, storedAt, s.role)
 	if errors.Is(err, errLateFrameKeyConflict) {
 		s.record.holder = s.holder
 		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
@@ -162,17 +165,18 @@ const streamClockAllowance = time.Minute
 // past its fence (judgeStoredForward), so the publish route answers a duplicate of a frame that
 // does not pass with no read of the kept lane, whatever its issued_at says. The one frame the lane
 // withdraws at any age is the copy of a message pinned to a holder whose session has no record,
-// where no takeover copies it and the message is kept or forwarded to another holder: a takeover
-// pass and a session relay meet its mark all the same (takenFrameMsgID), and the duplicate readers
-// of the kept lane's walk and the role lane look for it on the kept lane past the frame
-// (forwardPastLateFrame, noRecordWithdrawal). The publish route builds its envelope, issued_at
-// with it, before it resolves the holder its forward goes to, so a forward the stream stored late
-// for a resolution of its own send passes, the allowance taking up the two
-// clocks' difference. A frame the kept lane's drain forwarded, or Dispatch's outbox from a kept
-// copy, carries the time the copy was kept (KeptAt) and the issued_at of a message that may have
-// waited its hour on the lane, so its issued_at says nothing of the forward: it never passes. The
-// publish route and the role lane withdraw only a frame of their own forward, which carries no
-// KeptAt, so such a frame is never withdrawn.
+// while the role's claim names another session or none, where no takeover copies it and the
+// message is kept or forwarded to another holder: a takeover pass and a session relay meet its
+// mark all the same (takenFrameMsgID), the duplicate readers of the kept lane's walk and the role
+// lane look for it on the kept lane past the frame (forwardPastLateFrame, noRecordWithdrawal), and
+// so does the relay of a holder whose claim names it again (sessionRelays.takeOverFrame). The
+// publish route builds its envelope, issued_at with it, before it resolves the holder its forward
+// goes to, so a forward the stream stored late for a resolution of its own send passes, the
+// allowance taking up the two clocks' difference. A frame the kept lane's drain forwarded, or
+// Dispatch's outbox from a kept copy, carries the time the copy was kept (KeptAt) and the issued_at
+// of a message that may have waited its hour on the lane, so its issued_at says nothing of the
+// forward: it never passes. The publish route and the role lane withdraw only a frame of their own
+// forward, which carries no KeptAt, so such a frame is never withdrawn.
 func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	if frame.KeptAt != nil {
 		return false
@@ -230,7 +234,9 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // (packages/envoy-client delivery.ts, createDeliveryDedupe). An edge listener stores nothing on a
 // kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
 // errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
-// and read each have roleForwardTimeout, as the send's window may be ending.
+// and read each have roleForwardTimeout and end by ctx, whichever comes first: the publish route
+// passes its send's context with the cancel and deadline taken off, as the send's window may be
+// ending (roleSend.standing); the kept lane's walk its window; the role lane its stop context.
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil
@@ -242,7 +248,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
-	copyCtx, cancelCopy := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	copyCtx, cancelCopy := context.WithTimeout(ctx, roleForwardTimeout)
 	defer cancelCopy()
 	var ack bus.StoredAck
 	var err error
@@ -257,7 +263,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	withdrawn := false
 	if ack.Duplicate {
-		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+		readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
 		defer cancelRead()
 		if faults.lateMarkRead != nil {
 			err = faults.lateMarkRead(role, ack.Sequence)

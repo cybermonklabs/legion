@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -49,16 +50,17 @@ func laneMessage(t *testing.T, role, key string) (contracts.Envelope, *natsgo.Ms
 // (forwardMayBeStored), and no rule ends it without a read (roleForwardEnded).
 var stalledForward = fmt.Errorf("bus: flush publish: %w", natsgo.ErrTimeout)
 
-// A message pinned to its holder when the listener stops makes its forward once more and then its
-// keep under one deadline inside the drain's wait (keepHeldNow): each step is given a window that
-// ends before the wait does, so the message's own line comes before the main client's drain and
-// the process's exit. Here every step after the stop runs out its whole window - the forward once
-// more stalls until its window ends, and so does the keep - and the row reads the windows each step
-// was given, so its verdict does not depend on how fast this machine runs. Before the deadline the
+// A message pinned to its holder when the listener stops makes its forward once more under one
+// deadline inside the drain's wait (keepHeldNow), and ends under the stop rule when that forward's
+// outcome is unknown again, with no keep: each step is given a window that ends before the wait
+// does, so the message's own line comes before the main client's drain and the process's exit.
+// Here the forward once more stalls until its window ends, and the row reads the window it was
+// given, so its verdict does not depend on how fast this machine runs. Before the deadline the
 // forward once more took its own 2 s and the keep its own 2 s after it, one after another, against
-// a wait of 2 s, so the message could be cut off by the exit with no line of its own.
+// a wait of 2 s, so the message could be cut off by the exit with no line of its own; and a keep
+// after a forward whose outcome is unknown would hand the role's next holder a second copy.
 func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
-	// Not parallel: the forward once more and keep must both start within keepHeldNow's shared 1.75 s deadline.
+	// Not parallel: the forward once more must start within keepHeldNow's shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "pinned-at-the-stop-stalled"
 	claimFor(t, harness, role, "ses_pinned_stalled")
@@ -83,10 +85,7 @@ func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
 		}, nil
 	}
 	cfg.keepPublish = func(ctx context.Context, _ string, _ contracts.Envelope, _ string) (bus.StoredAck, error) {
-		deadline, ok := ctx.Deadline()
-		if !ok {
-			t.Errorf("a keep at the stop ran with no deadline")
-		}
+		deadline, _ := ctx.Deadline()
 		mu.Lock()
 		keepEnds = append(keepEnds, deadline)
 		mu.Unlock()
@@ -119,13 +118,8 @@ func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
 			t.Errorf("the forward once more at the stop was given until %s, %s past the end of the drain's wait", end.Format(time.RFC3339Nano), end.Sub(waitEnds))
 		}
 	}
-	if len(keepEnds) == 0 {
-		t.Fatalf("the message made no keep after its forward once more:\n%s", harness.logs.String())
-	}
-	for _, end := range keepEnds {
-		if end.After(waitEnds) {
-			t.Errorf("the keep at the stop was given until %s, %s past the end of the drain's wait", end.Format(time.RFC3339Nano), end.Sub(waitEnds))
-		}
+	if len(keepEnds) != 0 {
+		t.Fatalf("the message made %d keeps after its forward once more, whose outcome is unknown, want none:\n%s", len(keepEnds), harness.logs.String())
 	}
 	if got := countLogged(harness.logs.String(), roleHeldUnkeptLine, item.EventID); got != 1 {
 		t.Fatalf("%d lines say the message was not kept, want 1: the message no step could store ends with its own line:\n%s", got, harness.logs.String())
@@ -151,18 +145,22 @@ func (c *clockOnLine) Write(p []byte) (int, error) {
 
 // A held message whose wait ends past its hold bound makes no forward: the bound is judged where
 // the attempt starts, not only when the wait is set. The listener's clock passes the bound - and
-// the stream's duplicate window past it - while the first hold waits, and the message is kept on
-// its role's kept lane under held_past_bound. That holds for a message resolved again after a
-// forward that left nothing on the wire, and for one pinned to its holder after a forward that may
-// be stored. Before, the hold judged only the wait it set, and the late wake forwarded the message.
+// the stream's duplicate window past it - while the first hold waits. A message resolved again
+// after a forward that left nothing on the wire is kept on its role's kept lane under
+// held_past_bound. One pinned to its holder after a forward that may be stored is not kept either,
+// since that forward's outcome is unknown and a forward once more past the duplicate window would
+// be no duplicate of it: it is held again at its bound, and ends at the stop under the stop rule as
+// stop_unknown. Before, the hold judged only the wait it set, and the late wake forwarded the
+// message. The holds wait on a fake clock the row moves.
 func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		first error
+		name   string
+		first  error
+		pinned bool
 	}{
-		{"resolved again", fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent)},
-		{"pinned to its holder", stalledForward},
+		{"resolved again", fmt.Errorf("%w: the window was spent before the publish", bus.ErrNotSent), false},
+		{"pinned to its holder", stalledForward, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			harness := newListenerDeliveryHarness(t)
@@ -171,8 +169,10 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 			var clock atomic.Int64
 			clock.Store(time.Now().UnixNano())
 			var forwards atomic.Int32
+			fake := clocktest.New(time.Now())
 			cfg := harness.config
 			cfg.now = func() time.Time { return time.Unix(0, clock.Load()) }
+			cfg.clock = fake
 			cfg.logger = logging.NewWithWriter("test", &clockOnLine{logs: harness.logs, line: []byte(roleHeldLine), move: func() {
 				clock.Add(int64(roleHoldBound + roleKeepWindow + time.Hour))
 			}})
@@ -186,17 +186,35 @@ func TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward(t *testing.T) {
 			item, msg := laneMessage(t, role, "held-past-its-bound")
 
 			coreNATSDeliveryHandler(cfg)(msg)
+			fake.AwaitArmedAt(t, "the first hold's wait", fake.Now().Add(roleHoldFirst))
+			fake.Advance(roleHoldFirst)
+			if row.pinned {
+				fake.AwaitArmedAt(t, "the hold at the bound of the message whose forward may be stored", fake.Now().Add(2*roleHoldFirst))
+				cfg.roleForwards.stopHolding()
+				cfg.roleForwards.keepHeldNow()
+			}
 			cfg.roleForwards.settled(t)
 
 			logs := harness.logs.String()
 			if got := forwards.Load(); got != 1 {
 				t.Fatalf("the lane made %d forwards, want only the first: none starts past the hold bound:\n%s", got, logs)
 			}
-			if kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID, "reason": string(roleKeptPastHoldBound)}); len(kept) != 1 {
-				t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptPastHoldBound, logs)
-			}
 			if got := countLogged(logs, "listener role forwarded", item.EventID); got != 0 {
 				t.Fatalf("the message was forwarded %d times past its bound, want none:\n%s", got, logs)
+			}
+			kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID})
+			if !row.pinned {
+				if len(kept) != 1 || kept[0]["reason"] != string(roleKeptPastHoldBound) {
+					t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptPastHoldBound, logs)
+				}
+				return
+			}
+			if len(kept) != 0 {
+				t.Fatalf("kept lines %v, want none: the forward that pinned the message may be stored:\n%s", kept, logs)
+			}
+			ends := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
+			if len(ends) != 1 || ends[0]["delivery_status"] != stopUnknownStatus || ends[0]["no_forward"] == nil {
+				t.Fatalf("the stop rule's lines %v, want one naming %s and why no forward was made:\n%s", ends, stopUnknownStatus, logs)
 			}
 		})
 	}
@@ -251,12 +269,12 @@ func TestAForwardQueuedPastItsBoundIsKeptNotMade(t *testing.T) {
 
 // A keep at the hold bound that fails on NATS ends nothing: the failure proves no rule refused the
 // message, so the lane holds it again for that keep alone and makes it again after the hold's wait,
-// with no forward past the bound, until the stream stores it. The message's forwards fail on the
-// connection, so it is pinned; the second moves the listener's clock to roleHoldFirst short of the
-// bound, so its hold keeps the message at once, after the pinned forward once more that the bound
-// makes. The first two keeps fail as a keep whose connection is not back in time does, and the
-// third stores the message: one kept copy under held_past_bound, no exception, three forwards and
-// no more, and one ERROR line for the message, its first hold's.
+// with no forward past the bound, until the stream stores it. The message's forwards leave nothing
+// on the wire, so no forward of it may be stored and it is pinned to no holder; the second moves
+// the listener's clock to roleHoldFirst short of the bound, so its hold keeps the message at once.
+// The first two keeps fail as a keep whose connection is not back in time does, and the third
+// stores the message: one kept copy under held_past_bound, no exception, two forwards and no more,
+// and one ERROR line for the message, its first hold's.
 func TestAKeepAtTheHoldBoundThatFailsOnNATSIsMadeAgainUntilItStores(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -271,7 +289,7 @@ func TestAKeepAtTheHoldBoundThatFailsOnNATSIsMadeAgainUntilItStores(t *testing.T
 		if forwards.Add(1) == 2 {
 			clock.Add(int64(roleHoldBound - roleHoldFirst))
 		}
-		return stalledForward
+		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 	})
 	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
 		if keeps.Add(1) <= 2 {
@@ -293,8 +311,8 @@ func TestAKeepAtTheHoldBoundThatFailsOnNATSIsMadeAgainUntilItStores(t *testing.T
 	if got := keeps.Load(); got != 3 {
 		t.Fatalf("the lane made %d keeps, want 3: two that failed on NATS, each made again, and the one that stored:\n%s", got, logs)
 	}
-	if got := forwards.Load(); got != 3 {
-		t.Fatalf("the lane made %d forwards, want 3: two attempts and the pinned forward once more at the bound, and none after a keep:\n%s", got, logs)
+	if got := forwards.Load(); got != 2 {
+		t.Fatalf("the lane made %d forwards, want 2: two attempts, and none at the bound or after a keep:\n%s", got, logs)
 	}
 	if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(">"), role); stored != 1 {
 		t.Fatalf("the role's kept lane holds %d copies, want 1", stored)

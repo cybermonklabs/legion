@@ -292,6 +292,11 @@ type listenerDeliveryHandlerConfig struct {
 	// is roleKeepDrainMax (keptDrainBound). A test that must hand over a lane longer than one
 	// walk sets a few here.
 	keptDrainMax int
+	// withdrawalScans is how far each read for a frame's withdrawal mark that ran out its bound
+	// read of its role's kept lane (withdrawalMarkAfter), shared by every copy of this
+	// configuration, so the next read for that frame goes on from there. main.go sets one; a
+	// configuration with none keeps no progress, and every such read starts at its frame.
+	withdrawalScans *withdrawalScans
 }
 
 // clk is the clock cfg's own bounds and pauses are measured on: the one a test set, and
@@ -794,7 +799,9 @@ func keepFailureHolds(err error) bool {
 // nothing: the listener knows of no copy of the message, so the message is held. A keep that a
 // rule refuses leaves its branch as it was before the kept lane: an unclaimed role is no_holder,
 // and a lapsed holder and a failed claim read are delivery_failed, each under a log line that
-// names which it was. A holder that is not answering keeps its claim through all of them, kept
+// names which it was, ended by held's rule for a refusal (roleForwarder.endRefused): a message an
+// earlier answer of which left a stored copy possible publishes no exception, and at the stop ends
+// under the stop rule. A holder that is not answering keeps its claim through all of them, kept
 // copy or not: the lane takes nothing from it. Role delivery answers no caller, so it resolves
 // under ctx, the context deliverRoleMessage's caller gave it: the forwarder's stop context
 // (roleForwarder.stopCtx) for a delivery off the lane's handler, and context.Background() for the
@@ -806,7 +813,7 @@ func keepFailureHolds(err error) bool {
 // resolution that made a keep also returns that keep's own failure, its last value, for the caller
 // to record on the message it holds (roleHeld.keepAnswered); one that held on a read alone returns
 // nil there, since no read stores anything.
-func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, roleResolution, error, error) {
+func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string, held roleHeld) (string, session.SessionEntry, roleResolution, error, error) {
 	resolved, err := roles.ResolveHolder(ctx, roleLaneClaims{cfg.roleClaimStore(), cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
@@ -820,8 +827,10 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		if resolved.State == roles.Live {
 			return sessionID, resolved.Entry, roleHolderLive, nil, nil
 		}
+		// The keep's refusal, when a keep was made, is what the refusal's end names.
+		var keepErr error
 		if reason, keepable := roleKeptReason(resolved); keepable {
-			keepErr := keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID, laneKeepFailure)
+			keepErr = keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID, laneKeepFailure)
 			if keepErr == nil {
 				return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 			}
@@ -830,7 +839,7 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			}
 		}
 		if resolved.State == roles.Unclaimed {
-			applyDeliveryOutcome(cfg, item, deliveryOutcome{
+			cfg.roleForwards.endRefused(item, held, keepErr, deliveryOutcome{
 				metricStatus: "skipped",
 				log: func(logger *logging.Logger) {
 					logger.DeliveryLog(slog.LevelWarn, "listener role has no holder", "", item.Topic, item.EventID, "skipped")
@@ -839,7 +848,7 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			})
 			return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 		}
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+		cfg.roleForwards.endRefused(item, held, keepErr, deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "failed",
 			log: func(logger *logging.Logger) {
@@ -862,7 +871,7 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		if keepFailureHolds(keepErr) {
 			return "", session.SessionEntry{}, roleMessageHeld, fmt.Errorf("%w; the keep after it: %w", failure.Err, keepErr), keepErr
 		}
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+		cfg.roleForwards.endRefused(item, held, keepErr, deliveryOutcome{
 			metricStatus: "failed",
 			log: func(logger *logging.Logger) {
 				logger.Error("listener role holder lookup failed", slog.String("role", role), slog.String("event_id", item.EventID),
@@ -934,14 +943,15 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // (pinnedHolderStands), whose consumer delivers a copy stored on its subject. It carries the
 // resolution of the forward that set the pin (roleHeld.resolvedAt), by which the forwarder judges
 // it as it judged that first forward: a copy stored past its fence is withdrawn as a late one
-// (roleForwarder.finishStored). A pinned holder whose session has no record has no consumer, so a
-// copy on its subject reaches the role's holder only through a takeover: before the pin drops,
-// the pinned forward is made once more and its answer judged as every forward's is
+// (judgeStoredForward). A pinned holder whose session has no record has no consumer, so a copy on
+// its subject reaches the role's holder only through a takeover: before the pin drops, the pinned
+// forward is made once more and its answer judged as every forward's is
 // (roleForwarder.settleBeforeTheDrop, judgeStoredForward). A copy a takeover copies to the role's
 // holder ends the message forwarded; one withdrawn first drops the pin, with an INFO line, and the
 // holder is resolved again, which reaches the role's live holder or keeps the message for the next,
-// as its only copy. A read of that record that did not answer, or a forward once more whose outcome
-// is unknown again, holds the message again, pin and all.
+// as its only copy. A read of that record that did not answer, a forward once more whose outcome
+// is unknown again, or a claim that still names the pinned holder, which reads its own subject
+// once its record is back, holds the message again, pin and all.
 //
 // Once the listener is stopping (roleForwarder.stopHolding), a message the lane just took is kept
 // on its role's kept lane at once, with no resolution and no slot to wait for
@@ -994,11 +1004,11 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		cfg.logger.DeliveryLog(slog.LevelInfo, rolePinDroppedLine, held.pinned, item.Topic, item.EventID, roleHeldDeliveryStatus,
 			slog.Int("attempts", held.attempts))
-		held.pinned, held.resolvedAt = "", time.Time{}
+		held.unpin()
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holder, resolution, cause, keepErr := resolveCoreRoleHolder(ctx, cfg, item, role)
+	sessionID, holder, resolution, cause, keepErr := resolveCoreRoleHolder(ctx, cfg, item, role, held)
 	switch resolution {
 	case roleMessageHeld:
 		if keepErr != nil {
@@ -1014,7 +1024,11 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
-		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
+		var why error
+		if verdict.refusal != "" {
+			why = errors.New(verdict.refusal)
+		}
+		cfg.roleForwards.endRefused(item, held, why, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		cfg.roleForwards.releaseHeld(held)
 		return
 	}
@@ -1090,17 +1104,19 @@ func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, 
 // roleForwardTimeout is delivered, which is the whole of a forward's outcome: no holder answers a
 // receipt (startRoleForward). The role lane hands it only a forward that ended: one whose stored
 // copy is the message's delivery (roleForwarder.finishStored, judgeStoredForward), or one an
-// error ends for good (roleForwardEnded) -
-// NATS's refusal of the publish under a rule every attempt meets (busRefusesForGood: a refused
-// envelope or subject, a denied subject, or the stream's refusal of the message itself), or no
-// acknowledgement, or no responders, for a subject a read of the deployed stream says it does not
-// capture - which is delivery_failed like a stale holder or an unadvertised/unreadable delivery
-// mode; no claim is no_holder. Every other failure leaves the stream's copy unknown - any other
-// answer of the stream, a no-responders answer for a subject it captures, a lost acknowledgement,
-// a spent window - and the lane's forwarder holds the message for another attempt instead
-// (roleForwarder.finish).
-// A failure clears the attempt, so a re-send is forwarded again; a delivered forward records the
-// dedupe entry.
+// error ends for good (roleForwardEnded) - NATS's refusal of the publish under a rule every
+// attempt meets (busRefusesForGood: a refused envelope or subject, a denied subject, or the
+// stream's refusal of the message itself), or no acknowledgement, or no responders, for a subject
+// a read of the deployed stream says it does not capture - which is failed, and delivery_failed
+// like a stale holder or an unadvertised/unreadable delivery mode; no claim is no_holder. A refusal
+// of a message an earlier answer of which left a stored copy possible (roleHeld.copyPossible: a
+// pin, or mayBeStored) publishes no exception: the refusal proves nothing of that copy, which its
+// holder may read, so the message is not reported lost (R6); at the stop such a message ends under
+// the stop rule instead (roleForwarder.endForward). Every other failure leaves the stream's copy
+// unknown - any other answer of the stream, a no-responders answer for a subject it captures, a
+// lost acknowledgement, a spent window - and the lane's forwarder holds the message for another
+// attempt instead (roleForwarder.finish). A failure clears the attempt, so a re-send is forwarded
+// again; a delivered forward records the dedupe entry.
 func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, err error, attrs ...slog.Attr) {
 	item, sessionID := forward.item, forward.sessionID
 	switch {
@@ -1114,15 +1130,21 @@ func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, e
 			recordDedupe: true,
 		})
 	default:
-		applyDeliveryOutcome(cfg, item, deliveryOutcome{
+		outcome := deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "failed",
-			log: func(logger *logging.Logger) {
-				logger.DeliveryLog(slog.LevelError, "listener role forward failed", sessionID, item.Topic, item.EventID, "failed", append(attrs, slog.String("error", err.Error()))...)
-			},
-			exceptionReason: "delivery_failed",
-			clearAttempt:    true,
-		})
+			clearAttempt: true,
+		}
+		attrs = append(attrs, slog.String("error", err.Error()))
+		if forward.held.copyPossible() {
+			attrs = append(attrs, slog.Bool("copy_possible", true))
+		} else {
+			outcome.exceptionReason = "delivery_failed"
+		}
+		outcome.log = func(logger *logging.Logger) {
+			logger.DeliveryLog(slog.LevelError, "listener role forward failed", sessionID, item.Topic, item.EventID, "failed", attrs...)
+		}
+		applyDeliveryOutcome(cfg, item, outcome)
 	}
 }
 

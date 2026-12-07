@@ -1019,52 +1019,43 @@ func isWithdrawnFrame(dedupeKey, msgID, role string) bool {
 // claim that cannot be read is no withdrawal and no answer of delivered. The mark itself is
 // publishWithdrawalMark's.
 //
-// by, when it is not zero, is the deadline the claim read and every publish and read of the
-// withdrawal end by, where it comes before their own bounds: the role lane's end of a held message
-// at the stop passes its share of the stop's deadline (forwardPinnedOnceMore), so no step of the
-// stop outlives it. The publish route passes none, and each step takes its own bound, as the
-// send's window may have ended while the forward was stored.
-func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64, by time.Time) (bool, error) {
+// ctx bounds the claim read and every publish and read of the withdrawal, each of which has a
+// bound of its own as well: the role lane passes its stop context, so the stop cuts a withdrawal
+// under way and the message holds and parks for the stop's end (roleForwarder.finishStored), and
+// at that end its share of the stop's deadline (forwardPinnedOnceMore), so no step of the stop
+// outlives it; the publish route passes its send's context with the cancel and deadline taken off,
+// as the send's window may have ended while the forward was stored (roleSend.answeredLateForward).
+func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, forwarded contracts.Envelope, seq uint64) (bool, error) {
 	if faults := cfg.takeoverFaults.faults(); faults.beforeWithdraw != nil {
 		faults.beforeWithdraw(role, seq)
 	}
-	base, cancel := withdrawalContext(ctx, by)
-	defer cancel()
-	current, err := readRoleClaimHolder(base, cfg, role)
+	current, err := readRoleClaimHolder(ctx, cfg, role)
 	if err != nil {
 		return false, fmt.Errorf("read role %s's claim before withdrawing its late forward: %w", role, err)
 	}
 	if current == holder {
 		return false, nil
 	}
-	return publishWithdrawalMark(ctx, cfg, role, forwarded, seq, by)
-}
-
-// withdrawalContext is the context a withdrawal's steps derive their own bounds from: ctx with its
-// cancel and deadline taken off, since each step has a bound of its own, and under by when by is
-// not zero.
-func withdrawalContext(ctx context.Context, by time.Time) (context.Context, context.CancelFunc) {
-	base := context.WithoutCancel(ctx)
-	if by.IsZero() {
-		return base, func() {}
-	}
-	return context.WithDeadline(base, by)
+	return publishWithdrawalMark(ctx, cfg, role, forwarded, seq)
 }
 
 // publishWithdrawalMark publishes the withdrawal mark (withdrawnFrame) of forwarded, the role
 // message the stream stored at seq on its holder's own subject, to role's kept lane, under the
 // message id that a takeover pass's copy and the session relay's copy of that frame take
 // (takenFrameMsgID, keepTakenRoleFrame), and reports whether it withdrew the frame. It reads no
-// claim: withdrawLateForward reads one first, and the role lane's end of a message pinned to a
-// holder whose session has no record publishes it before the message's keep or its forward to
-// another holder (judgeStoredForward). So the stream decides, in its own store of whichever comes
-// first, which one stands:
+// claim: each caller reads one first and publishes the mark only while it names a session other
+// than the frame's holder, or none (decision D) - withdrawLateForward, and the role lane's end of
+// a message pinned to a holder whose session has no record, before the message's keep or its
+// forward to another holder (judgeStoredForward). So the stream decides, in its own store of
+// whichever comes first, which one stands:
 //   - A mark stored first leaves no copy of the frame to store while the stream remembers the id
 //     (contracts.DeliveryDuplicateWindow, 72 hours, longer than any takeover record's life,
 //     takeoverRecordLife): withdrawn. The sender's retry, or the role lane's next forward, resolves
 //     the holder afresh and is the message's delivery; one that resolves holder again meets the
 //     withdrawn frame as a duplicate, finds the mark and forwards the frame past it
-//     (lateFrameWithdrawn: sendToRole, the kept lane's walk, roleForwarder.finishStored).
+//     (lateFrameWithdrawn and noRecordWithdrawal: sendToRole, the kept lane's walk,
+//     judgeStoredForward); a relay of holder whose claim read names holder again reads the mark
+//     first and does not send the frame (sessionRelays.takeOverFrame).
 //   - A copy stored first answers the mark as a duplicate. The copy is already on the kept lane,
 //     which the walk hands the role's holder: not withdrawn.
 //
@@ -1076,13 +1067,13 @@ func withdrawalContext(ctx context.Context, by time.Time) (context.Context, cont
 // returned: the forward may still be copied by a later pass or not at all. The publish route
 // answers that 503 deliberately. Its sender's retry gives the role's holder a second copy under a
 // new event id if a later pass does copy the forward, and that duplicate is preferred to a loss
-// nothing reports. Each publish has roleForwardTimeout of its own, ending by by where that is
+// nothing reports. Each publish has roleForwardTimeout of its own, ending by ctx where that is
 // sooner (withdrawLateForward).
 //
 // Nothing is deleted. The forward stays on its holder's subject, and the mark stays on the kept
 // lane, where the walk ends it with a line of its own (judgeKeptRoleCopy), so a later reader sees
 // both.
-func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, forwarded contracts.Envelope, seq uint64, by time.Time) (bool, error) {
+func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, forwarded contracts.Envelope, seq uint64) (bool, error) {
 	if cfg.edge != nil {
 		return false, errors.New("an edge listener cannot write a withdrawal mark")
 	}
@@ -1091,11 +1082,9 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	subject := bus.KeptRoleSubject(role)
 	msgID := takenFrameMsgID(key, role, seq)
 	faults := cfg.takeoverFaults.faults()
-	base, cancelBase := withdrawalContext(ctx, by)
-	defer cancelBase()
 	var failed error
 	for range 2 {
-		publishCtx, cancel := context.WithTimeout(base, roleForwardTimeout)
+		publishCtx, cancel := context.WithTimeout(ctx, roleForwardTimeout)
 		ack, err := publishPastInProcess(publishCtx, cfg.clk(), func() (bus.StoredAck, error) {
 			if faults.withdrawPublish != nil {
 				if err := faults.withdrawPublish(role); err != nil {
@@ -1165,20 +1154,23 @@ func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 // mark is not a string and names no role - which the relay sends to the session as it sends every
 // frame that is no role message, as it did before it told role messages apart. For a role message
 // the relay reads the role's claim from the role bucket (readRoleClaimHolder, within the role
-// routes' bound on a claim read): a claim naming sessionID leaves the frame to the relay, which
-// sends it as it sends every frame, so a holder that continues while it still holds its role
-// receives its role messages, and nothing more of it is read here. A claim naming another session,
-// or none, has every field of the frame read, the envelope field by field (roleFrame.envelope, as a
-// takeover pass and the kept lane's walk read it), and the frame copied to the role's kept lane
-// (keepTakenRoleFrame) and only then acknowledged, with one line naming the session, the role, the
-// holder and the event, and a handover of the lane started
-// (runKeptRoleDrain), so the role's holder receives it and not this session. That holds for an
-// envelope the listener's wire rules or the envelope's own refuse: the walk forwards its copy, with
-// each value the envelope can hold (roleFrame.envelope says which it leaves out), and the holder's
-// reader judges it. The field-by-field read takes every role message, so no role message the relay
-// tells is ended here. A claim read or a copy that failed has the frame given back to the server
-// with the delay its deliveries earn (relayNakDelayFor), neither sent nor acknowledged, so it is
-// copied or sent once they answer.
+// routes' bound on a claim read). A claim naming sessionID has the frame's withdrawal mark read
+// first (relayFrameWithdrawn): a frame withdrawn from this session while the claim named another
+// session or none is acknowledged with no send and one line, since the message reaches the role's
+// holder past that mark (forwardPastLateFrame) or by its keep, and every other frame is left to
+// the relay, which sends it as it sends every frame, so a holder that continues while it still
+// holds its role receives its role messages. A claim naming another session, or none, has every
+// field of the frame read, the envelope field by field (roleFrame.envelope, as a takeover pass and
+// the kept lane's walk read it), and the frame copied to the role's kept lane (keepTakenRoleFrame)
+// and only then acknowledged, with one line naming the session, the role, the holder and the
+// event, and a handover of the lane started (runKeptRoleDrain), so the role's holder receives it
+// and not this session. That holds for an envelope the listener's wire rules or the envelope's own
+// refuse: the walk forwards its copy, with each value the envelope can hold (roleFrame.envelope
+// says which it leaves out), and the holder's reader judges it. The field-by-field read takes
+// every role message, so no role message the relay tells is ended here. A claim read, a read of
+// the mark that settled nothing, or a copy that failed has the frame given back to the server with
+// the delay its deliveries earn (relayNakDelayFor), neither sent nor acknowledged, so it is copied
+// or sent once they answer.
 //
 // The hand-over is at least once, not exactly once. The copy and the acknowledgement are two
 // steps, so a listener that stops between them, or an acknowledgement that fails, leaves the frame
@@ -1216,7 +1208,26 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	if holder == sessionID {
-		return false
+		withdrawn, err := relayFrameWithdrawn(ctx, m.cfg, frame, msg.StreamSeq, eventID)
+		switch {
+		case err != nil:
+			return giveBack("whether it was withdrawn from its session could not be read", err)
+		case !withdrawn:
+			return false
+		}
+		if err := msg.Ack(); err != nil {
+			m.logger.Warn("listener session relay could not acknowledge a role message withdrawn from its session",
+				slog.String("session_id", sessionID),
+				slog.String("role", role),
+				slog.String("event_id", eventID),
+				slog.String("error", err.Error()))
+		}
+		m.logger.Info("listener session relay did not send a role message withdrawn from its session: the message reaches the role's holder past its withdrawal mark",
+			slog.String("session_id", sessionID),
+			slog.String("role", role),
+			slog.String("event_id", eventID),
+			slog.Uint64("stream_seq", msg.StreamSeq))
+		return true
 	}
 	item := frame.envelope()
 	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq); err != nil {
@@ -1248,6 +1259,37 @@ func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		}
 	}
 	return readRoleClaimHolder(ctx, cfg, role)
+}
+
+// relayFrameWithdrawn reports whether frame, the role message the stream stored at seq on a
+// session's agent subject, was withdrawn from that session: its withdrawal mark stands on the kept
+// lane of its role (withdrawalMarkAfter), which the role lane and the publish route publish only
+// while the role's claim names another session or none (publishWithdrawalMark). It reads two more
+// fields of the frame beside the ones readRoleFrame kept, each by its exact key: a frame that
+// carries the time a kept copy was kept is a walk's forward, which is never withdrawn, and a frame
+// with no dedupe key has no mark, so neither costs a read of the lane. Every other frame costs one
+// read of the kept lane past it, and one more for each message the lane holds that was stored after
+// it, up to the scan bound. No other frame skips the read: a relay outlives a loss of its session's
+// record, and the role can move away and back while it runs, so a frame stored after the relay
+// started can still have been withdrawn from this session.
+func relayFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame roleFrame, seq uint64, eventID string) (bool, error) {
+	var rawKey, keptAt []byte
+	_ = eachTopLevelField(frame.data, func(key, value []byte) {
+		switch {
+		case keyNames(key, "dedupe_key"):
+			rawKey = value
+		case keyNames(key, "kept_at"):
+			keptAt = value
+		}
+	})
+	if keptAt != nil && string(keptAt) != "null" {
+		return false, nil
+	}
+	dedupeKey, err := fieldText("dedupe_key", rawKey)
+	if err != nil || dedupeKey == "" {
+		return false, nil
+	}
+	return withdrawalMarkAfter(ctx, cfg, strings.TrimPrefix(dedupeKey, contracts.RoleForwardDedupePrefix), frame.role, seq, eventID)
 }
 
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within

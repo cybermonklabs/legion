@@ -87,11 +87,27 @@ func newCrashRigOn(t *testing.T, url string) *crashRig {
 	return newCrashRigAs(t, url, url)
 }
 
+// newCrashRigWith is newCrashRig with configure run on the listener's configuration before its
+// relays, its role forwarder and its role lane take their copies of it: a row that needs a bound
+// of its own (keptScanMax, say) sets it there.
+func newCrashRigWith(t *testing.T, configure func(*listenerDeliveryHandlerConfig)) *crashRig {
+	t.Helper()
+	url := testnats.URL(t)
+	return newCrashRigConfigured(t, url, url, configure)
+}
+
 // newCrashRigAs is newCrashRig over one server as two of its users: the listener's connections as
 // the user listenerURL carries, and the row's own - its sessions' stand-ins, its session's
 // connection and its view of the session consumers - as the user sessionsURL carries, so a row can
 // hold the listener to a grant its sessions and its reads do not share.
 func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
+	t.Helper()
+	return newCrashRigConfigured(t, listenerURL, sessionsURL, nil)
+}
+
+// newCrashRigConfigured is newCrashRigAs with configure, when it is not nil, run on the
+// listener's configuration first (newCrashRigWith).
+func newCrashRigConfigured(t *testing.T, listenerURL, sessionsURL string, configure func(*listenerDeliveryHandlerConfig)) *crashRig {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
 	if err != nil {
@@ -101,6 +117,9 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	rig := &crashRig{t: t, url: sessionsURL, clock: &stateClock{}}
 	rig.harness = newListenerDeliveryHarnessOn(t, client)
 	cfg := &rig.harness.config
+	if configure != nil {
+		configure(cfg)
+	}
 	cfg.now = rig.clock.Now
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {

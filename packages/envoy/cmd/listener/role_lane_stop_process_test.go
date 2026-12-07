@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -302,15 +303,19 @@ func names(op natsClientOp, item contracts.Envelope) bool {
 
 // A listener process stopped while its role lane holds 12 role messages keeps each one on its
 // role's kept lane, or forwards it, and ends none otherwise. The proxy swallows every forward to
-// the role's holder, so each forward's outcome is unknown, each message is held pinned to the
-// holder, and each forward once more at the stop is swallowed too; each keep reaches the stream.
-// Without the stop's keep of held messages - a listener that drops the messages its lane holds at
-// the stop - no message is kept, and the row names each one with no end.
+// the role's holder until just before the stop, so each forward's outcome is unknown and each
+// message is held pinned to the holder; the stall is then lifted, so each message's forward once
+// more, at the stop or on a retry just before it, reaches the stream and ends it forwarded. A
+// message whose forward once more is still unknown at the stop is not kept
+// (TestAMessageWhoseForwardOnceMoreAtTheStopIsUnknownIsNotKept). Without the stop's end of held
+// messages - a listener that drops the messages its lane holds at the stop - no message ends, and
+// the row names each one with no end.
 func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *testing.T) {
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
 	r := newStopRig(t, "stop-holds", nil, true)
+	var lifted atomic.Bool
 	r.proxy.stallWith(func(op natsClientOp) stallAct {
-		if r.toHolder(op) {
+		if r.toHolder(op) && !lifted.Load() {
 			return stallSwallow
 		}
 		return stallPass
@@ -319,6 +324,7 @@ func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *t
 	r.publish(items)
 	r.awaitHeld(items)
 
+	lifted.Store(true)
 	output := r.stop()
 
 	for _, item := range items {
@@ -328,8 +334,8 @@ func TestAListenerProcessStoppedWhileItHoldsRoleMessagesKeepsOrForwardsEach(t *t
 				item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
 		}
 	}
-	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != stopRowMessages {
-		t.Errorf("the role's kept lane holds %d copies, want %d", stored, stopRowMessages)
+	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(r.holder), r.holder) + storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != stopRowMessages {
+		t.Errorf("the holder's subject and the role's kept lane hold %d copies, want %d, one of each message", stored, stopRowMessages)
 	}
 	r.noStopRuleCounts(r.stopCounts(output))
 	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
@@ -392,28 +398,25 @@ func TestAListenerProcessStoppedWithAFullStreamEndsEachKnownUnstoredMessageUnder
 
 // A listener process stopped while the outcome of one message's forward is unknown sends no
 // delivery_failed for it. The proxy passes that message's first forward to the stream and
-// withholds the stream's acknowledgement, and withholds it for each forward once more; its keep at
-// the stop is swallowed, so nothing answers it either. The other 11 messages are held on forwards
-// the proxy swallows, and kept at the stop. That message ends with one ERROR line and the count
-// stop_unknown of 1, and the listener publishes no exception at all; the holder's relay delivers
-// the copy the stream stored once. A listener that counts every stop end as unstored (plant K14)
-// publishes delivery_failed for it.
+// withholds the stream's acknowledgement, and withholds it for each forward once more, so the
+// message is held pinned to the holder and makes no keep at the stop. The other 11 messages are
+// not stalled: each is forwarded before the stop. That message ends with one ERROR line and the
+// count stop_unknown of 1, and the listener publishes no exception at all; the holder's relay
+// delivers the copy the stream stored once. A listener that counts every stop end as unstored
+// (plant K14) publishes delivery_failed for it.
 func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFailed(t *testing.T) {
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
 	r := newStopRig(t, "stop-forward-unknown", nil, true)
 	items := r.messages(stopRowMessages)
 	unknown := items[0]
 	r.proxy.stallWith(func(op natsClientOp) stallAct {
-		switch {
-		case r.toHolder(op) && names(op, unknown):
+		if r.toHolder(op) && names(op, unknown) {
 			return stallWithholdAnswer
-		case r.toHolder(op), r.toKeptLane(op) && names(op, unknown):
-			return stallSwallow
 		}
 		return stallPass
 	})
 	r.publish(items)
-	r.awaitHeld(items)
+	r.awaitHeld(items[:1])
 	testwait.Until(t, "the holder's relay to deliver the copy the stream stored of the message whose forward's outcome is unknown", func() (int, bool) {
 		relayed := r.relayedTo(r.holder, unknown.EventID)
 		return relayed, relayed >= 1
@@ -428,7 +431,10 @@ func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFai
 	}
 	r.requireStopRuleLine(unknown, stopRule[0], stopUnknownStatus)
 	for _, item := range items[1:] {
-		r.requireKeptOnce(item)
+		if kept, forwarded, stopRule := r.endsOf(item); kept != 0 || forwarded != 1 || len(stopRule) != 0 {
+			t.Fatalf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want forwarded once; its lines: %v",
+				item.EventID, kept, forwarded, len(stopRule), listenerEventRecords(r.listener, item.EventID))
+		}
 	}
 	if counts := r.stopCounts(output); counts[stopUnknownStatus] != 1 || counts[stopUnstoredStatus] != -1 || counts[stopUntakenStatus] != -1 {
 		t.Fatalf("the delivery outcome counter counts %v (-1: never counted), want %s 1 and nothing else of the stop rule", counts, stopUnknownStatus)
@@ -439,39 +445,42 @@ func TestAListenerProcessStoppedWhileAForwardsOutcomeIsUnknownSendsNoDeliveryFai
 	if relayed := r.relayedTo(r.holder, unknown.EventID); relayed != 1 {
 		t.Errorf("the holder's relay delivered the stored copy %d times, want once", relayed)
 	}
-	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(r.holder), r.holder); stored != 1 {
-		t.Errorf("the holder's subject holds %d copies, want the one forward the stream stored", stored)
+	if stored := storedOnSubjects(t, r.client, contracts.LegacyAgentSubject(r.holder), r.holder); stored != stopRowMessages {
+		t.Errorf("the holder's subject holds %d copies, want %d: the 11 forwards and the one the stream stored of the message whose outcome is unknown", stored, stopRowMessages)
 	}
-	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != stopRowMessages-1 {
-		t.Errorf("the role's kept lane holds %d copies, want %d", stored, stopRowMessages-1)
+	if stored := storedOnSubjects(t, r.client, bus.KeptRoleSubject(r.role), r.role); stored != 0 {
+		t.Errorf("the role's kept lane holds %d copies, want none: no message was kept", stored)
 	}
 }
 
 // A listener process stopped while the outcome of one message's keep is unknown sends no
-// delivery_failed for it. No forward stores a copy: the proxy swallows every forward, so each
-// message is held. At the stop the proxy passes that message's keep to the stream and withholds
-// the stream's acknowledgement, until the stop's deadline runs out with the keep in flight. That
-// message ends with one ERROR line and the count stop_unknown of 1, and the listener publishes no
-// exception at all; the other 11 are kept. Once the stopped listener is gone, a session that takes
-// the role through another listener is handed the role's kept lane, and its relay delivers each
-// kept copy once, that message's among them. A listener that counts every stop end as unstored
-// (plant K14) publishes delivery_failed for it.
+// delivery_failed for it. No forward is made: the role has no holder, so each message is kept at
+// once, and the proxy swallows every keep until just before the stop, so each message is held for
+// its keep. That message's keep the proxy passes to the stream throughout, withholding the stream's
+// acknowledgement, until the stop's deadline runs out with the keep in flight. That message ends
+// with one ERROR line and the count stop_unknown of 1, and the listener publishes no exception at
+// all; the other 11 are kept once the stall is lifted. Once the stopped listener is gone, a session
+// that takes the role through another listener is handed the role's kept lane, and its relay
+// delivers each kept copy once, that message's among them. A listener that counts every stop end
+// as unstored (plant K14) publishes delivery_failed for it.
 func TestAListenerProcessStoppedWhileAKeepsOutcomeIsUnknownSendsNoDeliveryFailed(t *testing.T) {
 	// Not parallel: each held message ends under the stop's 1.75 s deadline (roleForwarder.keepBy), which listener processes beside it would spend.
-	r := newStopRig(t, "stop-keep-unknown", nil, true)
+	r := newStopRig(t, "stop-keep-unknown", nil, false)
 	items := r.messages(stopRowMessages)
 	unknown := items[0]
+	var lifted atomic.Bool
 	r.proxy.stallWith(func(op natsClientOp) stallAct {
 		switch {
-		case r.toHolder(op):
-			return stallSwallow
 		case r.toKeptLane(op) && names(op, unknown):
 			return stallWithholdAnswer
+		case r.toKeptLane(op) && !lifted.Load():
+			return stallSwallow
 		}
 		return stallPass
 	})
 	r.publish(items)
 	r.awaitHeld(items)
+	lifted.Store(true)
 
 	output := r.stop()
 

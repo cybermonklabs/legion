@@ -1893,6 +1893,7 @@ func main() {
 		machineID:             cfg.MachineID,
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
+		withdrawalScans:       newWithdrawalScans(),
 		logger:                logger,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,

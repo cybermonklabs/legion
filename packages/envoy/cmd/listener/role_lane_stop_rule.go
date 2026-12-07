@@ -14,8 +14,11 @@ import (
 // The role lane's stop rule ends what the stop can neither forward nor keep in its budget: the
 // stop gives every held message one deadline (roleForwarder.keepBy, roleStopWait less
 // roleStopLineReserve, inside stopBudget, main.go), and NATS that does not answer inside it leaves
-// a message neither forwarded nor kept. Each such message ends with one ERROR line, which names its
-// event id, its message id and its role, and one count on the delivery outcome counter
+// a message neither forwarded nor kept. It ends, with no keep, a message a forward of which may be
+// stored whose forward once more at the stop settled nothing or a rule refused, too: a keep would
+// hand the role's next holder a second copy (roleForwarder.keepHeld, roleForwarder.endForward).
+// Each such message ends with one ERROR line, which names its event id, its message id and its
+// role, and one count on the delivery outcome counter
 // (envoy_messages_delivered_total, under delivery_status); the messages the lane's drain leaves
 // untaken in its subscription end with one ERROR line and a count of their own
 // (roleLane.drain). The three values of delivery_status the rule counts:
@@ -77,16 +80,18 @@ func answerLeavesACopyPossible(err error) bool {
 }
 
 // endUnderTheStopRule ends item, a message of role the stop could neither forward nor keep: its keep
-// at the stop failed with keepErr (keepHeld). Its count is roleStopUnstoredStatus only where the
-// message is pinned to no holder, no earlier answer to a forward or a keep of it left a copy
-// possible (roleHeld.mayBeStored), and keepErr proves no copy (keepProvesNoCopy); it is
-// roleStopUnknownStatus otherwise. The message's one line is roleHeldUnkeptLine at ERROR, with the
-// count as its delivery_status, naming its event id, its role and its message id (msg_id, the
-// Nats-Msg-Id its keep went under, bus.KeptMsgID, which every listener keeping it uses), with the
-// pinned holder as session_id and that forward's Nats-Msg-Id (forward_msg_id) for a message pinned
-// to one, beside attrs. Only roleStopUnstoredStatus publishes delivery_failed, through the lane's
-// exception path (applyDeliveryOutcome), the reason the Legion daemon's consumer already reads: the
-// rule adds no exception kind.
+// at the stop failed with keepErr (keepHeld), or, for a message a forward of which may be stored,
+// keepErr is why its forward once more settled nothing or what refused it, and no keep was made.
+// Its count is roleStopUnstoredStatus only where the message is pinned to no holder, no earlier
+// answer to a forward or a keep of it left a copy possible (roleHeld.mayBeStored), and keepErr
+// proves no copy (keepProvesNoCopy); it is roleStopUnknownStatus otherwise. The message's one line
+// is roleHeldUnkeptLine at ERROR, with the count as its delivery_status, naming its event id, its
+// role and its message id (msg_id, the Nats-Msg-Id its keep would go under, bus.KeptMsgID, which
+// every listener keeping it uses), with the pinned holder as session_id and that forward's
+// Nats-Msg-Id (forward_msg_id) for a message pinned to one, beside attrs. Only
+// roleStopUnstoredStatus publishes delivery_failed, through the lane's exception path
+// (applyDeliveryOutcome), the reason the Legion daemon's consumer already reads: the rule adds no
+// exception kind.
 func (f *roleForwarder) endUnderTheStopRule(item contracts.Envelope, held roleHeld, role string, keepErr error, attrs []slog.Attr) {
 	status, exception := roleStopUnknownStatus, ""
 	if held.pinned == "" && !held.mayBeStored && keepProvesNoCopy(keepErr) {

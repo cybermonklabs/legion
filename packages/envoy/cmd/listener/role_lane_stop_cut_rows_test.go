@@ -283,9 +283,12 @@ func TestAHeldRetryInItsClaimReadAtTheStopEndsBeforeTheDrainsWait(t *testing.T) 
 // forward blocks in its publish while the second message queues behind it; the listener's clock
 // then moves past the fence, the claim read stops answering and the keep never answers, and the
 // first forward is let go, so the worker takes the second and resolves it again. The row stops the
-// listener once that read has started. Before, the context of a delivery was chosen by its attempts,
-// and this first delivery off the handler read and kept under context.Background(), 2 s each, so
-// the message ended 2 s after the drain's wait.
+// listener once that read has started and the first message has ended: its forward's
+// acknowledgement comes past the fence, so its judgement reads the claim under the stop context
+// (judgeStoredForward), which a stop would cut too, and a cut there makes a forward once more at
+// the stop; the row's one cut is the second's resolution. Before, the context of a delivery was
+// chosen by its attempts, and this first delivery off the handler read and kept under
+// context.Background(), 2 s each, so the message ended 2 s after the drain's wait.
 func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *testing.T) {
 	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)
@@ -310,7 +313,7 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 	cfg = wireTestRoleForwarder(t, cfg)
 	forwarder := cfg.roleForwards
 	handler := coreNATSDeliveryHandler(cfg)
-	_, firstMsg := laneMessage(t, role, "resolved-again-first")
+	first, firstMsg := laneMessage(t, role, "resolved-again-first")
 	second, secondMsg := laneMessage(t, role, "resolved-again-second")
 
 	handler(firstMsg)
@@ -320,6 +323,9 @@ func TestAForwardResolvedAgainOnItsWorkerAtTheStopEndsBeforeTheDrainsWait(t *tes
 	claims.stopAnswering.Store(true)
 	close(release)
 	testwait.Receive(t, "the queued forward's resolution again to start its claim read", claims.entered)
+	waitFor(t, "the first message to end forwarded", func() bool {
+		return countLogged(harness.logs.String(), "listener role forwarded", first.EventID) == 1
+	})
 	forwarder.stopHolding()
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
@@ -456,15 +462,15 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 
 // A held message whose forward once more at the stop finds its copy stored past its fence, and
 // whose withdrawal mark's publish never answers, ends before the drain's wait ends: the
-// withdrawal runs under the stop's share for the forward once more (forwardPinnedOnceMore,
-// withdrawLateForward's by), so the cut leaves the copy's end unknown and the message goes to its
-// keep, which still has its own share of the stop's deadline. The first forward stored nothing and
-// answered no outcome, so the message is pinned; the role moved to a second session and the
-// listener's clock passed the fence, and the listener stopped. At the stop the forward once more
-// stores the copy past the fence, and the claim names the second session, so the lane publishes
-// the mark, which NATS never answers. Before, each of the mark's two publishes took
-// roleForwardTimeout of its own whatever the stop's deadline, and the message ended after the
-// drain's wait.
+// withdrawal runs under the stop's share for the forward once more (forwardPinnedOnceMore, the
+// context of withdrawLateForward), so the cut leaves the copy's end unknown and the message ends
+// under the stop rule with its own line, and no keep, since that copy may stand. The first forward
+// stored nothing and answered no outcome, so the message is pinned; the role moved to a second
+// session and the listener's clock passed the fence, and the listener stopped. At the stop the
+// forward once more stores the copy past the fence, and the claim names the second session, so
+// the lane publishes the mark, which NATS never answers. Before, each of the mark's two publishes
+// took roleForwardTimeout of its own whatever the stop's deadline, and the message ended after
+// the drain's wait.
 func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t *testing.T) {
 	// Not parallel: the test compares the message's end with roleStopWait's 2 s wall-clock deadline.
 	harness := newListenerDeliveryHarness(t)

@@ -3381,7 +3381,10 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorIsHeldAndForwardedAgain(
 
 // A message the lane holds when the listener stops is kept once on its role's kept lane, under the
 // reason held_at_shutdown, instead of tried again (roleForwarder.stopHolding), and its slot is
-// freed: the stream then holds the one copy that outlives the process.
+// freed: the stream then holds the one copy that outlives the process. Its forwards left nothing on
+// the wire, so none of them may be stored and it is pinned to no holder: a message a forward of
+// which may be stored is not kept at the stop
+// (TestAMessageWhoseForwardOnceMoreAtTheStopIsUnknownIsNotKept).
 func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 	// Not parallel: roleForwarder.keepHeldNow gives the final forward and keep a shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
@@ -3399,7 +3402,7 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 		case failed <- struct{}{}:
 		default:
 		}
-		return errors.New("nats: connection closed")
+		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 	})
 	cfg = wireTestRoleForwarder(t, cfg)
 	handler := coreNATSDeliveryHandler(cfg)
@@ -3429,18 +3432,20 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 	}
 }
 
-// A message the lane has held up to roleHoldBound is not held again: an attempt after the stream's
-// duplicate window could store a second copy of a forward an earlier attempt stored while its
-// answer was lost. Its next hold, whose wait would end past the bound, makes the pinned forward
+// A message the lane has held up to roleHoldBound is not resolved again: an attempt after the
+// stream's duplicate window could store a second copy of a forward an earlier attempt stored while
+// its answer was lost. Its next hold, whose wait would end past the bound, makes the pinned forward
 // once more, at once and so still inside the bound, and when that forward's outcome is again
-// unknown it keeps the message on its role's kept lane under the reason held_past_bound, with the
-// WARN that a second holder may get a copy, and frees its slot. The lane dates the message by the
-// listener's clock when it takes it; the second forward moves that clock to roleHoldFirst short of
-// the bound before it fails, so the wait the hold after it would set (twice roleHoldFirst) ends
-// past the bound while the forward once more still starts inside it, and the hold after the first
-// is not near the bound, whatever the scheduler does in between. A forward that would start at or
-// past the bound is not made at all (TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward).
-func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsKept(t *testing.T) {
+// unknown the message is not kept either, since a kept copy would reach the role's next holder
+// beside the copy that forward may have stored: it is held again for its forward once more, which
+// the hold's wait after it makes again, and that one's acknowledgement ends the message forwarded,
+// with no keep and its slot freed. The lane dates the message by the listener's clock when it
+// takes it; the second forward moves that clock to roleHoldFirst short of the bound before it
+// fails, so the wait the hold after it would set (twice roleHoldFirst) ends past the bound while
+// the forward once more still starts inside it, and the hold after the first is not near the bound,
+// whatever the scheduler does in between. A forward that would start at or past the bound is not
+// made at all (TestAHeldMessageWhoseWaitEndsPastItsBoundMakesNoForward).
+func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsForwardedOnceMoreUntilItsOutcomeIsKnown(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "held-to-bound"
@@ -3456,8 +3461,11 @@ func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsKept(t *testing.T) {
 	cfg := harness.config
 	cfg.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
-		if forwards.Add(1) == 2 {
+		switch forwards.Add(1) {
+		case 2:
 			clock.Add(int64(roleHoldBound - roleHoldFirst))
+		case 4:
+			return nil
 		}
 		return errors.New("nats: connection closed")
 	})
@@ -3470,24 +3478,23 @@ func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsKept(t *testing.T) {
 	cfg.roleForwards.settled(t)
 
 	logs := harness.logs.String()
-	kept := logRecordsNamed(logs, "listener kept role message for the role's next holder", role)
-	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptPastHoldBound) {
-		t.Fatalf("the kept lines for role %s are %v, want one naming the reason %s:\n%s", role, kept, roleKeptPastHoldBound, logs)
+	if kept := logRecordsNamed(logs, "listener kept role message for the role's next holder", role); len(kept) != 0 {
+		t.Fatalf("the kept lines for role %s are %v, want none: the forward that pinned the message may be stored:\n%s", role, kept, logs)
+	}
+	if got := countLogged(logs, "listener role forwarded", item.EventID); got != 1 {
+		t.Fatalf("the message was forwarded %d times, want once: its last forward once more at the bound:\n%s", got, logs)
 	}
 	if held := strings.Count(logs, `"msg":"`+roleHeldLine+`"`); held != 1 {
-		t.Fatalf("%d held lines, want 1: the hold past the bound keeps the message instead:\n%s", held, logs)
+		t.Fatalf("%d held lines, want 1: the message's first hold logs its one ERROR, and every later one logs at DEBUG:\n%s", held, logs)
 	}
-	if got := forwards.Load(); got != 3 {
-		t.Fatalf("the lane forwarded %d times, want 3: two attempts, and the pinned forward once more before the keep", got)
-	}
-	if warned := linesIn(logs, roleKeptAfterUnknownForwardLine, nil); len(warned) != 1 || warned[0]["reason"] != string(roleKeptPastHoldBound) {
-		t.Fatalf("lines %v, want one WARN that the message whose forward may be stored was kept at its bound:\n%s", warned, logs)
+	if got := forwards.Load(); got != 4 {
+		t.Fatalf("the lane forwarded %d times, want 4: two attempts, and the pinned forward once more at the bound twice", got)
 	}
 	if strings.Contains(logs, `"msg":"listener role forward failed"`) || strings.Contains(logs, roleHeldUnkeptLine) {
-		t.Fatalf("a message kept at its bound must log neither a failed forward nor the unkept line:\n%s", logs)
+		t.Fatalf("a message forwarded at its bound must log neither a failed forward nor the unkept line:\n%s", logs)
 	}
-	if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(">"), role); stored != 1 {
-		t.Fatalf("the role's kept lane holds %d copies, want 1", stored)
+	if stored := storedOnSubjects(t, harness.client, bus.KeptRoleSubject(">"), role); stored != 0 {
+		t.Fatalf("the role's kept lane holds %d copies, want none", stored)
 	}
 }
 
@@ -4366,6 +4373,7 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 		machineID:         "test-machine",
 		dedupeCache:       dedupeCache,
 		attemptCache:      attemptCache,
+		withdrawalScans:   newWithdrawalScans(),
 		logger:            logging.NewWithWriter("test", logs),
 		messagesReceived:  met.NewCounter("test_messages_received", "test"),
 		messagesDelivered: met.NewCounter("test_messages_delivered", "test"),

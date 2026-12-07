@@ -15,10 +15,11 @@ import (
 // are in role_lane_deadline_rows_test.go.
 
 // A pinned message the stop reaches with too little of its deadline left for a forward once more
-// before its keep (reforwardShare, roleStopForwardMin) makes no forward and is kept at once, with
-// the WARN naming why no forward was made. The forward that pins it is still in flight at the
-// stop, and ends only when what is left of the stop's deadline is under roleStopForwardMin.
-func TestAPinnedMessageTheStopLeavesNoTimeToForwardIsKeptAtOnce(t *testing.T) {
+// (reforwardShare, roleStopForwardMin) makes no forward and, the outcome of the forward that
+// pinned it unknown, no keep either: it ends at once under the stop rule as stop_unknown, its line
+// naming why no forward was made. The forward that pins it is still in flight at the stop, and
+// ends only when what is left of the stop's deadline is under roleStopForwardMin.
+func TestAPinnedMessageTheStopLeavesNoTimeToForwardEndsAtOnceUnderTheStopRule(t *testing.T) {
 	// Not parallel: time.Sleep consumes keepHeldNow's 1.75 s deadline down to roleStopForwardMin before releasing the forward.
 	harness := newListenerDeliveryHarness(t)
 	const role = "pinned-at-the-stop-late"
@@ -52,12 +53,11 @@ func TestAPinnedMessageTheStopLeavesNoTimeToForwardIsKeptAtOnce(t *testing.T) {
 	if got := forwards.Load(); got != 1 {
 		t.Fatalf("the lane made %d forwards, want only the one in flight at the stop:\n%s", got, logs)
 	}
-	warned := linesIn(logs, roleKeptAfterUnknownForwardLine, map[string]any{"event_id": item.EventID})
-	if len(warned) != 1 || warned[0]["no_forward"] != "the stop left too little time for a forward before the keep" {
-		t.Fatalf("lines %v, want one WARN that the stop left no time for a forward:\n%s", warned, logs)
+	ends := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
+	if len(ends) != 1 || ends[0]["delivery_status"] != stopUnknownStatus || ends[0]["no_forward"] != errStopLeftNoForward.Error() {
+		t.Fatalf("the stop rule's lines %v, want one naming %s and that the stop left no time for a forward:\n%s", ends, stopUnknownStatus, logs)
 	}
-	kept := len(linesIn(logs, keptLine, map[string]any{"event_id": item.EventID, "reason": string(roleKeptAtShutdown)}))
-	if ends := kept + countLogged(logs, roleHeldUnkeptLine, item.EventID); ends != 1 {
-		t.Fatalf("the message ended %d times, want once: kept, or the line that it was not:\n%s", ends, logs)
+	if kept := linesIn(logs, keptLine, map[string]any{"event_id": item.EventID}); len(kept) != 0 {
+		t.Fatalf("kept lines %v, want none: the forward that pinned the message may be stored:\n%s", kept, logs)
 	}
 }
