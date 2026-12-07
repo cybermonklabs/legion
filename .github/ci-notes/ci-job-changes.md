@@ -78,10 +78,6 @@ What it predicts for a run with no cache, with the plan's own placement over thi
 | 6 x86-64 | 2,450.6 to 2,450.7 | 43.3 |
 | 4 arm64 | 3,490.4 | 60.7 |
 | 5 arm64, as ci.yaml plans | 2,792.3 to 2,792.4 | 49.0 |
-| `alone`, `multiprocess`, `embedder`, `visual` | 125.2, 109.8, 427.7, 98.4 | 4.6, 4.3, 9.6, 4.1 |
-| `lint` (45-minute limit) | 1,253.8 | 23.4 |
-
-The `lint` row counts `//.github/scripts:go_release_notices` at 521.0 s, its share of a group in which it timed out at 900 s; with `-trimpath` and no build cache it can hit, it took 1,095.4 s in run 47846105895, whose lint job took 28 minutes 18 seconds (ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 
 Four arm64 entries do not fit: the arm64 labels' cold seconds sum to 13,961.6, and four entries of 57.5 minutes of Bazel hold 13,800.
 So ci.yaml plans five, the architect's decision (dispatch://INFRA-7803/comment/46fe27c6-5662-4320-8c9d-6db773883851); a seventh x86-64 entry would make a merge-group run 24 jobs, R9's whole limit.

@@ -1159,7 +1159,7 @@ Where each private value goes, and where it never goes:
   So a variable of the workflow's or the job's `env:`, or one a step exported, would be in every invocation's events.
 
 - A job granted `id-token: write` holds two more such values: the runner sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` in each of its steps, and a process with both can ask for the job's OIDC token.
-  Each step that runs a Bazel command unsets both before it: setup-bazel's Go SDK step, whose command starts the job's Bazel server, and its helper build; the changes job's plan; the run of the shard, browser and lint jobs' entries; and browser-report's two runs.
+  Each step that runs a Bazel command unsets both before it.
   A step added to such a job that runs Bazel unsets them too.
 
 The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:

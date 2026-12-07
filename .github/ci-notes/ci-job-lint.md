@@ -13,6 +13,7 @@ A value's own arithmetic stays beside the value.
 [Source context for “What the changes job copies, and why the order is the point” copied from ci.md](ci-job-ci-images.md#what-the-changes-job-copies-and-why-the-order-is-the-point)
 [Source context for “The commit a change is measured against” copied from ci.md](ci.md#the-commit-a-change-is-measured-against)
 [Source context for “Main's go-notices entry, in lint and in place of a go-modules entry” copied from ci-caches.md](ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry)
+[Source context for “The plan places each shard label by its cold seconds” copied from ci.md](ci-job-changes.md#the-plan-places-each-shard-label-by-its-cold-seconds)
 
 ## The shard, browser and lint jobs run the plan's entries
 
@@ -124,6 +125,14 @@ ci.yaml's lint job passes `go-notices: always`, and restores the entry on every 
 `go_release_notices` compiles every release command from that build cache.
 In run 47819957340 it restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its `long` limit of 900 s, where main's own notices step, with that cache at its own paths, takes 90 to 113 s.
 The script now builds with `-trimpath`, so the compiles of an entry saved since match the target's, wherever the target reads its modules and its source from.
+
+## The plan places each shard label by its cold seconds
+
+Entries: `lint` (45-minute limit)
+Bazel seconds of each: 1,253.8
+Predicted minutes of each: 23.4
+
+The `lint` row counts `//.github/scripts:go_release_notices` at 521.0 s, its share of a group in which it timed out at 900 s; with `-trimpath` and no build cache it can hit, it took 1,095.4 s in run 47846105895, whose lint job took 28 minutes 18 seconds (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 
 ## lint/base-reading-steps
 
@@ -259,6 +268,10 @@ The target's `data` is the one list of what it reads: each input of its commands
 `bazel/tree-aggregates.sh` holds each aggregate to the packages under its directory, so a package added there fails the tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes it in, and then reaches the target: a package added anywhere in the module changes what `check` decides, since the test-support rule denies each package of test support there.
 The target holds `//tools/moves/registry:moves`, each move's map and the registry's `registry_test.go`, because the mode script reads them to choose `check` or `check --exact`, so a cached result's check is the one its head chooses; a map changes no refusal, and a move's Go files are in the target.
 A change to any file the target holds gives it a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
+
+### The Go module cache
+
+After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module's tree with `go list -m` and builds the tool there with Bazel's Go SDK and `GOFLAGS=-mod=readonly`, so a run with `GOPROXY=off GOSUMDB=off` resolves from the cache alone; it is not an outage exception.
 
 ## lint/bazel-test-steps
 
@@ -444,10 +457,6 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 The lint configuration's tree-mode image check, `//.github/scripts:check_ci_images_tree`, accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}` in a workflow service.
 An empty image starts no service.
 The checker accepts only this matrix-flag form and checks its literal against the same pins as an unconditional image.
-
-### The Go module cache
-
-After the restore, `//.github/scripts:dispatch_envoy_boundary` finds the module's tree with `go list -m` and builds the tool there with Bazel's Go SDK and `GOFLAGS=-mod=readonly`, so a run with `GOPROXY=off GOSUMDB=off` resolves from the cache alone; it is not an outage exception.
 
 ### The Go legion's version arguments and the command that prints its envoy packages
 
