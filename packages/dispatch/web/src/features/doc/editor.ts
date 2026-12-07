@@ -9,6 +9,7 @@ import type {
 
 import type { BlockSchema } from "../../api/types";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
+import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
@@ -70,7 +71,9 @@ export const editorAttributes = {
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.
 // Every editor's mermaid blocks (the live document, a read-only one, a past version) draw through
-// `requestMermaidDrawing`, in the Mermaid worker comments use, never on the page's thread.
+// `requestMermaidDrawing`, in the Mermaid worker comments use, never on the page's thread, and every
+// editor draws a GitHub line link alone in its paragraph with its lines under it
+// (`gitHubSnippetPreviews`), as a rendered body does.
 //
 // Dispatch's own node views travel with it (`ask-block.ts`): they are written against the
 // `DOMSerializer` and the views and plugins the editor's library exports, so a page that imported
@@ -102,6 +105,7 @@ export const createEditor: CreateEditor = async (root, options) => {
     },
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,
+    drawLinkPreview: gitHubSnippetPreviews,
   });
   options.onConstructed?.(construction);
   const handle = await construction.bind();

@@ -7,9 +7,10 @@ import { harnessPorts } from "./harness-ports";
 // commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs. Tests seed per-repository state through
-// /__fixture/repos and read how many times the server asked for each commit's check runs
-// through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
+// runs, and the commits and contents reads of a GitHub snippet. Tests seed per-repository state
+// through /__fixture/repos and read how many times the server asked for each commit's check runs,
+// and for each snippet's refs and files, through /__fixture/requests; the server reaches this via
+// DISPATCH_GITHUB_API_BASE.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -108,6 +109,11 @@ interface FakeRepo {
   /** A repository Dispatch's App is not installed on: every read of it answers, but the
    *  installation lookup is GitHub's 404, so the server can reach no token for it. */
   readonly installation_missing?: boolean;
+  /** Files of the repository by path, which a GitHub snippet reads (`GET contents/{path}?ref=`)
+   *  at each commit the repository holds. A repository that names them reads a ref as GitHub
+   *  does in the commits read: a branch or a commit it holds answers, and any other ref is 422, so
+   *  Dispatch can tell a branch whose name holds a `/` from the path after it. */
+  readonly source_files?: Record<string, string>;
 }
 
 /** Deterministic commit sha for a repository's current files. */
@@ -153,6 +159,23 @@ function countCheckRunRead(repo: string, sha: string): void {
   checkRunReads.set(repo, commits);
 }
 
+// "owner/repo" → "<ref>:<path>" → how many contents reads, and "owner/repo" → ref → how many
+// commits reads of a ref that is no 40-hex commit, the fake has answered for a repository that
+// names `source_files` since the last seed: what a GitHub snippet asks. GET /__fixture/requests
+// answers them as `contents` and `refs`, and every PUT /__fixture/repos empties them.
+let contentReads = new Map<string, Map<string, number>>();
+let refReads = new Map<string, Map<string, number>>();
+
+function countRead(reads: Map<string, Map<string, number>>, repo: string, what: string): void {
+  const counts = reads.get(repo) ?? new Map<string, number>();
+  counts.set(what, (counts.get(what) ?? 0) + 1);
+  reads.set(repo, counts);
+}
+
+function readsOf(reads: Map<string, Map<string, number>>): Record<string, Record<string, number>> {
+  return Object.fromEntries([...reads].map(([repo, counts]) => [repo, Object.fromEntries(counts)]));
+}
+
 // FAKE_GITHUB_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
 // port bound, which e2e/harness-start.ts reads.
 const server = Bun.serve({
@@ -164,14 +187,16 @@ const server = Bun.serve({
       const seeded = (await request.json()) as Record<string, FakeRepo>;
       repos = new Map(Object.entries(seeded));
       checkRunReads = new Map();
+      contentReads = new Map();
+      refReads = new Map();
       return Response.json({ ok: true });
     }
 
     if (request.method === "GET" && url.pathname === "/__fixture/requests") {
       return Response.json({
-        check_runs: Object.fromEntries(
-          [...checkRunReads].map(([repo, commits]) => [repo, Object.fromEntries(commits)])
-        ),
+        check_runs: readsOf(checkRunReads),
+        contents: readsOf(contentReads),
+        refs: readsOf(refReads),
       });
     }
 
@@ -424,8 +449,10 @@ const server = Bun.serve({
     // As GitHub does: the bare sha for `Accept: application/vnd.github.sha` (what the Go
     // client's Ref asks for), the commit's JSON otherwise, and `422 No commit found for SHA`
     // for a commit the repository does not hold — the one answer HasCommit reads as absence.
-    // Only a 40-hex ref can be refused: any other ref is a commit-ish, which a branch read asks
-    // this route for, and answers the repository's head as it always has.
+    // Only a 40-hex ref can be refused, but in a repository that names `source_files`: any other
+    // ref is a commit-ish, which a branch read asks this route for, and answers the repository's
+    // head as it always has. A repository that names `source_files` answers a branch it holds
+    // and refuses any other ref 422, as GitHub does, counting each such read (`refs`).
     const commit = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/);
     if (request.method === "GET" && commit !== null) {
       const repo = repos.get(`${commit[1]}/${commit[2]}`);
@@ -437,11 +464,39 @@ const server = Bun.serve({
       if (isSHA && !heldCommits(repo).has(ref)) {
         return Response.json({ message: `No commit found for SHA: ${ref}` }, { status: 422 });
       }
+      if (!isSHA && repo.source_files !== undefined) {
+        countRead(refReads, `${commit[1]}/${commit[2]}`, ref);
+        if (!(repo.branches ?? ["main"]).includes(ref)) {
+          return Response.json({ message: `No commit found for SHA: ${ref}` }, { status: 422 });
+        }
+      }
       const sha = isSHA ? ref : commitFor(repo);
       if (request.headers.get("Accept") === "application/vnd.github.sha") {
         return new Response(sha, { headers: { "Content-Type": "application/vnd.github.sha" } });
       }
       return Response.json({ sha });
+    }
+
+    // A file of `source_files` at a commit the repository holds, as GitHub's contents read
+    // answers one under `Accept: application/vnd.github.object+json` (what the Go client's File
+    // asks for), and 404 for any other path or commit. Each read is counted (`contents`).
+    const contents = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/contents\/(.+)$/);
+    if (request.method === "GET" && contents !== null) {
+      const fullName = `${contents[1]}/${contents[2]}`;
+      const repo = repos.get(fullName);
+      const ref = url.searchParams.get("ref") ?? "";
+      const path = decodeURIComponent(contents[3] ?? "");
+      countRead(contentReads, fullName, `${ref}:${path}`);
+      const content = repo?.source_files?.[path];
+      if (repo === undefined || content === undefined || !heldCommits(repo).has(ref)) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      return Response.json({
+        content: Buffer.from(content).toString("base64"),
+        encoding: "base64",
+        size: Buffer.byteLength(content),
+        type: "file",
+      });
     }
 
     // The architecture directory's subtree at a commit

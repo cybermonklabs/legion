@@ -2106,6 +2106,17 @@ export class DispatchApiClient {
     return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
   }
 
+  /** The lines a GitHub line link names, for the snippet drawn under a link alone in its
+   *  paragraph (`features/refs/github-snippets.ts`): `snippet` is null where the link draws alone,
+   *  for a reader who sees no project naming the repository among the rest. */
+  getGitHubSnippet(
+    owner: string,
+    repo: string,
+    query: QueryParams<Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">>
+  ) {
+    return this.read("/api/v1/repositories/{owner}/{repo}/snippet", { owner, repo }, query);
+  }
+
   /** The question map of the document one reference source's text belongs to: every question
    *  block that document's latest version declares, with the ask settled for it (for a copied
    *  block, the ask it was copied from). `kind` is the source's own kind - artifact, ask,

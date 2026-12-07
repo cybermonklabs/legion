@@ -212,6 +212,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
     Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
+68. `src/lib.ts` installs `linkPreviewsPlugin` from `./link-previews`, passes the host's optional `drawLinkPreview`, and re-exports only the `LinkPreviewDrawer` type from it.
+    It draws the host's drawing under a paragraph that holds one link and nothing else as a widget decoration, without changing document nodes.
+    Dispatch owns which links it draws (a GitHub line link's lines), the read of them and the drawing's styles.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

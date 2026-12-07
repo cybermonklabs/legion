@@ -51,6 +51,7 @@ import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
+import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   AGENT_ARTIFACT_PATH,
@@ -1333,6 +1334,11 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
+  // The GitHub snippets the page keeps are this person's answers alone: a body this shell draws
+  // reads them under their login, and another person's sign-in forgets the last one's
+  // (`github-snippets.ts`). In the render, not an effect: the bodies below paint in their own
+  // layout effects, which run before this component's; the call is idempotent per login.
+  setGitHubSnippetReader(login);
   useEventFeed();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).

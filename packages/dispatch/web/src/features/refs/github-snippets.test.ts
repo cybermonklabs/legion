@@ -1,0 +1,248 @@
+import { expect, test } from "bun:test";
+
+import { drawnSources } from "./drawn-sources";
+import {
+  type DrawnGitHubSnippet,
+  drawableGitHubSnippet,
+  drawGitHubSnippets,
+  fileLanguage,
+  type GitHubLineLink,
+  gitHubSnippetFigure,
+  gitHubSnippetHeader,
+  parseGitHubLineLink,
+  standaloneGitHubLineLink,
+} from "./github-snippets";
+import { finishBlock } from "./MarkdownBody";
+
+const COMMIT = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
+const RANGE = "https://github.com/acme/widgets/blob/main/src/main.go#L10-L20";
+
+/** A paragraph whose content is `html`, as a painted body draws one. */
+function paragraph(html: string): HTMLParagraphElement {
+  const element = document.createElement("p");
+  element.innerHTML = html;
+  return element;
+}
+
+test("a line link names its repository, what it names after blob/, and its lines", () => {
+  expect(parseGitHubLineLink(RANGE)).toEqual({
+    blob: "main/src/main.go",
+    from: 10,
+    owner: "acme",
+    repo: "widgets",
+    to: 20,
+  });
+  expect(parseGitHubLineLink(`https://github.com/acme/widgets/blob/${COMMIT}/a.ts#L15`)).toEqual({
+    blob: `${COMMIT}/a.ts`,
+    from: 15,
+    owner: "acme",
+    repo: "widgets",
+    to: 15,
+  });
+  // A branch whose name holds a / stays in the blob whole: the route tells the ref from the path.
+  expect(
+    parseGitHubLineLink("https://github.com/acme/widgets/blob/feature/snippets/a%20b.md?plain=1#L2")
+  ).toEqual({ blob: "feature/snippets/a b.md", from: 2, owner: "acme", repo: "widgets", to: 2 });
+});
+
+test("an address that is no line link of a file is read as none", () => {
+  for (const href of [
+    "https://github.com/acme/widgets/blob/main/src/main.go",
+    "https://github.com/acme/widgets/blob/main/src/main.go#L20-L10",
+    "https://github.com/acme/widgets/blob/main#L1",
+    "https://github.com/acme/widgets/tree/main/src/main.go#L1",
+    "https://github.com/acme/widgets/pull/7#L1",
+    "https://gitlab.com/acme/widgets/blob/main/src/main.go#L1",
+    "https://github.com/acme/widgets/blob/main/src/main.go?ref=x#L1",
+    "https://github.com:8443/acme/widgets/blob/main/src/main.go#L1",
+    "https://github.com/acme/widgets/blob/main/src/main.go#L0",
+    "https://github.com/acme/widgets/blob/main/src/main.go#L1C3-L2C4",
+    "dispatch://ACME-1",
+  ]) {
+    expect(parseGitHubLineLink(href)).toBeUndefined();
+  }
+});
+
+test("a line link alone in its paragraph is standalone, and one inside a sentence is not", () => {
+  const alone = paragraph(`<a href="${RANGE}">${RANGE}</a>`);
+  const standalone = standaloneGitHubLineLink(alone);
+  expect(standalone?.href).toBe(RANGE);
+  expect(standalone?.anchor).toBe(alone.querySelector("a") ?? undefined);
+  expect(standalone?.link.blob).toBe("main/src/main.go");
+  // Its own words, and white space around it, still leave it alone.
+  expect(standaloneGitHubLineLink(paragraph(` <a href="${RANGE}">the parser</a> `))).toBeDefined();
+
+  for (const html of [
+    `See <a href="${RANGE}">${RANGE}</a> for the parser.`,
+    `<a href="${RANGE}">${RANGE}</a> and more`,
+    `<a href="${RANGE}">one</a> <a href="${RANGE}">two</a>`,
+    `<strong><a href="${RANGE}">${RANGE}</a></strong>`,
+    `<a href="https://github.com/acme/widgets/blob/main/src/main.go">a file</a>`,
+  ]) {
+    expect(standaloneGitHubLineLink(paragraph(html))).toBeUndefined();
+  }
+  // A list item is no paragraph unless the body drew a tight one's paragraph into it
+  // (`data-spread="false"`, below).
+  const item = document.createElement("li");
+  item.innerHTML = `<a href="${RANGE}">${RANGE}</a>`;
+  expect(standaloneGitHubLineLink(item)).toBeUndefined();
+});
+
+/** A link to two lines of a file the highlighter draws plain, so a row needs no worker. */
+const NOTES = "https://github.com/acme/widgets/blob/main/notes.txt#L1-L2";
+
+/** A painted body of `html`, which is what the schema's serializer writes, drawn as a block body
+ *  draws it (`finishBlock`: task boxes, and each tight item's one paragraph unwrapped), and then
+ *  with each GitHub snippet, which a stand-in for the route answers at once with two lines. */
+function drawnBody(html: string): { root: HTMLElement; asked: string[] } {
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  finishBlock(root);
+  const asked: string[] = [];
+  const answer: DrawnGitHubSnippet = { commit: COMMIT, lines: ["one", "two"], path: "notes.txt" };
+  drawGitHubSnippets(root, (link: GitHubLineLink, draw) => {
+    asked.push(link.blob);
+    draw(answer);
+    return () => {};
+  });
+  return { asked, root };
+}
+
+/** The node names of `element`'s children, white space left out. */
+function childNames(element: Element | null | undefined): string[] {
+  return Array.from(element?.childNodes ?? [])
+    .filter((node) => node.nodeType !== node.TEXT_NODE || (node.textContent ?? "").trim() !== "")
+    .map((node) => node.nodeName);
+}
+
+test("a link alone in a tight item's only paragraph draws its lines inside the item, which stays in its list", () => {
+  const { asked, root } = drawnBody(
+    `<ul><li data-spread="false"><p><a href="${NOTES}">${NOTES}</a></p></li>` +
+      `<li data-spread="false"><p>another item</p></li></ul>`
+  );
+  expect(asked).toEqual(["main/notes.txt"]);
+  const [first, second] = root.querySelectorAll("ul > li");
+  expect(childNames(first)).toEqual(["FIGURE"]);
+  expect(first?.querySelector("figcaption a")?.getAttribute("href")).toBe(NOTES);
+  expect(first?.querySelector("pre > code")?.textContent).toBe("one\ntwo");
+  // The figure is a drawing of the link it took the place of, as a repaint reads it.
+  expect(drawnSources.get(first?.firstElementChild as Node)?.nodeName).toBe("A");
+  expect(second?.textContent).toBe("another item");
+  expect(root.querySelectorAll("ul > li")).toHaveLength(2);
+});
+
+test("a link alone in a tight task item keeps the item's box beside its lines", () => {
+  const { root } = drawnBody(
+    `<ul><li data-item-type="task" data-checked="true" data-spread="false">` +
+      `<p><a href="${NOTES}">${NOTES}</a></p></li></ul>`
+  );
+  const item = root.querySelector("li");
+  expect(childNames(item)).toEqual(["INPUT", "FIGURE"]);
+  const box = item?.querySelector<HTMLInputElement>("input[data-markdown-task-checkbox]");
+  expect(box?.checked).toBe(true);
+  expect(box?.disabled).toBe(true);
+});
+
+test("a link alone in a tight item's paragraph before a nested list draws its lines before that list", () => {
+  const { asked, root } = drawnBody(
+    `<ul><li data-spread="false"><p><a href="${NOTES}">${NOTES}</a></p>` +
+      `<ul><li data-spread="false"><p>a nested item</p></li></ul></li></ul>`
+  );
+  expect(asked).toEqual(["main/notes.txt"]);
+  const item = root.querySelector("ul > li");
+  expect(childNames(item)).toEqual(["FIGURE", "UL"]);
+  expect(drawnSources.get(item?.firstElementChild as Node)?.nodeName).toBe("P");
+  expect(item?.querySelector("ul > li")?.textContent).toBe("a nested item");
+});
+
+test("a link alone in a loose task item's paragraph carries the item's box into its header", () => {
+  const { root } = drawnBody(
+    `<ul><li data-item-type="task" data-checked="false" data-spread="true">` +
+      `<p><a href="${NOTES}">${NOTES}</a></p><p>a second paragraph</p></li></ul>`
+  );
+  const item = root.querySelector("li");
+  expect(childNames(item)).toEqual(["FIGURE", "P"]);
+  const box = item?.querySelector<HTMLInputElement>("figcaption > input");
+  expect(box?.hasAttribute("data-markdown-task-checkbox")).toBe(true);
+  expect(box?.checked).toBe(false);
+  // The paragraph the figure stands for keeps its own box, which a repaint compares.
+  const source = drawnSources.get(item?.firstElementChild as Node);
+  expect(childNames(source)).toEqual(["INPUT", "A"]);
+});
+
+test("a link inside a sentence of a list item stays a link, and nothing is asked for it", () => {
+  const html =
+    `<ul><li data-spread="false"><p>read <a href="${NOTES}">the notes</a> first</p></li>` +
+    `<li data-item-type="task" data-checked="false" data-spread="false">` +
+    `<p>see <a href="${NOTES}">the notes</a></p></li></ul>`;
+  const { asked, root } = drawnBody(html);
+  expect(asked).toEqual([]);
+  expect(root.querySelector("figure")).toBeNull();
+  expect(Array.from(root.querySelectorAll("li"), (item) => item.textContent)).toEqual([
+    "read the notes first",
+    "see the notes",
+  ]);
+});
+
+test("an answer with no snippet, or a snippet with no lines, draws the link alone", () => {
+  expect(drawableGitHubSnippet(null)).toBeNull();
+  expect(drawableGitHubSnippet({ commit: COMMIT, lines: null, path: "notes.txt" })).toBeNull();
+  expect(drawableGitHubSnippet({ commit: COMMIT, lines: ["one"], path: "notes.txt" })).toEqual({
+    commit: COMMIT,
+    lines: ["one"],
+    path: "notes.txt",
+  });
+});
+
+test("a snippet's header names the repository, the path, the lines and the commit", () => {
+  const link = parseGitHubLineLink(RANGE);
+  if (link === undefined) throw new Error("the range link reads as no line link");
+  const snippet = { commit: COMMIT, lines: ["ten", "eleven"], path: "src/main.go" };
+  expect(gitHubSnippetHeader(link, snippet)).toEqual({
+    commit: "c0ffee0",
+    commitId: COMMIT,
+    lines: "Lines 10 to 20",
+    path: "src/main.go",
+    repository: "acme/widgets",
+  });
+  const one = parseGitHubLineLink(`https://github.com/acme/widgets/blob/${COMMIT}/src/main.go#L15`);
+  if (one === undefined) throw new Error("the one-line link reads as no line link");
+  expect(gitHubSnippetHeader(one, snippet).lines).toBe("Line 15");
+});
+
+test("a snippet's figure links its header to GitHub and draws its lines as a block of the file's language", () => {
+  const link = parseGitHubLineLink(RANGE);
+  if (link === undefined) throw new Error("the range link reads as no line link");
+  const figure = gitHubSnippetFigure(
+    link,
+    RANGE,
+    { commit: COMMIT, lines: ["func a() {", "}"], path: "src/main.go" },
+    document
+  );
+  const anchor = figure.querySelector("figcaption > a");
+  expect(anchor?.getAttribute("href")).toBe(RANGE);
+  expect(anchor?.getAttribute("target")).toBe("_blank");
+  const parts = [...figure.querySelectorAll<HTMLElement>("[data-snippet-part]")].map((part) => [
+    part.dataset.snippetPart,
+    part.textContent,
+    part.title,
+  ]);
+  expect(parts).toEqual([
+    ["file", "acme/widgets/src/main.go", "acme/widgets/src/main.go"],
+    ["lines", "Lines 10 to 20", "Lines 10 to 20"],
+    ["commit", "c0ffee0", COMMIT],
+  ]);
+  const code = figure.querySelector("pre > code");
+  expect(code?.parentElement?.dataset.language).toBe("go");
+  expect(code?.textContent).toBe("func a() {\n}");
+});
+
+test("a file's language is the one the highlighter reads its extension as, or none", () => {
+  expect(fileLanguage("src/main.go")).toBe("go");
+  expect(fileLanguage("web/App.tsx")).toBe("typescript");
+  expect(fileLanguage("include/a.h")).toBe("c");
+  expect(fileLanguage("README.md")).toBe("md");
+  expect(fileLanguage("Makefile")).toBe("");
+  expect(fileLanguage(".gitignore")).toBe("");
+  expect(fileLanguage("data.unknown")).toBe("");
+});

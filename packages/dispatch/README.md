@@ -61,6 +61,22 @@ Read-only highlighting keeps search marks and retains unchanged coloured blocks 
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
+## GitHub line snippets
+
+A link to lines of a file on GitHub (`https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`, or one line `#La`) that is all its paragraph holds draws those lines under a header, as GitHub draws such a link.
+The header names the repository, the path, the lines and the commit, and it is the link, which still opens GitHub.
+The lines are a code block of the file's language, coloured by the highlighter above.
+A link inside a sentence stays a link, and so does every link in a compact preview, which draws one run of inline text and no paragraph.
+A comment, an ask, a message, an agent turn and every other block body draw the snippet in place of the paragraph; the document editor, a past version's included, draws it under the paragraph, which stays the editable link.
+A paragraph at any depth draws one, in a quote or a list item, loose or tight, a task item's and one before a nested list among them; in a tight item, whose paragraph a body draws unwrapped into the item, the snippet takes the link's place, and the item, its box and its list stay as they were.
+
+The lines come from `GET /api/v1/repositories/{owner}/{repo}/snippet` (`web/src/features/refs/github-snippets.ts`), which reads GitHub through Dispatch's GitHub App.
+Only a reader who sees a project whose repositories include the repository reads them: the project's default repository, or the repository one of its issues names.
+Every other reader, a ref that names no commit, a file the App cannot read, a range past the file's end and a file over 1 MiB all get the plain link, with no error on the page.
+The route tells a branch whose name holds a `/` from the path after it, and a link at a branch draws the commit the branch names when it is read.
+The plain link draws first, and the snippet replaces it when the answer arrives.
+The page keeps each answer for the signed-in reader alone, and forgets them all when another person signs in.
+
 ## Development
 
 Run commands from this package:
