@@ -21,6 +21,7 @@ import {
   permuteBasePlan,
   renderShard,
   SHARD_HOLDS,
+  SHARD_KEEPS,
   SHARDS_DIR,
   samplePlans,
   shapeEquals,
@@ -400,7 +401,7 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
   const hash = createHash("sha256");
   for (const file of files) hash.update(await readFile(join(out, file)));
   expect(hash.digest("hex")).toBe(
-    "365bb487e9422036dea416c9f1c2c557fab16de8d75b8cab4805b0f983653586"
+    "e8cbc3b9b9f326a342916841e4394daa3b5c72f563cca18c68bfdcd0ff405be6"
   );
   // Each main module declares each `hold` property of README.md's table of properties (its Kind
   // column), which the deeper run's TLC checks on a shard.
@@ -413,6 +414,19 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
   ].map((m) => at(m, 1));
   expect(holds.length).toBeGreaterThan(0);
   expect([...SHARD_HOLDS].sort()).toEqual(holds.sort());
+  // Each main module declares, after them, the `violate` properties of SHARD_KEEPS for its text,
+  // each a `violate` property of that table: its `val <name> = wf::<name>` lines, as the deep run's
+  // shard step reads them (sed's `^  val \([A-Za-z]*\) = wf::.*` in ci-job-models.yaml), are
+  // exactly the properties of its one TLC run.
+  const violates = [
+    ...readme.slice(start, end).matchAll(/^\| [^|]+ \| `(\w+)` \| .* \| violate \(finding\) \|$/gm),
+  ].map((m) => at(m, 1));
+  for (const [text, keeps] of Object.entries(SHARD_KEEPS)) {
+    for (const name of keeps) expect(violates).toContain(name);
+    const main = await readFile(join(out, `${text}_3.qnt`), "utf8");
+    const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
+    expect(declared).toEqual([...SHARD_HOLDS, ...keeps]);
+  }
 
   expect(() => parseArgs(["shards", "ci_shape", "16", "3"])).toThrow('unknown family "ci_shape"');
   for (const count of ["0", "-1", "1.5", "x"]) {

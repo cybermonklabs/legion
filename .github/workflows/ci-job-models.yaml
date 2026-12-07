@@ -526,3 +526,340 @@ jobs:
           job: model-plan-workflow
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The plan-workflow model's deep run (tests/models/plan-workflow/README.md, "Run it"): one job, keyed by its caller's
+  # id, in a leg for each part, each the check run `formal-models-deep / formal-models-deep (<part>, <text>, …)`. A
+  # step's id is fixed in the job and serves its part's legs, so each check's id is built from the leg's matrix values
+  # in the leg's report to Dispatch (README.md names each). tlc.sh runs TLC once (its header says how it ends) and
+  # keeps a broken property's trace in the log and in a file, which the step after it keeps as an artifact named for
+  # the check and the attempt. The simulator's steps read Quint's `--out` as the fast check's do.
+  formal-models-deep:
+    if: inputs.job == 'formal-models-deep'
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: setups, text: approved }
+          - { part: setups, text: variant }
+          - { part: setups, text: variant2 }
+          - { part: shard, text: approved, shard: 0 }
+          - { part: shard, text: approved, shard: 1 }
+          - { part: shard, text: approved, shard: 2 }
+          - { part: shard, text: approved, shard: 3 }
+          - { part: shard, text: approved, shard: 4 }
+          - { part: shard, text: approved, shard: 5 }
+          - { part: shard, text: approved, shard: 6 }
+          - { part: shard, text: approved, shard: 7 }
+          - { part: shard, text: approved, shard: 8 }
+          - { part: shard, text: approved, shard: 9 }
+          - { part: shard, text: approved, shard: 10 }
+          - { part: shard, text: approved, shard: 11 }
+          - { part: shard, text: approved, shard: 12 }
+          - { part: shard, text: approved, shard: 13 }
+          - { part: shard, text: approved, shard: 14 }
+          - { part: shard, text: approved, shard: 15 }
+          - { part: shard, text: variant2, shard: 0 }
+          - { part: shard, text: variant2, shard: 1 }
+          - { part: shard, text: variant2, shard: 2 }
+          - { part: shard, text: variant2, shard: 3 }
+          - { part: shard, text: variant2, shard: 4 }
+          - { part: shard, text: variant2, shard: 5 }
+          - { part: shard, text: variant2, shard: 6 }
+          - { part: shard, text: variant2, shard: 7 }
+          - { part: shard, text: variant2, shard: 8 }
+          - { part: shard, text: variant2, shard: 9 }
+          - { part: shard, text: variant2, shard: 10 }
+          - { part: shard, text: variant2, shard: 11 }
+          - { part: shard, text: variant2, shard: 12 }
+          - { part: shard, text: variant2, shard: 13 }
+          - { part: shard, text: variant2, shard: 14 }
+          - { part: shard, text: variant2, shard: 15 }
+          - { part: corpus, text: approved, plan: INFRA-4681-normal }
+          - { part: corpus, text: variant, plan: INFRA-4681-normal }
+          - { part: corpus, text: variant2, plan: INFRA-4681-normal }
+          - { part: corpus, text: approved, plan: INFRA-3193-normal }
+          - { part: corpus, text: variant, plan: INFRA-3193-normal }
+          - { part: corpus, text: variant2, plan: INFRA-3193-normal }
+          - { part: simulator, text: approved }
+          - { part: simulator, text: variant }
+          - { part: simulator, text: variant2 }
+    # Provisional until the formal-models-deep dispatch on the branch measures each part: 360 for a TLC leg, GitHub's
+    # limit for a job (a shard of variant2 took TLC up to 68 minutes in a build Job of 4 CPUs), and 60 for the
+    # simulator's.
+    timeout-minutes: ${{ fromJSON('{"setups":360,"shard":360,"corpus":360,"simulator":60}')[matrix.part] }}
+    defaults:
+      run:
+        working-directory: tests/models/plan-workflow
+    env:
+      MODELS_JAVA: '1' # tlc.sh runs TLC only where this is set: in CI and in build Jobs.
+      # The properties of each part's one run for the leg's text, each list in this one place (README.md, "Run it", the
+      # table of the deep parts): the 16 hold properties and the violate properties the part keeps in the text. Each
+      # violate step reads these lists and runs only where its part does not keep its property, and a move between the
+      # two changes the leg's report below too. A shard's lists are SHARD_HOLDS and SHARD_KEEPS of gen/families.ts,
+      # which its main module declares and its step passes whole.
+      HOLDS: >-
+        attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
+        closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
+        attestedMergeOnFixtures measureDecreases
+      DEEP_KEEPS: ${{ fromJSON('{"approved":"","variant":"attestedMerge onlyAllowedStarts noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}')[matrix.text] }}
+      FAMILY_KEEPS: ${{ fromJSON('{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge noSilentStuck","variant":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}')[matrix.text] }}
+      CORPUS_KEEPS: ${{ fromJSON('{"approved":"","variant":"attestedMerge noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}')[matrix.text] }}
+      SIM_KEEPS: ${{ fromJSON('{"approved":"","variant":"attestedMerge noSilentStuck","variant2":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}')[matrix.text] }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tools
+        name: Install the pinned Quint, with Java and Apalache's TLC on a TLC leg
+        uses: ./.github/actions/install-model-tools
+        with:
+          java: ${{ matrix.part != 'simulator' }}
+      # A shard's leg writes its shard first (README.md, "Files"). The generator imports no package: no install.
+      - if: matrix.part == 'shard'
+        uses: ./.github/actions/setup-bun
+      - id: write-shard
+        name: Write the shard
+        if: matrix.part == 'shard'
+        working-directory: .
+        run: bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 ${{ matrix.shard }}
+
+      # The setups' legs: deep_<text>.qnt, and INFRA-1232 normal at the family's bounds, family_1232_<text>.qnt.
+      - id: deep-hold
+        name: Hold the hold properties and the kept violate properties in deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' }}
+        run: ./tlc.sh hold deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-hold-${{ matrix.text }}.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-deep-hold-${{ matrix.text }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-hold-${{ matrix.text }}.json', if-no-files-found: ignore }
+      - id: deep-violate-attestedMerge
+        name: Break attestedMerge in deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' attestedMerge ') }}
+        run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-attestedMerge.json" attestedMerge
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-deep-violate-${{ matrix.text }}-attestedMerge-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-attestedMerge.json', if-no-files-found: ignore }
+      - id: deep-violate-onlyAllowedStarts
+        name: Break onlyAllowedStarts in deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' onlyAllowedStarts ') }}
+        run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-onlyAllowedStarts.json" onlyAllowedStarts
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-deep-violate-${{ matrix.text }}-onlyAllowedStarts-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-onlyAllowedStarts.json', if-no-files-found: ignore }
+      - id: deep-violate-oneRetroPerMerge
+        name: Break oneRetroPerMerge in deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' oneRetroPerMerge ') }}
+        run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-oneRetroPerMerge.json" oneRetroPerMerge
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-deep-violate-${{ matrix.text }}-oneRetroPerMerge-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-oneRetroPerMerge.json', if-no-files-found: ignore }
+      - id: deep-violate-completion
+        name: Break completion in deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' completion ') }}
+        run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-completion.json" completion
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-deep-violate-${{ matrix.text }}-completion-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-completion.json', if-no-files-found: ignore }
+      - id: deep-violate-noSilentStuck
+        name: Break noSilentStuck in deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' noSilentStuck ') }}
+        run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-noSilentStuck.json" noSilentStuck
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-deep-violate-${{ matrix.text }}-noSilentStuck-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-noSilentStuck.json', if-no-files-found: ignore }
+      - id: family-hold
+        name: Hold the hold properties and the kept violate properties in family_1232_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' }}
+        run: ./tlc.sh hold family_1232_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/family-hold-${{ matrix.text }}.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-family-hold-${{ matrix.text }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/family-hold-${{ matrix.text }}.json', if-no-files-found: ignore }
+      # The family's breaks are measured, not provisional: completion in the approved text alone, so it has the one
+      # violate step. A break of another property at the family's bounds adds a step like this one, and its report line.
+      - id: family-violate-completion
+        name: Break completion in family_1232_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.FAMILY_KEEPS), ' completion ') }}
+        run: ./tlc.sh violation family_1232_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/family-violate-${{ matrix.text }}-completion.json" completion
+      - if: ${{ !cancelled() && matrix.part == 'setups' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-family-violate-${{ matrix.text }}-completion-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/family-violate-${{ matrix.text }}-completion.json', if-no-files-found: ignore }
+
+      # The shards' legs: one TLC run of every property the shard's main module declares, which must hold.
+      - id: shard
+        name: Hold the hold properties and the kept violate properties in shards/${{ matrix.text }}_${{ matrix.shard }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && steps.write-shard.outcome == 'success' && matrix.part == 'shard' }}
+        run: |
+          module=shards/${{ matrix.text }}_${{ matrix.shard }}.qnt
+          mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
+          ./tlc.sh hold "$module" "$RUNNER_TEMP/traces/shard-${{ matrix.text }}-${{ matrix.shard }}.json" "${properties[@]}"
+      - if: ${{ !cancelled() && matrix.part == 'shard' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-shard-${{ matrix.text }}-${{ matrix.shard }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/shard-${{ matrix.text }}-${{ matrix.shard }}.json', if-no-files-found: ignore }
+
+      # The corpus' legs: corpus_<plan>_<text>.qnt, one TLC run, which must hold.
+      - id: corpus
+        name: Hold the hold properties and the kept violate properties on ${{ matrix.plan }} in the text ${{ matrix.text }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'corpus' }}
+        run: |
+          plan=${{ matrix.plan }}
+          ./tlc.sh hold "corpus_${plan//-/_}_${{ matrix.text }}.qnt" "$RUNNER_TEMP/traces/corpus-$plan-${{ matrix.text }}.json" ${{ env.HOLDS }} ${{ env.CORPUS_KEEPS }}
+      - if: ${{ !cancelled() && matrix.part == 'corpus' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: 'trace-corpus-${{ matrix.plan }}-${{ matrix.text }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/corpus-${{ matrix.plan }}-${{ matrix.text }}.json', if-no-files-found: ignore }
+
+      # The simulator's legs: sim_deep_<text>.qnt at sim_deep's seed, samples and steps (README.md, "Run it").
+      - id: sim-hold
+        name: Hold the hold properties and the kept violate properties in sim_deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'simulator' }}
+        run: |
+          o=$RUNNER_TEMP/$GITHUB_ACTION
+          "$QUINT" run sim_deep_${{ matrix.text }}.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariants ${{ env.HOLDS }} ${{ env.SIM_KEEPS }} \
+            --out "$o.json" --out-itf "$o.itf.json" || true
+          jq -r '"status: \(.status), expected: ok", (.errors[]? | tojson)' "$o.json"
+          status=$(jq -r .status "$o.json")
+          [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
+          [ "$status" = ok ]
+      - id: sim-violate-attestedMerge
+        name: Break attestedMerge in sim_deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' attestedMerge ') }}
+        run: |
+          o=$RUNNER_TEMP/$GITHUB_ACTION
+          "$QUINT" run sim_deep_${{ matrix.text }}.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariant attestedMerge --out "$o.json" --out-itf "$o.itf.json" || true
+          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$o.json"
+          status=$(jq -r .status "$o.json")
+          [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
+          [ "$status" = violation ]
+      - id: sim-violate-onlyAllowedStarts
+        name: Break onlyAllowedStarts in sim_deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' onlyAllowedStarts ') }}
+        run: |
+          o=$RUNNER_TEMP/$GITHUB_ACTION
+          "$QUINT" run sim_deep_${{ matrix.text }}.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariant onlyAllowedStarts --out "$o.json" --out-itf "$o.itf.json" || true
+          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$o.json"
+          status=$(jq -r .status "$o.json")
+          [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
+          [ "$status" = violation ]
+      - id: sim-violate-oneRetroPerMerge
+        name: Break oneRetroPerMerge in sim_deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' oneRetroPerMerge ') }}
+        run: |
+          o=$RUNNER_TEMP/$GITHUB_ACTION
+          "$QUINT" run sim_deep_${{ matrix.text }}.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariant oneRetroPerMerge --out "$o.json" --out-itf "$o.itf.json" || true
+          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$o.json"
+          status=$(jq -r .status "$o.json")
+          [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
+          [ "$status" = violation ]
+      - id: sim-violate-completion
+        name: Break completion in sim_deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' completion ') }}
+        run: |
+          o=$RUNNER_TEMP/$GITHUB_ACTION
+          "$QUINT" run sim_deep_${{ matrix.text }}.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariant completion --out "$o.json" --out-itf "$o.itf.json" || true
+          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$o.json"
+          status=$(jq -r .status "$o.json")
+          [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
+          [ "$status" = violation ]
+      - id: sim-violate-noSilentStuck
+        name: Break noSilentStuck in sim_deep_${{ matrix.text }}.qnt
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'simulator' && !contains(format(' {0} ', env.SIM_KEEPS), ' noSilentStuck ') }}
+        run: |
+          o=$RUNNER_TEMP/$GITHUB_ACTION
+          "$QUINT" run sim_deep_${{ matrix.text }}.qnt --seed 0x6542 --max-samples 2000 --max-steps 60 --invariant noSilentStuck --out "$o.json" --out-itf "$o.itf.json" || true
+          jq -r '"status: \(.status), expected: violation", (.errors[]? | tojson)' "$o.json"
+          status=$(jq -r .status "$o.json")
+          [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
+          [ "$status" = violation ]
+
+      # One report for each leg, of that leg's checks alone, as the fast check's job reports (continue-on-error for the
+      # same reason). The setups' and the simulator's checks differ by text: one report for each text.
+      - name: Report the setups leg of the approved text to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'setups' && matrix.text == 'approved' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            deep-hold-${{ matrix.text }}=${{ steps.deep-hold.outcome }}
+            deep-violate-${{ matrix.text }}-attestedMerge=${{ steps.deep-violate-attestedMerge.outcome }}
+            deep-violate-${{ matrix.text }}-onlyAllowedStarts=${{ steps.deep-violate-onlyAllowedStarts.outcome }}
+            deep-violate-${{ matrix.text }}-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
+            deep-violate-${{ matrix.text }}-completion=${{ steps.deep-violate-completion.outcome }}
+            deep-violate-${{ matrix.text }}-noSilentStuck=${{ steps.deep-violate-noSilentStuck.outcome }}
+            family-hold-${{ matrix.text }}=${{ steps.family-hold.outcome }}
+            family-violate-${{ matrix.text }}-completion=${{ steps.family-violate-completion.outcome }}
+      - name: Report the setups leg of the variant to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'setups' && matrix.text == 'variant' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            deep-hold-${{ matrix.text }}=${{ steps.deep-hold.outcome }}
+            deep-violate-${{ matrix.text }}-oneRetroPerMerge=${{ steps.deep-violate-oneRetroPerMerge.outcome }}
+            deep-violate-${{ matrix.text }}-completion=${{ steps.deep-violate-completion.outcome }}
+            family-hold-${{ matrix.text }}=${{ steps.family-hold.outcome }}
+      - name: Report the setups leg of the second variant to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'setups' && matrix.text == 'variant2' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            deep-hold-${{ matrix.text }}=${{ steps.deep-hold.outcome }}
+            family-hold-${{ matrix.text }}=${{ steps.family-hold.outcome }}
+      - name: Report the shard leg to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'shard' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            shard-${{ matrix.text }}-${{ matrix.shard }}=${{ steps.shard.outcome }}
+      - name: Report the corpus leg to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'corpus' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            corpus-${{ matrix.plan }}-${{ matrix.text }}=${{ steps.corpus.outcome }}
+      - name: Report the simulator leg of the approved text to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'simulator' && matrix.text == 'approved' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            sim-hold-${{ matrix.text }}=${{ steps.sim-hold.outcome }}
+            sim-violate-${{ matrix.text }}-attestedMerge=${{ steps.sim-violate-attestedMerge.outcome }}
+            sim-violate-${{ matrix.text }}-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
+            sim-violate-${{ matrix.text }}-oneRetroPerMerge=${{ steps.sim-violate-oneRetroPerMerge.outcome }}
+            sim-violate-${{ matrix.text }}-completion=${{ steps.sim-violate-completion.outcome }}
+            sim-violate-${{ matrix.text }}-noSilentStuck=${{ steps.sim-violate-noSilentStuck.outcome }}
+      - name: Report the simulator leg of the variant to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'simulator' && matrix.text == 'variant' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            sim-hold-${{ matrix.text }}=${{ steps.sim-hold.outcome }}
+            sim-violate-${{ matrix.text }}-onlyAllowedStarts=${{ steps.sim-violate-onlyAllowedStarts.outcome }}
+            sim-violate-${{ matrix.text }}-oneRetroPerMerge=${{ steps.sim-violate-oneRetroPerMerge.outcome }}
+            sim-violate-${{ matrix.text }}-completion=${{ steps.sim-violate-completion.outcome }}
+      - name: Report the simulator leg of the second variant to Dispatch
+        if: ${{ !cancelled() && matrix.part == 'simulator' && matrix.text == 'variant2' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          project: INFRA
+          outcomes: |
+            sim-hold-${{ matrix.text }}=${{ steps.sim-hold.outcome }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: formal-models-deep
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}

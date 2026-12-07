@@ -2801,12 +2801,13 @@ function renderFamilyModule(
 // ---------------------------------------------------------------------------
 
 /** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
-const SHARD_TEXTS = ["approved", "variant2"];
+const SHARD_TEXTS = ["approved", "variant2"] as const;
+type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
- * The properties that a shard's main module declares, each by its name: the `hold` properties of
- * README.md's table of properties, which the deeper run's TLC checks on a shard. The generator reads
- * no README, so the list is here; `families.test.ts` checks it against the README's table.
+ * The `hold` properties that every shard's main module declares, each by its name: the `hold`
+ * properties of README.md's table of properties, which the deeper run's TLC checks on a shard. The
+ * generator reads no README, so the list is here; `families.test.ts` checks it against the README's table.
  */
 export const SHARD_HOLDS = [
   "attestedDone",
@@ -2827,6 +2828,19 @@ export const SHARD_HOLDS = [
   "measureDecreases",
 ];
 
+/**
+ * For each text of SHARD_TEXTS, the `violate` properties that a shard's main module of that text declares beside
+ * SHARD_HOLDS, each by its name: those that every shard of the text keeps at the family's bounds. Not measured yet:
+ * these are the lists INFRA-1232 normal alone keeps, and the shards' build Jobs measure the family's (README.md, "Run
+ * it", the table of the deep parts). The deeper run's TLC checks each of them on every shard of the text in its one run
+ * with the `hold` properties, whose step passes every property the module declares, so this is the one place that says
+ * which. A change here changes the shard modules' text, which families.test.ts pins by its hash.
+ */
+export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
+  approved: ["attestedMerge", "onlyAllowedStarts", "oneRetroPerMerge", "noSilentStuck"],
+  variant2: ["attestedMerge", "onlyAllowedStarts", "oneRetroPerMerge", "completion", "noSilentStuck"],
+};
+
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */
 export function shardPlans(plans: Plan[], count: number, shard: number): Plan[] {
   return plans.filter((_, i) => i % count === shard);
@@ -2835,13 +2849,13 @@ export function shardPlans(plans: Plan[], count: number, shard: number): Plan[] 
 /**
  * The main module `<text>_<shard>` of a shard, named as its file so that Quint's default `--main`
  * is right: `workflow` on the shard's plans under one text, bound as the deeper run checks a plan
- * family, with `init`, `step` and each property of SHARD_HOLDS by its own name.
+ * family, with `init`, `step`, each property of SHARD_HOLDS and each of SHARD_KEEPS for the text by its own name.
  */
 function renderShardMain(
   familyName: string,
   command: string,
   place: ShardPlace,
-  text: string
+  text: ShardText
 ): string {
   const { shard, count } = place;
   return [
@@ -2850,9 +2864,10 @@ function renderShardMain(
     `// Shard: ${shard} of ${count} of the family ${familyName} (plans_${shard}.qnt), under the text "${text}".`,
     "// The main module of one TLC run of the deeper run: each plan of the shard with one failed report",
     "// for each step and no other act of the environment or the owner, under the deeper run's reduction",
-    '// (REDUCE, the scope `chains+uncoded`; README.md, "Reductions"), for the `hold` properties alone',
-    '// (README.md, "Properties"; WITNESS_FLAGS false). The deeper run writes it at run time, by the',
-    "// command above: it is not committed (tests/models/plan-workflow/.gitignore).",
+    '// (REDUCE, the scope `chains+uncoded`; README.md, "Reductions"), for the `hold` properties and the',
+    '// `violate` properties the family keeps in this text (README.md, "Properties" and "Run it"; WITNESS_FLAGS',
+    "// false). The deeper run writes it at run time, by the command above: it is not committed",
+    "// (tests/models/plan-workflow/.gitignore).",
     `module ${text}_${shard} {`,
     '  import plan_form.REDUCE_CHAINS_UNCODED from "../plan_form"',
     `  import ${shardModuleName(familyName, place)} as shard from "./plans_${shard}"`,
@@ -2865,6 +2880,12 @@ function renderShardMain(
     "",
     "  // Each `hold` property, by its name: a check names the ones it checks (`--invariants`).",
     ...SHARD_HOLDS.map((name) => `  val ${name} = wf::${name}`),
+    ...(SHARD_KEEPS[text].length === 0
+      ? []
+      : [
+          "  // Each `violate` property that every shard of this text keeps, by its name: the one TLC run checks them too.",
+          ...SHARD_KEEPS[text].map((name) => `  val ${name} = wf::${name}`),
+        ]),
     "}",
     "",
   ].join("\n");
