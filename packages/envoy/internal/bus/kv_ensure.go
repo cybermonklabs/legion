@@ -295,33 +295,45 @@ func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	return err
 }
 
-// awaitBucketApplied is read, a read of the bucket a start has just created, taken again every
-// bucketAppliedInterval while the member answering reports the bucket missing (missing) and ctx
-// lasts. It returns the first answer that is not that, and once ctx ends the last miss with ctx's
-// cause wrapped beside it, so its caller wraps one error however the wait ended: between two reads,
-// or during a read that ctx cut. Any other error, a refusal included, is returned at once: only a
-// member that has not caught up is waited out. The first miss is logged to logger, as
-// bindListenerDurable logs its first refusal, so a start that waited says which bucket it waited
-// for.
+// awaitBucketApplied is awaitApplied for a bucket a start has just created: read, a read of it,
+// taken again while the member answering reports the bucket missing (missing). Once ctx ends its
+// error says "the member had not applied the bucket when the wait ended". The first miss is
+// logged to logger, as bindListenerDurable logs its first refusal, so a start that waited says
+// which bucket it waited for.
 func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket string, missing func(error) bool, read func() (T, error)) (T, error) {
+	return awaitApplied(ctx, "the bucket", missing, func(err error) {
+		logger.Warn("envoy nats kv bucket not applied yet, waiting",
+			slog.String("bucket", bucket),
+			slog.String("error", err.Error()),
+			slog.String("retry_in", bucketAppliedInterval.String()))
+	}, read)
+}
+
+// awaitApplied is read, a read of what a create has just made, taken again every
+// bucketAppliedInterval while the member answering reports it missing (missing) and ctx lasts: a
+// bucket a start created (awaitBucketApplied), or the notification stream another start created
+// first (ensureStreamWithConfig). It returns the first answer that is not that, and once ctx ends
+// the last miss with ctx's cause wrapped beside it, in an error that says the member had not
+// applied what ("the bucket", "the stream") when the wait ended, so its caller wraps one error
+// however the wait ended: between two reads, or during a read that ctx cut. Any other error, a
+// refusal included, is returned at once: only a member that has not caught up is waited out. The
+// first miss is handed to waiting, the caller's line saying what the start waits for.
+func awaitApplied[T any](ctx context.Context, what string, missing func(error) bool, waiting func(error), read func() (T, error)) (T, error) {
 	var lastMiss error
 	for attempt := 1; ; attempt++ {
 		value, err := read()
 		if err != nil && !missing(err) && lastMiss != nil && ctx.Err() != nil {
-			return value, fmt.Errorf("%w; the member had not applied the bucket when the wait ended: %w", lastMiss, err)
+			return value, fmt.Errorf("%w; the member had not applied %s when the wait ended: %w", lastMiss, what, err)
 		}
 		if err == nil || !missing(err) {
 			return value, err
 		}
 		lastMiss = err
 		if attempt == 1 {
-			logger.Warn("envoy nats kv bucket not applied yet, waiting",
-				slog.String("bucket", bucket),
-				slog.String("error", err.Error()),
-				slog.String("retry_in", bucketAppliedInterval.String()))
+			waiting(err)
 		}
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return value, fmt.Errorf("%w; the member had not applied the bucket when the wait ended: %w", err, ended)
+			return value, fmt.Errorf("%w; the member had not applied %s when the wait ended: %w", err, what, ended)
 		}
 	}
 }

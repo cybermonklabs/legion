@@ -120,7 +120,9 @@ func waitClockOf(ctx context.Context) clock.Clock {
 // over 25 fresh three-member clusters asked every member for a bucket's stream the instant
 // CreateKeyValue answered, and 67 of the 75 member reads still said so, the slowest for 206 ms. So
 // a read of a bucket this start has just created, or that a concurrent start created while this
-// one looked, is taken again every bucketAppliedInterval until the member answers for it.
+// one looked, is taken again every bucketAppliedInterval until the member answers for it, and so
+// is the read of the notification stream after another start's create of it refused this one's
+// (ensureStreamWithConfig, awaitApplied).
 //
 // bucketAppliedInterval is short against that 206 ms, so the wait ends within a small fraction of
 // the catch-up it waits out, and each miss is one STREAM.INFO a member answers from memory. It is

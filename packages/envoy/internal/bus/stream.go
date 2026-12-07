@@ -1188,8 +1188,17 @@ const (
 // two updates of one stream as overlapping an existing stream, the stream itself, when the other
 // update lands while the server checks this one (TestTwoStartsRaisingOneStreamAtOnceBothSucceed). A
 // stream one start creates first is reconciled by the other, keeping the id it was created with
-// (AddStream answers ErrStreamNameAlreadyInUse, as its config's id differs). Two that both find no
-// id write the same one, derived from what both read. A third race is settled here: a server that
+// (AddStream answers ErrStreamNameAlreadyInUse, as its config's id differs). That refusal comes
+// from the metadata group, and the other start's read of the stream after it takes the first
+// answer of any member: while the new stream's group has no leader, every member that holds its
+// assignment answers, and one that has not yet created its own copy answers "stream not found"
+// (nats-server v2.15.1 server/jetstream_api.go, jsStreamInfoRequest). So that read is taken again
+// every bucketAppliedInterval while a member answers so, until one answers with the stream or the
+// start's hang guard passes (awaitApplied); no bound of its own ends it. A second listener started
+// 25 ms after the first exited at that answer, `connect to NATS and reconcile the
+// ENVOY_NOTIFICATIONS stream: nats: stream not found`
+// (TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated). Two that both find no id write
+// the same one, derived from what both read. A third race is settled here: a server that
 // leaves one of two starts' stream reads or creates unanswered, which each request below is sent
 // again for (sentAgain), since a start that returns such an error ends the program. Those sends go
 // on until the server answers, ctx ends or the start's hang guard passes (startHangGuard): the
@@ -1224,7 +1233,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse, which
-		// this branch reads as such and follows with the read below.
+		// this branch reads as such and follows with a read of that start's stream, taken again
+		// while the member answering has not applied that create yet (below).
 		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
@@ -1241,7 +1251,20 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		info, err = readAgain(ctx, logger, read, readLimitOf(ctx), readStream)
+		// The refusal came from the metadata group, and the read goes to whichever member answers
+		// first, which may not have created its copy of the other start's stream yet and answers
+		// "stream not found" for it: that answer is read again for as long as ctx lasts
+		// (awaitApplied). Any other answer goes on as the first read's does.
+		streamMissing := func(err error) bool { return errors.Is(err, nats.ErrStreamNotFound) }
+		waiting := func(miss error) {
+			logger.Warn("envoy nats stream another start created has not reached the member yet, waiting",
+				slog.String("stream", Stream),
+				slog.String("error", miss.Error()),
+				slog.String("retry_in", bucketAppliedInterval.String()))
+		}
+		info, err = awaitApplied(ctx, "the stream", streamMissing, waiting, func() (*nats.StreamInfo, error) {
+			return readAgain(ctx, logger, read, readLimitOf(ctx), readStream)
+		})
 	}
 	if unanswered(err) || ctx.Err() != nil {
 		return nil, namedRequest(read, err)
