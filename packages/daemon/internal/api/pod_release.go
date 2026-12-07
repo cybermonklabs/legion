@@ -35,8 +35,9 @@ import (
 
 // PodReleaseConfirmer is the store's record of a person's confirmation (store.Store) as the
 // confirmation routes write it: in the transaction the route opens, which ConfirmPodRelease joins.
+// recorded is whether the call wrote the record, false where it answers the one on file.
 type PodReleaseConfirmer interface {
-	ConfirmPodRelease(ctx context.Context, project string, request store.PodReleaseRequest) (store.PodReleaseConfirmation, error)
+	ConfirmPodRelease(ctx context.Context, project string, request store.PodReleaseRequest) (confirmed store.PodReleaseConfirmation, recorded bool, err error)
 }
 
 // PodReleaseConfirmationRequest is the controller's POST /legion/v1/issues/pod-release-confirmation:
@@ -277,10 +278,11 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		return
 	}
 	var confirmed store.PodReleaseConfirmation
+	var recorded bool
 	var records store.WorkspaceReleaseRecords
 	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if confirmed, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
+		if confirmed, recorded, err = s.podReleases.ConfirmPodRelease(ctx, s.project, request); err != nil {
 			return err
 		}
 		records, err = store.WorkspaceReleaseRecordsTx(ctx, tx, s.project, request.Issue)
@@ -308,10 +310,17 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 		s.writeFailure(w, r, http.StatusInternalServerError, podReleaseFailed, fmt.Sprintf(
 			"The daemon did not record the confirmation of %s's pod %s: %v.", request.Issue, request.PodUID, err)+podReleaseNothing)
 	default:
-		s.log.Info("api: recorded a person's confirmation that the workspace of an issue pod may go", "issue", request.Issue,
+		// A repeat at the same fence records nothing: the answer is the record on file, its first
+		// person and moment kept, so its line says so and names who asked again.
+		line := "api: recorded a person's confirmation that the workspace of an issue pod may go"
+		if !recorded {
+			line = "api: answered a confirmation of the release of an issue pod with the record on file; nothing new is recorded"
+		}
+		s.log.Info(line, "issue", request.Issue,
 			"pod", confirmed.PodUID, "confirmation", confirmed.ID, "caller", string(confirmed.By.Kind),
 			"caller_session", confirmed.By.Session, "confirmed_by", confirmed.ConfirmedBy, "source", confirmed.Source,
-			"confirmed_at", confirmed.ConfirmedAt.UTC(), "requested_by", string(request.By.Kind), "requested_session", request.By.Session)
+			"confirmed_at", confirmed.ConfirmedAt.UTC(), "requested_by", string(request.By.Kind), "requested_session", request.By.Session,
+			"requested_confirmed_by", request.ConfirmedBy, "requested_source", request.Source)
 		s.writeAnswer(w, r, answer, http.StatusOK, PodReleaseRecordsViewOf(records))
 	}
 }

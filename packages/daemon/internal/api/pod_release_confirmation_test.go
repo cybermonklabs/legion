@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +183,14 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 			view.Confirmations[0].Caller != firstRecord.Caller || view.Confirmations[0].ConfirmedBy != firstRecord.ConfirmedBy {
 			t.Fatalf("%s answered %+v, want the first record unchanged: %+v", name, view.Confirmations, firstRecord)
 		}
+	}
+	// A repeat records nothing, so its line says it answered the record on file, and the line of a
+	// recorded confirmation stays the first one's alone.
+	if lines := h.serverLog.lines("recorded a person's confirmation"); len(lines) != 1 {
+		t.Errorf("the log lines of a recorded confirmation after two repeats = %q, want the first one's alone", lines)
+	}
+	if lines := h.serverLog.lines("with the record on file", "confirmation="+strconv.FormatInt(firstRecord.ID, 10), "confirmed_by=\"a person\""); len(lines) != 2 {
+		t.Errorf("the log lines of the two repeats = %q, want two naming the record on file and its first person", lines)
 	}
 
 	if _, err := h.store.Pool().Exec(context.Background(), `update claims set last_turn_start = $2 where issue = $1`,

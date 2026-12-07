@@ -312,19 +312,20 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // their newest turn start. A claim that starts, or starts a turn, after it ends its authority
 // (pods.ReleaseConfirmation.Holds) and keeps the record. The same request for the same pod and
 // fence answers the record on file, unchanged: the first person, reference, reason and moment stay.
-// It joins the caller's transaction where one is open.
-func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request PodReleaseRequest) (PodReleaseConfirmation, error) {
+// recorded is whether this call wrote the record, false where it answers the one on file, so the
+// caller can tell a new confirmation from a repeat. It joins the caller's transaction where one is
+// open.
+func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request PodReleaseRequest) (confirmed PodReleaseConfirmation, recorded bool, err error) {
 	if project == "" || request.Issue == "" {
-		return PodReleaseConfirmation{}, errors.New("the confirmation of a pod's release needs its project and its issue")
+		return PodReleaseConfirmation{}, false, errors.New("the confirmation of a pod's release needs its project and its issue")
 	}
-	request, err := request.checked()
+	request, err = request.checked()
 	if err != nil {
-		return PodReleaseConfirmation{}, err
+		return PodReleaseConfirmation{}, false, err
 	}
 	if !claim.KeyOfProject(project, request.Issue) {
-		return PodReleaseConfirmation{}, fmt.Errorf("%w: %s is not of project %s: %w", ErrPodReleaseOtherProject, request.Issue, project, claim.ErrKeyOfAnotherProject)
+		return PodReleaseConfirmation{}, false, fmt.Errorf("%w: %s is not of project %s: %w", ErrPodReleaseOtherProject, request.Issue, project, claim.ErrKeyOfAnotherProject)
 	}
-	var confirmed PodReleaseConfirmation
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
@@ -355,23 +356,25 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			where project = $1 and issue = $2`, project, request.Issue).Scan(&started, &turn); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into workspace_release_confirmations
+		inserted, err := tx.Exec(ctx, `insert into workspace_release_confirmations
 			(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9, $10)
 			on conflict (project, issue, pod_uid, started_row, (coalesce(turn_start, '-infinity'::timestamptz))) do nothing`,
 			project, request.Issue, request.PodUID, string(request.By.Kind), request.By.Session, request.ConfirmedBy,
-			request.Source, request.Reason, started, turn); err != nil {
+			request.Source, request.Reason, started, turn)
+		if err != nil {
 			return err
 		}
+		recorded = inserted.RowsAffected() == 1
 		confirmed, err = scanConfirmation(tx.QueryRow(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
 			where project = $1 and issue = $2 and pod_uid = $3 and started_row = $4 and turn_start is not distinct from $5`,
 			project, request.Issue, request.PodUID, started, turn))
 		return err
 	})
 	if err != nil {
-		return PodReleaseConfirmation{}, fmt.Errorf("confirm the release of %s's pod %s: %w", request.Issue, request.PodUID, err)
+		return PodReleaseConfirmation{}, false, fmt.Errorf("confirm the release of %s's pod %s: %w", request.Issue, request.PodUID, err)
 	}
-	return confirmed, nil
+	return confirmed, recorded, nil
 }
 
 // PodReleaseConfirmationNow is the confirmation an act over issue's pod pod may go on under now,

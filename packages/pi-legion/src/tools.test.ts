@@ -3464,15 +3464,15 @@ test("the controller asks for the replacement of an issue's pod with its own gra
   ]);
 });
 
-// The controller's confirm_pod_release (the workspace-release-confirmation entry; the Go side's
-// TestConfirmPodReleaseToolUsesTheControllerIdentity names this case): the controller records a
-// person's confirmation that the workspace of an issue pod no path can read may go, under its own
-// grant, with the exact pod, the person and the reference to that person's answer. It goes through
-// the real daemon client, so the request is the one the contract describes, and the answer the
-// controller reads is the golden the daemon's own route test wrote. A call that leaves out a field
-// the daemon records, or names one it does not take, is refused before any grant is minted. A
-// daemon that answers 404 with no code is named as older than the operation, and a refusal of the
-// daemon's is the tool's failure, its code as the daemon gave it.
+// The controller's confirm_pod_release (the workspace-release-confirmation entry): the controller
+// records a person's confirmation that the workspace of an issue pod no path can read may go, under
+// its own grant, with the exact pod, the person and the reference to that person's answer. It goes
+// through the real daemon client, so the request is the one the contract describes, and the answer
+// the controller reads is the golden that the daemon's own route test,
+// TestPodReleaseConfirmationRouteGolden in packages/daemon/internal/api, wrote from its real
+// answer. A call that leaves out a field the daemon records, or names one it does not take, is
+// refused before any grant is minted. A daemon that answers 404 with no code is named as older than
+// the operation, and a refusal of the daemon's is the tool's failure, its code as the daemon gave it.
 test("confirm pod release uses the controller identity", async () => {
   const route = "/legion/v1/issues/pod-release-confirmation";
   const { posted, daemon } = goldenDaemon({ [route]: "pod-release-confirmation.json" });
