@@ -603,19 +603,33 @@ type riskInput struct {
 }
 
 // riskWritten is the risk a write wrote: its address, `dispatch://risk/<uuid>`, the lens it
-// stands under, its attributes, and the checks that prevent it, by address.
+// stands under, its attributes, and the checks that prevent it, by address. Each of its three
+// texts carries its display tree beside it for a caller that sent `Dispatch-Trees: 1`
+// (riskWritten.shape), and none otherwise: every tree field is omitempty, so an answer without the
+// header keeps its bytes.
 type riskWritten struct {
-	Address      string           `json:"address"`
-	ID           string           `json:"id"`
-	Lens         string           `json:"lens"`
-	Heading      string           `json:"heading"`
-	EarlyWarning string           `json:"early_warning"`
-	Prevention   string           `json:"prevention"`
-	PreventedBy  []string         `json:"prevented_by"`
-	Author       *reasoningAuthor `json:"author"`
-	CreatedAt    time.Time        `json:"created_at"`
-	State        string           `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility   string           `json:"visibility" enum:"project,author"`
+	Address          string            `json:"address"`
+	ID               string            `json:"id"`
+	Lens             string            `json:"lens"`
+	Heading          string            `json:"heading"`
+	HeadingTree      model.DisplayTree `json:"heading_tree,omitempty"`
+	EarlyWarning     string            `json:"early_warning"`
+	EarlyWarningTree model.DisplayTree `json:"early_warning_tree,omitempty"`
+	Prevention       string            `json:"prevention"`
+	PreventionTree   model.DisplayTree `json:"prevention_tree,omitempty"`
+	PreventedBy      []string          `json:"prevented_by"`
+	Author           *reasoningAuthor  `json:"author"`
+	CreatedAt        time.Time         `json:"created_at"`
+	State            string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility       string            `json:"visibility" enum:"project,author"`
+}
+
+// shape registers the risk's three texts with reader, each against the tree field beside it, as
+// a risk the lens read answers registers its own (riskRead.shape).
+func (risk *riskWritten) shape(reader *displayTreeReader) {
+	reader.text(&risk.HeadingTree, risk.Heading)
+	reader.text(&risk.EarlyWarningTree, risk.EarlyWarning)
+	reader.text(&risk.PreventionTree, risk.Prevention)
 }
 
 // writeRisk is POST /api/v1/issues/{key}/risks: one risk under a lens of the issue, with its
@@ -706,10 +720,17 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	node := written[0]
-	WriteJSON(w, http.StatusCreated, riskWritten{
+	answer := riskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),
 		Heading: input.Heading, EarlyWarning: input.EarlyWarning, Prevention: input.Prevention,
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
-	})
+	}
+	// The answer reads its texts where they stand, as a write's own answer does, before the write
+	// stores their trees behind its commit, so for a caller that asked for the trees the store
+	// finds those readings in the process's cache (priorityAnswer). Each text is required, so none
+	// is empty.
+	shapeBuilt(wantsDisplayTrees(r), answer.shape)
+	s.storeDisplayTrees(ctx, id, input.Heading, input.EarlyWarning, input.Prevention)
+	WriteJSON(w, http.StatusCreated, answer)
 }

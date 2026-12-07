@@ -96,15 +96,29 @@ type lensFindingRead struct {
 
 // riskRead is one risk under a pre-mortem: its address, `dispatch://risk/<uuid>`, its attributes,
 // and the address of each check its prevented_by tuples point at, in the order they were written,
-// empty where no check prevents it.
+// empty where no check prevents it. Its three texts are markdown - the pre-mortem conversion fills
+// them from the document's own sections - and each carries its display tree beside it for a
+// caller that sent `Dispatch-Trees: 1` (riskRead.shape), and none otherwise: every tree field is
+// omitempty, so an answer without the header keeps its bytes.
 type riskRead struct {
-	Address      string   `json:"address"`
-	Heading      string   `json:"heading"`
-	EarlyWarning string   `json:"early_warning"`
-	Prevention   string   `json:"prevention"`
-	PreventedBy  []string `json:"prevented_by"`
-	State        string   `json:"state" enum:"live,gone,proposed,settled,overtaken"`
-	Visibility   string   `json:"visibility" enum:"project,author"`
+	Address          string            `json:"address"`
+	Heading          string            `json:"heading"`
+	HeadingTree      model.DisplayTree `json:"heading_tree,omitempty"`
+	EarlyWarning     string            `json:"early_warning"`
+	EarlyWarningTree model.DisplayTree `json:"early_warning_tree,omitempty"`
+	Prevention       string            `json:"prevention"`
+	PreventionTree   model.DisplayTree `json:"prevention_tree,omitempty"`
+	PreventedBy      []string          `json:"prevented_by"`
+	State            string            `json:"state" enum:"live,gone,proposed,settled,overtaken"`
+	Visibility       string            `json:"visibility" enum:"project,author"`
+}
+
+// shape registers the risk's three texts with the request's reader, each against the tree field
+// beside it, in the latest mode a stored text that is no body is read in (readDisplayTrees).
+func (risk *riskRead) shape(reader *displayTreeReader) {
+	reader.text(&risk.HeadingTree, risk.Heading)
+	reader.text(&risk.EarlyWarningTree, risk.EarlyWarning)
+	reader.text(&risk.PreventionTree, risk.Prevention)
 }
 
 // lensRead is one lens as the lens read answers it, whole.
@@ -171,6 +185,36 @@ type nodeLenses struct {
 	Lenses []lensRead `json:"lenses"`
 	// Chains are the chains of triggered lenses the node's lenses stand in (lensWalk.chains).
 	Chains []lensChain `json:"chains"`
+}
+
+// shape registers the texts of every risk the answer holds with the request's reader: the risks
+// of the node itself where it is a lens, of each lens on the node and of each lens of each chain.
+// readLenses gives every lens it answers a list of risks of its own, which nothing appends to once
+// the read is whole, so each field is registered where it still stands when the reader resolves.
+// With no reader - a caller that asked for no trees - it walks nothing.
+func (answer *nodeLenses) shape(reader *displayTreeReader) {
+	if reader == nil {
+		return
+	}
+	if answer.Lens != nil {
+		answer.Lens.shapeRisks(reader)
+	}
+	for index := range answer.Lenses {
+		answer.Lenses[index].shapeRisks(reader)
+	}
+	for chain := range answer.Chains {
+		for index := range answer.Chains[chain].Lenses {
+			answer.Chains[chain].Lenses[index].shapeRisks(reader)
+		}
+	}
+}
+
+// shapeRisks registers the texts of each of the lens's risks with the request's reader
+// (riskRead.shape).
+func (lens *lensRead) shapeRisks(reader *displayTreeReader) {
+	for index := range lens.Risks {
+		lens.Risks[index].shape(reader)
+	}
 }
 
 // lensRowsStatement is the statement that reads lenses for the lens read: each lens's
@@ -790,5 +834,11 @@ func (s *server) listLenses(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The risks' texts are registered once the read is whole, and their trees are filled before
+	// the answer is written; what the table did not hold is stored on a goroutine of its own,
+	// beside the rest of the request (displayTreeReader).
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	answer.shape(reader)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
