@@ -29,7 +29,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false, false)
+	return readElement(e, readLiveText, 1, false, false, nil)
 }
 
 // ReadInView is ReadForRendering of frag as a remote apply has left it, read through view, the
@@ -100,7 +100,7 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 // ReadUnshared, ReadInTransaction, ReadInView, and a write's read of the document it starts from
 // (heldInFragment).
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	children, err := readChildren(frag, readText, 1, copyAttrs, false)
+	children, err := readChildren(frag, readText, 1, copyAttrs, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -112,20 +112,25 @@ func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) 
 }
 
 // readChildren reads frag's children; cell is whether they stand in a table cell, where an inline
-// formula reads with a cell's canonical source (CanonicalInlineSource).
-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs, cell bool) ([]*Node, error) {
+// formula reads with a cell's canonical source (CanonicalInlineSource). Where formulas is not nil,
+// readChildren appends to it the element of each inline formula among the children it reads, in
+// their order.
+func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs, cell bool, formulas *[]*crdt.YXmlElement) ([]*Node, error) {
 	var out []*Node
 	droppedMath := false
 	for _, child := range frag.Children() {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
-			n, err := readElement(c, readText, depth, copyAttrs, cell)
+			n, err := readElement(c, readText, depth, copyAttrs, cell, nil)
 			if err != nil {
 				return nil, err
 			}
 			if n.Type == "math_inline" && active.Load().dropsFormula(MathSource(n)) {
 				droppedMath = true
 				continue
+			}
+			if formulas != nil && n.Type == "math_inline" {
+				*formulas = append(*formulas, c)
 			}
 			out = append(out, n)
 		case *crdt.YXmlText:
@@ -144,7 +149,9 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 	return out, nil
 }
 
-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs, cell bool) (*Node, error) {
+// readElement reads e; where formulas is not nil, it gets the element of each inline formula among
+// the children e reads as, in their order (readChildren).
+func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs, cell bool, formulas *[]*crdt.YXmlElement) (*Node, error) {
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
@@ -173,7 +180,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs,
 	if typ, typed := typedBlock(e.NodeName); typed {
 		n.Attrs = withWrittenDefaults(typ, n.Attrs)
 	}
-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, cell || tableCellNode(e.NodeName))
+	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, cell || tableCellNode(e.NodeName), formulas)
 	if err != nil {
 		return nil, err
 	}

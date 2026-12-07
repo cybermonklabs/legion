@@ -145,7 +145,13 @@ import {
 } from "./file-insertion";
 import { insertMenuPlugin } from "./insert-menu";
 import { configureListTab, listTabPlugin } from "./list-tab";
-import { mathCreatable, mathInputPlugin, mathSchemas, withoutEmptyInlineMath } from "./math";
+import {
+  mathCreatable,
+  mathInputPlugin,
+  mathSchemas,
+  withoutEmptyInlineMath,
+  withTextGroupSoftBreaksAsSpaces,
+} from "./math";
 import { mathViewPlugin } from "./math-view";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
@@ -901,7 +907,9 @@ async function theConstruction(
     if (opts.blockSchema) installCreationGate(ctx, opts.blockSchema);
     setDefaultMarkdownParser(ctx.get(parserCtx));
     const serialize = ctx.get(serializerCtx);
-    ctx.set(serializerCtx, (doc) => serialize(withoutEmptyInlineMath(doc)));
+    ctx.set(serializerCtx, (doc) =>
+      serialize(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)))
+    );
   });
 
   const view = editor.ctx.get(editorViewCtx);

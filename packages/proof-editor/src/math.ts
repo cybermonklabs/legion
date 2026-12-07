@@ -535,26 +535,14 @@ export function mathCreatable(schema: BlockSchema | undefined): boolean {
 
 /**
  * Omits erased inline formulas, and those whose canonical source is empty, from a Markdown write
- * without changing the live source editor. A textblock with a held-group candidate writes a soft
- * break as its visible space before the boundary scan, so that break cannot end the context.
+ * without changing the live source editor.
  */
 export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
   if (doc.isLeaf) return doc;
-  let group = false;
-  if (doc.isTextblock) {
-    for (let index = 0; index < doc.childCount && !group; index++) {
-      const child = doc.child(index);
-      group = child.type.name === "math_inline" && child.textContent.includes("\\text");
-    }
-  }
   let children: ProseMirrorNode[] | undefined;
   for (let index = 0; index < doc.childCount; index++) {
     const child = doc.child(index);
-    const next = emptyInlineFormula(child)
-      ? null
-      : group && child.type.name === "hardbreak" && child.attrs.isInline === true
-        ? doc.type.schema.text(" ")
-        : withoutEmptyInlineMath(child);
+    const next = emptyInlineFormula(child) ? null : withoutEmptyInlineMath(child);
     if (next === child) {
       children?.push(child);
       continue;
@@ -566,6 +554,48 @@ export function withoutEmptyInlineMath(doc: ProseMirrorNode): ProseMirrorNode {
     if (next !== null) children.push(next);
   }
   return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
+}
+
+/**
+ * Writes each soft break of a textblock holding a formula whose canonical source holds `\text{` as
+ * the space it draws as, as pmdoc's writer writes every soft break, without changing the live
+ * document. Only such a formula opens a group the boundary scan holds (writeMathBoundaries), and a
+ * soft break written as a line ending would end the scan's line where pmdoc's scan reads it on.
+ */
+export function withTextGroupSoftBreaksAsSpaces(doc: ProseMirrorNode): ProseMirrorNode {
+  if (doc.isLeaf || (doc.isTextblock && !holdsTextGroupFormula(doc))) return doc;
+  let children: ProseMirrorNode[] | undefined;
+  for (let index = 0; index < doc.childCount; index++) {
+    const child = doc.child(index);
+    const next = !doc.isTextblock
+      ? withTextGroupSoftBreaksAsSpaces(child)
+      : child.type.name === "hardbreak" && child.attrs.isInline === true
+        ? doc.type.schema.text(" ")
+        : child;
+    if (next === child) {
+      children?.push(child);
+      continue;
+    }
+    if (children === undefined) {
+      children = [];
+      for (let earlier = 0; earlier < index; earlier++) children.push(doc.child(earlier));
+    }
+    children.push(next);
+  }
+  return children === undefined ? doc : doc.copy(Fragment.fromArray(children));
+}
+
+/** Whether `textblock` holds a formula whose canonical source holds `\text{`. */
+function holdsTextGroupFormula(textblock: ProseMirrorNode): boolean {
+  for (let index = 0; index < textblock.childCount; index++) {
+    const child = textblock.child(index);
+    if (
+      child.type.name === "math_inline" &&
+      canonicalInlineSource(child.textContent).includes("\\text{")
+    )
+      return true;
+  }
+  return false;
 }
 
 interface MathWriteNode {
@@ -667,12 +697,15 @@ class MathBoundaryScan {
         const text = node.children?.length === 1 ? node.children[0] : undefined;
         const value = text?.type === "text" ? text.value : undefined;
         const url = node.url ?? "";
+        // The writer writes the link as an autolink where mdast-util-to-markdown 2.1.2's
+        // formatLinkAsAutolink (lib/util/format-link-as-autolink.js) does; its scheme and
+        // character tests are that file's own.
         const autolink =
           !node.title &&
           value !== undefined &&
           (value === url || `mailto:${value}` === url) &&
-          /^[a-z][a-z+.-]*:/i.test(url) &&
-          !/[<>\s]/u.test(url);
+          /^[a-z][a-z+.-]+:/i.test(url) &&
+          !/[\0- <>\u007F]/.test(url);
         if (autolink) {
           this.bytes(`<${url}>`);
           return;

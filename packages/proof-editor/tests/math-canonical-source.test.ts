@@ -186,8 +186,9 @@ test("held text groups stop at every written formula boundary", async () => {
 
 test("soft breaks keep the formula boundary on the same written line", async () => {
   const engine = await creatingEngine();
+  const named = new Set(["later formula", "prose after formula"]);
   for (const row of mathCanonicalData.boundaries) {
-    if (row.name !== "later formula" && row.name !== "prose after formula") continue;
+    if (!named.delete(row.name)) continue;
     const original = documentFromJSON(engine.schema, row.tree);
     const canonical = documentFromJSON(engine.schema, row.canonical);
     const insert = (doc: ProseMirrorNode, space: boolean) => {
@@ -215,6 +216,7 @@ test("soft breaks keep the formula boundary on the same written line", async () 
     }
     expect(live.toJSON()).toEqual(before);
   }
+  expect([...named], "the named boundary rows that no row of the shared file holds").toEqual([]);
 });
 
 // The writer writes a line ending that ends a text right before raw HTML as a space, as it writes

@@ -384,7 +384,7 @@ func (r *renderer) block(n *Node, prefix string) {
 	}
 	switch n.Type {
 	case "paragraph":
-		r.inline(n.Children, prefix)
+		r.inline(n.Children, prefix, textblockBoundaries(n, n.Children, false))
 	case "heading":
 		r.heading(n, prefix)
 	case "blockquote":
@@ -562,9 +562,10 @@ func typedFence(n *Node, column int) int {
 // the browser editor also writes it.
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
+	boundaries := textblockBoundaries(n, n.Children, false)
 	if !holdsHardBreak(n.Children) {
 		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix)
+		r.headingInline(n.Children, prefix, boundaries)
 		return
 	}
 	switch level {
@@ -573,11 +574,11 @@ func (r *renderer) heading(n *Node, prefix string) {
 		if level == 1 {
 			underline = "==="
 		}
-		r.inline(n.Children, prefix)
+		r.inline(n.Children, prefix, boundaries)
 		r.writeSyntax("\n" + prefix + underline)
 	default:
 		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix)
+		r.headingInline(hardBreaksAsSpaces(n.Children), prefix, boundaries)
 	}
 }
 

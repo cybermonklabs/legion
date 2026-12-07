@@ -25,20 +25,23 @@ type inlineContext struct {
 	// math reports whether the rendering's read-back reads math (renderer.math), so an image
 	// label's dollar cannot pair with a later formula's (imageAlt).
 	math bool
+	// boundaries is how the run's textblock writes its lines (textblockBoundaries): the one model
+	// of them by which the writer, Read and asWritten each write its formulas (formulaBoundaries).
+	boundaries boundaryBlock
 }
 
-func (r *renderer) inline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, math: r.math})
+func (r *renderer) inline(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, math: r.math, boundaries: boundaries})
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
 // text can open a block of its own.
-func (r *renderer) headingInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true, math: r.math})
+func (r *renderer) headingInline(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true, math: r.math, boundaries: boundaries})
 }
 
-func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true, math: r.math})
+func (r *renderer) tableCellInline(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true, math: r.math, boundaries: boundaries})
 }
 
 type inlinePosition struct {
@@ -372,8 +375,8 @@ func (r *renderer) imageAltWithBoundaries(node *Node, alt string, context inline
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	escapePipes := context.tableCell
-	writing := formulaBoundaries(nodes, boundaryBlock{cell: context.tableCell, heading: context.heading, lineBreaks: !context.tableCell && !context.heading})
-	r.escapedBraces, spelling.boundaries = writing.escaped, &writing
+	writing := formulaBoundaries(nodes, context.boundaries)
+	r.escapedBraces, spelling.explicitWWW = writing.escaped, writing.explicitWWW
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -388,7 +391,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// Every delimiter a mark closes or opens with ends in punctuation, a symbol or a space,
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
-			bareHere := wwwBare && !writing.explicitWWW[n]
+			bareHere := wwwBare && !spelling.explicitWWW[n]
 			var next, following []Mark
 			var common int
 			var flankFirst bool

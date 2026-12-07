@@ -50,7 +50,8 @@ type textBrace struct {
 
 // formulaWriting is what formulaBoundaries decides for a textblock's inline nodes: spaced holds,
 // by a formula's index among them, the offsets in its source of each `{` whose `\text` is written
-// `\text `, and escaped is each text `}` written `\}`, in the order they are written.
+// `\text `, escaped is each text `}` written `\}`, in the order they are written, and explicitWWW
+// is each www link written as an explicit link (boundaryWWWNodes).
 type formulaWriting struct {
 	spaced      map[int][]int
 	escaped     []textBrace
@@ -76,12 +77,19 @@ type boundaryBrace struct {
 }
 
 type boundaryScan struct {
-	block       boundaryBlock
-	stack       []boundaryOpener
-	braces      []boundaryBrace
-	spaced      map[int][]int
-	www         []*Node
-	explicitWWW map[*Node]bool
+	block  boundaryBlock
+	stack  []boundaryOpener
+	braces []boundaryBrace
+	spaced map[int][]int
+	// held is the offsets in the source of the formula just read of the `{`s it holds
+	// (unclosedTextGroups), a slice the next formula reads into again.
+	held []int
+	// selecting is whether the scan selects the www links written as explicit links
+	// (boundaryWWWNodes): www is each brace-bearing bare www link read since the line's first
+	// formula, and selected each of them that a `}` read against a held group follows on its line.
+	selecting bool
+	www       []*Node
+	selected  map[*Node]bool
 	// reading is whether a formula stands before the scan's place on its line. Both parsers start
 	// the held-group scan at a line's first formula, so braces before it pair with none of a
 	// formula's.
@@ -93,8 +101,13 @@ type boundaryScan struct {
 // written.
 func formulaBoundaries(nodes []*Node, block boundaryBlock) formulaWriting {
 	explicit := boundaryWWWNodes(nodes, block)
-	writing := scanFormulaBoundaries(nodes, block, explicit)
-	writing.explicitWWW = explicit
+	s := scanFormulaBoundaries(nodes, block, explicit, false)
+	writing := formulaWriting{spaced: s.spaced, explicitWWW: explicit}
+	for _, brace := range s.braces {
+		if brace.escaped {
+			writing.escaped = append(writing.escaped, brace.textBrace)
+		}
+	}
 	return writing
 }
 
@@ -128,14 +141,17 @@ func boundaryWWWNodes(nodes []*Node, block boundaryBlock) map[*Node]bool {
 		}
 		comparison[index] = &Node{Type: node.Type, Attrs: node.Attrs, Marks: node.Marks, Children: mathText(strings.ReplaceAll(source, `\text {`, `\text{`))}
 	}
-	return scanFormulaBoundaries(comparison, block, nil).explicitWWW
+	return scanFormulaBoundaries(comparison, block, nil, true).selected
 }
 
-func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*Node]bool) formulaWriting {
+// scanFormulaBoundaries is the line scan of nodes, written as block says and with each www link in
+// explicitWWW written as an explicit link. selecting is whether it also selects the www links to
+// write so (boundaryScan.selected), which only boundaryWWWNodes asks of it.
+func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*Node]bool, selecting bool) boundaryScan {
 	if !opensTextGroupIn(nodes) {
-		return formulaWriting{}
+		return boundaryScan{}
 	}
-	s := boundaryScan{block: block}
+	s := boundaryScan{block: block, selecting: selecting}
 	// escaped is whether the text just read ends in a backslash run that takes the next code
 	// point, which the next text reads on with only where no syntax is written between them.
 	escaped := false
@@ -145,7 +161,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 		switch node.Type {
 		case "text":
 			if !explicitWWW[node] && writtenAsIs(node, block.cell) {
-				if s.reading && strings.ContainsAny(node.Text, "{}") && isBareWWWLink(node, node.Marks, block.cell) {
+				if s.selecting && s.reading && strings.ContainsAny(node.Text, "{}") && isBareWWWLink(node, node.Marks, block.cell) {
 					s.www = append(s.www, node)
 				}
 				s.verbatim(node.Text)
@@ -183,13 +199,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 		}
 	}
 	s.endLine()
-	writing := formulaWriting{spaced: s.spaced, explicitWWW: s.explicitWWW}
-	for _, brace := range s.braces {
-		if brace.escaped {
-			writing.escaped = append(writing.escaped, brace.textBrace)
-		}
-	}
-	return writing
+	return s
 }
 
 // withFormulaBoundaries is nodes, as formulaBoundaries takes them, with each formula's `\text{`
@@ -207,10 +217,19 @@ func withFormulaBoundaries(nodes []*Node, block boundaryBlock) ([]*Node, bool) {
 	return out, true
 }
 
-// spacedFormula is formula with a space written before each `{` of its source at offsets.
+// spacedFormula is formula with a space written before each `{` of its source at offsets, which
+// closeHeld records from the top of the scan's stack down, the last first.
 func spacedFormula(formula *Node, offsets []int) *Node {
 	slices.Reverse(offsets)
-	source := MathSource(formula)
+	return &Node{Type: formula.Type, Attrs: formula.Attrs, Marks: formula.Marks, Children: mathText(spacedAt(MathSource(formula), offsets))}
+}
+
+// spacedAt is source with a space written before the byte at each of offsets, which are in
+// ascending order; source itself where offsets is empty.
+func spacedAt(source string, offsets []int) string {
+	if len(offsets) == 0 {
+		return source
+	}
 	var out strings.Builder
 	out.Grow(len(source) + len(offsets))
 	written := 0
@@ -220,7 +239,7 @@ func spacedFormula(formula *Node, offsets []int) *Node {
 		written = at
 	}
 	out.WriteString(source[written:])
-	return &Node{Type: formula.Type, Attrs: formula.Attrs, Marks: formula.Marks, Children: mathText(out.String())}
+	return out.String()
 }
 
 // opensTextGroupIn reports whether a formula among nodes holds a `\text{`, which only a line
@@ -320,19 +339,27 @@ func (s *boundaryScan) verbatim(value string) {
 }
 
 // formula reads the source of formula, nodes[index]: its own braces pair among themselves first,
-// and each `\text{` group it leaves open is held where the dollar scan holds it and Read keeps
-// the source in canonical form (canonicalFormula).
+// and each `\text{` group it leaves open (unclosedTextGroups) is held where Read keeps the source
+// in canonical form (canonicalFormula): where each of its children is a text under no mark.
 func (s *boundaryScan) formula(index int, formula *Node) {
 	source := MathSource(formula)
 	if source == "" {
 		return
 	}
 	s.reading = true
-	own := 0
+	s.held = s.held[:0]
+	if plainFormula(formula) {
+		s.held = unclosedTextGroups(source, s.held)
+	}
+	held, own := s.held, 0
 	textGroupBraces(source, false, func(at int, char byte) {
 		switch {
 		case char == '{':
-			s.stack = append(s.stack, boundaryOpener{formula: index, at: at, first: -1, last: -1})
+			opener := boundaryOpener{formula: index, at: at, first: -1, last: -1}
+			if len(held) > 0 && held[0] == at {
+				opener.held, held = true, held[1:]
+			}
+			s.stack = append(s.stack, opener)
 			own++
 		case own > 0:
 			s.stack = s.stack[:len(s.stack)-1]
@@ -341,15 +368,17 @@ func (s *boundaryScan) formula(index int, formula *Node) {
 			s.close(textBrace{})
 		}
 	})
+}
+
+// plainFormula reports whether each child of formula is a text under no mark, the only source Read
+// puts in canonical form (canonicalFormula).
+func plainFormula(formula *Node) bool {
 	for _, child := range formula.Children {
 		if child.Type != "text" || len(child.Marks) != 0 {
-			return
+			return false
 		}
 	}
-	for top := len(s.stack) - own; top < len(s.stack); top++ {
-		opener := &s.stack[top]
-		opener.held = opensTextGroup(source, opener.at) && !oddBackslashesBefore(source, opener.at-len(`\text`))
-	}
+	return true
 }
 
 // open reads a `{` of no formula's source.
@@ -363,10 +392,10 @@ func (s *boundaryScan) close(brace textBrace) {
 	top := len(s.stack) - 1
 	if top >= 0 && s.stack[top].held {
 		for _, link := range s.www {
-			if s.explicitWWW == nil {
-				s.explicitWWW = make(map[*Node]bool)
+			if s.selected == nil {
+				s.selected = make(map[*Node]bool)
 			}
-			s.explicitWWW[link] = true
+			s.selected[link] = true
 		}
 		s.www = s.www[:0]
 	}
@@ -430,35 +459,40 @@ func (s *boundaryScan) endLine() {
 	s.www = s.www[:0]
 }
 
-// comparableInlineSource gives a canonical source a context-independent comparison spelling.
-// Only an unclosed, entered `\text{` opener gains a space, as formulaBoundaries may write it.
-// Comparing both sides this way keeps a source still being typed when a concurrent edit adds or
-// removes the later completing brace. Complete held groups and every other source byte still
-// compare exactly.
+// comparableInlineSource gives a canonical source a context-independent comparison spelling: each
+// `\text{` group it leaves open (unclosedTextGroups), the only groups formulaBoundaries writes
+// apart, written `\text {`. Comparing both sides this way keeps a source still being typed when a
+// concurrent edit adds or removes the later completing brace. Complete held groups and every
+// other source byte still compare exactly.
 func comparableInlineSource(source string) string {
+	return spacedAt(source, unclosedTextGroups(source, nil))
+}
+
+// unclosedTextGroups is offsets followed by the offset in source of each `{` that opens a `\text{`
+// group source leaves open, in ascending order: a `{` no later `}` of source closes, as
+// textGroupBraces pairs them, after a `\text` no odd run of backslashes before it makes text. The
+// dollar scan holds each such group past the formula's closing dollar to a `}` later on its line
+// (heldTextGroups, closingDollar). It reads into the capacity of offsets, so a caller that reuses
+// offsets allocates nothing for it.
+func unclosedTextGroups(source string, offsets []int) []int {
 	if !strings.Contains(source, `\text{`) {
-		return source
+		return offsets
 	}
-	var pending []int
+	from := len(offsets)
 	textGroupBraces(source, false, func(at int, char byte) {
-		if char == '{' {
-			pending = append(pending, at)
-		} else if len(pending) > 0 {
-			pending = pending[:len(pending)-1]
+		switch {
+		case char == '{':
+			offsets = append(offsets, at)
+		case len(offsets) > from:
+			offsets = offsets[:len(offsets)-1]
 		}
 	})
-	var out strings.Builder
-	written := 0
-	for _, at := range pending {
+	kept := from
+	for _, at := range offsets[from:] {
 		if opensTextGroup(source, at) && !oddBackslashesBefore(source, at-len(`\text`)) {
-			out.WriteString(source[written:at])
-			out.WriteByte(' ')
-			written = at
+			offsets[kept] = at
+			kept++
 		}
 	}
-	if written == 0 {
-		return source
-	}
-	out.WriteString(source[written:])
-	return out.String()
+	return offsets[:kept]
 }

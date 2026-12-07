@@ -189,9 +189,9 @@ type runSpelling struct {
 	flanking                              bool
 	bareEmails                            bool
 	pairBackslash, tildeBackslash         bool
-	// boundaries selects brace-bearing www links whose destination must be written so the Go
-	// and browser boundary scans see the same bytes (boundaryWWWNodes).
-	boundaries *formulaWriting
+	// explicitWWW is each brace-bearing www link written as an explicit link, so that the Go and
+	// browser boundary scans see the same bytes (boundaryWWWNodes).
+	explicitWWW map[*Node]bool
 }
 
 // markOrder is the order writeInlineNodes opens a text's marks in, after those written open before
@@ -242,7 +242,7 @@ func runSpellings(needs runNeeds) []runSpelling {
 				if dotted && !needs.dots {
 					break
 				}
-				for _, url := range []runSpelling{{}, {angleURLs: true}, {schemeColons: true}, {ats: true},
+				for at, url := range []runSpelling{{}, {angleURLs: true}, {schemeColons: true}, {ats: true},
 					{schemeColons: true, ats: true}, {angleURLs: true, schemeColons: true}, {angleURLs: true, ats: true},
 					{angleURLs: true, schemeColons: true, ats: true}} {
 					if url.angleURLs && !needs.bareURL || url.schemeColons && !needs.colons || url.ats && !ats {
@@ -250,11 +250,14 @@ func runSpellings(needs runNeeds) []runSpelling {
 					}
 					url.wwwDots, url.order, url.bareEmails = dotted, order, bareEmails
 					for _, delimiters := range escapes {
+						// The first of these spellings, undotted, its marks in the written order and its
+						// delimiters as ruled, is lead, which is written before them.
+						if at == 0 && !dotted && order == marksAsWritten && delimiters == delimitersAsRuled {
+							continue
+						}
 						spelling := url
 						spelling.escapes = delimiters
-						if spelling != lead {
-							spellings = append(spellings, spelling)
-						}
+						spellings = append(spellings, spelling)
 					}
 				}
 			}
@@ -499,7 +502,7 @@ func writesBareEmail(nodes []*Node) bool {
 }
 
 func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
-	marks := writtenMarks(node, escapePipes, wwwBare && (spelling.boundaries == nil || !spelling.boundaries.explicitWWW[node]))
+	marks := writtenMarks(node, escapePipes, wwwBare && !spelling.explicitWWW[node])
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}

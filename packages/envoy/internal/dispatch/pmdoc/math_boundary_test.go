@@ -52,9 +52,11 @@ func mathBoundaryRows(t *testing.T) []mathBoundaryRow {
 	keep("complete held group with verb", doc(para(formula(`\text{\verb|$|}`), text("}"))), "$\\text{\\verb|$|}$}\n")
 	hardbreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
 	keep("real line ending", doc(para(formula(`\text{a`), hardbreak, text("}"))), "$\\text{a$\\\n}\n")
-	// The browser's writer writes the line ending of a hard break right before raw HTML as a space,
-	// so that the HTML stays inline: the HTML's `}` stands on the formula's line, and the hard
-	// break becomes the text `\ `.
+	// The two rows below hold a hard break before inline HTML, which the browser's spelling of each
+	// reads back as the text `\ `: its writer writes the break's line ending right before the HTML
+	// as a space, so that the HTML stays inline, and the HTML's `}` then stands on the formula's
+	// line. Go writes no spelling of the comment's row. A change that makes both writers keep a
+	// hard break before inline HTML updates these two rows.
 	afterBreak := func(value string) (tree, browserCanonical *Node) {
 		html := &Node{Type: "html", Attrs: Attrs{"value": value}}
 		return doc(para(formula(`\text{a`), hardbreak, html)), doc(para(formula(`\text {a`), text(`\ `), html))
@@ -180,18 +182,19 @@ func TestMathHeldTextGroupBoundariesReadBack(t *testing.T) {
 func TestMathSoftBreakKeepsTheFormulaBoundaryOnItsLine(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
+	// spellings is Go's spelling of each named row's tree with a soft break after its formula.
+	spellings := map[string]string{
+		"later formula":       "$\\text {a$  $}$\n",
+		"prose after formula": "$\\text{a$  after \\} text.\n",
+	}
 	for _, row := range mathBoundaryRows(t) {
-		if row.name != "later formula" && row.name != "prose after formula" {
+		want, named := spellings[row.name]
+		if !named {
 			continue
 		}
+		delete(spellings, row.name)
 		tree := cloneNode(row.tree)
 		tree.Children[0].Children = append(tree.Children[0].Children[:1], append([]*Node{{Type: "hardbreak", Attrs: Attrs{"isInline": true}}}, tree.Children[0].Children[1:]...)...)
-		want := row.written
-		if row.name == "later formula" {
-			want = "$\\text {a$  $}$\n"
-		} else {
-			want = "$\\text{a$  after \\} text.\n"
-		}
 		written, err := Render(tree)
 		if err != nil || written != want {
 			t.Fatalf("%s soft break = %q, %v; want %q", row.name, written, err, want)
@@ -207,6 +210,9 @@ func TestMathSoftBreakKeepsTheFormulaBoundaryOnItsLine(t *testing.T) {
 			}
 			tree = back
 		}
+	}
+	for name := range spellings {
+		t.Errorf("no boundary row is named %q", name)
 	}
 }
 

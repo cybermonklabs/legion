@@ -778,11 +778,12 @@ func flattenedTextSize(doc *Node) (units, bytes int) {
 // one-word edit allocated (sjawhar/legion#2522). links says to record the URL and title of each
 // link's units (flattenedText.links), which only a quote's reading needs.
 //
-// An inline formula's source carries no mark: the marks around the formula are the formula's own
-// (markRuns). So its source's units, and the gap written on each side of the source, whose
-// position lies inside the formula, are read under the formula's marks: a quote that spells a link
-// or a bold span around a formula spells it over the formula's units too, as over the text beside
-// it, and the document's units carry the same markup.
+// An inline formula's source carries no mark: the marks around the formula are the formula's own,
+// and the walk reads the formula as one run under them (markRuns). So its source's units, and the
+// gap written on each side of the source, whose position lies inside the formula, are read under
+// the formula's marks: a quote that spells a link or a bold span around a formula spells it over
+// the formula's units too, as over the text beside it, and the document's units carry the same
+// markup.
 func buildFlattenedText(doc *Node, links bool) flattenedText {
 	units, bytes := flattenedTextSize(doc)
 	var out strings.Builder
@@ -791,32 +792,25 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 	marks := make([]inlineMarkup, 0, units)
 	var linked []linkedUnits
 	lastEnd := -1
-	// formula is the inline formula the walk is in until formulaEnd, and lastFormula the one whose
-	// source the last text written was, nil where that text stands in no formula.
-	var formula, lastFormula *Node
-	formulaEnd := -1
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
-		if node.Type == "math_inline" {
-			formula, formulaEnd = node, end
-			return true
-		}
-		if node.Type != "text" {
-			return true
-		}
-		carrier := node
-		inFormula := pos < formulaEnd
-		if inFormula {
-			carrier = formula
+	// lastFormula is the formula whose source the last run written was, nil where that run was a
+	// text.
+	var lastFormula *Node
+	markRuns(doc, func(node *Node, text string, pos, end int) bool {
+		formula := node.Type == "math_inline"
+		if formula {
+			// A formula holding no text node writes neither a unit nor a gap. The units of one
+			// that does stand inside it, after its opening token and before its closing one.
+			if len(node.Children) == 0 {
+				return true
+			}
+			pos, end = pos+1, end-1
 		}
 		if lastEnd >= 0 && lastEnd != pos {
-			// The gap stands at lastEnd: inside the formula the last text was the source of, or
-			// at the start of the formula this text is the source of.
-			var gapFormula *Node
-			switch {
-			case lastFormula != nil:
-				gapFormula = lastFormula
-			case inFormula && lastEnd == pos-1:
-				gapFormula = formula
+			// The gap stands at lastEnd: inside the formula the last run was the source of, or at
+			// the start of the formula this run is the source of.
+			gapFormula := lastFormula
+			if gapFormula == nil && formula && lastEnd == pos-1 {
+				gapFormula = node
 			}
 			var gap inlineMarkup
 			if gapFormula != nil {
@@ -829,11 +823,11 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 				linked = append(linked, linkedUnits{from: len(positions) - 1, to: len(positions), link: linkOf(gapFormula.Marks)})
 			}
 		}
-		markup := nodeInlineMarkup(carrier)
+		markup := nodeInlineMarkup(node)
 		from := len(positions)
 		// A quote is matched against the text every read serves, so a browser's U+0000 is U+FFFD
 		// here too; both are one UTF-16 unit, so no position moves.
-		for _, char := range nulAsReplacement(node.Text) {
+		for _, char := range nulAsReplacement(text) {
 			out.WriteRune(char)
 			width := 1
 			if char > 0xffff {
@@ -846,12 +840,11 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 			pos += width
 		}
 		if links && markup&inlineMarkupLink != 0 {
-			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(carrier.Marks)})
+			linked = append(linked, linkedUnits{from: from, to: len(positions), link: linkOf(node.Marks)})
 		}
-		lastEnd = end
-		lastFormula = nil
-		if inFormula {
-			lastFormula = formula
+		lastEnd, lastFormula = end, nil
+		if formula {
+			lastFormula = node
 		}
 		return true
 	})
@@ -2000,10 +1993,10 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, formula *yFor
 	return pos - start, nil
 }
 
-// yContextualFormulaSources is the sources Read gives the formulas of textblock. Only a
-// textblock holding a formula with a `\text{` candidate needs the sibling-context read.
+// yContextualFormulaSources is the sources Read gives the formulas of textblock, by the element
+// each formula is read from. Only a textblock holding a formula Read keeps with a `\text{`
+// candidate needs the sibling-context read.
 func yContextualFormulaSources(textblock *crdt.YXmlElement, cell bool, depth int) (map[*crdt.YXmlElement]string, error) {
-	var formulas []*crdt.YXmlElement
 	contextual := false
 	for _, child := range textblock.Children() {
 		element, ok := child.(*crdt.YXmlElement)
@@ -2014,25 +2007,22 @@ func yContextualFormulaSources(textblock *crdt.YXmlElement, cell bool, depth int
 		if err != nil {
 			return nil, err
 		}
-		if active.Load().dropsFormula(source) {
-			continue
-		}
-		formulas = append(formulas, element)
-		contextual = contextual || strings.Contains(source, `\text{`)
+		contextual = contextual || !active.Load().dropsFormula(source) && strings.Contains(source, `\text{`)
 	}
 	if !contextual {
 		return nil, nil
 	}
-	read, err := readElement(textblock, readTextInTransaction, depth, false, cell)
+	var formulas []*crdt.YXmlElement
+	read, err := readElement(textblock, readTextInTransaction, depth, false, cell, &formulas)
 	if err != nil {
 		return nil, err
 	}
+	// The read gives the element of each formula it reads, in the order of its children.
 	sources := make(map[*crdt.YXmlElement]string, len(formulas))
-	index := 0
 	for _, node := range read.Children {
 		if node.Type == "math_inline" {
-			sources[formulas[index]] = MathSource(node)
-			index++
+			sources[formulas[0]] = MathSource(node)
+			formulas = formulas[1:]
 		}
 	}
 	return sources, nil

@@ -26,7 +26,7 @@ import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schem
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
-import { mathCreatable, withoutEmptyInlineMath } from "./math.js";
+import { mathCreatable, withoutEmptyInlineMath, withTextGroupSoftBreaksAsSpaces } from "./math.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
@@ -209,7 +209,7 @@ export async function createHeadlessProof(
   ) as unknown as (doc: ProseMirrorNode) => string;
   const serializeMarkdown = (doc: ProseMirrorNode): string => {
     currentDoc = doc;
-    return serializer(withoutEmptyInlineMath(doc));
+    return serializer(withTextGroupSoftBreaksAsSpaces(withoutEmptyInlineMath(doc)));
   };
 
   return { schema, parseMarkdown, serializeMarkdown };
