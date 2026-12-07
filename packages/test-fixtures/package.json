@@ -73,6 +73,10 @@
       "types": "./src/refused-port.ts",
       "bun": "./src/refused-port.ts"
     },
+    "./role-publishers-live": {
+      "types": "./src/role-publishers-live.ts",
+      "bun": "./src/role-publishers-live.ts"
+    },
     "./row-deadline": {
       "types": "./src/row-deadline.ts",
       "bun": "./src/row-deadline.ts"

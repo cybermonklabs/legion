@@ -31,8 +31,8 @@ export interface LegionClaimHost {
    * to this one once the claim lands. It is the boot's last step and runs after `claims/ready`
    * has answered, at the session's first turn (`onFirstTurn`) or at the bound, whichever comes
    * first — at once where the turn started while ready was still being retried. Throws when the
-   * role cannot be held, which is logged and stops the session; a claim the listener answered
-   * 503 is claimed again instead (`claimRoleAtFirstTurn`). */
+   * role cannot be held, which is logged and stops the session; a claim the listener asks for
+   * again (`listenerAskedToClaimAgain`) is claimed again instead (`claimRoleAtFirstTurn`). */
   readonly claimRole: (role: string, replaces?: string) => Promise<void>;
   /** Hands the host `started`, the signal to call once the session's first turn has started —
    * whatever started it: the daemon's task, a card, a reminder. It is called as soon as
@@ -65,16 +65,16 @@ export interface LegionClaimHost {
    *  program's own record of when it acted rather than a clock of its own (`ClaimStep`,
    *  `claimStepRecord` below). Unset in production. */
   readonly recordClaimStep?: ((step: ClaimStep) => void) | undefined;
-  /** The first wait before the role is claimed again after the listener answered the claim 503,
-   * doubled at each retry up to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`. Unset, `ROLE_CLAIM_RETRY_FIRST_DELAY_MS`;
-   * a test sets it short. */
+  /** The first wait before the role is claimed again after the listener asked for the claim again
+   * (`listenerAskedToClaimAgain`), doubled at each retry up to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`.
+   * Unset, `ROLE_CLAIM_RETRY_FIRST_DELAY_MS`; a test sets it short. */
   readonly roleClaimRetryFirstDelayMs?: number;
   /** Aborts when the host stops: the deferred claim's bound is cleared and no claim is made
-   *  from then on, a claim the listener answered 503 is not made again after it, a refused
-   *  `claims/register` is not said, and a failed `claims/ready` at the boot is neither said nor
-   *  sent again (`callReadyWithRetry`). A role regain from then on writes nothing: a regain that
-   *  starts after the abort sends no `claims/ready`, and a regain whose `claims/ready` answers
-   *  after it writes no line, whether that ready passed or failed. */
+   *  from then on, a claim the listener asked for again (`listenerAskedToClaimAgain`) is not made
+   *  again after it, a refused `claims/register` is not said, and a failed `claims/ready` at the
+   *  boot is neither said nor sent again (`callReadyWithRetry`). A role regain from then on writes
+   *  nothing: a regain that starts after the abort sends no `claims/ready`, and a regain whose
+   *  `claims/ready` answers after it writes no line, whether that ready passed or failed. */
   readonly signal?: AbortSignal;
   /** Sets the one hook the Envoy heartbeat runs after it re-establishes this session as a role's
    * holder, with why it did (`reclaimed`, `reregistered`). */
@@ -116,7 +116,8 @@ export interface LegionClaimBoot {
   /** Settles once that step has run — the role claimed, or the refusal logged and the session
    * stopped — and at once for a boot that stopped before it ever reached the step. It never
    * rejects: a claim the listener refuses is the host's `stop`, not this promise's failure, and a
-   * claim it answered 503 is claimed again until it lands or is refused. */
+   * claim it asks for again (`listenerAskedToClaimAgain`) is claimed again until it lands or is
+   * refused. */
   readonly claimed: Promise<void>;
 }
 
@@ -420,11 +421,12 @@ export const STREAM_REFUSED_CODE = "stream_refused";
 
 /**
  * Whether `error` is the listener asking for a role claim again: an `EnvoyApiError` whose status is
- * 503, or 409 whose body carries the stream's refusal code (`STREAM_REFUSED_CODE`). A 409
- * that names a holder is a claim not granted, which envoy-client's `setRole` reads itself, and any
- * other is a refusal. It is read by its name, status and body, not by class, because it crosses
- * plugin bundles: pi-envoy throws it from its own copy of envoy-client, behind the role-claim
- * bridge, and pi-legion runs this boot from another copy.
+ * 503, or 409 whose `code`, the one the Envoy client read from the listener's error JSON, is the
+ * stream's refusal code (`STREAM_REFUSED_CODE`). A 409 that names a holder is a claim not granted,
+ * which envoy-client's `setRole` reads itself, and any other is a refusal. It is read by its name,
+ * status and code, not by class, because it crosses plugin bundles: pi-envoy throws it from its
+ * own copy of envoy-client, behind the role-claim bridge, and pi-legion runs this boot from
+ * another copy. The error's words are for a person and are not read.
  */
 export function listenerAskedToClaimAgain(error: unknown): boolean {
   return claimAgainStatus(error) !== undefined;
@@ -439,26 +441,9 @@ function claimAgainStatus(error: unknown): 503 | 409 | undefined {
   const { details } = error;
   if (typeof details !== "object" || details === null || !("status" in details)) return undefined;
   if (details.status === 503) return 503;
-  if (details.status !== 409 || !("responseBody" in details)) return undefined;
-  return typeof details.responseBody === "string" && streamRefused(details.responseBody)
-    ? 409
-    : undefined;
-}
-
-/** Whether `body`, an answer's body as it came, is the listener's error JSON carrying the stream's
- * refusal code. The error's words are for a person and are not read. */
-function streamRefused(body: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(body);
-    return (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "code" in parsed &&
-      parsed.code === STREAM_REFUSED_CODE
-    );
-  } catch {
-    return false;
-  }
+  if (details.status !== 409) return undefined;
+  const { code } = error as Error & { readonly code?: unknown };
+  return code === STREAM_REFUSED_CODE ? 409 : undefined;
 }
 
 /** The `code` of a listener's 503 to a role claim that landed and stands, whose handover of the

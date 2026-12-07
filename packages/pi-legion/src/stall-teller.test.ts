@@ -1019,7 +1019,8 @@ function resendEnded(rig: TellerRig, ending: string): Promise<unknown> {
   );
 }
 
-const GIVEN_UP = "it was given up after 4 sends";
+/** The words every give-up line of the re-sends holds, whatever counts it names. */
+const GIVEN_UP = "it was given up after";
 
 test("a stall notice rate limited by the listener is sent again under its key after the wait", async () => {
   const rig = tellerRig({ waits: "at-once" });
@@ -1062,10 +1063,34 @@ test("a stall notice rate limited 4 times is sent 4 times and then given up", as
   for (const input of rig.published) expect(input).toEqual(rig.published[0] as PublishInput);
   expect(rig.waits.map((wait) => wait.ms)).toEqual([2 * SECOND, 3 * SECOND, 5 * SECOND]);
   expect(rig.warnings.filter((line) => line.message.includes(GIVEN_UP))).toHaveLength(1);
-  expect(rig.warnings.at(-1)?.message).toContain(GIVEN_UP);
+  expect(rig.warnings.at(-1)?.message).toBe(
+    "legion: the listener refused the stall notice for this session's send rate 4 times; it was given up after 4 sends"
+  );
   expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
     evidenceWritten: true,
     ownerTold: false,
+  });
+});
+
+// The give-up counts refusals for the send rate alone, and a failure of another kind between them
+// is sent again as well: the line names both counts as the re-sends made them, so a reader of the
+// line is not told 4 sends where 5 went out.
+test("the give-up line names the notice's send-rate refusals and every send it made, a failure of another kind among them", async () => {
+  const rig = tellerRig({ waits: "at-once" });
+  rig.failures.push(
+    listenerAnswered(503, { error: BROKER_DOWN }),
+    ...[2, 3, 5, 7].map(senderRateLimited)
+  );
+  await rig.teller.tellOverdue(evidenceOf());
+  await resendEnded(rig, GIVEN_UP);
+
+  expect(rig.published).toHaveLength(5);
+  expect(rig.waits.map((wait) => wait.ms)).toEqual([SECOND, 2 * SECOND, 3 * SECOND, 5 * SECOND]);
+  expect(rig.warnings.filter((line) => line.message.includes(GIVEN_UP))).toHaveLength(1);
+  expect(rig.warnings.at(-1)).toEqual({
+    message:
+      "legion: the listener refused the stall notice for this session's send rate 4 times; it was given up after 5 sends",
+    context: expect.objectContaining({ sends: 5 }),
   });
 });
 
