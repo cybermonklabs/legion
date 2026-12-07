@@ -78,33 +78,40 @@ const rateReadingStarts = "github rate reading: reading the GitHub rate counters
 // tlsTimeouts is the record the daemon writes to its standard error when a call meets `net/http:
 // TLS handshake timeout` (tlstimeout.Recorder.Record) through its GitHub REST client
 // (countingTokens), its agent-secrets login's client (secretsBrokerClient), or a client
-// cipherclient.HTTPClient makes once daemonBrokerClient has handed it to RecordBrokerTLSTimeouts:
+// cipherclient.HTTPClient makes once daemonBrokerClient has set its transport:
 // its Dispatch credential's trade at the secrets broker, and its machine identity's own exchange.
 // It writes the host, the phases of a fresh Go handshake and a curl handshake to it, this
 // process's CPU and the cgroup's, at most once a minute. Its curl starts through
 // procgroup.NoReaper: the daemon reaps no child it did not start. The Dispatch client records
 // none: its own 10 s bound on each request (dispatch's requestTimeout) ends a call before
 // http.DefaultTransport's 10 s handshake timer, which starts only once the connection is made,
-// could. A test replaces it.
+// could. Tests supply a recorder through tlsSettings instead of replacing this one.
 var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Start: procgroup.NoReaper}
 
-// tlsHandshakeBound is the TLS handshake bound of the transport the daemon's clients that record a
-// handshake timeout send over (tlsTimeoutBase). Zero, which production never changes, is
-// http.DefaultTransport itself and its 10 s. Only the tests of the record set it, beside
-// tlsTimeouts and as serially as that (swapTLSTimeouts), so the handshake their silent host never
-// answers ends in a fraction of a second rather than in 10 s.
-var tlsHandshakeBound time.Duration
+// tlsSettings are the TLS recorder and handshake bound for one client's transport. The zero
+// value records through tlsTimeouts over http.DefaultTransport, with its production 10 s bound.
+// A test supplies both values for its own clients; it never changes another daemon's settings.
+type tlsSettings struct {
+	timeouts       *tlstimeout.Recorder
+	handshakeBound time.Duration
+}
 
-// tlsTimeoutBase is the transport each client of the daemon that records a TLS handshake timeout
-// (tlsTimeouts) sends over: http.DefaultTransport, or, where a test set tlsHandshakeBound, a clone
-// of it whose handshake ends at that bound and which differs from it in nothing else.
-func tlsTimeoutBase() http.RoundTripper {
-	if tlsHandshakeBound == 0 {
+// base is http.DefaultTransport unless this client's handshake bound was overridden.
+func (s tlsSettings) base() http.RoundTripper {
+	if s.handshakeBound == 0 {
 		return http.DefaultTransport
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.TLSHandshakeTimeout = tlsHandshakeBound
+	base.TLSHandshakeTimeout = s.handshakeBound
 	return base
+}
+
+func (s tlsSettings) transport() http.RoundTripper {
+	recorder := s.timeouts
+	if recorder == nil {
+		recorder = tlsTimeouts
+	}
+	return tlstimeout.Transport(s.base(), recorder)
 }
 
 // countingTokens is the daemon's own token manager for apps at the GitHub root githubAPI (empty is
@@ -112,13 +119,13 @@ func tlsTimeoutBase() http.RoundTripper {
 // counter's transport (githubrest.SetTransport), the manager calls GitHub with that same client
 // (githubrest.HTTPClient), and it tells the counter each installation token it is given. So every
 // call the daemon makes with an installation token, the manager's own and every workflow read's,
-// counts on that installation. The counter's transport sends over tlsTimeoutBase, which is
-// http.DefaultTransport in production, with a record of each TLS handshake timeout it meets
-// (tlsTimeouts). The caller owns the transport from then on, and gives it back with
+// counts on that installation. The counter's transport sends over tls's base transport, which is
+// http.DefaultTransport in production, with a record of each TLS handshake timeout it meets.
+// The caller owns the transport from then on, and gives it back with
 // githubrest.SetTransport(nil) when the manager's workflow ends.
-func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
+func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger, tls tlsSettings) (*appauth.Manager, *githubrate.Counter) {
 	counter := githubrate.NewCounter()
-	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(tlsTimeoutBase(), tlsTimeouts)))
+	githubrest.SetTransport(counter.Transport(tls.transport()))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
 }

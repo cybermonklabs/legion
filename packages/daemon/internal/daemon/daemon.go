@@ -189,8 +189,9 @@ type overrides struct {
 	clock supervise.Clock
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
-	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
-	// nkey seed is read from when the configuration names no file; nil is the process's.
+	// environ is the environment the plugin gate and provider keys run under, the NATS nkey
+	// seed is read from when the configuration names no file, and the clone credential fix-up's
+	// git inherits; nil is the process's.
 	environ []string
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
@@ -267,6 +268,10 @@ type overrides struct {
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them, so it waits out
 	// milliseconds rather than 95 s.
 	storeOpenRetry *bootprobe.Retry
+	// readinessRetry is the policy of this daemon's NATS and Dispatch readiness probes,
+	// including its credential trade and whoami; nil is the production readinessRetry.
+	// A test shortens the waits on its own daemon, not on the process.
+	readinessRetry *bootprobe.Retry
 	// storeOpenAttempt bounds each of the boot's attempts to open the store; zero is the
 	// production storeOpenAttempt. A test whose database takes a connection and never answers it
 	// shortens it, so that attempt ends in milliseconds rather than 10 s.
@@ -514,6 +519,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	retry := readinessRetry
+	if o.readinessRetry != nil {
+		retry = *o.readinessRetry
+	}
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -548,7 +557,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
-	}, log)
+	}, retry, log)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its Dispatch credential", "project", cfg.Project)
@@ -837,7 +846,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st.Close()
 			return err
 		}
-		if err := reconfigureCloneCredential(boot, cfg, plan.tools, log); err != nil {
+		if err := reconfigureCloneCredential(boot, cfg, plan.tools, o.environ, log); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
@@ -958,13 +967,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			cancelRepairing()
 		}
 		if err == nil {
-			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+			err = bootprobe.Run(probing, "connect Envoy NATS", retry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, bootTimeout, plan.nats.credential.WaitsOut))
 		}
 		if err == nil {
-			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
+			err = bootprobe.Run(probing, "list Dispatch issues for admission", retry, log,
 				readinessAttempt(workflow.reconcile, admissionReconcileBound, dispatch.Unreachable))
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
@@ -975,7 +984,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// catch-up that would never end. The durable consumers start only after it, so no live
 		// fact meets a root still held.
 		if err == nil {
-			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
+			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", retry, log,
 				readinessAttempt(workflow.catchUpAwaiting, catchUpAttemptBound, dispatch.Unreachable))
 		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
@@ -1273,10 +1282,11 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // (renewDispatchCredential). Those reads and the first trade are boot's alone, never
 // `legion config check`'s (readBoot; dispatch://INFRA-4425 R1).
 //
-// The first trade runs here, at the boot gate's pacing (readinessRetry): a refusal no retry cures
-// (cipherclient.RefusedError.Permanent) refuses the boot in the broker's words, and any other
-// failure is logged and tried again. Then Dispatch's reading of the token, GET /api/v1/whoami,
-// waited out as the boot waits out a Dispatch that does not answer (dispatch.Unreachable), must
+// The first trade runs here, at this daemon's boot gate pacing (retry, readinessRetry in
+// production): a refusal no retry cures (cipherclient.RefusedError.Permanent) refuses the boot in
+// the broker's words, and any other failure is logged and tried again. Then Dispatch's reading of
+// the token, GET /api/v1/whoami, waited out as the boot waits out a Dispatch that does not answer
+// (dispatch.Unreachable), must
 // name the daemon's session, its project and a person (checkDaemonCaller). After boot, a failed
 // trade is a failed Dispatch call that sent nothing (dispatch.TransientError), which the outbox
 // waits out as it waits out a Dispatch outage.
@@ -1287,7 +1297,7 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // The transition token dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition)
 // is never this credential: it is the sandbox runtime's alone, for a launch into a pod built before
 // the setting.
-func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, retry bootprobe.Retry, log *slog.Logger) (http.RoundTripper, error) {
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, nil
@@ -1295,13 +1305,13 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 		log.Info(dispatchCredentialLine, "credential", "file", "file", cfg.DispatchTokenFile)
 		return dispatch.BearerTransport(dispatchToken, http.DefaultTransport), nil
 	}
-	client, broker, err := daemonBrokerClient(cfg, getenv, log)
+	client, broker, err := daemonBrokerClient(cfg, getenv, log, tlsSettings{})
 	if err != nil {
 		return nil, err
 	}
 	session := dispatch.DaemonSession(cfg.Project)
 	var held *cipherclient.Token
-	err = bootprobe.Run(ctx, "daemon's Dispatch credential trade", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.Run(ctx, "daemon's Dispatch credential trade", retry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
 		held, err = client.Token(ctx)
 		return err
@@ -1312,7 +1322,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 	transport := cipherclient.NewTokenTransport(client, http.DefaultTransport)
 	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
 	var caller dispatch.Caller
-	err = bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
+	err = bootprobe.Run(ctx, "Dispatch whoami of the daemon's credential", retry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
 		caller, err = daemonDispatch.Whoami(ctx)
 		return err
@@ -1381,11 +1391,11 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 // variables the identity it names reads (MachineIdentity's own words), and AGENT_SECRETS_URL.
 //
 // Before it reads the identity it has every client cipherclient.HTTPClient makes in the process
-// record each TLS handshake timeout it meets (RecordBrokerTLSTimeouts, tlsTimeouts): the client the
+// record each TLS handshake timeout it meets through tls's transport: the client the
 // trade sends over, and those MachineIdentity hands a pool or github-actions identity for its own
 // exchange.
-func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
-	RecordBrokerTLSTimeouts(tlsTimeouts)
+func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog.Logger, tls tlsSettings) (*cipherclient.Client, cipheraddr.Address, error) {
+	cipherclient.SetTransport(tls.transport())
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("dispatch_token_broker is set, so the daemon trades its own pod identity for its Dispatch credential: %w", err)
@@ -1414,17 +1424,16 @@ func daemonBrokerClient(cfg config.Config, getenv func(string) string, log *slog
 }
 
 // RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
-// on send over tlsTimeoutBase, which is http.DefaultTransport in production, with a record of each
-// TLS handshake timeout it meets (r), which hands the call the transport's own error, so the call
-// fails as it would without it (cipherclient.SetTransport). Those clients are a trade's at the
-// secrets broker and the ones cipherclient.MachineIdentity hands its pool and github-actions
-// identities for their exchanges, so a caller calls it before it reads its identity. The two
-// processes of legion that trade at the broker call it: the daemon, for its Dispatch credential
-// (daemonBrokerClient, with tlsTimeouts), and `legion controller start`, for its check of the
-// controller's (cmd/legion's controllerDispatchBroker); every other process of legion keeps
-// cipherclient's default.
+// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// which hands the call the transport's own error, so the call fails as it would without it
+// (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
+// cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
+// so a caller calls it before it reads its identity. `legion controller start` calls it for its
+// credential check (cmd/legion's controllerDispatchBroker). The daemon sets the same transport
+// through its own tlsSettings before reading its identity (daemonBrokerClient); every other
+// process of legion keeps cipherclient's default.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
-	cipherclient.SetTransport(tlstimeout.Transport(tlsTimeoutBase(), r))
+	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures
@@ -1978,7 +1987,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		return err
 	}
 	if p.newRuntime == nil {
-		env, err := gateEnvironment(os.Environ(), cfg.StateDir, providerEnvDir, cfg.Runtime.Tmux)
+		env, err := gateEnvironment(o.environment(), cfg.StateDir, providerEnvDir, cfg.Runtime.Tmux)
 		if err != nil {
 			return err
 		}
@@ -2211,7 +2220,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
 // outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
 // is nothing to do: provisioning writes the helper into a clone it makes.
-func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, log *slog.Logger) error {
+func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, environ []string, log *slog.Logger) error {
 	if tools == nil {
 		return nil
 	}
@@ -2220,7 +2229,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), clone.Clone)
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunnerIn(procgroup.NoReaper, environ, workspace.CommandTimeout, tools), clone.Clone)
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}

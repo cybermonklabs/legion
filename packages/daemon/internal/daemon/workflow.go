@@ -864,7 +864,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log, tlsSettings{})
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}

@@ -26,7 +26,7 @@ go test starts no parallel test until every serial one has run, so a serial test
 
 A test that cannot run beside the others says why in a `// Not parallel:` comment on its first line:
 it calls `t.Setenv` or `t.Chdir`; it sets the process's umask (`syscall.Umask`, in `internal/leakguard`);
-it writes a package variable (`readinessRetry`, through `fastReadiness`, `record.StatusRowKinds`, or `internal/api`'s contract registry through `installContractRegistry`) or the default logger (`slog.SetDefault`);
+it writes a process-wide registry (`record.StatusRowKinds`, which `record.NewOutboxRow` and `record.DecodeOutboxPayload` validate against, or `internal/api`'s contract registry through `installContractRegistry`) or the default logger (`slog.SetDefault`);
 it writes fixtures under the source tree (`TestEntryFixtures` under `-update`);
 it changes the process's signal disposition;
 it is a helper process that exits the test binary (`TestIdleRigRoleProcess`);

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,7 +30,7 @@ import (
 // each for that same repository, nothing else of the Apps, and a launch whose own identity cannot
 // be resolved does not happen.
 func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
-	// Not parallel: it unsets environment variables of the whole process (Unset).
+	t.Parallel()
 	stateDir := t.TempDir()
 	token, err := claim.NewToken("s1", "S1-1", claim.RoleImplementer)
 	if err != nil {
@@ -47,10 +46,9 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 	// The six below and the table are the whole of Env only for a daemon holding none of the
 	// passthrough variables a launch is told beside them (stallLimitVariables): this test's daemon
 	// holds none.
-	fixtureenv.Unset(t, stallLimitVariables...)
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	var asked []string
-	s := specs{stateDir: stateDir, project: "s1", appOwners: noAppOwners,
+	s := specs{stateDir: stateDir, project: "s1", appOwners: noAppOwners, lookupEnv: lookup(nil),
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("zeta/tools"), DefaultBranch: "main"}, nil
 		},

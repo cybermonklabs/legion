@@ -2525,8 +2525,7 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 // the outage, not just the adapter TestReadinessAttempt (readiness_test.go) already covers in
 // isolation.
 func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
-	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
+	t.Parallel()
 	natsURL := workflowNATS(t)
 	var requests atomic.Int64
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
@@ -2549,6 +2548,7 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 		})
 	})
 	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.readinessRetry = &bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond}
 	o.workflowTokens = &workflowTokenRecorder{}
 	startDaemon(t, cfg, o)
 

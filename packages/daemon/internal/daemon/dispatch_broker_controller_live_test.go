@@ -373,7 +373,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
 	sharedCfg.DispatchTokenFile = r.file("controller-shared-token", r.dispatch.token)
-	sharedTransport, err := dispatchCredential(ctx, sharedCfg, r.dispatch.token, "", getenvOf(nil), quietLogger())
+	sharedTransport, err := dispatchCredential(ctx, sharedCfg, r.dispatch.token, "", getenvOf(nil), readinessRetry, quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

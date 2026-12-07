@@ -23,16 +23,16 @@ import (
 // Legion's own clients: a GitHub REST call of the daemon, through the REST client its boot puts on
 // the rate counter's transport (countingTokens), to a GitHub that takes the connection and never
 // answers TLS fails at its transport's handshake bound (http.DefaultTransport's 10 s in production,
-// swapTLSTimeouts' shorter one here) with the error the counter's transport with no record gives
-// the same call over the same base transport, and the record under it (tlsTimeouts) writes one
+// tlsTestSettings' shorter one here) with the error the counter's transport with no record gives
+// the same call over the same base transport, and the record under it writes one
 // line naming legion, the host and port alone and the handshake timeout as its event, with neither
 // the token the call carried nor its path.
 func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and tlsHandshakeBound, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
-	stderr := swapTLSTimeouts(t)
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
+	tls, stderr := tlsTestSettings(t)
 	host := tlstimeouttest.Silent(t)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger(), tls)
 	t.Cleanup(tokens.Close)
 	const token = "ghs_invented-installation-token-not-a-secret"
 	call := func(client *http.Client) error {
@@ -51,7 +51,7 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// so the two wait out their bound at once.
 	bare := make(chan error, 1)
 	go func() {
-		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport(tlsTimeoutBase())})
+		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport(tls.base())})
 	}()
 	recorded := call(githubrest.HTTPClient())
 	unrecorded := testwait.Receive(t, "the call through a counter's transport with no record", bare)
@@ -72,22 +72,22 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 // Legion's own clients: a page read of the daemon (githubrest.GetPages), through the client for
 // page reads its boot puts on the rate counter's transport beside the REST client (countingTokens),
 // to a GitHub that takes the connection and never answers TLS fails at its transport's handshake
-// bound (http.DefaultTransport's 10 s in production, swapTLSTimeouts' shorter one here) with
+// bound (http.DefaultTransport's 10 s in production, tlsTestSettings' shorter one here) with
 // net/http's TLS handshake timeout, the error the read's GET gives on the counter's transport with
-// no record over the same base, and the record under it (tlsTimeouts) writes one line naming
+// no record over the same base, and the record under it writes one line naming
 // legion, the host and port alone and the handshake timeout as its event, with neither the token
 // the read carried nor its path. A page read takes no client of its caller's, only the one
 // SetTransport set for the whole process, which the recorded read holds; so the GET with no record
 // is the request the read sends for its first page (the page's URL, its token and the REST media
 // type), on a client of its own, beside the read, so the two wait out their bound at once.
 func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and tlsHandshakeBound, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
-	stderr := swapTLSTimeouts(t)
+	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
+	tls, stderr := tlsTestSettings(t)
 	host := tlstimeouttest.Silent(t)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	const token = "ghs_invented-installation-token-not-a-secret"
 	github := githubrest.Client{Token: token, API: githubrest.RepositoryAPI("https://"+host, ghrepo.MustParse("acme/widgets"))}
-	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
+	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger(), tls)
 	t.Cleanup(tokens.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -101,7 +101,7 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
-		response, err := (&http.Client{Transport: githubrate.NewCounter().Transport(tlsTimeoutBase())}).Do(req)
+		response, err := (&http.Client{Transport: githubrate.NewCounter().Transport(tls.base())}).Do(req)
 		if response != nil {
 			_ = response.Body.Close()
 		}
@@ -125,34 +125,34 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 
 // The daemon's agent-secrets login: a call of the client newSecretsLogin hands its login
 // (secretsBrokerClient) to a broker that takes the connection and never answers TLS fails at its
-// transport's handshake bound (http.DefaultTransport's 10 s in production, swapTLSTimeouts'
+// transport's handshake bound (http.DefaultTransport's 10 s in production, tlsTestSettings'
 // shorter one here) with the error the same client gives on the same base transport with no
-// record, and the record under it (tlsTimeouts) writes one line naming legion, the host and port
+// record, and the record under it writes one line naming legion, the host and port
 // alone and the handshake timeout as its event, with neither the proof the call carried nor its
 // path.
 func TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and tlsHandshakeBound.
-	stderr := swapTLSTimeouts(t)
-	recorded := secretsBrokerClient()
+	t.Parallel()
+	tls, stderr := tlsTestSettings(t)
+	recorded := secretsBrokerClient(tls)
 	bare := *recorded
-	bare.Transport = tlsTimeoutBase()
+	bare.Transport = tls.base()
 	checkBrokerCallRecorded(t, stderr, tlstimeouttest.Silent(t), recorded, &bare)
 }
 
 // The daemon's Dispatch credential trade: Token on the client daemonBrokerClient makes for the
 // daemon's pod identity, against a broker that takes the connection and never answers TLS, fails
-// at its transport's handshake bound (http.DefaultTransport's 10 s in production, swapTLSTimeouts'
-// shorter one here) with net/http's TLS handshake timeout, and the record under it (tlsTimeouts,
-// put there by RecordBrokerTLSTimeouts) writes one line naming legion, the host and port alone and
+// at its transport's handshake bound (http.DefaultTransport's 10 s in production, tlsTestSettings'
+// shorter one here) with net/http's TLS handshake timeout, and the record under it,
+// put there by daemonBrokerClient, writes one line naming legion, the host and port alone and
 // the handshake timeout as its event, with none of the subject token, proof, path or form of the
 // trade.
 func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and tlsHandshakeBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
-	stderr := swapTLSTimeouts(t)
+	// Not parallel: it sets the transport of every client cipherclient makes in the process (cipherclient.SetTransport, in daemonBrokerClient).
+	tls, stderr := tlsTestSettings(t)
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 	host := tlstimeouttest.Silent(t)
 	cfg := config.Config{Project: "EXAMPLE", DispatchTokenBroker: true}
-	client, _, err := daemonBrokerClient(cfg, getenvOf(podIdentity(t, "https://"+host)), quietLogger())
+	client, _, err := daemonBrokerClient(cfg, getenvOf(podIdentity(t, "https://"+host)), quietLogger(), tls)
 	if err != nil {
 		t.Fatalf("daemonBrokerClient: %v", err)
 	}
@@ -176,13 +176,13 @@ func TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 // github-actions identity first asks the runner's endpoint for its OIDC token through the client
 // cipherclient.MachineIdentity handed the identity. Against a host that takes the connection and
 // never answers TLS, that exchange fails at its transport's handshake bound (http.DefaultTransport's
-// 10 s in production, swapTLSTimeouts' shorter one here) with net/http's TLS handshake timeout, and
-// the record under it (tlsTimeouts, put there by RecordBrokerTLSTimeouts before MachineIdentity
-// ran) writes one line naming legion, the silent host and port alone and the handshake timeout as
+// 10 s in production, tlsTestSettings' shorter one here) with net/http's TLS handshake timeout, and
+// the record under it, set before MachineIdentity ran, writes one line naming legion,
+// the silent host and port alone and the handshake timeout as
 // its event, with neither the request token nor the path of the exchange.
 func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variables tlsTimeouts and tlsHandshakeBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through RecordBrokerTLSTimeouts in daemonBrokerClient).
-	stderr := swapTLSTimeouts(t)
+	// Not parallel: it sets the transport of every client cipherclient makes in the process (cipherclient.SetTransport, in daemonBrokerClient).
+	tls, stderr := tlsTestSettings(t)
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 	host := tlstimeouttest.Silent(t)
 	const (
@@ -198,7 +198,7 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 		cipherclient.MachineAudienceVar:            audience,
 	}
 	cfg := config.Config{Project: "EXAMPLE", DispatchTokenBroker: true}
-	client, _, err := daemonBrokerClient(cfg, getenvOf(env), quietLogger())
+	client, _, err := daemonBrokerClient(cfg, getenvOf(env), quietLogger(), tls)
 	if err != nil {
 		t.Fatalf("daemonBrokerClient: %v", err)
 	}
@@ -218,28 +218,25 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 	}
 }
 
-// tlsTestHandshakeBound is the handshake bound of the transport the record's tests send over
-// (tlsHandshakeBound, tlsTimeoutBase): the silent host never answers, so any bound ends in
-// net/http's TLS handshake timeout, and what the tests hold is the record of that timeout and the
-// error it hands back, not the 10 s production waits.
+// tlsTestHandshakeBound is the handshake bound of the record tests' own clients: the silent host
+// never answers, so any bound ends in net/http's TLS handshake timeout. The tests hold the record
+// of that timeout and the error handed back, not the 10 s production waits.
 const tlsTestHandshakeBound = 200 * time.Millisecond
 
-// swapTLSTimeouts gives the test a tlsTimeouts of its own, restored when it ends: its line goes to
-// the buffer it answers, its stamps to a directory of the test's own, it runs no curl and each
-// probe has a second. It sets the transport those clients send over to end a handshake at
-// tlsTestHandshakeBound, restored when the test ends too.
-func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
+// tlsTestSettings gives the test clients a recorder and handshake bound of their own: the line
+// goes to the returned buffer, stamps to the test's directory, no curl runs and each probe has a
+// second. No package variable is replaced.
+func tlsTestSettings(t *testing.T) (tlsSettings, *testlog.Buffer) {
 	t.Helper()
 	stderr := &testlog.Buffer{}
 	dir := t.TempDir()
-	previous, previousBound := tlsTimeouts, tlsHandshakeBound
-	tlsTimeouts = &tlstimeout.Recorder{
-		Client: "legion", Stderr: stderr, Bound: time.Second,
-		StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
-	}
-	tlsHandshakeBound = tlsTestHandshakeBound
-	t.Cleanup(func() { tlsTimeouts, tlsHandshakeBound = previous, previousBound })
-	return stderr
+	return tlsSettings{
+		timeouts: &tlstimeout.Recorder{
+			Client: "legion", Stderr: stderr, Bound: time.Second,
+			StampDir: filepath.Join(dir, "stamps"), Curl: filepath.Join(dir, "no-curl"),
+		},
+		handshakeBound: tlsTestHandshakeBound,
+	}, stderr
 }
 
 // checkBrokerCallRecorded sends one call to host, a broker that takes the connection and never
