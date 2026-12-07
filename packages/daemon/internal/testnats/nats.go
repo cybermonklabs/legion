@@ -277,11 +277,6 @@ func empty(ctx context.Context, js jetstream.JetStream) error {
 		if err := listed.Err(); err != nil {
 			return fmt.Errorf("list the consumers of the NATS server's stream %s: %w", name, err)
 		}
-		for _, consumer := range consumers {
-			if err := stream.DeleteConsumer(ctx, consumer); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-				return fmt.Errorf("delete consumer %s of the NATS server's stream %s: %w", consumer, name, err)
-			}
-		}
 		if err := stream.Purge(ctx); err != nil {
 			return fmt.Errorf("purge the NATS server's stream %s: %w", name, err)
 		}
