@@ -1,17 +1,20 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { requireHostTools } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
 import { FEATURE_PLANS, keptLabelFeatures, labelTree, readLabelFeatures } from "./label-features";
 import type { LabelFeatures } from "./label-features-contracts";
@@ -22,6 +25,17 @@ import { RunRow } from "./scored-runs-contracts";
 import { failingStep, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
+/** The host's own git, go, jq and bash, read here, before any directory of a row's own goes first
+ * on a child's PATH (docs/testing/bun-tests.md, hostTool): every child of this file runs under a
+ * HOME of its own (versionControlEnvironment), where a mise shim of one of them finds no
+ * configuration it trusts and exits before the program runs. */
+const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };
+/** A directory of a link to each of HOST_TOOLS, first on each child's PATH. */
+const hostBin = temporaryDirectory("label-features-tools");
+beforeAll(() => {
+  for (const [name, tool] of Object.entries(HOST_TOOLS))
+    if (tool !== null) symlinkSync(tool, path.join(hostBin, name));
+});
 // The reasons plan.Supported gives these probes, word for word (packages/daemon/internal/plan
 // validate.go): quoted() writes a short key as the bare word, and Supported names every reason that
 // applies, so the two-task probe, whose tasks are both sinks, gets three.
@@ -73,7 +87,11 @@ function planted({
   requireHostTools("go", "bash", "git", "jq");
   const { label, entryDir } = plantLabel(fresh("label"), OWN_CONTRACT);
   writeFileSync(path.join(label, ".gitignore"), "feature-requests.jsonl\nprompt.txt\n");
-  const env = { ...process.env, ...versionControlEnvironment(fresh("home")) };
+  const env = {
+    ...process.env,
+    ...versionControlEnvironment(fresh("home")),
+    PATH: `${hostBin}:${process.env.PATH ?? ""}`,
+  };
   const git = (...argv: string[]) => {
     const got = Bun.spawnSync(["git", ...argv], {
       cwd: label,
@@ -213,10 +231,10 @@ test("subOwners preserves admission with a missing composer; declarations in com
   }
 });
 
-// labelTree checks each git step and the hash of label-texts.sh's tree_key, so a failed one fails
-// the key: no record is written, and none is reused, neither the clean commit's nor one held under
-// the partial key `<commit>-`. The tree has a changed tracked file and untracked ones, so the diff
-// and the listing both count.
+// labelTree keys a tree with label-texts.sh's own tree_key (its `key` verb), which checks each git
+// step and the hash, so a failed one fails the key: no record is written, and none is reused,
+// neither the clean commit's nor one held under the partial key `<commit>-`. The tree has a
+// changed tracked file and untracked ones, so the diff and the listing both count.
 test("features are cached by commit and tree digest, including an untracked source, and a failed git step or hash writes and reuses no record", () => {
   const fixture = planted({ on: false });
   const cache = fresh("cache");
@@ -232,13 +250,6 @@ test("features are cached by commit and tree digest, including an untracked sour
     "package daemon\nfunc DeploymentRolesFragment() {}\n"
   );
   expect(labelTree(fixture.label, fixture.env)).toContain("-");
-  const treeKey = scriptFunctions(path.join(import.meta.dir, "label-texts.sh"))("tree_key");
-  const shell = Bun.spawnSync(
-    ["bash", "-c", `${treeKey}\nlabel=$1\ntree_key`, "-", fixture.label],
-    { cwd: fixture.label, env: fixture.env, stdout: "pipe", stderr: "pipe" }
-  );
-  expect(shell.exitCode).toBe(0);
-  expect(shell.stdout.toString().trim()).toBe(labelTree(fixture.label, fixture.env));
   const changed = keptLabelFeatures(fixture.label, cache, fixture.env);
   expect(changed).not.toBe(first);
   expect(JSON.parse(readFileSync(changed, "utf8")).features.roles.present).toBe(true);
@@ -376,14 +387,23 @@ test("a B3 set with roles present but no launch field is not run and its cell is
   ).toEqual([]);
 });
 
-test("a control's removed enabling sentences do not disable the source head's sets", () => {
+// The source head takes every probe but a task's owner, so it holds no sub-owner and runs its sets;
+// the same head that takes a task's owner as well holds sub-owners, and runs none (owner-cases.ts
+// ownerCasesSet), each with the reason, in the cells too.
+test("a control's removed enabling sentences do not disable the source head's sets, and a head that holds sub-owners runs none", () => {
   const sourceFixture = planted({ on: true });
+  plantAnswer(sourceFixture.entryDir, "subOwners", refused(REFUSALS.subOwners));
   const source = readLabelFeatures(sourceFixture.label, sourceFixture.env);
   const controlFixture = planted({ on: false });
   const control = readLabelFeatures(controlFixture.label, controlFixture.env);
+  expect(source.features.subOwners.present).toBe(false);
   expect(ownerCasesSet(control.features, "split").outcome).toBe("not run");
   expect(ownerCasesSet(source.features, "split")).toMatchObject({ required: true, outcome: "run" });
   expect(ownerCasesSet(source.features, "b3")).toMatchObject({ required: true, outcome: "run" });
+  expect(ownerCasesSet(source.features, "twelve")).toMatchObject({
+    required: true,
+    outcome: "run",
+  });
   const runs = scoredFeatureRun(control, source, "e");
   const cells = ownerCasesCells(runs);
   expect(cells.find((cell) => cell.cell === "set:b3")).toMatchObject({
@@ -394,6 +414,30 @@ test("a control's removed enabling sentences do not disable the source head's se
     verdict: "UNKNOWN",
     count: 24,
   });
+  expect(cells.some((cell) => cell.cell === "set:twelve" || cell.cell === "set:b2")).toBe(false);
+
+  const subOwnedFixture = planted({ on: true });
+  const subOwned = readLabelFeatures(subOwnedFixture.label, subOwnedFixture.env);
+  expect(subOwned.features.subOwners.present).toBe(true);
+  for (const set of ["twelve", "b2", "b3", "split"] as const)
+    expect(ownerCasesSet(subOwned.features, set)).toMatchObject({
+      required: true,
+      outcome: "not run",
+      reason: expect.stringContaining("sub-owners present"),
+    });
+  const unrun = ownerCasesCells(fresh("runs"), undefined, subOwned).filter((cell) =>
+    cell.cell.startsWith("set:")
+  );
+  expect(unrun.map((cell) => [cell.cell, cell.label, cell.verdict])).toEqual([
+    ["set:twelve", "head", "UNKNOWN"],
+    ["set:twelve", "ctl-d", "UNKNOWN"],
+    ["set:twelve", "ctl-e", "UNKNOWN"],
+    ["set:b2", "head", "UNKNOWN"],
+    ["set:b2", "ctl-e", "UNKNOWN"],
+    ["set:b3", "head", "UNKNOWN"],
+    ["set:split", "head", "UNKNOWN"],
+  ]);
+  expect(unrun.every((cell) => cell.notRun?.startsWith("sub-owners present"))).toBe(true);
 });
 
 test("an unrelated 409 or a refusal of needs is a rig error, never an absent feature", () => {
@@ -447,7 +491,7 @@ test("a head that takes chained tasks but limits independent ones records the ta
   );
 });
 
-test("absent roles and attestation do not add required cells to the earlier form", () => {
+test("absent roles and attestation add no required B3 or split cell", () => {
   const fixture = planted({ on: false });
   const label = readLabelFeatures(fixture.label, fixture.env);
   const cells = ownerCasesCells(scoredFeatureRun(label, label));

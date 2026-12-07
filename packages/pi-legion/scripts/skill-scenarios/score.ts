@@ -34,8 +34,8 @@
 //     scored scenario's run.
 //   score.ts panels <map|stored> <runs dir> --run <name>
 //     The two blind panels' directories of the owner-cases run <name>, made where the work holds
-//     none (owner-cases-score.ts ownerCasesPanels): `panel <n>: <directory>`, one a line. Each is a
-//     directory of a random name that holds a copy of the run's judge-input.md alone, under
+//     none (owner-cases-panels.ts ownerCasesPanels): `panel <n>: <directory>`, one a line. Each is
+//     a directory of a random name that holds a copy of the run's judge-input.md alone, under
 //     <work>/panels for the map's runs (`map`, <runs dir> <work>/maps/runs) and under
 //     <dir>/panel-dirs for the runs `rig.sh check-stored` unpacked into <dir>/checked (`stored`,
 //     <runs dir> <dir>/checked), whatever <dir> is named; <runs dir>/../panels/<name>/<n> links it.
@@ -47,12 +47,16 @@
 //     no cell. The counts are an object of `<label>\t<case>` to the count that batch ran that cell
 //     to; an owner-walk control form's cell keeps its own. owner-cases' cells are each arm's, over
 //     the run cases the counts name at their counts, or with no counts every run case at the runs
-//     owner-cases.ts ARMS gives it, each set's cases among them, B3's where the original source
-//     head of the scored rows runs it; a count above those runs is refused. Then, for each of B3
-//     and split that did not run, a set that head does not run or one whose case list holds no
-//     case (split today), and that it requires (owner-cases.ts ownerCasesSet), a `set:<set>` cell
-//     under `head` of its 20 or 24 required H runs, none scored, with the reason it did not run as
-//     `notRun` and verdict UNKNOWN.
+//     owner-cases.ts ARMS gives it, each set's cases among them, but a set the original source
+//     head does not run; a count above those runs is refused. Then, for each set that did not run,
+//     one that head does not run (owner-cases.ts ownerCasesSet; a head that holds sub-owners runs
+//     none) or one of B3 and split whose case list holds no case (split today), and that it
+//     requires, a `set:<set>` cell, none of its required runs scored, with the reason it did not
+//     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
+//     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
+//     counts name. That head's record is the one SKILL_SCENARIOS_SOURCE_FEATURES names
+//     (scored-job.sh sets it), which every scored row's copy must be, else the scored rows' own
+//     (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell or
 //     controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a case
@@ -76,9 +80,9 @@
 //     on the writes' lines, by name with those pointers; and how many filings the replay stored
 //     without Dispatch's near-copy check, and how many writes it stored that add or change a check
 //     block without Dispatch's rule of a check block's attributes, over the counted runs. The
-//     line of each arm that takes runs of B3 or split (h, and r for B3) then ends with `; set
-//     <set>: not run: <reason>` for each of the two that did not run, as the scored rows' original
-//     source head decides it, followed by `; verdict UNKNOWN` for a set that head requires.
+//     line of each arm that takes runs of a set that did not run then ends with `; set <set>: not
+//     run: <reason>` for each such set, as that same source head decides it (`cells`), followed by
+//     `; verdict UNKNOWN` for a set that head requires.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.
@@ -116,14 +120,10 @@ import {
   QuestionsOutput,
   SharedRunsFile,
 } from "./judge-prompts";
+import { LabelFeatures } from "./label-features-contracts";
 import { ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
-import {
-  ownerCases,
-  ownerCasesArmLines,
-  ownerCasesCells,
-  ownerCasesPanels,
-  PANEL_LAYOUTS,
-} from "./owner-cases-score";
+import { ownerCasesPanels, PANEL_LAYOUTS } from "./owner-cases-panels";
+import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant } from "./production-dispatch";
 import {
@@ -3557,6 +3557,15 @@ type ScoredScorer<S extends ScoredScenario> = {
   ? { readonly caseCell?: never }
   : { readonly caseCell: CaseCell });
 
+/** The original source head's feature record SKILL_SCENARIOS_SOURCE_FEATURES names, the file rig.sh
+ * source-features writes and scored-job.sh names, from which owner-cases' cells and arm lines
+ * decide the sets even where no run was scored; undefined where the variable names none, as
+ * outside a Job (rig.sh check-stored), whose cells take the scored rows' own record. */
+function sourceFeaturesNamed(): LabelFeatures | undefined {
+  const file = process.env.SKILL_SCENARIOS_SOURCE_FEATURES;
+  return file ? json(file, LabelFeatures) : undefined;
+}
+
 /** Each scored scenario's scorer, keyed as scored-scenarios.ts SCORED is, so a scenario added there
  * has none until it has one here. */
 const SCORED_SCORERS: { readonly [S in ScoredScenario]: ScoredScorer<S> } = {
@@ -3577,7 +3586,7 @@ const SCORED_SCORERS: { readonly [S in ScoredScenario]: ScoredScorer<S> } = {
       return run && { label: run.label, case: ownerCasesCaseName(run.runCase) };
     },
     score: ownerCases,
-    cells: ownerCasesCells,
+    cells: (runsDir, counts) => ownerCasesCells(runsDir, counts, sourceFeaturesNamed()),
   },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",
@@ -3926,7 +3935,8 @@ if (import.meta.main) {
   } else if (command === "arms" && (rest.length === 1 || rest.length === 2)) {
     const counts = rest.length === 2 ? countsArgument(rest[1] ?? "") : undefined;
     printing(() => {
-      for (const line of ownerCasesArmLines(rest[0] ?? "", counts)) console.log(line);
+      for (const line of ownerCasesArmLines(rest[0] ?? "", counts, sourceFeaturesNamed()))
+        console.log(line);
     });
   } else {
     console.error(

@@ -790,6 +790,14 @@ test("the replay's read and write rows parse with and without the answered case'
       'markdown is not a Proof document: outside Proof schema: typed block "check" is unclosed at document level',
   };
   const planTasks = [{ id: "build}one", steps: "implementer\nreviewer", body: "Build on Claude." }];
+  const storedText = {
+    artifact: "art-plan",
+    issue: "DEMO-21",
+    name: "plan.md",
+    markdown:
+      ':::plan_task{id="build}one" steps="implementer&#xA;reviewer"}\nBuild on Claude.\n:::\n',
+    planTasks,
+  };
   expect(
     parsing({
       "a read of a case whose writes are not answered": [DispatchReadLine, read],
@@ -810,9 +818,13 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 201, brokenPointers: [pointer] },
       ],
-      "an answered upload with canonical plan tasks": [
+      "an answered upload with its stored text and canonical plan tasks": [
         ReplayWriteLine,
-        { ...write, answered: true, status: 201, planTasks },
+        { ...write, answered: true, status: 201, storedText },
+      ],
+      "an answered edit whose stored text holds no task": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 200, storedText: { ...storedText, planTasks: [] } },
       ],
       "a write Dispatch refuses, answered": [
         ReplayWriteLine,
@@ -835,7 +847,8 @@ test("the replay's read and write rows parse with and without the answered case'
     "a write of a case whose writes are not answered",
     "an answered write",
     "an answered write with its broken pointers",
-    "an answered upload with canonical plan tasks",
+    "an answered upload with its stored text and canonical plan tasks",
+    "an answered edit whose stored text holds no task",
     "a write Dispatch refuses, answered",
     "a write Dispatch's own code refuses, answered",
     "a refused write",
@@ -895,18 +908,35 @@ test("the replay's read and write rows parse with and without the answered case'
         ReplayWriteLine,
         { ...write, answered: true, status: 201, brokenPointers: [] },
       ],
-      "plan tasks on an uncaptured write": [ReplayWriteLine, { ...uncaptured, planTasks }],
-      "plan tasks on a refused write": [
+      "a stored text on an uncaptured write": [ReplayWriteLine, { ...uncaptured, storedText }],
+      "a stored text on a refused write": [
         ReplayWriteLine,
-        { ...write, answered: false, status: 403, reason, planTasks },
+        { ...write, answered: false, status: 403, reason, storedText },
       ],
-      "an empty plan task record": [
+      "plan tasks with no stored text": [
         ReplayWriteLine,
-        { ...write, answered: true, status: 201, planTasks: [] },
+        { ...write, answered: true, status: 201, planTasks },
+      ],
+      "a stored text with no document": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "artifact") },
+      ],
+      "a stored text of no issue key": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: { ...storedText, issue: "demo" } },
+      ],
+      "a stored text with no task list": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, storedText: without(storedText, "planTasks") },
       ],
       "a task without its actual body": [
         ReplayWriteLine,
-        { ...write, answered: true, status: 201, planTasks: [{ id: "a", steps: "implementer" }] },
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          storedText: { ...storedText, planTasks: [{ id: "a", steps: "implementer" }] },
+        },
       ],
       "a task with an unknown field": [
         ReplayWriteLine,
@@ -914,7 +944,7 @@ test("the replay's read and write rows parse with and without the answered case'
           ...write,
           answered: true,
           status: 201,
-          planTasks: [{ ...planTasks[0], markdown: "wrong" }],
+          storedText: { ...storedText, planTasks: [{ ...planTasks[0], markdown: "wrong" }] },
         },
       ],
       "a parser's refusal on a refused write": [

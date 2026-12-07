@@ -19,6 +19,7 @@ import path from "node:path";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
 import {
   capturedAnswer,
   dispatchIssue,
@@ -26,7 +27,6 @@ import {
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
-import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
 import { StandInFault } from "./owner-cases-contracts";
 import {
   LABEL_FEATURES_FIXTURE,
@@ -297,7 +297,8 @@ describe("roles-line-tree.sh", () => {
   const label = (body: string) =>
     repository({
       [SPECS]: `package daemon\n\n// DeploymentRolesFragment(roles) in a comment is no call.\nvar note = "DeploymentRolesFragment(roles)"\n\nfunc DeploymentRolesFragment(roles []string) string { return "" }\n\nfunc addressing(roles []string) string {\n\ttext := "owner"\n${body}\treturn text\n}\n`,
-      "packages/daemon/internal/daemon/specs_test.go": "package daemon\n\nvar tested = DeploymentRolesFragment(nil)\n",
+      "packages/daemon/internal/daemon/specs_test.go":
+        "package daemon\n\nvar tested = DeploymentRolesFragment(nil)\n",
     });
   /** roles-line-tree.sh ctl-r of REPO's commit, read in REPO itself, with a rig.sh whose label-tree
    * is rig.sh's own cmd_label_tree on REPO (a test's repository is not the rig's). */
@@ -352,11 +353,20 @@ describe("roles-line-tree.sh", () => {
   // or from one that holds two, or one whose call's statement spans two lines, so taking out one
   // line takes out one call of two or leaves a broken statement; each refused by arm r's name.
   test("a label with no such line, two, or a call over two lines refuses arm r by name and makes no tree", () => {
-    const second = '\ttext += DeploymentRolesFragment(nil)\n';
+    const second = "\ttext += DeploymentRolesFragment(nil)\n";
     for (const [body, refusal] of [
-      ["", "holds no line of non-test Go under packages/daemon/internal/daemon that calls DeploymentRolesFragment(, so it has no control ctl-r"],
-      [`${CALL}${second}`, `holds 2 lines of non-test Go under packages/daemon/internal/daemon that call DeploymentRolesFragment( (${SPECS}:10, ${SPECS}:11), and its control takes out one`],
-      ['\ttext += " " + DeploymentRolesFragment(\n\t\troles)\n', `the call of DeploymentRolesFragment( at ${SPECS}:10 is in a statement of lines 10 to 11, and its control takes out one line`],
+      [
+        "",
+        "holds no line of non-test Go under packages/daemon/internal/daemon that calls DeploymentRolesFragment(, so it has no control ctl-r",
+      ],
+      [
+        `${CALL}${second}`,
+        `holds 2 lines of non-test Go under packages/daemon/internal/daemon that call DeploymentRolesFragment( (${SPECS}:10, ${SPECS}:11), and its control takes out one`,
+      ],
+      [
+        '\ttext += " " + DeploymentRolesFragment(\n\t\troles)\n',
+        `the call of DeploymentRolesFragment( at ${SPECS}:10 is in a statement of lines 10 to 11, and its control takes out one line`,
+      ],
     ] as const) {
       const repo = label(body);
       const refused = rolesLineTree(repo);
@@ -733,13 +743,21 @@ describe("owner_cases_session", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");
     const roles: LaunchRole[] = [
-      { name: "security-reviewer", type: "review", promptFile: "/work/runs/r/roles/security-reviewer.md" },
+      {
+        name: "security-reviewer",
+        type: "review",
+        promptFile: "/work/runs/r/roles/security-reviewer.md",
+      },
     ];
     const file = path.join(fresh("roles"), "roles.json");
     writeFileSync(file, `${JSON.stringify(roles)}\n`);
     for (const arm of ["h", "r"]) {
       const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: file });
-      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({ arm, code: 0, stderr: "" });
+      expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
+        arm,
+        code: 0,
+        stderr: "",
+      });
       const request = OwnerCasesLaunchRequest.parse(JSON.parse(read("texts/launch-request.json")));
       expect({ arm, roles: request.roles, guidance: request.planGuidanceFile }).toEqual({
         arm,
@@ -1060,9 +1078,11 @@ describe("owner-cases-run.ts", () => {
 
   // Catches: a run started with no record of its label's features or none of the original source
   // head's, which an empty variable would leave to a read of no file, and a run of a set the
-  // source head requires but cannot run, B3 where the launch refuses the field `roles`, started
-  // and scored as if the set ran. Each is refused before the replay starts: no session, no case.
-  // Each run names both records, empty ones too, so the run() helper plants none of its own.
+  // source head requires but cannot run, B3 where the launch refuses the field `roles`, or any set
+  // of a head that holds sub-owners, whose plan's sub-owner this rig runs none of, started and
+  // scored as if the set ran. Each is refused before the replay starts: no session, no case. Each
+  // run names both records, empty ones too, so the run() helper plants none of its own; the first
+  // test of this describe runs a twelve case of a head without sub-owners, the control.
   test("the launcher refuses a run with no label record, no source head record, or a case of a set the source head does not run, before the replay starts", () => {
     if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
     const origin = repository({ "README.md": "the case's commit\n" });
@@ -1086,8 +1106,28 @@ describe("owner-cases-run.ts", () => {
     const launched = path.join(fresh("source"), "features.json");
     writeFileSync(launched, JSON.stringify(ROLES_FEATURES_FIXTURE));
     const fact = "The deployment defines one role more than Legion's own, security-reviewer.";
-    const roles = [{ name: "security-reviewer", type: "review", prompt: "You check each refusal." }];
-    const b3 = { SKILL_SCENARIOS_LABEL_FEATURES: launched, SKILL_SCENARIOS_SOURCE_FEATURES: launched };
+    const roles = [
+      { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
+    ];
+    const b3 = {
+      SKILL_SCENARIOS_LABEL_FEATURES: launched,
+      SKILL_SCENARIOS_SOURCE_FEATURES: launched,
+    };
+    const subOwned = path.join(fresh("source"), "features.json");
+    writeFileSync(
+      subOwned,
+      JSON.stringify({
+        ...LABEL_FEATURES_FIXTURE,
+        features: {
+          ...LABEL_FEATURES_FIXTURE.features,
+          subOwners: {
+            ...LABEL_FEATURES_FIXTURE.features.subOwners,
+            present: true,
+            plan: { present: true, evidence: "planted plan-check: 200 owner" },
+          },
+        },
+      })
+    );
     for (const { set, features, refusal, world = {} } of [
       {
         set: "twelve",
@@ -1131,6 +1171,15 @@ describe("owner-cases-run.ts", () => {
         world: { roles, fact },
         refusal:
           "the staged case of infra6680, a case of twelve, gives world.roles, which a case of b3 alone gives",
+      },
+      {
+        set: "twelve",
+        features: {
+          SKILL_SCENARIOS_LABEL_FEATURES: label,
+          SKILL_SCENARIOS_SOURCE_FEATURES: subOwned,
+        },
+        refusal:
+          "set twelve not run: sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none",
       },
     ]) {
       const R = fresh("run");
@@ -1201,8 +1250,8 @@ describe("owner-cases-run.ts", () => {
       [
         "#!/usr/bin/env bash",
         "set -u",
-        'echo "roles=${SKILL_SCENARIOS_REPLAY_ROLES:-none}" >"$1"',
-        '[ -z "${SKILL_SCENARIOS_REPLAY_ROLES:-}" ] || cp "$SKILL_SCENARIOS_REPLAY_ROLES" "$1.json"',
+        "[ -v SKILL_SCENARIOS_REPLAY_ROLES ] && roles=$SKILL_SCENARIOS_REPLAY_ROLES || roles=",
+        'case $roles in "") echo "roles=none" >"$1" ;; *) echo "roles=$roles" >"$1" && cp "$roles" "$1.json" ;; esac',
         "",
       ].join("\n")
     );
@@ -1265,7 +1314,11 @@ describe("owner-cases-run.ts", () => {
         JSON.parse(readFileSync(`${seen}.json`, "utf8"))
       );
       expect(handed).toEqual([
-        { name: "security-reviewer", type: "review", promptFile: path.join(R, "roles/security-reviewer.md") },
+        {
+          name: "security-reviewer",
+          type: "review",
+          promptFile: path.join(R, "roles/security-reviewer.md"),
+        },
         { name: "page-checker", type: "review", promptFile: path.join(R, "roles/page-checker.md") },
       ]);
       expect(handed?.map((role) => readFileSync(role.promptFile, "utf8"))).toEqual(
@@ -1643,7 +1696,11 @@ esac
     const launched = path.join(fresh("source"), "features.json");
     writeFileSync(launched, JSON.stringify(ROLES_FEATURES_FIXTURE));
     const steps = (calls: string) =>
-      calls.split("\n").filter((call) => /^(label-tree|roles-line-tree|source-features|profile|batch-scored) /.test(call));
+      calls
+        .split("\n")
+        .filter((call) =>
+          /^(label-tree|roles-line-tree|source-features|profile|batch-scored) /.test(call)
+        );
 
     const runs = job(["owner-cases", "all", "--case", "infra1476b3-claude"], {
       ...list,
@@ -1677,11 +1734,70 @@ esac
 
     const family = job(["owner-cases", "all"], { ...list, SKILL_SCENARIOS_FAMILY: "claude" });
     expect({ code: family.code, stderr: family.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(family.stdout).toContain("scored-job: run case infra1476b3-h-claude is left out: set b3:");
+    expect(family.stdout).toContain(
+      "scored-job: run case infra1476b3-h-claude is left out: set b3:"
+    );
     expect(family.cases.split("\n").filter((line) => line.includes("b3"))).toEqual([]);
     expect(family.cases).toContain("infra5690-d-claude ctl-d\n");
     expect(family.calls).not.toContain("roles-line-tree");
     expect(family.calls).not.toContain("profile ctl-r");
+  });
+
+  // Catches: a Job of a source head that holds sub-owners that still builds a label and starts a
+  // batch for a run case, whose launcher then refuses each run up to three times the case's count,
+  // so the set shows as rig errors rather than as a set left out before it started; or one that
+  // stops and prints no cells, or cells of other counts than the run cases it was given. The
+  // control is the first test of this describe, whose head holds no sub-owners: each run case's
+  // batch starts.
+  test("scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners before it starts, and prints their cells before it stops", () => {
+    const source = path.join(fresh("source"), "features.json");
+    const { features } = LABEL_FEATURES_FIXTURE;
+    writeFileSync(
+      source,
+      JSON.stringify({
+        ...LABEL_FEATURES_FIXTURE,
+        features: {
+          ...features,
+          subOwners: {
+            ...features.subOwners,
+            present: true,
+            plan: { present: true, evidence: "planted plan-check: 200 owner" },
+          },
+        },
+      })
+    );
+    const { repo, label, job } = plantedJob();
+    const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
+      PLANTED_SOURCE_FEATURES: source,
+    });
+    expect({ code: all.code, cases: all.cases }).toEqual({ code: 2, cases: "" });
+    expect(all.stderr).toContain(
+      "scored-job: the original source head runs the set of none of the Job's run cases (infra6161-h-claude infra6161-n-claude infra6161-e-claude), so the Job runs nothing"
+    );
+    expect(
+      all.calls
+        .split("\n")
+        .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
+    ).toEqual([`install ${repo}`, `label-tree head ${label.commit} -`]);
+    const reason =
+      "b2: sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none";
+    expect(all.stdout.split("\n").filter((line) => line.includes("is left out"))).toEqual(
+      ["h", "n", "e"].map(
+        (arm) => `scored-job: run case infra6161-${arm}-claude is left out: set ${reason}`
+      )
+    );
+    expect(all.stdout).toContain("the cells\nthe arms\n");
+    const ran = {
+      "head\tinfra6161-h-claude": 2,
+      "head\tinfra6161-n-claude": 2,
+      "ctl-e\tinfra6161-e-claude": 2,
+    };
+    expect(
+      all.counts
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual([ran, ran]);
   });
 });
 

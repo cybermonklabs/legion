@@ -18,21 +18,27 @@
 #       binary exits 0 when -test.run selects no test, so the run passes only with the test's own
 #       `--- PASS: <test>` line and an answer file the run wrote. Each test refuses a request field
 #       it does not handle, naming the field.
+#   label-texts.sh key <checkout>
+#       Prints the key tree_key gives the label checkout <checkout>, any label tree, which build
+#       keys a tree's binaries by: the rig's feature reader keys its records with its own
+#       checkout's script (label-features.ts labelTree), so a label whose own script has no such
+#       verb still gets the same key. It needs neither the three test files nor RIG_TEXTS_BIN.
 #
-# RIG_TEXTS_BIN, which every verb needs, is the directory the binaries are built in: an absolute
-# path outside the label's checkout, so that the build leaves the checkout as it was (git lists
-# nothing new, and jj snapshots nothing). The rig gives each label a directory of its own under its
-# work directory, or one that every label shares, SKILL_SCENARIOS_TEXTS_BIN, since each state of a
-# tree has a directory of its own under it (rig.sh load_label), as it builds every other output
-# there.
+# RIG_TEXTS_BIN, which every other verb needs, is the directory the binaries are built in: an
+# absolute path outside the label's checkout, so that the build leaves the checkout as it was (git
+# lists nothing new, and jj snapshots nothing). The rig gives each label a directory of its own
+# under its work directory, or one that every label shares, SKILL_SCENARIOS_TEXTS_BIN, since each
+# state of a tree has a directory of its own under it (rig.sh load_label), as it builds every other
+# output there.
 #
 # Exit codes:
 #   0  the verb did what it says.
 #   1  a run failed: a tree whose state has no key (a git step or a hash of tree_key that failed),
 #      the compile, a test that failed, a binary that printed no `--- PASS: <test>` line, a run
 #      that wrote no answer file, or a binary that build has not made.
-#   2  a usage error, a label that lacks one of the three test files (each is named), or a
-#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout.
+#   2  a usage error, a label that lacks one of the three test files (each is named), a
+#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout, or a key verb's
+#      checkout that is no directory.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,7 +46,7 @@ label=$(cd "$here/../../../.." && pwd)
 daemon="$label/packages/daemon"
 
 usage() {
-  echo "usage: label-texts.sh build | world|launch|plan-check <request> <answer>" >&2
+  echo "usage: label-texts.sh build | world|launch|plan-check <request> <answer> | key <checkout>" >&2
   exit 2
 }
 
@@ -93,9 +99,9 @@ require_bin() {
 # tree_key prints the state of the label's tree that its binaries are built from: its commit, and
 # when the tree has changes (a control's label tree has), a digest of them, untracked files
 # included. It checks each step and exits 1 with no key when one fails: bash runs a command
-# substitution without set -e, and build and each verb run tree_key in one, so a git status, a git
-# diff, an untracked listing or a hash that failed unchecked would give the clean commit's key or a
-# partial one, which names another tree's binaries.
+# substitution without set -e, and build and each verb but key run tree_key in one, so a git
+# status, a git diff, an untracked listing or a hash that failed unchecked would give the clean
+# commit's key or a partial one, which names another tree's binaries.
 tree_key() {
   local commit changes digest
   if ! commit=$(git -C "$label" rev-parse --verify -q HEAD); then
@@ -221,6 +227,15 @@ case $verb in
       launch) run_test daemon TestRigLaunch "$request" "$answer" ;;
       plan-check) run_test api TestRigPlanCheck "$request" "$answer" ;;
     esac
+    ;;
+  key)
+    [ "$#" -eq 1 ] || usage
+    if [ ! -d "$1" ]; then
+      echo "label-texts: no checkout $1" >&2
+      exit 2
+    fi
+    label=$(cd -- "$1" && pwd)
+    tree_key
     ;;
   *) usage ;;
 esac

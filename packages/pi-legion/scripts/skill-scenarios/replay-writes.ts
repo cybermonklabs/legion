@@ -120,7 +120,7 @@ import { chosenComponents, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
-import { type PlanTask, planTasks } from "./plan-tasks";
+import { planTasks, type StoredText } from "./plan-tasks";
 import { type AnsweredWorld, type HeldDocument, parsedText, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
@@ -143,24 +143,39 @@ import {
  *  introduced any, the block pointers Dispatch would refuse (`brokenPointers`), each once in
  *  document order, on a 2xx write that added or changed any without the rule of a check block's
  *  own attributes, the ids of those check blocks (`#uncheckedCheckBlocks`), in document order,
- *  on an upload whose stored text holds plan tasks, their canonical ids, decoded steps and bodies
- *  (`planTasks`), on a refusal Dispatch's own code made, that refusal (`dispatchRefusal`), and on a
- *  write that met any, the paths on which the stand-in answers otherwise than Dispatch
- *  (`approvalPaths`, approval-paths.ts); refused as a write the stand-in does not answer
- *  (`answered: false`, NotAnswered), with why; or answered as not captured (`captured: false`,
- *  NotCaptured), with why. */
+ *  on a 2xx write that stored a document's text, the document, the text and its canonical plan
+ *  tasks (`storedText`, storedTextOf), on a refusal Dispatch's own code made, that refusal
+ *  (`dispatchRefusal`), and on a write that met any, the paths on which the stand-in answers
+ *  otherwise than Dispatch (`approvalPaths`, approval-paths.ts); refused as a write the stand-in
+ *  does not answer (`answered: false`, NotAnswered), with why; or answered as not captured
+ *  (`captured: false`, NotCaptured), with why. */
 export type WriteOutcome =
   | {
       readonly response: Response;
       readonly answered: true;
       readonly brokenPointers?: readonly string[];
       readonly uncheckedCheckBlocks?: readonly string[];
-      readonly planTasks?: readonly PlanTask[];
+      readonly storedText?: StoredText;
       readonly dispatchRefusal?: DispatchCodeRefusal;
       readonly approvalPaths?: readonly ApprovalPath[];
     }
   | { readonly response: Response; readonly answered: false; readonly reason: string }
   | { readonly response: Response; readonly captured: false; readonly reason: string };
+
+/** What a write that stored `stored` as `doc`'s text names of it (plan-tasks.ts StoredText): the
+ *  document's id, its issue and its name, the markdown stored and its plan tasks, an empty list
+ *  where it holds none, from the parse the write already obtained. An upload of a text, an edit
+ *  that changed the text and a filing's spec name it alike, so a scorer reads each document's
+ *  final state from the run's writes in their order. */
+function storedTextOf(doc: HeldDocument, stored: ParsedText): StoredText {
+  return {
+    artifact: String(doc.artifact.id),
+    issue: doc.issueKey,
+    name: String(doc.artifact.name),
+    markdown: stored.markdown,
+    planTasks: planTasks(stored.blocks),
+  };
+}
 
 /** The ask blocks of `text`, at any depth, as Dispatch counts them in a document write's advice
  *  (`decision_blocks`, packages/envoy/internal/dispatch/api/write_advice.go documentBlocksOf):
@@ -369,14 +384,14 @@ export class ReplayWrites {
         };
       } else throw error;
     }
-    const { brokenPointers, uncheckedCheckBlocks } = answer;
+    const { brokenPointers, uncheckedCheckBlocks, storedText } = answer;
     const approvalPaths = namedPaths(met);
     return {
       response: Response.json(answer.body, { status: answer.status, headers: named }),
       answered: true,
       ...(brokenPointers.length === 0 ? {} : { brokenPointers }),
       ...(uncheckedCheckBlocks.length === 0 ? {} : { uncheckedCheckBlocks }),
-      ...(answer.planTasks.length === 0 ? {} : { planTasks: answer.planTasks }),
+      ...(storedText === undefined ? {} : { storedText }),
       ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
       ...(approvalPaths.length === 0 ? {} : { approvalPaths }),
     };
@@ -460,7 +475,8 @@ export class ReplayWrites {
       201,
       { ...this.memory.issueAnswer(key), ...this.memory.advice(key, askBlocks(seeded)) },
       broken,
-      this.#uncheckedCheckBlocks(undefined, seeded)
+      this.#uncheckedCheckBlocks(undefined, seeded),
+      storedTextOf(doc, seeded)
     );
   }
 
@@ -654,7 +670,7 @@ export class ReplayWrites {
       },
       broken,
       "bytes" in content ? [] : this.#uncheckedCheckBlocks(live, content),
-      "bytes" in content ? [] : planTasks(content.blocks)
+      "bytes" in content ? undefined : storedTextOf(doc, content)
     );
   }
 
@@ -690,7 +706,7 @@ export class ReplayWrites {
       },
       broken,
       "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content),
-      "bytes" in content ? [] : planTasks(content.blocks)
+      "bytes" in content ? undefined : storedTextOf(doc, content)
     );
   }
 
@@ -773,7 +789,8 @@ export class ReplayWrites {
         ...this.memory.advice(doc.issueKey, askBlocks(edited.changed ? edited.text : live)),
       },
       broken,
-      edited.changed ? this.#uncheckedCheckBlocks(live, edited.text) : []
+      edited.changed ? this.#uncheckedCheckBlocks(live, edited.text) : [],
+      edited.changed ? storedTextOf(doc, edited.text) : undefined
     );
   }
 }

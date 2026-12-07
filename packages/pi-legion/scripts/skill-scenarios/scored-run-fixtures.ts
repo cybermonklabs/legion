@@ -122,11 +122,27 @@ export const PLAN_PARSER_CASES = [
     families: true,
     tasks: 1,
   },
+  // Legion's daemon refuses the whole `steps` attribute when any word is malformed (plan.ParseSteps),
+  // so a malformed word leaves the task no role at all: no implementer for families either.
   {
     name: "decoded malformed word",
     markdown: task("implementer tester&#43;&#43;reviewer"),
     review: false,
-    families: true,
+    families: false,
+    tasks: 1,
+  },
+  {
+    name: "malformed word after a reviewer",
+    markdown: task("implementer reviewer Bad"),
+    review: false,
+    families: false,
+    tasks: 1,
+  },
+  {
+    name: "malformed joined word after a reviewer",
+    markdown: task("implementer reviewer tester++x"),
+    review: false,
+    families: false,
     tasks: 1,
   },
   {

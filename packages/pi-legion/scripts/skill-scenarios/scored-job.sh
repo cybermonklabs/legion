@@ -49,8 +49,10 @@
 # <case>-<family> runs every arm of the group that the case's set takes, on that family; without
 # --case, every run case of the group's arms of the family SKILL_SCENARIOS_FAMILY names. Once head's
 # features are read, the Job leaves out each run case whose set the original source head does not
-# run (`owner-cases.ts unrun`), saying why, and stops where it leaves out every one: so a Job at a
-# head whose launch takes no roles makes no ctl-r tree, runs its other arms, and its cells record
+# run (`owner-cases.ts unrun`), saying why, and stops where it leaves out every one, as it does at a
+# head that holds sub-owners, which runs no set, after it prints the cells of those run cases, each
+# set the head requires UNKNOWN with the reason (`score.ts cells`): so a Job at a head whose launch
+# takes no roles makes no ctl-r tree, runs its other arms, and its cells record
 # B3 as not run. --count is each run case's scored runs, by default its arm's runs (owner-cases.ts
 # cases), and a --count above a run case's arm's runs is refused before anything starts: an arm's
 # cells count no more runs of a case than its arm takes. Each needs
@@ -322,7 +324,8 @@ owner_cases_inputs() {
 # decides which sets the source head requires (rig.sh source-features). Every label's binaries
 # then share one directory, SKILL_SCENARIOS_TEXTS_BIN, so head's tree is built once. Last, the Job
 # leaves out each run case whose set those features do not run (`owner-cases.ts unrun`), saying
-# why, before any other label's tree is made, and stops where that leaves no run case.
+# why, before any other label's tree is made, and stops where that leaves no run case, once it has
+# printed their cells: each set the head requires and does not run is UNKNOWN there, with why.
 owner_cases_prepare() {
   label_files=$checkout/packages/pi-legion/scripts/skill-scenarios
   if [ "$checkout" != "$root" ]; then
@@ -347,8 +350,11 @@ owner_cases_prepare() {
       say "run case $name is left out: set $left"
     fi
   done
-  [ ${#kept[@]} -gt 0 ] ||
+  if [ ${#kept[@]} = 0 ]; then
+    mkdir -p "$SKILL_SCENARIOS_WORK/maps/runs"
+    owner_cases_cells
     refuse "the original source head runs the set of none of the Job's run cases (${selected[*]}), so the Job runs nothing"
+  fi
   selected=("${kept[@]}")
 }
 # head's tree, which applies no manifest, was made in owner_cases_prepare; ctl-r's is its commit

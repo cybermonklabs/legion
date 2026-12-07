@@ -106,10 +106,12 @@ export function ownerWalkRun(
 
 // The plan's task blocks.
 
-/** One canonical plan task with its decoded step value cut into Go's step words. */
+/** One canonical plan task with its decoded step value cut into Go's step words, and the roles of
+ * each word (stepRoles). */
 export interface PlanTaskBlock {
   id: string;
   steps: string[];
+  roles: string[][];
   body: string;
 }
 /** A word of `steps` as plan.ParseSteps's strings.Fields cuts one: a run of characters outside
@@ -118,24 +120,28 @@ export interface PlanTaskBlock {
 const STEP_WORD = /\P{White_Space}+/gu;
 /** Canonical tasks with their decoded steps cut into words; no Markdown parsing happens here. */
 export function planTaskBlocks(tasks: readonly PlanTask[]): PlanTaskBlock[] {
-  return tasks.map((task) => ({ ...task, steps: (task.steps ?? "").match(STEP_WORD) ?? [] }));
+  return tasks.map((task) => {
+    const steps = (task.steps ?? "").match(STEP_WORD) ?? [];
+    return { ...task, steps, roles: stepRoles(steps) };
+  });
 }
-/** One role or role:key, as plan.ParseSteps at e2222edb8646 reads each part of a joined word. */
+/** One role or role:key, as plan.ParseSteps reads each part of a joined word. */
 const STEP_PART = /^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?$/;
-/** A step word's roles. A malformed part invalidates the whole word, including its other roles. */
-export function rolesOf(word: string): string[] {
-  const parts = word.split("+");
-  return parts.every((part) => STEP_PART.test(part))
-    ? parts.map((part) => part.split(":")[0] ?? part)
+/** The roles of each step word of a task, each word's `+`-joined parts, or none at all: Legion's
+ * daemon (plan.ParseSteps) refuses the whole `steps` attribute when any part of any word is
+ * malformed, so such a task gets no role credit, its implementer and its reviewer among them. */
+export function stepRoles(words: readonly string[]): string[][] {
+  const parts = words.map((word) => word.split("+"));
+  return parts.every((word) => word.every((part) => STEP_PART.test(part)))
+    ? parts.map((word) => word.map((part) => part.split(":")[0] ?? part))
     : [];
 }
 /** Whether a word after the implementer's first word holds `role`, alone or joined with other
- * roles. A role joined in the implementer's own word is not after it, and a malformed word names
- * no role (rolesOf). */
+ * roles. A role joined in the implementer's own word is not after it, and a task whose steps hold a
+ * malformed word names no role at all (stepRoles). */
 export function afterImplementer(block: PlanTaskBlock, role: string): boolean {
-  const roles = block.steps.map(rolesOf);
-  const implementer = roles.findIndex((word) => word.includes("implementer"));
-  return implementer >= 0 && roles.slice(implementer + 1).some((word) => word.includes(role));
+  const implementer = block.roles.findIndex((word) => word.includes("implementer"));
+  return implementer >= 0 && block.roles.slice(implementer + 1).some((word) => word.includes(role));
 }
 /** Whether a word after the implementer's word holds a reviewer (afterImplementer). */
 export function reviewed(block: PlanTaskBlock): boolean {

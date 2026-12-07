@@ -15,13 +15,16 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { storedText } from "./dispatch-fixtures";
+import { repositoryParser, storedText } from "./dispatch-fixtures";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
 import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
 import { fileRowLimit } from "./test-limit";
+
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of

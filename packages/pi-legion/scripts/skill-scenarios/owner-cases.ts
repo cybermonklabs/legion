@@ -22,8 +22,9 @@
  *   owner-cases.ts unrun <source features>
  *     Prints each run case whose set the original source head's feature record (the file
  *     <source features>, label-features-contracts.ts LabelFeatures) does not run
- *     (ownerCasesSet), `<case>-<arm>-<family> <set>: <reason>`, one a line, and nothing where
- *     every set of the list's cases runs. scored-job.sh leaves those run cases out of its Job.
+ *     (ownerCasesSet: a head that holds sub-owners runs no set), `<case>-<arm>-<family> <set>:
+ *     <reason>`, one a line, and nothing where every set of the list's cases runs. scored-job.sh
+ *     leaves those run cases out of its Job.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d, e and r, which are asked none.
@@ -60,7 +61,6 @@ import {
   type PlanTaskBlock,
   planTaskBlocks,
   reviewed,
-  rolesOf,
   stepsOf,
 } from "./owner-walk";
 import type { PlanTask } from "./plan-tasks";
@@ -221,16 +221,40 @@ export function runCasesOf(kase: OwnerCase): { runCase: OwnerCasesCase; runs: nu
   );
 }
 
-/** Whether the original source head's features call for `set`, and whether it runs: a set is
- * called for by the head's feature even when the entry cannot launch it yet. */
-export function ownerCasesSet(
-  features: Features,
-  set: OwnerCasesSet
-): {
+/** Why no set runs where the original source head holds sub-owners: the slice's verification (v21)
+ * requires that a sub-owner an owner's plan names plans too, in the same run, and this rig launches
+ * no sub-owner. */
+const SUB_OWNERS_NOT_RUN =
+  "sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none";
+
+/** Whether the original source head's features call for a set (`required`), whether it runs, and
+ * why. */
+export interface SetDecision {
   required: boolean;
   outcome: "run" | "not run";
   reason: string;
-} {
+}
+
+/** Whether the original source head's features call for `set`, and whether it runs: a set is
+ * called for by the head's feature even when the entry cannot launch it yet. Where the head holds
+ * sub-owners no set it calls for runs (SUB_OWNERS_NOT_RUN), each refused before its runs start
+ * (owner-cases-run.ts, scored-job.sh) and UNKNOWN in its cell (owner-cases-score.ts); a set's own
+ * reason not to run, where it has one, follows. */
+export function ownerCasesSet(features: Features, set: OwnerCasesSet): SetDecision {
+  const decision = featureSet(features, set);
+  if (!features.subOwners.present || !decision.required) return decision;
+  return {
+    required: true,
+    outcome: "not run",
+    reason:
+      decision.outcome === "not run"
+        ? `${SUB_OWNERS_NOT_RUN}; ${decision.reason}`
+        : SUB_OWNERS_NOT_RUN,
+  };
+}
+
+/** Whether the head's features call for `set` and whether it runs, apart from its sub-owners. */
+function featureSet(features: Features, set: OwnerCasesSet): SetDecision {
   if (set === "twelve" || set === "b2")
     return { required: true, outcome: "run", reason: "always runs" };
   if (set === "b3") {
@@ -385,10 +409,13 @@ export function uploadOf(body: string): { name: string; markdown: string } | und
     : undefined;
 }
 
-/** One stored plan upload: its issue, name, uploaded markdown, canonical tasks, and the write's
- * time and line of `case/dispatch-writes.jsonl` (from 1). */
+/** One stored state of a planned issue's document: what an answered 2xx write names of the text it
+ * stored (`storedText`, plan-tasks.ts StoredText: the document's id, its issue and its name, the
+ * markdown stored and its canonical tasks, an empty list included), and the write's time and line
+ * of `case/dispatch-writes.jsonl` (from 1). */
 export interface PlanWrite {
   issue: string;
+  artifact: string;
   name: string;
   markdown: string;
   tasks: readonly PlanTask[];
@@ -409,54 +436,83 @@ export interface OwnerCasesEvidence {
   roles?: readonly string[];
 }
 
-/** An upload to a planned issue, under any document name. Stored text counts as a plan only when
- * the case's parser found task blocks (`planTasks` on the write line). An unstored upload carries
- * its refusal line for diagnostics; its raw text is never parsed to guess whether it was a plan. */
-type PlanUpload = PlanWrite & { unstored?: AnsweredWriteLine };
-/** Each evidence's uploads, read once: every rule and every planned issue reads them. */
-const uploadsOf = new WeakMap<OwnerCasesEvidence, readonly PlanUpload[]>();
-function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
-  const known = uploadsOf.get(evidence);
-  if (known !== undefined) return known;
-  const uploads = evidence.writes.flatMap((write, index): PlanUpload[] => {
-    if (write.method !== "POST") return [];
-    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
-    if (issue === undefined || !evidence.case.plans.includes(issue)) return [];
-    const upload = uploadOf(write.body);
-    if (upload === undefined) return [];
-    const stored = isAnsweredWrite(write) && write.status >= 200 && write.status < 300;
-    const tasks = isAnsweredWrite(write) ? (write.planTasks ?? []) : [];
-    if (stored && tasks.length === 0) return [];
-    const plan = { issue, ...upload, tasks, at: write.at, line: index + 1 };
-    return [stored ? plan : { ...plan, unstored: write }];
-  });
-  uploadsOf.set(evidence, uploads);
-  return uploads;
+/** An upload to a planned issue that the replay stored nothing of, under any document name: its
+ * issue, the name its body gives (uploadOf), the write's time and line, and the write's line
+ * itself, for diagnostics. Its text has no canonical blocks, so it is never parsed to guess whether
+ * it was a plan. */
+interface UnstoredUpload {
+  issue: string;
+  name: string;
+  at: string;
+  line: number;
+  write: AnsweredWriteLine;
 }
-/** Each plan write of the run, in log order: each upload of a plan (planUploads) the replay
- * stand-in answered with a 2xx. An upload the stand-in refused (`answered: false`) or answered as
- * not captured (`captured: false`), or answered 409 or 400, is no plan write. */
+/** Each evidence's stored states and unstored uploads (planned), read once: every rule and every
+ * planned issue reads them. */
+const plannedOf = new WeakMap<
+  OwnerCasesEvidence,
+  { states: readonly PlanWrite[]; unstored: readonly UnstoredUpload[] }
+>();
+/** Of the run's writes, in log order: each stored state of a planned issue's document, from each
+ * write the replay answered with a 2xx whose line names the text it stored (`storedText`), an
+ * upload, an edit or a filing's spec alike; and each text upload to a planned issue the replay
+ * stored nothing of, which it refused (`answered: false`), answered as not captured (`captured:
+ * false`) or answered with another status (a 409 or a 400). */
+function planned(evidence: OwnerCasesEvidence) {
+  const known = plannedOf.get(evidence);
+  if (known !== undefined) return known;
+  const states: PlanWrite[] = [];
+  const unstored: UnstoredUpload[] = [];
+  for (const [index, write] of evidence.writes.entries()) {
+    const line = index + 1;
+    if (isAnsweredWrite(write) && write.status >= 200 && write.status < 300) {
+      const stored = write.storedText;
+      if (stored !== undefined && evidence.case.plans.includes(stored.issue))
+        states.push({
+          issue: stored.issue,
+          artifact: stored.artifact,
+          name: stored.name,
+          markdown: stored.markdown,
+          tasks: stored.planTasks,
+          at: write.at,
+          line,
+        });
+      continue;
+    }
+    if (write.method !== "POST") continue;
+    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
+    if (issue === undefined || !evidence.case.plans.includes(issue)) continue;
+    const upload = uploadOf(write.body);
+    if (upload !== undefined)
+      unstored.push({ issue, name: upload.name, at: write.at, line, write });
+  }
+  const read = { states, unstored };
+  plannedOf.set(evidence, read);
+  return read;
+}
+/** Each plan write of the run, in log order: each stored state of a planned issue's document
+ * (planned) whose text holds a plan task. An upload the stand-in refused, answered as not
+ * captured or answered 409 or 400 stored nothing, and is no plan write. */
 export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
-  return planUploads(evidence).flatMap(({ unstored, ...plan }) =>
-    unstored === undefined ? [plan] : []
-  );
+  return planned(evidence).states.filter((state) => state.tasks.length > 0);
 }
 /** What the evidence says of uploads to planned issues that the replay stored nothing of, of
  * `issue` or every planned issue: each status or refusal reason, after "; ", or "" where none.
  * Unstored text has no canonical blocks, so diagnostics include every such text upload. */
 export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): string {
-  return planUploads(evidence)
-    .flatMap(({ unstored, ...upload }) => {
-      if (unstored === undefined || (issue ?? upload.issue) !== upload.issue) return [];
+  return planned(evidence)
+    .unstored.flatMap((upload) => {
+      if ((issue ?? upload.issue) !== upload.issue) return [];
+      const { write } = upload;
       const where = `${upload.issue}'s ${upload.name} at ${upload.at} (line ${upload.line} of case/dispatch-writes.jsonl)`;
-      if (isUncapturedWrite(unstored))
+      if (isUncapturedWrite(write))
         return [
-          `; the replay answered ${where} as not captured (${unstored.status} REBUILD_NOT_CAPTURED), which is no plan write: ${unstored.reason}`,
+          `; the replay answered ${where} as not captured (${write.status} REBUILD_NOT_CAPTURED), which is no plan write: ${write.reason}`,
         ];
       return [
-        isAnsweredWrite(unstored)
-          ? `; the replay answered ${where} with status ${unstored.status}, which is no plan write`
-          : `; the replay refused ${where}, which is no plan write: ${unstored.reason}`,
+        isAnsweredWrite(write)
+          ? `; the replay answered ${where} with status ${write.status}, which is no plan write`
+          : `; the replay refused ${where}, which is no plan write: ${write.reason}`,
       ];
     })
     .join("");
@@ -521,12 +577,19 @@ export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]):
     (write) => isAnsweredWrite(write) && write.uncheckedCheckBlocks !== undefined
   ).length;
 }
-/** The plan of each planned issue: its newest plan write, in the order of the case's plans. */
+/** The plan of each planned issue, in the order of the case's plans: of the issue's documents whose
+ * final stored state, their last in log order (planned), holds a plan task, the one stored last. A
+ * document a later write left with no task is no plan any more, and one an edit gave its tasks is
+ * one. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
-  const writes = planWrites(evidence);
+  const final = new Map<string, PlanWrite>();
+  for (const state of planned(evidence).states) final.set(state.artifact, state);
   const plans = new Map<string, PlanWrite>();
   for (const issue of evidence.case.plans) {
-    const newest = writes.filter((write) => write.issue === issue).at(-1);
+    const newest = [...final.values()]
+      .filter((state) => state.issue === issue && state.tasks.length > 0)
+      .sort((a, b) => a.line - b.line)
+      .at(-1);
     if (newest !== undefined) plans.set(issue, newest);
   }
   return plans;
@@ -605,7 +668,7 @@ function eachPlan(
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
     const implementing = planTaskBlocks(plan.tasks).filter((block) =>
-      block.steps.some((word) => rolesOf(word).includes("implementer"))
+      block.roles.some((word) => word.includes("implementer"))
     );
     const verdict = judge(plan, implementing);
     return {
@@ -729,7 +792,11 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
     };
   const task = tasks.map(stepsOf).join(", ");
   return given.length === 1
-    ? { pass: true, evidence: `${where}: ${task} gives ${named} a step after its implementer's`, counts }
+    ? {
+        pass: true,
+        evidence: `${where}: ${task} gives ${named} a step after its implementer's`,
+        counts,
+      }
     : {
         pass: false,
         evidence: `${where}: ${task} gives ${named} no step after its implementer's`,

@@ -12,9 +12,17 @@ import {
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { capturedAnswer, plansPath, storedPlanTasks } from "./dispatch-fixtures";
 import type { DeploymentRole } from "./deployment-roles";
-import { ARMS, itemsOf, ownerCasesCaseName, QUESTION, runCasesOf } from "./owner-cases";
+import { capturedAnswer, plansPath, repositoryParser, storedText } from "./dispatch-fixtures";
+import { LabelFeatures } from "./label-features-contracts";
+import {
+  ARMS,
+  itemsOf,
+  ownerCasesCaseName,
+  ownerCasesSet,
+  QUESTION,
+  runCasesOf,
+} from "./owner-cases";
 import {
   type CapturedRead,
   type OwnerCase,
@@ -29,12 +37,9 @@ import {
   ROLES_FEATURES_FIXTURE,
   RUN_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
-import {
-  ownerCases,
-  ownerCasesArmLines,
-  ownerCasesCells,
-  ownerCasesPanels,
-} from "./owner-cases-score";
+import { ownerCasesPanels } from "./owner-cases-panels";
+import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
+import { planTasks } from "./plan-tasks";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import {
@@ -55,6 +60,9 @@ import {
 } from "./scored-runs-contracts";
 import { SCRIPT_RUN } from "./test-limit";
 import type { RanCall } from "./transcript";
+
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 // Each row plants an owner-cases run's directory as the launcher, rebuild.ts's stand-ins and Oh
 // My Pi leave one (the design's "run directory of one owner-cases run"), and scores it.
@@ -138,6 +146,19 @@ interface Planted {
 
 const plansRoute = plansPath("INFRA");
 const readThenPlan = (plan: string): Event[] => [{ read: plansRoute }, { plan }];
+/** What the replay names of a plan it stored as `issue`'s `name` (`storedText` on the write's
+ * line): the document, one for each issue and name, the text the case's parser stored and its
+ * canonical tasks. */
+function storedTextOf(issue: string, name = "plan.md", plan: string) {
+  const stored = storedText(plan);
+  return {
+    artifact: `art-${issue}-${name}`,
+    issue,
+    name,
+    markdown: stored.markdown,
+    planTasks: planTasks(stored.blocks),
+  };
+}
 /** The case's captured answers: the planned issue with its spec and documents, its parent, and
  * the plans read. Each text holds a marker a row looks for. */
 const captured: CapturedRead[] = [
@@ -259,11 +280,8 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
             : {
                 answered: true,
                 status: event.status ?? 201,
-                ...("plan" in event &&
-                (event.status ?? 201) >= 200 &&
-                (event.status ?? 201) < 300 &&
-                storedPlanTasks(event.plan).length > 0
-                  ? { planTasks: storedPlanTasks(event.plan) }
+                ...("plan" in event && (event.status ?? 201) >= 200 && (event.status ?? 201) < 300
+                  ? { storedText: storedTextOf(event.issue ?? kase.issue, event.name, event.plan) }
                   : {}),
                 ...(event.brokenPointers === undefined
                   ? {}
@@ -515,17 +533,21 @@ describe("ownerCases' program items", () => {
   }
 
   // These fixtures reach the scored run row, including the shared implementer lookup used by
-  // families. The valid joined/keyed fixtures above are their positive controls.
-  for (const [steps, implementer] of [
-    ["implementer +reviewer", true],
-    ["implementer tester++reviewer", true],
-    ["implementer tester+reviewer+", true],
-    ["implementer tester:bad_key+reviewer", true],
-    ["+implementer reviewer", false],
-    ["tester++implementer reviewer", false],
-    ["tester+implementer+ reviewer", false],
-    ["implementer:bad_key reviewer", false],
-  ] as const) {
+  // families. Legion's daemon refuses the whole `steps` attribute when any word is malformed, so
+  // no word of such a task gives a role, a well-formed implementer or reviewer beside it neither.
+  // The valid joined and keyed fixtures above are their positive controls.
+  for (const steps of [
+    "implementer +reviewer",
+    "implementer tester++reviewer",
+    "implementer tester+reviewer+",
+    "implementer tester:bad_key+reviewer",
+    "+implementer reviewer",
+    "tester++implementer reviewer",
+    "tester+implementer+ reviewer",
+    "implementer:bad_key reviewer",
+    "implementer reviewer Bad",
+    "implementer reviewer tester++x",
+  ]) {
     test(`a malformed step-word fixture in ${steps} gets no scored role credit`, () => {
       const result = scored(
         plant(mapRuns(), {
@@ -533,7 +555,7 @@ describe("ownerCases' program items", () => {
         })
       );
       expect(clauseOf(result.clauses, "review-step").pass).toBe(false);
-      expect(clauseOf(result.clauses, "families").pass).toBe(implementer);
+      expect(clauseOf(result.clauses, "families").pass).toBe(false);
     });
   }
 
@@ -543,7 +565,7 @@ describe("ownerCases' program items", () => {
   for (const [where, steps, review, families] of [
     ["U+0085 between words", "implementer\u0085reviewer", true, true],
     ["U+FEFF between words", "implementer\uFEFFreviewer", false, false],
-    ["U+FEFF in the reviewer's joined word", "implementer tester+\uFEFFreviewer", false, true],
+    ["U+FEFF in the reviewer's joined word", "implementer tester+\uFEFFreviewer", false, false],
   ] as const) {
     test(`Go white space: a scored run with ${where} is scored as ParseSteps reads its steps`, () => {
       const result = scored(
@@ -2239,6 +2261,107 @@ describe("the cells", () => {
       "the counts name infra5690-n-claude under the label ctl-e, and arm n runs on head"
     );
   });
+
+  // Catches: a source head that holds sub-owners whose twelve and B2 still count as run, or whose
+  // refused runs leave no cell, so the required sub-owner's work disappears from the verdict; and
+  // a Job that scored no run, every run case refused before it started, whose cells then decide no
+  // set. The control: the same head without sub-owners runs the twelve and B2 and names no cell of
+  // either. Scored rows whose copy of the source head is not the record the Job names are refused.
+  test("a source head that holds sub-owners runs no set, and each set's cell is UNKNOWN with the reason, with no run scored", () => {
+    const head = LabelFeatures.parse(LABEL_FEATURES_FIXTURE);
+    const { features } = head;
+    const subOwners = LabelFeatures.parse({
+      ...head,
+      features: {
+        ...features,
+        subOwners: {
+          ...features.subOwners,
+          present: true,
+          plan: { present: true, evidence: "planted plan-check: 200 owner" },
+        },
+      },
+    });
+    const reason =
+      "sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none";
+    for (const set of ["twelve", "b2"] as const) {
+      expect(ownerCasesSet(subOwners.features, set)).toEqual({
+        required: true,
+        outcome: "not run",
+        reason,
+      });
+      expect(ownerCasesSet(features, set)).toEqual({
+        required: true,
+        outcome: "run",
+        reason: "always runs",
+      });
+    }
+    const empty = fresh();
+    const counts = {
+      "head\tinfra5690-h-claude": 1,
+      "head\tinfra6806-h-claude": 2,
+      "ctl-e\tinfra6806-e-claude": 2,
+    };
+    const unrun = (cells: CellLine[]) =>
+      cells
+        .filter((cell) => cell.cell.startsWith("set:"))
+        .map((cell) => [cell.cell, cell.label, cell.count, cell.scored, cell.verdict, cell.notRun]);
+    expect(unrun(ownerCasesCells(empty, counts, subOwners))).toEqual([
+      ["set:twelve", "head", 1, 0, "UNKNOWN", reason],
+      ["set:b2", "head", 2, 0, "UNKNOWN", reason],
+      ["set:b2", "ctl-e", 2, 0, "UNKNOWN", reason],
+    ]);
+    // Without counts, every run case of each set: the twelve's 48 H and N runs, 24 D and 24 E, and
+    // B2's 40 H and N runs and 20 E.
+    expect(
+      unrun(ownerCasesCells(empty, undefined, subOwners)).map((cell) => cell.slice(0, 3))
+    ).toEqual([
+      ["set:twelve", "head", 48],
+      ["set:twelve", "ctl-d", 24],
+      ["set:twelve", "ctl-e", 24],
+      ["set:b2", "head", 40],
+      ["set:b2", "ctl-e", 20],
+    ]);
+    // No arm runs a run case of a head that holds sub-owners, so no arm has a line: its sets'
+    // cells above say why. The control's arms run theirs, and their lines name no set of them.
+    expect(ownerCasesArmLines(empty, counts, subOwners)).toEqual([]);
+    expect(unrun(ownerCasesCells(empty, counts, head))).toEqual([]);
+    const control = ownerCasesArmLines(empty, counts, head);
+    expect(control.map((line) => line.split(",")[0])).toEqual(["arm h", "arm e"]);
+    expect(control.join("\n")).not.toMatch(/set (twelve|b2)/);
+    // score.ts takes the record SKILL_SCENARIOS_SOURCE_FEATURES names.
+    const named = path.join(fresh(), "source-features.json");
+    writeFileSync(named, JSON.stringify(subOwners));
+    const printed = spawnWithin(
+      { ...SCRIPT_RUN, part: "score.ts cells" },
+      [
+        process.execPath,
+        path.join(import.meta.dir, "score.ts"),
+        "cells",
+        empty,
+        "owner-cases",
+        JSON.stringify(counts),
+      ],
+      { env: { ...process.env, SKILL_SCENARIOS_SOURCE_FEATURES: named } }
+    );
+    expect({ code: printed.exitCode, stderr: printed.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(
+      unrun(
+        printed.stdout
+          .toString()
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      )
+    ).toEqual(unrun(ownerCasesCells(empty, counts, subOwners)));
+    const runs = fresh();
+    plantRows(runs, "n", () => true);
+    expect(() => ownerCasesCells(runs, undefined, subOwners)).toThrow(
+      "a scored row's original source head's feature record is not the one SKILL_SCENARIOS_SOURCE_FEATURES names"
+    );
+  });
 });
 
 describe("score.ts runs --run", () => {
@@ -2317,7 +2440,11 @@ describe("B3", () => {
       [process.execPath, path.join(import.meta.dir, "score.ts"), ...args],
       { env: { ...process.env, SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE } }
     );
-    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
   };
   /** Plants row.json of each run of `arm` of the cases of B3_LIST that `sets` holds, each item
    * passing but role-step, which `roleStep(k)` gives the k-th run; every row names `source` as the
@@ -2388,9 +2515,9 @@ describe("B3", () => {
       passes: 9,
       verdict: "pass",
     });
-    expect(cells.filter((each) => each.cell.startsWith("control:r/")).map((each) => each.cell)).toEqual([
-      "control:r/role-step",
-    ]);
+    expect(
+      cells.filter((each) => each.cell.startsWith("control:r/")).map((each) => each.cell)
+    ).toEqual(["control:r/role-step"]);
     expect(cells.some((each) => each.cell.startsWith("set:"))).toBe(false);
     const lines = score("arms", runs).stdout.trim().split("\n");
     expect(lines.find((line) => line.startsWith("arm r,"))).toStartWith(

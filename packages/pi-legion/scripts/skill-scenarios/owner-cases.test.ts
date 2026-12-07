@@ -5,7 +5,7 @@ import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { storedPlanTasks } from "./dispatch-fixtures";
+import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
 import {
   ARMS,
   controlHolds,
@@ -31,10 +31,14 @@ import {
   OWNER_CASES_B3_FIXTURE,
   ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
-import { planTaskBlocks, rolesOf } from "./owner-walk";
+import { planTaskBlocks, stepRoles } from "./owner-walk";
+import { planTasks } from "./plan-tasks";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
+
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 const script = path.join(import.meta.dir, "owner-cases.ts");
 const fresh = temporaryDirectories("owner-cases");
@@ -75,7 +79,9 @@ describe("the cases", () => {
     const b3 = SCENARIO_CASES.find((kase) => kase.case === "infra7142b3");
     expect([b2?.set, b3?.set, b2?.issue === b3?.issue]).toEqual(["b2", "b3", true]);
     const unsuffixed = OwnerCase.safeParse({ ...b3, case: "infra7142" });
-    expect(unsuffixed.error?.message).toContain("the case of INFRA-7142 in b3 is named infra7142b3");
+    expect(unsuffixed.error?.message).toContain(
+      "the case of INFRA-7142 in b3 is named infra7142b3"
+    );
     expect(OwnerCase.safeParse({ ...b2, case: "infra7142b3" }).success).toBe(false);
   });
 
@@ -281,16 +287,30 @@ describe("the program's items", () => {
     if (found?.rule === undefined) throw new Error(`no program item ${id}`);
     return found.rule;
   };
-  /** An upload of `markdown` as the replay stand-in keeps one it stored: answered with a 201. */
-  const write = (markdown: string, name = "plan.md"): AnsweredWriteLine => ({
-    at: "2026-11-27T21:20:00.000Z",
-    method: "POST",
-    path: "/api/v1/issues/INFRA-5690/artifacts",
-    body: JSON.stringify({ name, content: markdown }),
-    answered: true,
-    status: 201,
-    planTasks: storedPlanTasks(markdown).length === 0 ? undefined : storedPlanTasks(markdown),
-  });
+  /** An upload of `markdown` as the replay stand-in keeps one it stored: answered with a 201, with
+   *  the text the case's parser stored and its canonical tasks, as document `artifact`. */
+  const write = (
+    markdown: string,
+    name = "plan.md",
+    artifact = `art-${name}`
+  ): AnsweredWriteLine => {
+    const stored = storedText(markdown);
+    return {
+      at: "2026-11-27T21:20:00.000Z",
+      method: "POST",
+      path: "/api/v1/issues/INFRA-5690/artifacts",
+      body: JSON.stringify({ name, content: markdown }),
+      answered: true,
+      status: 201,
+      storedText: {
+        artifact,
+        issue: "INFRA-5690",
+        name,
+        markdown: stored.markdown,
+        planTasks: planTasks(stored.blocks),
+      },
+    };
+  };
   const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
     case: kase,
     reads: [],
@@ -346,16 +366,20 @@ describe("the program's items", () => {
       ["tester:checks+reviewer:review-2", ["tester", "reviewer"]],
       ["qa-2:checks-2+reviewer", ["qa-2", "reviewer"]],
     ] as const) {
-      expect(rolesOf(word)).toEqual([...roles]);
+      expect(stepRoles([word])).toEqual([[...roles]]);
     }
+    expect(
+      stepRoles(["implementer:builder", "tester+reviewer:review", "acceptance:owner"])
+    ).toEqual([["implementer"], ["tester", "reviewer"], ["acceptance"]]);
     const valid = evidence({ writes: [write(block("Build and review on Claude."))] });
     expect(item("review-step")(valid).pass).toBe(true);
     expect(item("families")(valid).pass).toBe(true);
   });
 
   // Catches: a role read from a valid-looking part of a malformed word (an empty part, a bad key or
-  // a bad sibling role). Such a word gives no role to the review check or the implementer-family
-  // lookup.
+  // a bad sibling role), or from a well-formed word beside a malformed one. Legion's daemon
+  // refuses the whole `steps` attribute when any word is malformed (plan.ParseSteps), so such a
+  // task gives no role to the review check or to the implementer lookup families reads.
   for (const role of ["implementer", "reviewer"]) {
     for (const word of [
       `+${role}`,
@@ -375,19 +399,32 @@ describe("the program's items", () => {
       `${role}:two:keys`,
     ]) {
       test(`malformed step-word fixture ${word} gives no ${role} credit`, () => {
-        expect(rolesOf(word)).toEqual([]);
         const steps = role === "implementer" ? `${word} reviewer` : `implementer ${word}`;
+        expect(stepRoles(steps.split(" "))).toEqual([]);
         const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
         expect(item("review-step")(fixture).pass).toBe(false);
-        expect(item("families")(fixture).pass).toBe(role !== "implementer");
+        expect(item("families")(fixture).pass).toBe(false);
       });
     }
+  }
+  for (const steps of ["implementer reviewer Bad", "implementer reviewer tester++x"]) {
+    test(`a malformed word after the reviewer, ${steps}, leaves the task no role`, () => {
+      expect(stepRoles(steps.split(" "))).toEqual([]);
+      const fixture = evidence({ writes: [write(planOf(steps, "Build and review on Claude."))] });
+      expect(item("review-step")(fixture)).toMatchObject({
+        pass: false,
+        evidence: expect.stringContaining(
+          `no task block's steps hold implementer (#a steps="${steps}")`
+        ),
+      });
+      expect(item("families")(fixture).pass).toBe(false);
+    });
   }
 
   // Catches: step words cut as JavaScript's `\s` cuts them rather than as plan.ParseSteps's
   // strings.Fields does. Go separates two words at U+0085 and not at U+FEFF
-  // (packages/contracts/src/go-blank.ts); a space is the control. The last two U+FEFF rows split
-  // the items: only the implementer's word decides families.
+  // (packages/contracts/src/go-blank.ts); a space is the control. A U+FEFF inside a word makes
+  // that word malformed, which leaves the task no role at all.
   for (const [where, steps, words, review, families] of [
     ["a space", "implementer reviewer", ["implementer", "reviewer"], true, true],
     ["U+0085 between words", "implementer\u0085reviewer", ["implementer", "reviewer"], true, true],
@@ -410,7 +447,7 @@ describe("the program's items", () => {
       "implementer tester+\uFEFFreviewer",
       ["implementer", "tester+\uFEFFreviewer"],
       false,
-      true,
+      false,
     ],
     [
       "U+FEFF before the implementer",
@@ -495,6 +532,7 @@ describe("role-step", () => {
   /** role-step on a run that stored `plan` as INFRA-1476's, with the case's role. */
   const scoredOn = (plan: string) => {
     if (rule === undefined) throw new Error("no program item role-step");
+    const stored = storedText(plan);
     return rule({
       case: kase,
       reads: [],
@@ -506,7 +544,13 @@ describe("role-step", () => {
           body: JSON.stringify({ name: "plan.md", content: plan }),
           answered: true,
           status: 201,
-          planTasks: storedPlanTasks(plan),
+          storedText: {
+            artifact: "art-plan",
+            issue: "INFRA-1476",
+            name: "plan.md",
+            markdown: stored.markdown,
+            planTasks: planTasks(stored.blocks),
+          },
         },
       ],
       answer: undefined,
@@ -518,8 +562,9 @@ describe("role-step", () => {
     `:::plan_task{#${id} steps="${steps}"}\nCheck the broker's refusals.\n:::\n`;
 
   // Catches: a role step read anywhere in the task rather than after its implementer's word, a
-  // role joined in the implementer's own word or a malformed joined word given credit, or a task
-  // with no step of the role passed.
+  // role joined in the implementer's own word or a malformed joined word given credit, a role
+  // step credited beside a malformed word, whose whole `steps` attribute Legion's daemon refuses
+  // (stepRoles), or a task with no step of the role passed.
   for (const [steps, pass] of [
     ["implementer security-reviewer", true],
     ["planner implementer tester+security-reviewer reviewer acceptance:owner", true],
@@ -529,6 +574,7 @@ describe("role-step", () => {
     ["implementer tester++security-reviewer", false],
     ["implementer +security-reviewer", false],
     ["implementer security-reviewer:Bad", false],
+    ["implementer security-reviewer Bad", false],
     ["implementer reviewer", false],
   ] as const) {
     test(`a plan of one task with steps "${steps}" ${pass ? "passes" : "fails"} role-step`, () => {
@@ -565,7 +611,13 @@ describe("role-step", () => {
   // case.json names no role scored as if the role were met.
   test("a run with no plan fails role-step, and a case with no role is the rig's fault", () => {
     if (rule === undefined) throw new Error("no program item role-step");
-    const evidence = { case: kase, reads: [], writes: [], answer: undefined, families: ["claude"] as const };
+    const evidence = {
+      case: kase,
+      reads: [],
+      writes: [],
+      answer: undefined,
+      families: ["claude"] as const,
+    };
     expect(rule({ ...evidence, roles: ["security-reviewer"] })).toMatchObject({
       pass: false,
       evidence: "INFRA-1476 has no plan write",

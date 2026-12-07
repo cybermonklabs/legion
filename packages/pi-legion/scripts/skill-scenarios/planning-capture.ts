@@ -216,7 +216,7 @@ const ISSUE_READ = /^\/api\/v1\/issues\/([^/?]+)(?:\/comments|\/artifacts)?$/;
 const COMMENT_READ = /^\/api\/v1\/comments\/[^/?]+$/;
 
 /**
- * The answers of a staged planning case that a run's judge input quotes (owner-cases-score.ts),
+ * The answers of a staged planning case that a run's judge input quotes (owner-cases-panels.ts),
  * each as the bundle holds it, in its order: the issue read, the comments and the documents list
  * of each planned issue and of the owner's issue (caseKeys), and of each issue above them, up the
  * `parent` chain of the captured issue reads as planningReads walks it (walkUp); every read of a

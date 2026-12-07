@@ -79,27 +79,13 @@ function command(label: string, argv: string[], env: Environment) {
     throw new Error(`${argv.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
   return result.stdout.toString().trimEnd();
 }
-/** label-texts.sh's tree_key, step for step, including the shell's removal of trailing newlines:
- * each git step and hash is checked, since bash runs a command substitution without set -e, so a
- * failed one fails the key and no record is written or reused under another tree's key. */
+/** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
+ * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
+ * under: it checks each git step and the hash, so a failed one fails the key and no record is
+ * written or reused under another tree's key. A label whose own label-texts.sh has no `key` verb
+ * still gets the key. */
 export function labelTree(label: string, env: Environment = process.env): string {
-  return command(
-    label,
-    [
-      "bash",
-      "-c",
-      `
-set -euo pipefail
-commit=$(git rev-parse --verify -q HEAD) || exit 1
-changes=$(git status --porcelain --untracked-files=all) || exit 1
-if [ -z "$changes" ]; then printf '%s\\n' "$commit"; exit; fi
-digest=$(git diff HEAD --binary || exit 1; git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1) || exit 1
-digest=$(printf '%s' "$digest" | sha256sum) || exit 1
-printf '%s-%s\\n' "$commit" "\${digest:0:12}"
-`,
-    ],
-    env
-  );
+  return command(label, ["bash", path.join(import.meta.dir, "label-texts.sh"), "key", label], env);
 }
 
 /** Reads once; the caller keeps the result by commit and tree digest. Errors are never absence. */

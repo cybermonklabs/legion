@@ -8,7 +8,7 @@
 import { z } from "zod";
 import { DeploymentRoles } from "./deployment-roles";
 import { RunFeatures } from "./label-features-contracts";
-import { PlanTask } from "./plan-tasks";
+import { StoredText } from "./plan-tasks";
 import { commitId, issueKey, nonEmpty } from "./record-values";
 import {
   absolutePath,
@@ -68,7 +68,8 @@ export const OwnerCase = z
     const fault = (path: string, message: string) =>
       context.addIssue({ code: "custom", path: [path], message });
     const name = ownerCaseName(kase.issue, kase.set);
-    if (kase.case !== name) fault("case", `the case of ${kase.issue} in ${kase.set} is named ${name}`);
+    if (kase.case !== name)
+      fault("case", `the case of ${kase.issue} in ${kase.set} is named ${name}`);
     if (kase.plans[0] !== kase.issue)
       fault("plans", `the plans start with the first planned issue, ${kase.issue}`);
     if (new Set(kase.plans).size !== kase.plans.length) fault("plans", "an issue is planned twice");
@@ -197,16 +198,16 @@ const writeLine = {
 /** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
  * the block pointers it introduced that Dispatch would refuse where it introduced any, the
  * `:::check` blocks it added or changed without the rule of a check block's own attributes where
- * it stored any, the `plan_task` blocks of the text an upload stored where that text holds any, the
- * refusal Dispatch's own code made of it where the stand-in answered it with one, and each path of
- * APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
+ * it stored any, the document's text it stored with that text's `plan_task` blocks where it stored
+ * one, the refusal Dispatch's own code made of it where the stand-in answered it with one, and
+ * each path of APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
 export const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
   brokenPointers: z.array(nonEmpty).min(1).optional(),
   uncheckedCheckBlocks: z.array(nonEmpty).min(1).optional(),
-  planTasks: z.array(PlanTask).min(1).optional(),
+  storedText: StoredText.optional(),
   dispatchRefusal: DispatchCodeRefusal.optional(),
   approvalPaths: z.array(approvalPath).min(1).optional(),
 });
@@ -242,10 +243,13 @@ export const UncapturedReplayWrite = z.strictObject({
  * brokenPointers). An answered write the stand-in stored with a parser whose docs glue leaves out
  * the rule of a check block's own attributes (scored-runs-contracts.ts parserDocsGlue) names, in
  * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
- * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered 2xx upload whose stored
- * text holds a `plan_task` block names, in `planTasks`, each such block as the case's parser read
- * that text (plan-tasks.ts PlanTask: its id, its `steps` decoded, its body), in document order,
- * which the scorer reads a plan's tasks from (owner-cases.ts planWrites). An answered write the
+ * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered 2xx write that stored a
+ * document's text (an upload of a text, an edit that changed the text, a filing's spec) names, in
+ * `storedText`, the document's id, its issue and its name, the markdown stored, and each
+ * `plan_task` block as the case's parser read that text (plan-tasks.ts StoredText, PlanTask: its
+ * id, its `steps` decoded, its body), in document order, an empty list where it holds none, which
+ * the scorer reads each document's final state from (owner-cases.ts newestPlans); a line written
+ * before the stand-in recorded it names none, so a scorer finds no plan in it. An answered write the
  * stand-in answered with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal
  * in `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write that met
  * one of the paths on which the stand-in answers otherwise than Dispatch and does not fix names

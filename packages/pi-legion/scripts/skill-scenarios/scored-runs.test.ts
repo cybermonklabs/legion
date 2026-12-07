@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { storedPlanTasks, storedText } from "./dispatch-fixtures";
+import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
@@ -11,6 +11,9 @@ import { BOUND_CLAUSE, reachOf } from "./run-files";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import { ownerWalk, ownerWalkCells } from "./scored-runs";
 import { type OwnerWalkWorld, RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
+
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
 
 // Each row plants a run directory as rig.sh, seed.ts, dispatch-proxy.ts and Oh My Pi leave one,
 // and scores it. No row reads a world text's words: a row plants a marker and finds it.

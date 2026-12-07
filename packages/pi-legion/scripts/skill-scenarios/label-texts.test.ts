@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -8,13 +8,17 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { requireHostTools } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { failingStep, KEY_STEPS } from "./tree-key-fixtures";
+import { failingStep, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 // label-texts.sh is the one entry the rig calls in a label's checkout. Each row copies it into a
 // label of its own, a directory laid out as a checkout, so the row decides what that label holds.
@@ -27,16 +31,32 @@ const tests = [
 ] as const;
 
 const directory = temporaryDirectories("label-texts");
+/** The host's own bash and git, read here, before any directory of a row's own goes first on a
+ * child's PATH (docs/testing/bun-tests.md, hostTool): each row's child runs under a HOME of its own
+ * (bareLabel), where a mise shim of one of them finds no configuration it trusts and exits before
+ * the program runs. */
+const HOST_TOOLS = { bash: hostTool("bash"), git: realGit };
+/** A directory of a link to each of HOST_TOOLS, first on each child's PATH (bareLabel). */
+const hostBin = temporaryDirectory("label-texts-tools");
+beforeAll(() => {
+  for (const [name, tool] of Object.entries(HOST_TOOLS))
+    if (tool !== null) symlinkSync(tool, path.join(hostBin, name));
+});
 
 type Environment = Record<string, string | undefined>;
 
-/** A label holding label-texts.sh and nothing else, and its own home for git. */
+/** A label holding label-texts.sh and nothing else, and its own home for git, with the host's own
+ * bash and git first on its PATH. */
 function bareLabel(): { label: string; script: string; env: Environment } {
   const label = directory("label");
   mkdirSync(path.join(label, scripts), { recursive: true });
   const script = path.join(label, scripts, "label-texts.sh");
   copyFileSync(entry, script);
-  const env = { ...process.env, ...versionControlEnvironment(directory("home")) };
+  const env = {
+    ...process.env,
+    ...versionControlEnvironment(directory("home")),
+    PATH: `${hostBin}:${process.env.PATH ?? ""}`,
+  };
   return { label, script, env };
 }
 
@@ -209,15 +229,18 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
   expect(existsSync(insideDir)).toBe(false);
 });
 
-// Catches: a tree key whose git step or hash failed and that still names binaries. bash runs a
-// command substitution without set -e, and build and each verb run tree_key in one: unchecked, a
-// failed status gave the clean commit's key, a failed diff or untracked listing the key of part of
-// the changes, and a failed hash `<commit>-`, so build compiled under another tree's key and a verb
-// ran whatever binary that key held. The label has a changed tracked file and an untracked one, so
-// the diff and the listing both count. The controls: with no failing step, build compiles under
-// exactly the commit and the digest of those changes, and world runs the binary held there, which
-// is the same planted binary held under the clean commit's key and under `<commit>-`.
-test("a tree key whose git step or hash fails builds nothing and runs no binary, and a whole key builds and runs", () => {
+// Catches: a tree key whose git step or hash failed and that still names binaries or a feature
+// record. bash runs a command substitution without set -e, and build and each verb but key run
+// tree_key in one: unchecked, a failed status would give the clean commit's key, a failed diff or
+// untracked listing the key of part of the changes, and a failed hash `<commit>-`, so build would
+// compile under another tree's key, a verb would run whatever binary that key held, and the
+// feature reader, which keys its records with this checkout's own `key` verb (label-features.ts
+// labelTree), would keep one under it. The label has a changed tracked file and an untracked one,
+// so the diff and the listing both count. The controls: with no failing step, build compiles under
+// exactly the commit and the digest of those changes, world runs the binary held there, which is
+// the same planted binary held under the clean commit's key and under `<commit>-`, and `key`
+// prints that key, from the label's own script and from this checkout's alike.
+test("a tree key whose git step or hash fails builds nothing, runs no binary and prints no key, and a whole key builds, runs and is printed", () => {
   requireHostTools("bash", "git", "sha256sum", "xargs");
   const { label, script, env } = bareLabel();
   for (const [pkg, file] of tests) {
@@ -240,8 +263,6 @@ test("a tree key whose git step or hash fails builds nothing and runs no binary,
     "package workflow\n\n// changed\n"
   );
   writeFileSync(path.join(label, "untracked.txt"), "untracked\n");
-  // The key tree_key gave before its steps were checked: the commit, then the first 12 hex of the
-  // sha256 of the diff and the untracked files' sha256sum lines, trailing newlines removed.
   const untracked = createHash("sha256")
     .update(readFileSync(path.join(label, "untracked.txt")))
     .digest("hex");
@@ -298,6 +319,13 @@ test("a tree key whose git step or hash fails builds nothing and runs no binary,
       ran: existsSync(ran),
       answered: existsSync(answer),
     }).toEqual({ step, status: 1, ran: false, answered: false });
+    const keyed = run(label, { ...env, PATH: failing }, "bash", entry, "key", label);
+    expect({
+      step,
+      status: keyed.status,
+      stdout: keyed.stdout,
+      planted: keyed.stderr.includes(`${step}: planted failure`),
+    }).toEqual({ step, status: 1, stdout: "", planted: true });
   }
 
   const whole = { ...env, PATH: `${tools}:${env.PATH ?? ""}` };
@@ -322,4 +350,15 @@ test("a tree key whose git step or hash fails builds nothing and runs no binary,
     stderr: "",
   });
   expect(readFileSync(ran, "utf8")).toBe(`${key}\n`);
+  for (const keyScript of [script, entry]) {
+    const keyed = run(directory("elsewhere"), whole, "bash", keyScript, "key", label);
+    expect({ keyScript, status: keyed.status, stdout: keyed.stdout, stderr: keyed.stderr }).toEqual(
+      { keyScript, status: 0, stdout: `${key}\n`, stderr: "" }
+    );
+  }
+  const nowhere = run(label, whole, "bash", entry, "key", path.join(label, "no-such-checkout"));
+  expect({ status: nowhere.status, stderr: nowhere.stderr }).toEqual({
+    status: 2,
+    stderr: `label-texts: no checkout ${path.join(label, "no-such-checkout")}\n`,
+  });
 });

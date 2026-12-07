@@ -20,7 +20,7 @@ import {
   SOURCE_FILES,
 } from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
-import { type PlanTask, planTasks } from "./plan-tasks";
+import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
 import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
@@ -114,6 +114,26 @@ export function storedPlanTasks(markdown: string): PlanTask[] {
   return planTasks(storedText(markdown).blocks);
 }
 
+let nestingParser: DispatchParser | undefined;
+
+/** A fixture text stored by the real test parser under its embedded block schema with
+ *  `plan_task`'s content widened to `block+`, as a schema that lets a task hold any block, a
+ *  container or another task among them, would declare it. Every schema Dispatch served a case
+ *  declares `paragraph+` (pmdoc/schema/blocks.json), so storedText refuses such a text. */
+export function storedNestingText(markdown: string): ParsedText {
+  if (nestingParser === undefined) {
+    const build = repositoryParser();
+    const schema: { types: { name: string; content: string }[] } = JSON.parse(
+      build.embeddedSchema()
+    );
+    for (const type of schema.types) if (type.name === "plan_task") type.content = "block+";
+    nestingParser = build.under(caseBlockSchema(schema).staged);
+  }
+  const parsed = nestingParser.seed(markdown);
+  if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
+  return parsed;
+}
+
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */
 export const plansPath = (project: string) =>
   `/api/v1/projects/${project}/plans?planned_or_rated=true&limit=20`;
@@ -174,7 +194,8 @@ export function dispatchIssue(
  *  object is one the run or a captured read holds (false for a write answered as not captured) and
  *  why not where not, the Idempotency-Key it named back, the one the write sent, the block pointers
  *  it named that Dispatch would refuse, the check blocks it named as stored without the rule of a
- *  check block's own attributes, and the refusal Dispatch's own code made that it named. */
+ *  check block's own attributes, the refusal Dispatch's own code made that it named, and the
+ *  document's text it stored with its plan tasks (StoredText). */
 export type Sent = {
   outcome: WriteOutcome;
   status: number;
@@ -187,7 +208,7 @@ export type Sent = {
   brokenPointers: readonly string[] | undefined;
   uncheckedCheckBlocks: readonly string[] | undefined;
   dispatchRefusal: DispatchCodeRefusal | undefined;
-  planTasks: readonly PlanTask[] | undefined;
+  storedText: StoredText | undefined;
 };
 
 /** Each test write carries its own Idempotency-Key. */
@@ -231,6 +252,6 @@ export async function send(
     brokenPointers: answered?.brokenPointers,
     uncheckedCheckBlocks: answered?.uncheckedCheckBlocks,
     dispatchRefusal: answered?.dispatchRefusal,
-    planTasks: answered?.planTasks,
+    storedText: answered?.storedText,
   };
 }

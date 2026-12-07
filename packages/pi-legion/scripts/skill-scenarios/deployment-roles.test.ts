@@ -49,7 +49,10 @@ test("an owner's launch request takes roles beyond Legion's own, each of a step'
   ).toEqual(["no role", "one role", "two roles"]);
   expect(
     parsed({
-      "a relative prompt file": { ...LAUNCH_REQUEST, roles: [{ ...ROLE, promptFile: "roles/s.md" }] },
+      "a relative prompt file": {
+        ...LAUNCH_REQUEST,
+        roles: [{ ...ROLE, promptFile: "roles/s.md" }],
+      },
       "a name of Legion's own": { ...LAUNCH_REQUEST, roles: [{ ...ROLE, name: "reviewer" }] },
       "the step role acceptance": { ...LAUNCH_REQUEST, roles: [{ ...ROLE, name: "acceptance" }] },
       "a name outside the grammar": {

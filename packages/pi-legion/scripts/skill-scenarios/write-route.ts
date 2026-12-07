@@ -8,7 +8,7 @@
  */
 import type { DispatchParser, ParserRefusal } from "./dispatch-blocks";
 import { parsedJson } from "./json-text";
-import type { PlanTask } from "./plan-tasks";
+import type { StoredText } from "./plan-tasks";
 import { isJson, type Json } from "./replay-values";
 import type { DispatchCodeRefusal } from "./scored-runs-contracts";
 
@@ -37,15 +37,16 @@ export class NotCaptured extends Error {
 
 /** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
  *  refuse (replay-memory.ts `brokenPointers`) and the check blocks it stored without the rule of a
- *  check block's own attributes (replay-writes.ts `#uncheckedCheckBlocks`), the plan tasks of an
- *  upload's stored text, and the refusal Dispatch's own code made that it is, where it is one. */
+ *  check block's own attributes (replay-writes.ts `#uncheckedCheckBlocks`), the document's text it
+ *  stored with that text's plan tasks (replay-writes.ts storedTextOf), and the refusal Dispatch's
+ *  own code made that it is, where it is one. */
 export class Answer {
   constructor(
     readonly status: number,
     readonly body: unknown,
     readonly brokenPointers: readonly string[] = [],
     readonly uncheckedCheckBlocks: readonly string[] = [],
-    readonly planTasks: readonly PlanTask[] = [],
+    readonly storedText?: StoredText,
     readonly dispatchRefusal?: DispatchCodeRefusal
   ) {}
 }
@@ -76,7 +77,7 @@ export function refuseClosed(issue: Json, keyed = true): void {
  *  write's outcome names as its `dispatchRefusal`. */
 export function parserRefused({ status, body }: ParserRefusal): Refused {
   return new Refused(
-    new Answer(status, body, [], [], [], { status, code: body.code, error: body.error })
+    new Answer(status, body, [], [], undefined, { status, code: body.code, error: body.error })
   );
 }
 

@@ -32,16 +32,19 @@ import {
 } from "./dispatch-blocks";
 import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
+import { newestPlans, OWNER_CASES_ITEMS, type OwnerCasesEvidence } from "./owner-cases";
 import {
   AnsweredWriteLine,
   type CapturedRead,
   DispatchReadLine,
   isAnsweredWrite,
+  OwnerCase,
   ReplayWriteLine,
   type StandInFault,
 } from "./owner-cases-contracts";
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
+import { OWNER_CASES } from "./run-names";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
@@ -354,10 +357,11 @@ test("the stand-in records only the canonical task blocks beside fenced examples
   ].join("\n");
   const ids = ["after-code", "after-fence"];
   const writes = replay(capture, { at });
-  const { id, planTasks } = await uploaded(writes, plan);
-  expect(planTasks).toEqual(
+  const { id, storedText } = await uploaded(writes, plan);
+  expect(storedText?.planTasks).toEqual(
     ids.map((id) => ({ id, steps: "implementer reviewer", body: "The task." }))
   );
+  expect(storedText).toMatchObject({ artifact: id, issue: "DEMO-21", name: "plan.md" });
   expect(
     listedBlocks(writes, id)
       .filter(([type]) => type === "plan_task")
@@ -365,8 +369,9 @@ test("the stand-in records only the canonical task blocks beside fenced examples
   ).toEqual(ids);
 });
 
-// The log is the scoring boundary: decoded steps and actual bodies survive JSON serialization.
-test("stored upload lines keep canonical plan tasks for scoring", async () => {
+// The log is the scoring boundary: decoded steps and actual bodies survive JSON serialization, and
+// a stored text with no task records its empty list.
+test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
     reads: capture,
@@ -396,9 +401,10 @@ test("stored upload lines keep canonical plan tasks for scoring", async () => {
   for (const [index, fixture] of PLAN_PARSER_CASES.entries()) {
     const line = lines[index];
     if (line === undefined || !isAnsweredWrite(line)) throw new Error("missing answered upload");
-    expect(line.planTasks?.length ?? 0).toBe(fixture.tasks);
+    expect(line.storedText).toMatchObject({ issue: "DEMO-21", name: `plan-${index}.md` });
+    expect(line.storedText?.planTasks.length).toBe(fixture.tasks);
     if (fixture.tasks === 1 && fixture.review) {
-      expect(line.planTasks).toEqual([
+      expect(line.storedText?.planTasks).toEqual([
         {
           id: fixture.name === "quoted brace id" ? "build}one" : "build",
           steps:
@@ -412,11 +418,107 @@ test("stored upload lines keep canonical plan tasks for scoring", async () => {
       ]);
     }
     if (fixture.name === "families only in attributes and another task")
-      expect(line.planTasks).toEqual([
+      expect(line.storedText?.planTasks).toEqual([
         { id: "build", steps: "implementer reviewer", body: "Build it." },
         { id: "other", steps: "planner", body: "Claude and GPT." },
       ]);
   }
+});
+
+// Catches: a plan's final stored state read from its uploads alone, the replay's edits recording
+// no stored text, so an edit that adds the reviewer step leaves the obsolete upload failing, one
+// that removes the reviewer, or every task, leaves an obsolete upload passing, and an empty plan
+// whose tasks arrive by edit counts as no plan. Each write goes through the stand-in as a run
+// sends it, and owner-cases' scorer reads the stand-in's own dispatch-writes.jsonl after each.
+test("owner-cases scores each plan's final stored state across the replay's uploads and edits", async () => {
+  const task = (id: string, steps: string) =>
+    `:::plan_task{#${id} steps="${steps}"}\nBuild it on Claude.\n:::`;
+  const kase = OwnerCase.parse({
+    ...OWNER_CASES.find((each) => each.case === "infra5690"),
+    case: "demo21",
+    issue: "DEMO-21",
+    owner: "DEMO-21",
+    tree: "DEMO-21",
+    plans: ["DEMO-21"],
+  });
+  const found = OWNER_CASES_ITEMS.find((item) => item.id === "review-step")?.rule;
+  if (found === undefined) throw new Error("owner-cases holds no review-step rule");
+  const reviewStep = found;
+  /** Uploads `content` as DEMO-21's plan.md, then sends each edit of `edits`; after each write, the
+   *  plans the scorer finds in the log so far and its review-step verdict, and the log's lines. */
+  async function written(content: string, edits: readonly unknown[][]) {
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      reads: capture,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      writes: replay(capture, { at }),
+      onFault: unexpectedFault,
+    });
+    try {
+      const post = (route: string, body: unknown) =>
+        fetch(new URL(route, server.url), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const created = await post(uploadRoute, { name: "plan.md", content, actor });
+      expect(created.status).toBe(201);
+      const { id } = Uploaded.parse(await created.json()).artifact;
+      for (const ops of edits) {
+        const edited = await post(`/api/v1/artifacts/${id}/edits`, { ops, actor });
+        expect({ ops, status: edited.status }).toEqual({ ops, status: 200 });
+      }
+    } finally {
+      await server.stop(true);
+    }
+    const lines = readFileSync(join(directory, "dispatch-writes.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => AnsweredWriteLine.parse(JSON.parse(line)));
+    const scores = lines.map((_, index) => {
+      const evidence: OwnerCasesEvidence = {
+        case: kase,
+        reads: [],
+        writes: lines.slice(0, index + 1),
+        answer: undefined,
+        families: ["claude"],
+      };
+      return { plans: newestPlans(evidence).size, review: reviewStep(evidence).pass };
+    });
+    return { scores, lines };
+  }
+  const retype = (steps: string) => [
+    { op: "retype", block: "a", type: "plan_task", attributes: { steps } },
+  ];
+  const added = await written(`# Plan\n\n${task("a", "implementer")}\n`, [
+    retype("implementer reviewer"),
+  ]);
+  expect(added.scores).toEqual([
+    { plans: 1, review: false },
+    { plans: 1, review: true },
+  ]);
+  const removed = await written(`# Plan\n\n${task("a", "implementer reviewer")}\n`, [
+    retype("implementer"),
+    [{ op: "delete", block: "a" }],
+  ]);
+  expect(removed.scores).toEqual([
+    { plans: 1, review: true },
+    { plans: 1, review: false },
+    { plans: 0, review: false },
+  ]);
+  const last = removed.lines.at(-1);
+  expect(last !== undefined && isAnsweredWrite(last) ? last.storedText?.planTasks : "none").toEqual(
+    []
+  );
+  const arrived = await written("# Plan\n\nThe tasks follow.\n", [
+    [{ op: "insert", after: "end", markdown: task("a", "implementer reviewer") }],
+  ]);
+  expect(arrived.scores).toEqual([
+    { plans: 0, review: false },
+    { plans: 1, review: true },
+  ]);
 });
 
 const realFetch = globalThis.fetch;

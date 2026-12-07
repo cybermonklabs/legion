@@ -53,11 +53,11 @@
 // for each run of a cell.
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { DeploymentRole, LaunchRole } from "./deployment-roles";
 import { LabelFeatures } from "./label-features-contracts";
 import { OwnerCase, OwnerCasesRun } from "./owner-cases-contracts";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
-import type { DeploymentRole, LaunchRole } from "./deployment-roles";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { modelFailure, session } from "./transcript";
 
