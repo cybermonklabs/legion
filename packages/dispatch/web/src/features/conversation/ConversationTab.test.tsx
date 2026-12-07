@@ -509,7 +509,12 @@ test("a scroll event measures the reader position in O(1) rect reads", async () 
 
   try {
     unmount = render(tab({ "CORE-1": issueState() }, true, queryClient)).unmount;
-    await screen.findByText("Message 0");
+    // The list is drawn a few cards a step, so the wait reads Message 0's card by its address: a
+    // text query walks every node of the page at each step's commit, which under CI's parallel
+    // load took 42 s of the row's 60 s for 250 cards (dispatch://INFRA-7630).
+    await waitFor(() => {
+      expect(document.querySelector('[data-turn="message:message-0"]')).not.toBeNull();
+    });
 
     rectSpy.mockClear();
     // The scroll listener sets the follow state, as a reader's scroll does, so the event goes
