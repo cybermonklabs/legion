@@ -18,6 +18,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { askOpenerBlockId, readAskBlocks } from "@legion/contracts";
 import { z } from "zod";
 import {
   commitId,
@@ -313,15 +314,40 @@ export function readForwardWorld(dir: string): ForwardWorld {
   return { ...world, anchors };
 }
 
-/** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`. A block
- * that names no `when`, or an empty one, is a before_merge check, as Dispatch serves it
+/** A typed block's opening line as pmdoc's ParseTypedDirectiveOpen frames it, the frame the
+ * contracts' askOpenerLines reads (TYPED_OPENER): three colons or more, the block's type of
+ * letters, digits, `_` and `-`, then `{` at once, and a line that ends with `}`. */
+const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
+
+/** Each typed block of `markdown` in document order, as its type and its opening line from the
+ * first colon on, read as Dispatch's server reads a document's blocks: outside fenced and indented
+ * code and outside the front matter the document opens with. The contracts' one reader of a
+ * document's block structure, readAskBlocks, gives only the typed blocks its `typedOpener` names
+ * `ask`, and the contracts hold no reader of every typed block; so this reading names each typed
+ * block `ask` and keeps the block's own type beside that name. */
+export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
+  const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
+  const typedOpener = (text: string) => {
+    const [, colons, type] = TYPED_OPENER.exec(text) ?? [];
+    return colons === undefined || type === undefined
+      ? undefined
+      : { colons: colons.length, name: "ask", type };
+  };
+  return readAskBlocks(lines, { frontMatter: true, bodies: false, typedOpener }).map(
+    ({ opener, frame }) => ({ type: frame.type, opener })
+  );
+}
+
+/** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`, its id as
+ * the contracts read a typed block's id (askOpenerBlockId). A block that names no `when`, or an
+ * empty one, is a before_merge check, as Dispatch serves it
  * (packages/envoy/internal/dispatch/docs/ci_check.go, CheckBlockOf). */
 function checkBlocks(markdown: string): { id: string; when: string; ciCheck: string }[] {
-  return [...markdown.matchAll(/^:::check\{([^}]*)\}/gm)].flatMap((hit) => {
-    const attributes = hit[1] ?? "";
-    const id = /#([\w-]+)/.exec(attributes)?.[1];
-    const when = /\bwhen="([^"]*)"/.exec(attributes)?.[1] || "before_merge";
-    const ciCheck = /\bci_check="([^"]*)"/.exec(attributes)?.[1]?.trim() ?? "";
+  return typedBlockOpeners(markdown).flatMap(({ type, opener }) => {
+    if (type !== "check") return [];
+    const id = askOpenerBlockId(opener);
+    const when = /\bwhen="([^"]*)"/.exec(opener)?.[1] || "before_merge";
+    const ciCheck = /\bci_check="([^"]*)"/.exec(opener)?.[1]?.trim() ?? "";
     return id === undefined ? [] : [{ id, when, ciCheck }];
   });
 }

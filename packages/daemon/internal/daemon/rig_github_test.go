@@ -10,6 +10,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
 // rigGitHubCore holds the App and commit graph shared by the GitHub stand-ins. Each stand-in
@@ -345,6 +348,6 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event strin
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", subjectRepoOf(pull.repository), pull.number)
+	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number)
 	return p.publish(subject, "github", event, string(payload))
 }

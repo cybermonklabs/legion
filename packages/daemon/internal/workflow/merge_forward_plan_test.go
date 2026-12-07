@@ -129,7 +129,7 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 // A landed merge forward starts no review round and asks the reviewer nothing, whatever the task's
 // steps: on a plan with a reviewer step as on one with none, the landing in merging tells the
 // merger alone, and a merger that enters merging at the head a merge forward left is started at
-// that head (mergedForwardHead).
+// that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval).
 func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -182,8 +182,9 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				if got := issuePhase(t, pool); got != phase.Merging {
 					t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 				}
-				if task := startTask(t, pool, claim.RoleMerger); !mergedForwardHead(recordedPR(t, pool, "LEGION-208")) || !strings.Contains(task, forwardHead) {
-					t.Fatalf("the merger's task reads %q, want it started at the merged head %s", task, forwardHead)
+				task, says := startTask(t, pool, claim.RoleMerger), record.MergedHeadApproval("head "+forwardHead)
+				if !mergedForwardHead(recordedPR(t, pool, "LEGION-208")) || !strings.Contains(task, says) {
+					t.Fatalf("the merger's task reads %q, want it started at the merged head %s with %q", task, forwardHead, says)
 				}
 			})
 		})

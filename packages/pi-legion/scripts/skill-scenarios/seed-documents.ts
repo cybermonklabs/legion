@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
-import { type BlockSchema, parseCanonicalBlockReference } from "@legion/contracts";
+import {
+  type BlockSchema,
+  blockPointerValueProblem,
+  parseBlockPointerValue,
+  parseCanonicalBlockReference,
+} from "@legion/contracts";
 import type { z } from "zod";
-import type { CaseDispatch } from "./forward-world";
+import { type CaseDispatch, typedBlockOpeners } from "./forward-world";
 
 const schema: BlockSchema = JSON.parse(
   readFileSync(
@@ -28,36 +33,28 @@ function artifactSlug(name: string): string {
 
 type Pointer = { ref: string; document: string; checkedAtWrite: boolean };
 
-/** Read the typed-block opening lines Dispatch's Markdown renderer writes. Attribute names and
- * kinds come from the same manifest as pmdoc.BlockPointers, not from the text of a block. */
-function* blockPointers(markdown: string): Iterable<Pointer> {
-  let fence: { marker: string; quotes: number } | undefined;
-  const frontmatter = /^---[ \t]*\r?\n(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|$)/.exec(markdown);
-  for (const line of markdown.slice(frontmatter?.[0].length ?? 0).split(/\r?\n/)) {
-    const prefix = /^[ \t]*(?:>[ \t]*)*/.exec(line)?.[0] ?? "";
-    const quotes = prefix.match(/>/g)?.length ?? 0;
-    const unquoted = line.slice(prefix.length);
-    if (fence !== undefined && quotes < fence.quotes) fence = undefined;
-    if (fence !== undefined) {
-      const close = /^(`{3,}|~{3,})[ \t]*$/.exec(unquoted)?.[1];
-      if (quotes === fence.quotes && close?.startsWith(fence.marker)) fence = undefined;
-      continue;
-    }
-    const content = unquoted.replace(/^(?:[-+*]|\d+[.)])[ \t]+/, "");
-    const [, marker, info] = /^(`{3,}|~{3,})(.*)$/.exec(content) ?? [];
-    if (marker !== undefined && !(marker.startsWith("`") && info?.includes("`"))) {
-      fence = { marker, quotes };
-      continue;
-    }
-    const [, type = "", attributes = ""] = /^:{3,}([\w-]+)\{(.*)\}[ \t]*$/.exec(content) ?? [];
+/** The block pointers of `markdown`, the document `source` names: each reference that a `block[]`
+ * attribute of one of its typed blocks holds, the blocks read as Dispatch's server reads them
+ * (typedBlockOpeners) and each value as pmdoc.ParseBlockPointerValue reads it
+ * (parseBlockPointerValue). Attribute names and kinds come from the same manifest as
+ * pmdoc.BlockPointers, not from the text of a block. A value Dispatch refuses is an error, since
+ * Dispatch refuses the document that holds it. */
+function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
+  for (const { type, opener } of typedBlockOpeners(markdown)) {
     const declared = pointerAttributes.get(type);
     if (declared === undefined || declared.size === 0) continue;
+    const attributes = opener.slice(opener.indexOf("{") + 1, opener.lastIndexOf("}"));
     for (const [, name = "", value = ""] of attributes.matchAll(
       /(?:^|[ \t]+)([\w-]+)="([^"]*)"/g
     )) {
       const attribute = declared.get(name);
       if (attribute === undefined) continue;
-      for (const ref of value.split(/\s+/)) {
+      const refs = parseBlockPointerValue(value);
+      if (refs === undefined)
+        throw new Error(
+          `dispatch: ${source} holds a ${type} block whose ${name} value Dispatch refuses: ${blockPointerValueProblem(value)}`
+        );
+      for (const ref of refs) {
         const target = parseCanonicalBlockReference(ref);
         if (target !== undefined) {
           yield {
@@ -87,12 +84,12 @@ export function capturedSeedDocuments({
 }: z.infer<typeof CaseDispatch>): Map<string, SeedDocument> {
   const documents = new Map<string, SeedDocument>();
   function add(issue: string, markdown: string, name?: string): void {
-    const slug = name === undefined ? "spec" : artifactSlug(name);
-    documents.set(`${issue}/${slug}`, {
+    const address = `${issue}/${name === undefined ? "spec" : artifactSlug(name)}`;
+    documents.set(address, {
       issue,
       name,
       markdown,
-      pointers: [...blockPointers(markdown)],
+      pointers: [...blockPointers(markdown, address)],
     });
   }
   for (const issue of issues) {
