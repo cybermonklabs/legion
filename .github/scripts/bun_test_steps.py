@@ -18,7 +18,13 @@ request and the merge queue get), it refuses:
     in the pool;
   - the first step that uses UPLOAD_ACTION after those runs end, if its name is not UPLOAD_STEP,
     its `if:` is not `always()`, or its `check-run-id` is not `${{ job.check_run_id }}`. The
-    reader finds a job's bun tests by that step's name, and the artifact by that id;
+    reader finds a job's bun tests by that step's name, and the artifact by that id. The `if:`
+    may instead be `always() && matrix.<key> == '<value>'`, in that spelling (GATED_UPLOAD), for
+    a matrix job whose other legs run no bun test: the upload action fails a job whose steps
+    wrote no report (`if-no-files-found: error`), so an upload under `always()` alone fails each
+    such leg. That form passes only where every step of the job that runs bun test, starts it in
+    the pool or waits on the pool has an `if:` that holds the same `matrix.<key> == '<value>'`
+    as a term joined by `&&` alone, so each leg that runs a bun test keeps its reports;
   - when a job runs bun test, an upload-artifact step of UPLOAD_ACTION's own action.yml whose
     `name` is not PREFIX followed by `${{ inputs.check-run-id }}`, whose `path` is not
     `${{ runner.temp }}/` followed by REPORTS_DIR and `/`, or that does not set
@@ -61,6 +67,23 @@ ACTION_WITH = {
     "path": "${{ runner.temp }}/" + REPORTS_DIR + "/",
     "include-hidden-files": "true",
 }
+
+# The one condition but `always()` that a job's upload may carry: `always()` and one matrix value,
+# for a matrix job whose other legs run no bun test, since the upload action fails a job whose
+# steps wrote no report (`if-no-files-found: error`). check_bun_test_steps holds each of the job's
+# bun test runs and pool waits to the same term.
+GATED_UPLOAD = re.compile(r"always\(\) && (matrix\.[A-Za-z_][A-Za-z0-9_-]* == '[^'\s]+')")
+
+
+def holds_term(condition, term: str) -> bool:
+    """Whether a step's `if:` holds `term` as one of the terms it joins with `&&` alone, the
+    expression's `${{ }}` aside: an `||` anywhere could run the step without it."""
+    if condition is None:
+        return False
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    return "||" not in text and term in (part.strip() for part in text.split("&&"))
 
 
 @dataclass
@@ -184,8 +207,23 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
             wrong.append(f"is not named {UPLOAD_STEP!r}, the name .github/scripts/bun_test_reports.py "
                          "finds the job's records by")
         if condition != "always()":
-            wrong.append(("has no `if:`" if condition is None else f"runs if {condition!r}") + ", not `if: always()`, "
-                         "so a job whose test failed, or that was cancelled, would keep none of its reports")
+            gated = GATED_UPLOAD.fullmatch(condition or "")
+            if gated is None:
+                wrong.append(("has no `if:`" if condition is None else f"runs if {condition!r}") + ", not `if: always()`, "
+                             "so a job whose test failed, or that was cancelled, would keep none of its reports; "
+                             "a matrix job whose other legs run no bun test writes `if: always() && "
+                             "matrix.<key> == '<value>'`, in that spelling, with that term on each of its bun test runs")
+            else:
+                term = gated.group(1)
+                for at_step in sorted({i for wait, run_index, _, _ in anchors for i in (run_index, wait)}):
+                    held = scalar(mapping_get(steps.value[at_step], "if"))
+                    if not holds_term(held, term):
+                        held_name = scalar(mapping_get(steps.value[at_step], "name")) or "(no name)"
+                        wrong.append(f"runs if {condition!r}, and step {at_step + 1} ('{held_name}'), which runs bun "
+                                     "test, starts it in the pool or waits on the pool, "
+                                     + ("has no `if:`" if held is None else f"runs if {held!r}")
+                                     + f", which does not hold `{term}` as a term of its own, so a leg that "
+                                     "skips the upload could run that bun test and keep none of its reports")
         if check_run_id != CHECK_RUN_ID:
             wrong.append(f"gives check-run-id {check_run_id!r}, not `{CHECK_RUN_ID}`, the job id the artifact is "
                          "named for")

@@ -75,7 +75,7 @@ PROGRAMS = [
      "which ci.yaml's docs job calls"),
     ("conflicts_script", "scripts/conflicts", at("conflicts-script", "Typecheck the conflict measurement script")),
     ("model_plan_workflow", "tests/models/plan-workflow",
-     at("model-plan-workflow-gen", "Typecheck the generators (bunx tsc --noEmit -p tests/models/plan-workflow)", "models")),
+     at("model-plan-workflow", "Typecheck the generators (bunx tsc --noEmit -p tests/models/plan-workflow)", "models")),
     ("tooling_checks", "scripts/dispatch",
      at("tooling-checks", "Typecheck the Dispatch census script (bunx tsc --noEmit -p scripts/dispatch)", "test")),
     ("tooling_checks", "scripts/tsconfig.guide-layout.json",

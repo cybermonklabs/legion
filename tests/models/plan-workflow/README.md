@@ -19,13 +19,16 @@ checked against the daemon's Go code.
 
 R4 and R6 of the issue's spec run the model as ordinary CI jobs, each check a step that runs a checker's own command:
 the fast check, `ci.yaml`'s job `model-plan-workflow`, which each pull request that changes this directory or a file of
-its jobs waits for, and the deeper run, this model's parts of `ci-job-formal-models-deep.yaml`, off the merge path (not
-written yet). The fast check's two jobs are in `.github/workflows/ci-job-models.yaml`, which every model's jobs share:
-`quint`, in five legs, each the check run `model-plan-workflow / quint (<leg>)`, and `gen`, the check run
-`model-plan-workflow / gen`. Each check is a step whose id is its check id, the `<check>` of the selector
-`plan-workflow <check>`, and each job reports each check's step outcome to Dispatch.
+its jobs waits for, and the deeper run, off the merge path, whose parts are jobs of the same shared file under
+`ci.yaml`'s `formal-models-deep` job, not written yet. The fast check is one job of
+`.github/workflows/ci-job-models.yaml`, which every model's jobs share, keyed by its caller's id: `model-plan-workflow`,
+in six legs, `checks`, `approved`, `variant`, `variant2` and `witnesses`, which run Quint, and `gen`, which runs the
+generators' tests and typecheck. GitHub names each leg's check run `model-plan-workflow / model-plan-workflow (<leg>)`,
+the leg being the matrix's one value, and the declarations' `test.job` names `model-plan-workflow / model-plan-workflow`,
+without the leg. Each check is a step whose id is its check id, the `<check>` of the selector `plan-workflow <check>`,
+and each leg reports its own checks' step outcomes to Dispatch.
 
-These are the jobs' commands, run from the repository's root with Bun and the pinned Quint
+These are the legs' commands, run from the repository's root with Bun and the pinned Quint
 (`.github/actions/install-model-tools/install.sh <tools dir>` installs it and prints `QUINT` and the other settings to
 export). Every Quint run has the seed `0x6542`, 2,000 samples and 30 steps. Quint exits 1 for a violation and for an
 error alike, so each run writes `--out <file>` and its step passes only on the `status` that `jq -r .status <file>`
@@ -33,10 +36,10 @@ reads: `ok` for a run that must hold, `violation` for a run that must break; the
 the counterexample's states from it. Only the TLC part of one step runs Java.
 
 ```text
-# gen: the generators' tests and their types
+# leg gen: the generators' tests and their types
 bun test tests/models/plan-workflow/gen
 bunx tsc --noEmit -p tests/models/plan-workflow
-# quint: the rest in the model's directory
+# the Quint legs: the rest in the model's directory
 cd tests/models/plan-workflow
 # leg checks: the typecheck of each main module; the tests: the plan form, the witnesses and the findings, the planted
 # faults, the planted faults under the deeper run's reduction, and the shape of the corpus plan the fast check holds
@@ -47,12 +50,13 @@ $QUINT test workflow_test.qnt --seed 0x6542 --max-samples 1
 $QUINT test faults_test.qnt --seed 0x6542 --max-samples 1
 $QUINT test faults_deep_test.qnt --seed 0x6542 --max-samples 1
 $QUINT test corpus/INFRA-1232-normal.qnt --seed 0x6542 --max-samples 1
-# legs approved, variant and variant2: on the text's own module, fast_<text>.qnt, the hold properties together (ok)
+# legs approved, variant and variant2, on the text's own module, fast_<text>.qnt: the hold properties together with each
+# violate property this run keeps in the text (the table below), which must hold (ok)
 $QUINT run fast_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
   oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable \
   completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases \
-  --out <file> --out-itf <trace file>
-# and each violate property alone: attestedMerge, onlyAllowedStarts, oneRetroPerMerge, completion, noSilentStuck
+  <each violate property kept in the text> --out <file> --out-itf <trace file>
+# and each violate property this run breaks in the text, alone, which must break (violation)
 $QUINT run fast_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant <property> \
   --out <file> --out-itf <trace file>
 # completion in the variant, where the simulator gives ok: TLC, with the settings install.sh --java prints
@@ -61,12 +65,15 @@ PATH="$JAVA_HOME/bin:$PATH" $QUINT verify fast_variant.qnt --backend=tlc --invar
 $QUINT run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(<witness>)' --out <file>
 ```
 
-Each violate property's expected status in each text is the result of R5's texts at the `ci` depth
-(dispatch://INFRA-6542/artifact/report-md@v3, "The three texts at each depth"): the approved text breaks all five, the
-variant breaks `oneRetroPerMerge` and `completion`, and `variant2` breaks none. The simulator breaks each of them but
-`completion` in the variant, which it does not reach at 2,000 samples nor at 10,000; TLC breaks it on the setup
-`done-target-restart-variant`, so that step runs TLC where the simulator gives `ok`, and passes only on TLC's
-`violation`. Each of the 23 witnesses is reached in the simulator.
+Which `violate` properties each text's leg breaks and which it keeps is this run's own result at its seed and bounds:
+
+| Leg | Breaks (each alone, `violation`) | Keeps (in the hold run, `ok`) | Measured by |
+| --- | --- | --- | --- |
+| `approved` | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | none | the simulator on `fast_approved.qnt` in the issue pod on 2026-12-07, seed `0x6542`, 2,000 samples, 30 steps: each run alone gave `violation` |
+| `variant` | `oneRetroPerMerge`, `completion` | `attestedMerge`, `onlyAllowedStarts`, `noSilentStuck` | the simulator on `fast_variant.qnt`, the same seed and bounds: `oneRetroPerMerge` gave `violation`, the three kept ones `ok` each alone and `ok` with the hold properties; `completion` gave `ok` there (and at 10,000 samples), and TLC breaks it on the setup `done-target-restart-variant` (dispatch://INFRA-6542/artifact/report-md@v3, "ci, variant"), so its step runs TLC where the simulator gives `ok` and passes only on TLC's `violation` |
+| `variant2` | none | `attestedMerge`, `onlyAllowedStarts`, `oneRetroPerMerge`, `completion`, `noSilentStuck` | the simulator on `fast_variant2.qnt`, the same seed and bounds: each gave `ok` alone and with the hold properties |
+
+Each of the 23 witnesses is reached in the simulator.
 
 The generated files are written into the model's directory, and gen/'s tests fail when a committed file differs:
 

@@ -279,6 +279,119 @@ check "refuses a run the pool starts with no wait after it" \
   "$(contains "$out" "step 1 ('Scan in the pool') of job pool-no-wait starts its bun test in harness-pool.sh, and no later step of the job runs \`harness-pool.sh wait\`")"
 check "refuses those seven and nothing else" "$(is "$(errors "$out")" 7)"
 
+echo "case: a matrix job's upload gated to the leg that runs bun test passes where every run and wait holds that leg"
+root=$(fixture gated)
+cat > "$root/.github/workflows/ci-job-a.yaml" <<'YAML'
+name: A
+on: workflow_call
+jobs:
+  legs:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        leg: [model, gen]
+    steps:
+      - name: Run the model
+        if: matrix.leg == 'model'
+        run: echo model
+      - name: Test the generators
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.leg == 'gen' }}
+        run: .github/scripts/bun_test_run.py gen bun test gen
+      - name: Scan in the pool
+        if: matrix.leg == 'gen'
+        run: .github/scripts/harness-pool.sh start scan .github/scripts/bun_test_run.py scan bun test scan
+      - id: harness-wait
+        if: ${{ always() && matrix.leg == 'gen' }}
+        run: exec .github/scripts/harness-pool.sh wait
+      - name: Keep the bun test reports
+        if: always() && matrix.leg == 'gen'
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+YAML
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "counts the job it held" \
+  "$(contains "$out" "and run each of 2 bun test command(s) in 2 step(s) of 1 job(s) of ci.yaml.s run under bun_test_run.py, each job keeping its reports$")"
+
+echo "case: a leg-gated upload is refused where a run or a wait lacks its leg, holds another leg's, or the upload is spelt otherwise"
+root=$(fixture gated-wrong)
+file="$root/.github/workflows/ci-job-a.yaml"
+cat > "$file" <<'YAML'
+name: A
+on: workflow_call
+jobs:
+  run-ungated:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        leg: [model, gen]
+    steps:
+      - name: Test the generators
+        run: .github/scripts/bun_test_run.py gen bun test gen
+      - name: Keep the bun test reports
+        if: always() && matrix.leg == 'gen'
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+  wait-other-leg:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        leg: [model, gen]
+    steps:
+      - name: Scan in the pool
+        if: matrix.leg == 'gen'
+        run: .github/scripts/harness-pool.sh start scan .github/scripts/bun_test_run.py scan bun test scan
+      - name: Wait for the pool
+        if: matrix.leg == 'model'
+        run: exec .github/scripts/harness-pool.sh wait
+      - name: Keep the bun test reports
+        if: always() && matrix.leg == 'gen'
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+  run-either-leg:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        leg: [model, gen]
+    steps:
+      - name: Test the generators
+        if: matrix.leg == 'gen' || matrix.leg == 'model'
+        run: .github/scripts/bun_test_run.py gen bun test gen
+      - name: Keep the bun test reports
+        if: always() && matrix.leg == 'gen'
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+  spelt-otherwise:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        leg: [model, gen]
+    steps:
+      - name: Test the generators
+        if: matrix.leg == 'gen'
+        run: .github/scripts/bun_test_run.py gen bun test gen
+      - name: Keep the bun test reports
+        if: always() && matrix.leg=='gen'
+        uses: ./.github/actions/bun-test-reports-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses a gated upload whose bun test run has no if:" \
+  "$(contains "$out" "step 2 ('Keep the bun test reports') of job run-ungated, its upload of the bun test reports, runs if \"always() && matrix.leg == 'gen'\", and step 1 ('Test the generators'), which runs bun test, starts it in the pool or waits on the pool, has no \`if:\`, which does not hold \`matrix.leg == 'gen'\` as a term of its own")"
+check "refuses a gated upload whose pool wait holds another leg" \
+  "$(contains "$out" "of job wait-other-leg, its upload of the bun test reports, runs if \"always() && matrix.leg == 'gen'\", and step 2 ('Wait for the pool'), which runs bun test, starts it in the pool or waits on the pool, runs if \"matrix.leg == 'model'\", which does not hold \`matrix.leg == 'gen'\`")"
+check "refuses a gated upload whose run holds the leg only beside an ||" \
+  "$(contains "$out" "of job run-either-leg, its upload of the bun test reports, runs if \"always() && matrix.leg == 'gen'\", and step 1 ('Test the generators'), which runs bun test, starts it in the pool or waits on the pool, runs if \"matrix.leg == 'gen' || matrix.leg == 'model'\"")"
+check "refuses an upload gated in another spelling" \
+  "$(contains "$out" "step 2 ('Keep the bun test reports') of job spelt-otherwise, its upload of the bun test reports, runs if \"always() && matrix.leg=='gen'\", not \`if: always()\`")"
+check "refuses those four and nothing else" "$(is "$(errors "$out")" 4)"
+
 echo "case: the upload action's own artifact name, path and hidden files are the record's"
 upload_action() {
   root=$(fixture "action-$1")
