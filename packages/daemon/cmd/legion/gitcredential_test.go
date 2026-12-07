@@ -1141,13 +1141,13 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		got := testwait.Receive(t, "legion git-credential get to answer once the fork read's bound of 2 s passed", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project")
 		// The guard gives curl what is left of the read's 2 s when curl starts, and names it in
-		// whole seconds (leakguard's Guard.run), so a loaded machine that starts curl late names
-		// less; one that leaves curl too little refuses the read before curl starts (curlTime).
+		// whole seconds, or whole milliseconds below a second (leakguard's Guard.run and its
+		// spoken), so a loaded machine that starts curl late names less; one that leaves curl too
+		// little refuses the read before curl starts (curlTime).
 		if said := forkReadStopped.FindStringSubmatch(got.stderr); said != nil {
-			ran, _ := strconv.Atoi(said[1])
-			bound, _ := strconv.Atoi(said[2])
-			if bound <= 0 || bound > 2 || ran < bound {
-				t.Errorf("the helper printed %q: curl ran %d s under a bound of %d s, want a bound more than 0 and no more than the read's 2 s, and a run no shorter than it", got.stderr, ran, bound)
+			ran, bound := forkReadTime(said[1], said[2]), forkReadTime(said[3], said[4])
+			if bound <= 0 || bound > 2*time.Second || ran < bound {
+				t.Errorf("the helper printed %q: curl ran %s under a bound of %s, want a bound more than 0 and no more than the read's 2 s, and a run no shorter than it", got.stderr, ran, bound)
 			}
 		} else if strings.Contains(got.stderr, forkReadNoTime) {
 			t.Logf("the read's 2 s left curl too little before it started: %q", got.stderr)
@@ -1182,9 +1182,20 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 	})
 }
 
-// forkReadStopped is how the helper says a fork read its bound stopped: the whole seconds curl ran,
-// and the bound the guard gave it (leakguard's stoppedError).
-var forkReadStopped = regexp.MustCompile(`curl ran (\d+) s and was stopped by its bound of (\d+) s`)
+// forkReadStopped is how the helper says a fork read its bound stopped: how long curl ran, and the
+// bound the guard gave it, each in whole seconds or, below a second, whole milliseconds
+// (leakguard's stoppedError).
+var forkReadStopped = regexp.MustCompile(`curl ran (\d+) (s|ms) and was stopped by its bound of (\d+) (s|ms)`)
+
+// forkReadTime is a time forkReadStopped read, count in unit: whole milliseconds for ms, and whole
+// seconds otherwise.
+func forkReadTime(count, unit string) time.Duration {
+	n, _ := strconv.Atoi(count)
+	if unit == "ms" {
+		return time.Duration(n) * time.Millisecond
+	}
+	return time.Duration(n) * time.Second
+}
 
 // forkReadNoTime is how the helper says a fork read whose bound left curl too little time before
 // curl started (leakguard's curlTime).

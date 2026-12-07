@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    The leak guard says the time of a stop under a second in whole milliseconds. A read of gh, git
+    or curl, or the shared check, that its bound stopped with less than a second of the bound left
+    is said as `gh ran 364 ms and was stopped by its bound of 364 ms`, where it was said as
+    `gh ran 0 s and was stopped by its bound of 0 s`, which a reader could not tell from no bound
+    at all. A time of a second or more is said in whole seconds, as before.
+time: 2026-12-07T10:18:22Z
+custom:
+    Issue: INFRA-8088

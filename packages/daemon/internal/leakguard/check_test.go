@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -504,53 +506,183 @@ func says(t *testing.T, failed *SetupFailure, wants ...string) {
 	}
 }
 
-// stopSaid is the sentence the stop beneath err says of program, in the whole seconds the guard
-// counted, once that stop is held to the deadline of ctx, the caller's context. The guard counts
-// from the moment it started program (Guard.run), so the start it counted from is the deadline
-// less the bound, and the moment of the stop is that start plus the run. The start must come no
-// earlier than called, when the test made the call, and before the deadline, since the bound is
-// what was left of it; the stop no earlier than the deadline, which is what ended program, and no
-// later than now, after the call answered. So the bound is more than 0 and no more than the
-// caller's, and the run no shorter than the bound. No comparison rounds to a second, so however
-// long the guard took before it started program, the verdict is the same.
-func stopSaid(t *testing.T, ctx context.Context, err error, program string, called time.Time) string {
+// boundAfterCheck is a caller's context whose bound starts once the shared check has finished, not
+// when the call starts. holdCheck gives a guard a shared check that reads its input, as every
+// plain stand-in does, and then waits on a fifo of the test's own. The test opens the fifo for
+// writing, which returns the moment the check has opened it to read; it then reads its own clock
+// (released), starts the bound, and closes the fifo, and only then can the check's read end and
+// the check exit. So the program the guard runs after the check starts after released, and
+// however long the check took, the whole bound is still ahead of that program. The guard asks for
+// a caller's deadline only once the check has exited, before the read the deadline bounds
+// (ghReadContext before the gh read; the bound of the read of what a push's destination holds,
+// Guard.destinationTips, before a push's records are read); an ask before that finds none, and
+// stopSaid fails the test naming it.
+//
+// stepped is the guard's first ask for the deadline once the check has been let finish, read on
+// the test's clock. It comes after the check has exited and before the program the case stops is
+// started, so the start the guard counts that program's time from cannot come before it.
+type boundAfterCheck struct {
+	bound time.Duration
+	// released is when the test let the check finish, written once before let is closed.
+	released time.Time
+	let      chan struct{}
+	// done is closed when the bound ends.
+	done chan struct{}
+	// early is whether the guard asked for the deadline before the check was let finish.
+	early atomic.Bool
+	// mu guards stepped.
+	mu      sync.Mutex
+	stepped time.Time
+}
+
+func (c *boundAfterCheck) Deadline() (time.Time, bool) {
+	select {
+	case <-c.let:
+	default:
+		c.early.Store(true)
+		return time.Time{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stepped.IsZero() {
+		c.stepped = time.Now()
+	}
+	return c.released.Add(c.bound), true
+}
+
+// steppedAt is stepped, zero where the guard asked for no deadline after the release.
+func (c *boundAfterCheck) steppedAt() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stepped
+}
+
+func (c *boundAfterCheck) Done() <-chan struct{} { return c.done }
+
+func (c *boundAfterCheck) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+func (c *boundAfterCheck) Value(any) any { return nil }
+
+// holdCheck makes guard's shared check a held one, in place of the one guard was made with, and
+// answers the context to call guard with, whose bound starts when the check is let finish.
+func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck {
+	t.Helper()
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "release")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guard.opts.Check = leakguardtest.Write(t, dir, "cat >/dev/null 2>&1\nread -r _ < "+shQuote(fifo)+"\nexit 0\n")
+	c := &boundAfterCheck{bound: bound, let: make(chan struct{}), done: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		release, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		c.released = time.Now()
+		close(c.let)
+		time.AfterFunc(bound, func() { close(c.done) })
+		// The check's read ends at this close, after released.
+		release.Close()
+	}()
+	t.Cleanup(func() {
+		// A check that never opened the fifo leaves the open above waiting: a reader of the
+		// test's own lets it return.
+		if reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			reader.Close()
+		}
+		<-finished
+	})
+	return c
+}
+
+// stopSaid is the sentence the stop beneath err says of program, its times as the guard says them
+// (spoken), once that stop is held to ctx, the call's context. The guard counts from the moment it
+// started program (Guard.run), so the start it counted from is the deadline less the bound, and
+// the moment of the stop is that start plus the run. The start must come no earlier than the
+// guard's first ask for the deadline after the check (ctx's stepped), since the guard starts
+// program only after that ask, and before the deadline, which program ran until; the stop no
+// earlier than the deadline, which is what ended program, and no later than now, after the call
+// answered. So the bound is more than 0 and no more than the caller's, and the run no shorter than
+// the bound. None of these comparisons rounds, so however long the guard took before it started
+// program, the verdict is the same.
+func stopSaid(t *testing.T, ctx *boundAfterCheck, err error, program string) string {
 	t.Helper()
 	answered := time.Now()
+	stepped := ctx.steppedAt()
 	var stopped *stoppedError
 	if !errors.As(err, &stopped) {
 		t.Fatalf("%v carries no stop of %s beneath it", err, program)
 	}
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		t.Fatal("the caller's context has no deadline to hold the stop to")
+	if ctx.early.Load() {
+		t.Fatal("the guard asked for the caller's deadline before the shared check exited, which this test's context does not answer")
+	}
+	select {
+	case <-ctx.let:
+	default:
+		t.Fatal("the shared check was never let finish")
+	}
+	if stepped.IsZero() {
+		t.Fatal("the guard asked for no deadline between the shared check and the read")
 	}
 	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Fatalf("the caller's context ended with %v, want its deadline to have stopped %s", ctx.Err(), program)
 	}
+	deadline := ctx.released.Add(ctx.bound)
 	began := deadline.Add(-stopped.bound)
 	ended := began.Add(stopped.ran)
-	if stopped.program != program || stopped.cancelled || began.Before(called) || !began.Before(deadline) ||
+	if stopped.program != program || stopped.cancelled || began.Before(stepped) || !began.Before(deadline) ||
 		ended.Before(deadline) || ended.After(answered) {
-		t.Fatalf("the stop beneath %q is of %s (by a cancel: %v), begun %s after the call and %s before the deadline, "+
-			"ended %s after the deadline and %s before the call answered; want a stop of %s by the deadline, begun after the "+
-			"call and before the deadline, ended at or after the deadline and before the call answered",
-			err, stopped.program, stopped.cancelled, began.Sub(called), deadline.Sub(began), ended.Sub(deadline), answered.Sub(ended), program)
+		t.Fatalf("the stop beneath %q is of %s (by a cancel: %v), begun %s after the guard's first ask for the deadline and %s before the deadline, "+
+			"ended %s after the deadline and %s before the call answered; want a stop of %s by the deadline, begun after that "+
+			"ask and before the deadline, ended at or after the deadline and before the call answered",
+			err, stopped.program, stopped.cancelled, began.Sub(stepped), deadline.Sub(began), ended.Sub(deadline), answered.Sub(ended), program)
 	}
-	return fmt.Sprintf("%s ran %d s and was stopped by its bound of %d s",
-		program, int64(stopped.ran.Round(time.Second)/time.Second), int64(stopped.bound.Round(time.Second)/time.Second))
+	return fmt.Sprintf("%s ran %s and was stopped by its bound of %s", program, spoken(stopped.ran), spoken(stopped.bound))
+}
+
+// A stop's sentence says each time in whole seconds from one second up, and in whole milliseconds
+// below: a bound of 364 ms said in whole seconds would be "0 s", which reads as no bound at all.
+func TestAStopSaysASecondOrMoreInSecondsAndLessInMilliseconds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		stop stoppedError
+		want string
+	}{
+		{stoppedError{program: "gh", ran: 363910 * time.Microsecond, bound: 363910 * time.Microsecond}, "gh ran 364 ms and was stopped by its bound of 364 ms"},
+		{stoppedError{program: "git", ran: 1200 * time.Millisecond, bound: 999600 * time.Microsecond}, "git ran 1 s and was stopped by its bound of 1 s"},
+		{stoppedError{program: "gh", ran: 2400 * time.Millisecond, bound: 1600 * time.Millisecond}, "gh ran 2 s and was stopped by its bound of 2 s"},
+		{stoppedError{program: "gh", ran: 999400 * time.Microsecond, bound: 2 * time.Millisecond}, "gh ran 999 ms and was stopped by its bound of 2 ms"},
+		{stoppedError{program: "bash", ran: 40 * time.Millisecond, cancelled: true}, "bash ran 40 ms and was stopped by a cancel"},
+		{stoppedError{program: "bash", ran: 3 * time.Second}, "bash ran 3 s and was stopped by a cancel"},
+	} {
+		if got := tc.stop.Error(); got != tc.want {
+			t.Errorf("%+v says %q, want %q", tc.stop, got, tc.want)
+		}
+	}
 }
 
 // A shared check its bound stops is a setup failure that names the check, the time it ran and
 // the bound it had, once, so a person reading the line can tell a check given too little time
-// from one that hung. The seconds are read against the caller's bound (stoppedByItsBound), never
+// from one that hung. The times are read against the caller's bound (stoppedByItsBound), never
 // for an exact count: the bound is what was left of the caller's deadline when the check started,
 // and on a loaded machine the guard's own work before the check takes longer. Where the stand-in
 // wrote its sleep's process id before the bound ended, the bound also has a floor: the check
 // started before that file was written, so the bound is no shorter than what was left of the
-// deadline when the file was written, less 50 ms for the file's coarser clock. Rounding to whole
-// seconds keeps that order, so the floor needs no more slack. The floor is what a wrong bound
-// fails, so the caller's bound is 10 s, long enough that the stand-in has written its process id
-// before it ends: at a load average of 1,500, a bound of 2 s left the file unwritten in some runs.
+// deadline when the file was written, less 50 ms for the file's coarser clock. The sentence's
+// rounding (spoken) keeps that order, so the floor, read as the sentence would say it (asSaid),
+// needs no more slack. The floor is what a wrong bound fails, so the caller's bound is 10 s, long
+// enough that the stand-in has written its process id before it ends: at a load average of 1,500,
+// a bound of 2 s left the file unwritten in some runs.
 // Where there is no file there is no floor to read; a file written after the deadline, before the
 // stop reached the stand-in, gives a floor of 0 s or less, which any bound meets, so the test asks
 // for no floor either way. A run with no file says in its log that it read no floor, and any other
@@ -574,10 +706,10 @@ func TestASharedCheckStoppedByItsBoundNamesTheCheckItsTimeAndItsBound(t *testing
 		t.Fatal(err)
 	default:
 		deadline, _ := ctx.Deadline()
-		floor := wholeSeconds(deadline.Sub(written.ModTime()) - 50*time.Millisecond)
+		floor := asSaid(t, deadline.Sub(written.ModTime())-50*time.Millisecond)
 		if _, bound, _ := sharedStop(t, failed); bound < floor {
-			t.Errorf("the setup failure says %q: a bound of %d s, want one no shorter than the %d s left of the deadline when the stand-in wrote its sleep's process id, after the check had started",
-				failed.Error(), bound, floor)
+			t.Errorf("the setup failure says %q: a bound of %s, want one no shorter than the %s left of the deadline when the stand-in wrote its sleep's process id, after the check had started",
+				failed.Error(), spoken(bound), spoken(floor))
 		}
 	}
 	if failed.Err != nil {
@@ -599,8 +731,8 @@ func TestASharedCheckKilledByACancelSaysSoWithItsTime(t *testing.T) {
 		cancel()
 	})
 	stoppedByACancel(t, failed, after)
-	if ran, _, _ := sharedStop(t, failed); ran > wholeSeconds(took) {
-		t.Errorf("the setup failure says %q: a run of %d s, want one no longer than the push's own %s", failed.Error(), ran, took.Round(time.Millisecond))
+	if ran, _, _ := sharedStop(t, failed); ran > asSaid(t, took) {
+		t.Errorf("the setup failure says %q: a run of %s, want one no longer than the push's own %s", failed.Error(), spoken(ran), took.Round(time.Millisecond))
 	}
 	if failed.Err != nil {
 		t.Errorf("the setup failure carries %q beneath it, want the stop said once", failed.Err)
@@ -790,11 +922,11 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 
 // The gh visibility read and the git reads of a push's records keep the setup failure of their
 // own, and the stop is the error beneath it, naming the program, the time it ran and its bound.
-// The bound is what was left of the caller's deadline when the child started (Guard.run), so the
-// row reads the figures the guard made, never a count of seconds the test supposes: on a loaded
-// machine the guard's own work before the child, the shared check above all, takes longer and
-// leaves the child less of the caller's 2 s. The line is held to the stop beneath it, and the stop
-// to the caller's deadline (stopSaid), never to the two seconds whole.
+// Its times are the guard's count from the moment it started the program (Guard.run), after the
+// shared check, so the call's bound starts when the check is let finish (holdCheck): however long
+// the check takes on a loaded machine, it takes nothing from the read's bound. The line is held to
+// the stop beneath it, and the stop to the check's release and the call's deadline (stopSaid),
+// never to the two seconds whole.
 func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 	// neverAnswers is the PATH entry of a directory whose one program is name, which sleeps past
 	// any test binary's deadline, in front of the test's own PATH: the guard's lookup finds it
@@ -807,18 +939,13 @@ func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
 		return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
 	}
 	t.Run("the gh visibility read", func(t *testing.T) {
-		guard := New(Options{
-			Check: leakguardtest.Write(t, t.TempDir(), passes),
-			Env:   withRules(t, append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh"))),
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+		guard := New(Options{Env: withRules(t, append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh")))})
+		ctx := holdCheck(t, guard, 2*time.Second)
 		var err error
-		began := time.Now()
 		answered(t, "the text whose gh visibility read never answers", func() {
 			err = guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
 		})
-		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh", began))
+		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
 	})
 	t.Run("a git read of the push's records", func(t *testing.T) {
 		guard := gitFirst(t, `case " $* " in
@@ -827,11 +954,9 @@ esac
 exec sleep 86400
 `)
 		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+		ctx := holdCheck(t, guard, 2*time.Second)
 		var err error
-		began := time.Now()
 		answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })
-		says(t, setupFailure(t, err), "what the push adds could not be read: "+stopSaid(t, ctx, err, "git", began))
+		says(t, setupFailure(t, err), "what the push adds could not be read: "+stopSaid(t, ctx, err, "git"))
 	})
 }

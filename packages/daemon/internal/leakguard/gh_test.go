@@ -171,57 +171,75 @@ func TestGhCallReportsEachStepAsItStartsIt(t *testing.T) {
 }
 
 // theStop is the sentence a setup failure says of a shared check its context stopped
-// (stoppedError.said): the whole seconds the check ran, then the bound it was given or the cancel.
-var theStop = regexp.MustCompile(`^the shared public leak check ran (\d+) s and was stopped by (?:its bound of (\d+) s|a cancel)$`)
+// (stoppedError.said): how long the check ran, then the bound it was given or the cancel, each
+// time in whole seconds or, below a second, whole milliseconds (spoken).
+var theStop = regexp.MustCompile(`^the shared public leak check ran (\d+) (s|ms) and was stopped by (?:its bound of (\d+) (s|ms)|a cancel)$`)
 
 // sharedStop is the shared check's stop as failed says it, failing t where failed says something
-// else: the whole seconds the check ran, and the bound it was given, or a cancel where byBound is
-// false.
-func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound int64, byBound bool) {
+// else: how long the check ran, and the bound it was given, or a cancel where byBound is false.
+func sharedStop(t *testing.T, failed *SetupFailure) (ran, bound time.Duration, byBound bool) {
 	t.Helper()
 	said := theStop.FindStringSubmatch(failed.Why)
 	if said == nil {
 		t.Fatalf("the setup failure says %q, want the shared check stopped by its bound or a cancel", failed.Error())
 	}
-	ran, err := strconv.ParseInt(said[1], 10, 64)
+	ran = heard(t, said[1], said[2])
+	if said[3] == "" {
+		return ran, 0, false
+	}
+	return ran, heard(t, said[3], said[4]), true
+}
+
+// heard is a time a stop's sentence says (spoken), read back: count whole seconds, or whole
+// milliseconds where unit is ms.
+func heard(t *testing.T, count, unit string) time.Duration {
+	t.Helper()
+	n, err := strconv.ParseInt(count, 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if said[2] == "" {
-		return ran, 0, false
+	if unit == "ms" {
+		return time.Duration(n) * time.Millisecond
 	}
-	if bound, err = strconv.ParseInt(said[2], 10, 64); err != nil {
-		t.Fatal(err)
-	}
-	return ran, bound, true
+	return time.Duration(n) * time.Second
+}
+
+// asSaid is d as a stop's sentence would say it (spoken), read back (heard): what a time the
+// sentence says is compared with. spoken rounds a longer time to no less than a shorter one, so
+// two times keep their order in what the sentence says.
+func asSaid(t *testing.T, d time.Duration) time.Duration {
+	t.Helper()
+	count, unit, _ := strings.Cut(spoken(d), " ")
+	return heard(t, count, unit)
 }
 
 // stoppedByItsBound fails t unless failed is the shared check stopped by its bound, said with the
-// seconds the guard counted: a bound no longer than ceiling, the caller's own, and a run no shorter
+// times the guard counted: a bound no longer than ceiling, the caller's own, and a run no shorter
 // than that bound, since the check is stopped at its deadline and never before. The bound is what
 // was left of the caller's deadline when the check started (Guard.run), so on a loaded machine,
 // where the guard's own work before the check takes longer, it is less than the caller's whole
 // bound: it is read against the ceiling, as stopBound reads a child's, and never for its exact
-// seconds.
+// value. Each time is compared as the sentence says it (asSaid).
 func stoppedByItsBound(t *testing.T, failed *SetupFailure, ceiling time.Duration) {
 	t.Helper()
 	ran, bound, byBound := sharedStop(t, failed)
-	if !byBound || bound > wholeSeconds(ceiling) || ran < bound {
-		t.Fatalf("the setup failure says %q, want the shared check stopped by a bound no longer than the caller's %d s, after a run no shorter than its bound",
-			failed.Error(), wholeSeconds(ceiling))
+	if !byBound || bound > asSaid(t, ceiling) || ran < bound {
+		t.Fatalf("the setup failure says %q, want the shared check stopped by a bound no longer than the caller's %s, after a run no shorter than its bound",
+			failed.Error(), spoken(ceiling))
 	}
 }
 
 // stoppedByACancel fails t unless failed is the shared check stopped by a cancel, said with a run
 // no shorter than atLeast, the time the check had run when the cancel came. The run is measured
 // from the check's start to the end of its stop, and on a loaded machine the stop takes longer
-// after the cancel, so it is read against that floor and never for its exact seconds.
+// after the cancel, so it is read against that floor, as the sentence says it (asSaid), and never
+// for its exact value.
 func stoppedByACancel(t *testing.T, failed *SetupFailure, atLeast time.Duration) {
 	t.Helper()
 	ran, _, byBound := sharedStop(t, failed)
-	if byBound || ran < wholeSeconds(atLeast) {
-		t.Fatalf("the setup failure says %q, want the shared check stopped by a cancel after a run no shorter than the %d s it had run when the cancel came",
-			failed.Error(), wholeSeconds(atLeast))
+	if byBound || ran < asSaid(t, atLeast) {
+		t.Fatalf("the setup failure says %q, want the shared check stopped by a cancel after a run no shorter than the %s it had run when the cancel came",
+			failed.Error(), spoken(atLeast))
 	}
 }
 
