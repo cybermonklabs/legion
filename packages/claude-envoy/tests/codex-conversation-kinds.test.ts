@@ -11,7 +11,6 @@ import {
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { storedText } from "@legion/envoy-client/delivery-ledger"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
@@ -1370,37 +1369,17 @@ function editCard(diff: string, cut: boolean): string {
 
 const DIFF =
   "--- previous\n+++ current\n@@ -1 +1 @@\n-The export runs at 02:00.\n+It runs at 04:00.\n"
-const STORED_AT = "2026-11-22T13:00:00Z"
 
-// Each ending is one the writers put after a card's TOON block: `renderInbound`'s diff of a
-// person's edit, `storedText`'s line, and Oh My Pi's line for each picture. A Dispatch card shows
-// whole; an Envoy message shows its sender's words.
+// Each ending is the one `renderInbound` writes after a card's TOON block: the diff of a person's
+// edit. A Dispatch card shows whole.
 const cardEndings = [
-  ["a person's edit's diff", editCard(DIFF, false), `${DIFF}\`\`\``, "whole"],
-  ["a diff Dispatch cut", editCard(DIFF, true), "```\n(diff cut at 4,096 bytes)", "whole"],
-  ["the cut note alone", editCard("", true), "\n\n(diff cut at 4,096 bytes)", "whole"],
-  [
-    "the line of a card stored while the session was away",
-    storedText(ENVOY_CARD, STORED_AT),
-    `\nPublished at ${STORED_AT} while this session's connection was down.`,
-    "deploy failed",
-  ],
-  [
-    "a line for each picture",
-    `${ENVOY_CARD}\n[picture: image/png]\n[picture: image/jpeg]`,
-    "\n[picture: image/png]\n[picture: image/jpeg]",
-    "deploy failed",
-  ],
-  [
-    "each of them, in the order they are written",
-    `${storedText(editCard(DIFF, true), STORED_AT)}\n[picture: image/png]`,
-    "connection was down.\n[picture: image/png]",
-    "whole",
-  ],
+  ["a person's edit's diff", editCard(DIFF, false), `${DIFF}\`\`\``],
+  ["a diff Dispatch cut", editCard(DIFF, true), "```\n(diff cut at 4,096 bytes)"],
+  ["the cut note alone", editCard("", true), "\n\n(diff cut at 4,096 bytes)"],
 ] as const
 test.each(cardEndings)(
   "shows a whole Envoy card block that ends with %s as the Envoy row",
-  async (_label, words, ending, shown) => {
+  async (_label, words, ending) => {
     expect(words.startsWith("envoy:\n")).toBe(true)
     expect(words.endsWith(ending)).toBe(true)
     const frames = await rowsFor([userMessage("whole-card", words)])
@@ -1409,7 +1388,7 @@ test.each(cardEndings)(
         id: "e:whole-card",
         parts: [
           { type: "text", text: expect.stringMatching(/^Envoy message/) },
-          { type: "text", text: shown === "whole" ? words : shown },
+          { type: "text", text: words },
         ],
       },
     ])

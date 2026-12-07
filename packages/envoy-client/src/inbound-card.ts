@@ -1,4 +1,5 @@
 import { decode, encode } from "@toon-format/toon";
+import { HUMAN_EDIT_DIFF_CUT_NOTE } from "./human-edit";
 
 /**
  * A card `renderInbound` (`./delivery`) wrote, read back from its text: who sent it, whether it
@@ -44,6 +45,64 @@ const CARD_HEAD = "envoy:";
 /** Each level of TOON nesting is two spaces, so the depth of a key is its indent over two. */
 const TOON_INDENT = "  ";
 
+/** The start of each line of a card's TOON block past its first. */
+const TOON_LINE = `\n${TOON_INDENT}`;
+
+/**
+ * Where the card's TOON block in `text` ends: past its first line, `envoy:`, and every line after
+ * it that opens with TOON's indent, at the line break after the block or at the text's end.
+ * Undefined for text whose first line is not `envoy:`.
+ */
+function toonBlockEnd(text: string): number | undefined {
+  if (text !== CARD_HEAD && !text.startsWith(`${CARD_HEAD}\n`)) return undefined;
+  let end = CARD_HEAD.length;
+  while (text.startsWith(TOON_LINE, end)) {
+    const next = text.indexOf("\n", end + 1);
+    end = next === -1 ? text.length : next;
+  }
+  return end;
+}
+
+/** `HUMAN_EDIT_DIFF_CUT_NOTE` as a pattern. */
+const CUT_NOTE = HUMAN_EDIT_DIFF_CUT_NOTE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The one trailer `renderInbound` writes after a card's TOON block, from its line break on: a
+ *  blank line, then the diff of a person's edit as `humanEditDiffBlock` (`./human-edit`) returns
+ *  it, a fenced `diff` block and the cut note where the diff was cut, or the cut note alone. */
+const DIFF_TRAILER = new RegExp(
+  `^\\n\\n(?:${CUT_NOTE}|(\`{3,})diff\\n[\\s\\S]*?\\n\\1(?:\\n${CUT_NOTE})?)$`
+);
+
+/**
+ * Whether `text` is one whole card as `renderInbound` writes it: a card's TOON block alone, or
+ * that block and the diff of a person's edit it writes after it (`DIFF_TRAILER`). Text that goes
+ * on past them is no whole card, whatever it starts with: a card a person pasted above their own
+ * words is their message. Nor is a card a host added a line to, such as the line a card stored
+ * while the session was away ends with (`storedText`), or a picture's placeholder.
+ * This reads the block's shape alone; `readInboundCard` reads what it says.
+ */
+export function isWholeInboundCard(text: string): boolean {
+  const end = toonBlockEnd(text);
+  return end !== undefined && (end === text.length || DIFF_TRAILER.test(text.slice(end)));
+}
+
+/**
+ * Whether `start`, the start a text cut short kept, lies inside a card's TOON block: `envoy:` and
+ * only indented lines after it, where the cut can fall anywhere in a line, right after a line
+ * break, or after the first space of the next line's indent. A card cut short keeps such a start:
+ * the Codex host's `fitArgument` (claude-envoy/src/codex/codex-cli.ts) cuts only a text past
+ * `codex queue`'s bound of 96 KiB and keeps its first 8,000 characters, and the trailer after a
+ * card's block holds at most `HUMAN_EDIT_DIFF_MAX` bytes (4,096) of diff, so the block runs on
+ * past the cut. A person's text cut short that starts with a card they pasted, whose block runs
+ * on past the cut, reads as a cut card too: all it kept is card lines.
+ */
+export function isInboundCardStart(start: string): boolean {
+  const end = toonBlockEnd(start);
+  if (end === undefined) return false;
+  const rest = start.slice(end);
+  return rest === "" || rest === "\n" || rest === "\n ";
+}
+
 function fieldOf(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? Reflect.get(value, key)
@@ -59,13 +118,13 @@ function fieldOf(value: unknown, key: string): unknown {
  * plain sentence such as a subscription's removal.
  */
 export function readInboundCard(text: string): InboundCard | undefined {
-  const lines = text.split("\n");
-  if (lines[0] !== CARD_HEAD) return undefined;
-  let end = 1;
-  while (end < lines.length && lines[end]?.startsWith(TOON_INDENT) === true) end += 1;
+  const end = toonBlockEnd(text);
+  if (end === undefined) return undefined;
+  const block = text.slice(0, end);
+  const lines = block.split("\n");
   let decoded: unknown;
   try {
-    decoded = decode(lines.slice(0, end).join("\n"));
+    decoded = decode(block);
   } catch {
     return undefined;
   }
@@ -81,7 +140,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
     }
     if (value === "") return undefined;
     const line = lines.indexOf(`${TOON_INDENT.repeat(depth)}${encode({ [key]: value })}`, 1);
-    return line < 1 || line >= end ? undefined : { text: String(value), line };
+    return line < 1 ? undefined : { text: String(value), line };
   };
   const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
   const summary = fieldOf(envoy, "summary");

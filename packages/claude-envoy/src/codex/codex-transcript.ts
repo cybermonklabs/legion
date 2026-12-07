@@ -3,7 +3,7 @@ import { type FSWatcher, watch } from "node:fs"
 import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
-import { STORED_WHILE_AWAY_SUFFIX } from "@legion/envoy-client/delivery-ledger"
+import { isInboundCardStart, isWholeInboundCard } from "@legion/envoy-client/inbound-card"
 import { envoyCardEvent } from "../envoy-card-event"
 import { SPILLED_ENDING, spilledEnding } from "./codex-cli"
 import { type CodexInboxItem, readInboxContext } from "./codex-inbox"
@@ -238,43 +238,14 @@ interface EnvoyCard {
   readonly content: string | undefined
 }
 
-/** The cut note a person's edit's diff ends with where it was cut (`HUMAN_EDIT_DIFF_CUT_NOTE`,
- *  envoy-client/src/human-edit.ts:21), as a pattern. */
-const DIFF_CUT_NOTE = "\\(diff cut at 4,096 bytes\\)"
-/** How the line `storedText` adds ends, as a pattern. */
-const STORED_LINE_END = STORED_WHILE_AWAY_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-/** A card's TOON block, its `envoy:` line and every indented line after it (`readInboundCard`),
- *  as a pattern. */
-const CARD_BLOCK = "envoy:(?:\\n  [^\\n]*)*"
-
-/**
- * One whole Envoy card block: the card's TOON block, its `envoy:` line and every indented line
- * after it (`readInboundCard`), then nothing but the lines the writers end a card's text with, in
- * the order they write them:
- * - a person's edit's diff after a blank line (`renderInbound`, envoy-client/src/delivery.ts:1810):
- *   a fenced `diff` block, then the cut note where the diff was cut, or the cut note alone
- *   (`humanEditDiffBlock`, envoy-client/src/human-edit.ts:37-58);
- * - the line a card stored while the session was away ends with (`storedText`,
- *   envoy-client/src/delivery-ledger.ts:503-505);
- * - one line for each picture the card carries (pi-envoy/extensions/envoy-message-renderer.ts:61).
- * The Codex host writes only the diff: it hands Codex `renderInbound`'s text as it is (the channel
- * delivery's `notification`, which this host's `notifier` delivers), but for a card too long for
- * `codex queue`, which it cuts (`cutCardEvent`).
- */
-const WHOLE_CARD = new RegExp(
-  [
-    `^${CARD_BLOCK}`,
-    `(?:\\n\\n(?:${DIFF_CUT_NOTE}|(\`{3,})diff\\n[\\s\\S]*?\\n\\1(?:\\n${DIFF_CUT_NOTE})?))?`,
-    `(?:\\nPublished at [^\\n]+ ${STORED_LINE_END})?`,
-    "(?:\\n\\[picture: [^\\]\\n]+\\])*$",
-  ].join(""),
-)
-
-/** The Envoy card that `words` are, where they are one whole card block (`WHOLE_CARD`). Words that
- *  only start with a card block are a person's own, all of them: a card a person pasted above
- *  their question is their message. */
+/** The Envoy card that `words` are, where they are one whole card (`isWholeInboundCard`,
+ *  envoy-client/src/inbound-card.ts): a card's TOON block, then nothing but the diff of a
+ *  person's edit that `renderInbound` writes after it. This host hands Codex `renderInbound`'s
+ *  text as it is, but for a card too long for `codex queue`, which it cuts (`cutCardEvent`).
+ *  Words that only start with a card block are a person's own, all of them: a card a person
+ *  pasted above their question is their message. */
 function wholeCard(words: string): EnvoyCard | undefined {
-  return WHOLE_CARD.test(words) ? envoyCardEvent(words) : undefined
+  return isWholeInboundCard(words) ? envoyCardEvent(words) : undefined
 }
 
 /** The Envoy card `card` that the words `words` hold, as the row it becomes. */
@@ -282,16 +253,13 @@ function cardEvent(card: EnvoyCard, words: string, id: string, at: number): Code
   return { at, card: true, content: card.content ?? words, id, kind: "event", origin: card.origin }
 }
 
-/** The start `fitArgument` keeps of a card it cut, which lies inside the card's TOON block: the
- *  card is past `codex queue`'s bound of 96 KiB, and a diff after its block holds at most 4,096
- *  bytes (`HUMAN_EDIT_DIFF_MAX`, envoy-client/src/human-edit.ts:28). The cut can fall anywhere in
- *  a line, after its line break, or after the first space of the next line's indent. */
-const CUT_CARD_START = new RegExp(`^${CARD_BLOCK}\\n? ?$`)
-
 /** A card `codex queue` was handed cut (`fitArgument`, which cuts every queued text past its
- *  bound): `start`, the start it kept (`CUT_CARD_START`), then the line `cut` naming the file that
- *  holds all of it. The row shows the words of that start where it reads as a card, else the
- *  start itself, then the line with the file, a local path of this plugin's, hidden. */
+ *  bound): `start`, the start it kept, which lies inside the card's TOON block
+ *  (`isInboundCardStart`, envoy-client/src/inbound-card.ts), then the line `cut` naming the file
+ *  that holds all of it. The row shows the words of that start where it reads as a card, else the
+ *  start itself, then the line with the file, a local path of this plugin's, hidden. A person's
+ *  long message whose kept start is all lines of a card they pasted shows here too, a limit
+ *  dispatch://LINUX-2501/comment/d5c4d47b-5bef-4785-a265-ff6bfeaf401d accepts. */
 function cutCardEvent(
   start: string,
   cut: RegExpExecArray,
@@ -318,9 +286,9 @@ interface InboxPiece {
 /** Each message of a hook's context as its row, or undefined where `words` is no hook context.
  *  The context is cut into its messages at each blank line before a person's message or an Envoy
  *  card (`readInboxContext`), and a person's own words can hold such a line. The inbox writes
- *  only whole cards, so a piece that is no whole card block (`WHOLE_CARD`) is the person's, and
+ *  only whole cards, so a piece that is no whole card (`isWholeInboundCard`) is the person's, and
  *  so is every piece since their message: they all go back into it, in order, so that their row
- *  holds all of their words. A whole card block that ends their words still reads as a card. */
+ *  holds all of their words. A whole card that ends their words still reads as a card. */
 function inboxEvents(words: string, id: string, at: number): CodexTranscriptEvent[] | undefined {
   const items = readInboxContext(words)
   if (items === undefined) return undefined
@@ -331,7 +299,7 @@ function inboxEvents(words: string, id: string, at: number): CodexTranscriptEven
     if (
       item.dispatchMessageId === undefined &&
       person !== undefined &&
-      !WHOLE_CARD.test(item.content)
+      !isWholeInboundCard(item.content)
     ) {
       const since = messages.splice(messages.indexOf(person) + 1).map((piece) => piece.item.content)
       person.item = {
@@ -666,8 +634,7 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
         }
         const cut = SPILLED_ENDING.exec(words)
         const start = cut === null ? words : words.slice(0, cut.index)
-        if (cut !== null && CUT_CARD_START.test(start))
-          return [cutCardEvent(start, cut, itemId, at)]
+        if (cut !== null && isInboundCardStart(start)) return [cutCardEvent(start, cut, itemId, at)]
         const card = wholeCard(words)
         if (card !== undefined) return [cardEvent(card, words, itemId, at)]
         // `codex queue` is handed a person's long message cut too (`fitArgument`), even one that
