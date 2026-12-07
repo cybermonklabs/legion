@@ -22,6 +22,7 @@
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { MODEL_DIR } from "./faults";
+import { at, get } from "./plans";
 import {
   DEFAULT_BUDGET,
   moduleName,
@@ -71,8 +72,8 @@ export function deadendsModule(
   mode: string,
   marked: boolean
 ): string {
-  const [imp, plans] = CONFIGS[config];
-  const [drop, flags] = MODES[mode];
+  const [imp, plans] = get(CONFIGS, config);
+  const [drop, flags] = get(MODES, mode);
   const lines = [
     `module ${name} {`,
     `  ${imp}`,
@@ -99,7 +100,10 @@ export function deadendsModule(
 /** Parses the documented command line of deadends.ts, or throws a one-line refusal. */
 export function parseArgs(args: string[]): number {
   if (args.length === 0) return DEFAULT_BUDGET;
-  if (args.length === 2 && args[0] === "--budget" && /^\d+$/.test(args[1])) return Number(args[1]);
+  const [flag, value, ...more] = args;
+  if (flag === "--budget" && value !== undefined && more.length === 0 && /^\d+$/.test(value)) {
+    return Number(value);
+  }
   throw new Error("usage: deadends.ts [--budget SECONDS]");
 }
 
@@ -138,7 +142,8 @@ async function main(args: string[]): Promise<number> {
                 `${states} distinct states, ${Math.round(secs)} s`
             );
           }
-          const [withMove, without] = sizes;
+          const withMove = at(sizes, 0);
+          const without = at(sizes, 1);
           const count = withMove !== null && without !== null ? withMove - without : null;
           counts.push(count);
           console.log(

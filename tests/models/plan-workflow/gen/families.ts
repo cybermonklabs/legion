@@ -22,6 +22,7 @@
  */
 import { join } from "node:path";
 import {
+  at,
   type Plan,
   type Role,
   renderPlanValue,
@@ -197,8 +198,15 @@ function parseShape(text: string): Shape {
   if (parts.length !== 7 || parts.some((n) => !Number.isInteger(n) || n < 0)) {
     throw new Error(`--shape must be 7 non-negative integers T,P,D,S,K,G,C; got "${text}"`);
   }
-  const [tasks, p, depth, steps, sharedKeys, separateMerges, longestChain] = parts;
-  return { tasks, parts: p, depth, steps, sharedKeys, separateMerges, longestChain };
+  return {
+    tasks: at(parts, 0),
+    parts: at(parts, 1),
+    depth: at(parts, 2),
+    steps: at(parts, 3),
+    sharedKeys: at(parts, 4),
+    separateMerges: at(parts, 5),
+    longestChain: at(parts, 6),
+  };
 }
 
 function formatShape(s: Shape): string {
@@ -276,7 +284,7 @@ function bell(n: number): bigint {
     for (let j = 0; j <= k + 1; j++) s += stirling2(k + 1, j);
     bellCache.push(s);
   }
-  return bellCache[n];
+  return at(bellCache, n);
 }
 
 function stirling2(n: number, k: number): bigint {
@@ -393,9 +401,9 @@ function buildTreeShape(numSubs: number, parent: number[]): TreeShape {
   const groupsMap = new Map<number, number[]>();
   groupsMap.set(-1, []);
   for (let s = 0; s < numSubs; s++) groupsMap.set(s, []);
-  for (let t = 0; t < parent.length; t++) {
-    const arr = groupsMap.get(parent[t]);
-    if (arr === undefined) throw new Error(`invalid parent ${parent[t]} for task ${t}`);
+  for (const [t, par] of parent.entries()) {
+    const arr = groupsMap.get(par);
+    if (arr === undefined) throw new Error(`invalid parent ${par} for task ${t}`);
     arr.push(t);
   }
   const siblingGroups: number[][] = [];
@@ -435,8 +443,8 @@ function enumerateTrees(numSubs: number, numStepTasks: number, maxLevels: number
     if (s === numSubs) {
       const stepParent = new Array<number>(numStepTasks).fill(-1);
       const hasChild = new Array<boolean>(numSubs).fill(false);
-      for (let i = 0; i < numSubs; i++) {
-        if (subParent[i] !== -1) hasChild[subParent[i]] = true;
+      for (const par of subParent) {
+        if (par !== -1) hasChild[par] = true;
       }
       // Count how many sub-owners still need at least one step task
       let missing = 0;
@@ -444,7 +452,7 @@ function enumerateTrees(numSubs: number, numStepTasks: number, maxLevels: number
       if (missing > numStepTasks) return;
 
       const childCount = new Array<number>(numSubs).fill(0);
-      for (let i = 0; i < numSubs; i++) if (subParent[i] !== -1) childCount[subParent[i]]++;
+      for (const par of subParent) if (par !== -1) childCount[par] = at(childCount, par) + 1;
 
       function assignSteps(k: number, remMissing: number) {
         if (k === numStepTasks) {
@@ -464,9 +472,9 @@ function enumerateTrees(numSubs: number, numStepTasks: number, maxLevels: number
           const wasEmpty = childCount[p] === 0;
           if (!wasEmpty && remMissing === remSteps) continue;
           stepParent[k] = p;
-          childCount[p]++;
+          childCount[p] = at(childCount, p) + 1;
           assignSteps(k + 1, remMissing - (wasEmpty ? 1 : 0));
-          childCount[p]--;
+          childCount[p] = at(childCount, p) - 1;
         }
       }
       assignSteps(0, missing);
@@ -478,9 +486,10 @@ function enumerateTrees(numSubs: number, numStepTasks: number, maxLevels: number
     assignSubParents(s + 1);
     if (maxLevels > 1) {
       for (let j = 0; j < s; j++) {
-        if (subDepth[j] < maxLevels) {
+        const depth = at(subDepth, j);
+        if (depth < maxLevels) {
           subParent[s] = j;
-          subDepth[s] = subDepth[j] + 1;
+          subDepth[s] = depth + 1;
           assignSubParents(s + 1);
         }
       }
@@ -504,7 +513,7 @@ function isDag(k: number, mask: number): boolean {
     for (let j = 0; j < k; j++) {
       if ((mask >> (i * k + j)) & 1) {
         if (i === j) return false;
-        indeg[i]++; // edge j -> i (i needs j, so j must come before i)
+        indeg[i] = at(indeg, i) + 1; // edge j -> i (i needs j, so j must come before i)
       }
     }
   }
@@ -512,10 +521,10 @@ function isDag(k: number, mask: number): boolean {
   for (let i = 0; i < k; i++) if (indeg[i] === 0) queue.push(i);
   let visited = 0;
   while (visited < queue.length) {
-    const u = queue[visited++];
+    const u = at(queue, visited++);
     for (let v = 0; v < k; v++) {
       if ((mask >> (v * k + u)) & 1) {
-        indeg[v]--;
+        indeg[v] = at(indeg, v) - 1;
         if (indeg[v] === 0) queue.push(v);
       }
     }
@@ -584,20 +593,21 @@ export function allowedGroupMasks(roles: Role[], mode: GroupsMode): number[] {
       return;
     }
     // Option 0: start new group at step i
-    rec(i + 1, mask, roles[i]);
+    rec(i + 1, mask, at(roles, i));
     // Option 1: join step i to current group (only if groupStart is T/R and roles[i] is T/R/O)
-    if (isTR(groupStart) && isTRO(roles[i])) {
+    if (isTR(groupStart) && isTRO(at(roles, i))) {
       rec(i + 1, mask | (1 << (i - 1)), groupStart);
     }
   }
-  rec(1, 0, roles[0]);
+  rec(1, 0, at(roles, 0));
   return out;
 }
 
 function groupMaskToPos(len: number, mask: number): number[] {
   const pos: number[] = [0];
   for (let i = 1; i < len; i++) {
-    pos.push(((mask >> (i - 1)) & 1) === 1 ? pos[i - 1] : pos[i - 1] + 1);
+    const prev = at(pos, i - 1);
+    pos.push(((mask >> (i - 1)) & 1) === 1 ? prev : prev + 1);
   }
   return pos;
 }
@@ -652,38 +662,41 @@ function countTaskRoleGroupPairs(
   const nTR = BigInt(alphabet.filter((r) => r === "Test" || r === "Review").length);
   const nO = BigInt(alphabet.filter((r) => r === "Other").length);
   // State index: (gTR << 2) | (hasI << 1) | hasA
+  // Adds `x` to the count of state `st` in `counts`.
+  const add = (counts: bigint[], st: number, x: bigint) => {
+    counts[st] = at(counts, st) + x;
+  };
   let dp = new Array<bigint>(8).fill(0n);
   // First step (starts a new group)
-  dp[(0 << 2) | (1 << 1) | 0] += nI;
-  dp[(1 << 2) | (0 << 1) | 1] += nTR;
-  dp[(0 << 2) | (0 << 1) | 0] += nO;
+  add(dp, (0 << 2) | (1 << 1) | 0, nI);
+  add(dp, (1 << 2) | (0 << 1) | 1, nTR);
+  add(dp, (0 << 2) | (0 << 1) | 0, nO);
   for (let step = 1; step < len; step++) {
     const next = new Array<bigint>(8).fill(0n);
-    for (let st = 0; st < 8; st++) {
-      const c = dp[st];
+    for (const [st, c] of dp.entries()) {
       if (c === 0n) continue;
       const gTR = (st >> 2) & 1;
       const hasI = (st >> 1) & 1;
       const hasA = st & 1;
       // Start new group with I, T/R, or O
-      next[(0 << 2) | (1 << 1) | hasA] += c * nI;
-      next[(1 << 2) | (hasI << 1) | 1] += c * nTR;
-      next[(0 << 2) | (hasI << 1) | hasA] += c * nO;
+      add(next, (0 << 2) | (1 << 1) | hasA, c * nI);
+      add(next, (1 << 2) | (hasI << 1) | 1, c * nTR);
+      add(next, (0 << 2) | (hasI << 1) | hasA, c * nO);
       // Join current group (allowed only when gTR === 1, with T/R or O; keeps gTR = 1)
       if (gTR === 1) {
-        next[(1 << 2) | (hasI << 1) | 1] += c * nTR;
-        next[(1 << 2) | (hasI << 1) | hasA] += c * nO;
+        add(next, (1 << 2) | (hasI << 1) | 1, c * nTR);
+        add(next, (1 << 2) | (hasI << 1) | hasA, c * nO);
       }
     }
     dp = next;
   }
   let other = 0n;
   let attOnly = 0n;
-  for (let st = 0; st < 8; st++) {
+  for (const [st, c] of dp.entries()) {
     const hasI = (st >> 1) & 1;
     const hasA = st & 1;
-    if (hasI === 0 && hasA === 1) attOnly += dp[st];
-    else other += dp[st];
+    if (hasI === 0 && hasA === 1) attOnly += c;
+    else other += c;
   }
   return { other, attOnly };
 }
@@ -712,8 +725,8 @@ function roleGroupPairsByLength(spec: FamilySpec): Map<number, { other: bigint; 
 
 /** The agent of a step keyed `owner`: the issue owner 0 at the top, else its parent's sub-owner. */
 function stepOwnerAgent(tasks: TaskDef[], taskIdx: number): number {
-  const parent = tasks[taskIdx].parent;
-  return parent === -1 ? 0 : tasks[parent].subAgent;
+  const { parent } = at(tasks, taskIdx);
+  return parent === -1 ? 0 : at(tasks, parent).subAgent;
 }
 
 function freshAgents(m: number, firstFree: number): number[] {
@@ -728,7 +741,7 @@ function assignPairShared(m: number, a: number, b: number, firstFree: number): n
   const out = new Array<number>(m);
   let next = firstFree;
   for (let i = 0; i < m; i++) {
-    if (i === hi) out[i] = out[lo];
+    if (i === hi) out[i] = at(out, lo);
     else out[i] = next++;
   }
   return out;
@@ -765,43 +778,44 @@ export function patternAssignments(
   add(freshAgents(m, firstFree));
 
   // 2a. An Impl key shared by two Impl steps of two tasks
-  for (let i = 0; i < m; i++) {
-    if (steps[i].role !== "Impl") continue;
+  for (const [i, si] of steps.entries()) {
+    if (si.role !== "Impl") continue;
     for (let j = i + 1; j < m; j++) {
-      if (steps[j].role === "Impl" && steps[j].task !== steps[i].task) {
+      const sj = at(steps, j);
+      if (sj.role === "Impl" && sj.task !== si.task) {
         add(assignPairShared(m, i, j, firstFree));
       }
     }
   }
 
   // 2b. An attesting step keyed to an Impl step of a task it attests
-  for (let i = 0; i < m; i++) {
-    const s = steps[i];
+  for (const [i, s] of steps.entries()) {
     if (s.role !== "Test" && s.role !== "Review") continue;
     const targs = targets({ tasks, steps }, s);
     if (targs.length === 0) continue;
     const targSet = new Set(targs);
-    for (let j = 0; j < m; j++) {
-      if (steps[j].role === "Impl" && targSet.has(steps[j].task)) {
+    for (const [j, sj] of steps.entries()) {
+      if (sj.role === "Impl" && targSet.has(sj.task)) {
         add(assignPairShared(m, i, j, firstFree));
       }
     }
   }
 
   // 2c. A Review key shared by two Review steps of two tasks
-  for (let i = 0; i < m; i++) {
-    if (steps[i].role !== "Review") continue;
+  for (const [i, si] of steps.entries()) {
+    if (si.role !== "Review") continue;
     for (let j = i + 1; j < m; j++) {
-      if (steps[j].role === "Review" && steps[j].task !== steps[i].task) {
+      const sj = at(steps, j);
+      if (sj.role === "Review" && sj.task !== si.task) {
         add(assignPairShared(m, i, j, firstFree));
       }
     }
   }
 
   // 2d. An Other step keyed `owner`
-  for (let i = 0; i < m; i++) {
-    if (steps[i].role === "Other") {
-      add(assignOwner(m, i, stepOwnerAgent(tasks, steps[i].task), firstFree));
+  for (const [i, s] of steps.entries()) {
+    if (s.role === "Other") {
+      add(assignOwner(m, i, stepOwnerAgent(tasks, s.task), firstFree));
     }
   }
 
@@ -887,14 +901,14 @@ const EMPTY_SHAPE = shape(emptyPlan());
 function basePart(p: Plan): { tasks: TaskDef[]; steps: StepDef[] } {
   const keepIdx: number[] = [];
   const oldToNew = new Map<number, number>();
-  for (let i = 0; i < p.tasks.length; i++) {
-    if (!p.tasks[i].added) {
+  for (const [i, d] of p.tasks.entries()) {
+    if (!d.added) {
       oldToNew.set(i, keepIdx.length);
       keepIdx.push(i);
     }
   }
   const tasks: TaskDef[] = keepIdx.map((old) => {
-    const d = p.tasks[old];
+    const d = at(p.tasks, old);
     return {
       id: d.id,
       parent: d.parent === -1 ? -1 : (oldToNew.get(d.parent) ?? -1),
@@ -938,25 +952,25 @@ export function permuteBasePlan(
 ): { tasks: TaskDef[]; steps: StepDef[]; key: string } {
   const n = tasks.length;
   const inv = new Array<number>(n);
-  for (let old = 0; old < n; old++) inv[perm[old]] = old;
+  for (let old = 0; old < n; old++) inv[at(perm, old)] = old;
 
   // Map old sub-owner agent id -> new sub-owner agent id
   const oldSubAgentToNew = new Map<number, number>();
   let nextSub = 1;
   const newTasks: TaskDef[] = new Array(n);
   for (let nw = 0; nw < n; nw++) {
-    const old = inv[nw];
-    const d = tasks[old];
+    const old = at(inv, nw);
+    const d = at(tasks, old);
     const newSubAgent = d.sub ? nextSub++ : -1;
     if (d.sub) oldSubAgentToNew.set(d.subAgent, newSubAgent);
     newTasks[nw] = {
       id: `t${nw}`,
-      parent: d.parent === -1 ? -1 : perm[d.parent],
+      parent: d.parent === -1 ? -1 : at(perm, d.parent),
       sub: d.sub,
       subAgent: newSubAgent,
-      needs: d.needs.map((j) => perm[j]).sort((a, b) => a - b),
+      needs: d.needs.map((j) => at(perm, j)).sort((a, b) => a - b),
       merges: d.merges,
-      attests: d.attests.map((j) => perm[j]).sort((a, b) => a - b),
+      attests: d.attests.map((j) => at(perm, j)).sort((a, b) => a - b),
       hasAttests: d.hasAttests,
       added: false,
     };
@@ -964,7 +978,7 @@ export function permuteBasePlan(
 
   // Group steps by old task index (preserving order within each task)
   const stepsByOldTask: StepDef[][] = Array.from({ length: n }, () => []);
-  for (const s of steps) stepsByOldTask[s.task].push(s);
+  for (const s of steps) at(stepsByOldTask, s.task).push(s);
 
   // Owner 0 stays, a sub-owner's agent becomes its new number, and every other agent takes the
   // next number at its first step in the new order.
@@ -981,7 +995,7 @@ export function permuteBasePlan(
   };
   const newSteps: StepDef[] = [];
   for (let nw = 0; nw < n; nw++) {
-    for (const s of stepsByOldTask[inv[nw]]) {
+    for (const s of at(stepsByOldTask, at(inv, nw))) {
       newSteps.push({
         task: nw,
         role: s.role,
@@ -1022,9 +1036,9 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
 
   if (n <= 7) {
     const perms = allPermutations(n);
-    let best = permuteBasePlan(tasks, steps, perms[0]);
+    let best = permuteBasePlan(tasks, steps, at(perms, 0));
     for (let i = 1; i < perms.length; i++) {
-      const res = permuteBasePlan(tasks, steps, perms[i]);
+      const res = permuteBasePlan(tasks, steps, at(perms, i));
       if (res.key < best.key) best = res;
     }
     return best;
@@ -1032,16 +1046,16 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
 
   // Group steps per task to compute permutation-invariant task signatures
   const stepsByTask: StepDef[][] = Array.from({ length: n }, () => []);
-  for (const s of steps) stepsByTask[s.task].push(s);
+  for (const s of steps) at(stepsByTask, s.task).push(s);
 
   const depthOf = (t: number): number => {
     let d = 0;
-    let cur = tasks[t].parent;
+    let cur = at(tasks, t).parent;
     const seen = new Set<number>([t]);
     while (cur !== -1 && !seen.has(cur)) {
       seen.add(cur);
       d++;
-      cur = tasks[cur].parent;
+      cur = at(tasks, cur).parent;
     }
     return d;
   };
@@ -1049,12 +1063,14 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
   // Weisfeiler-Leman colour refinement for n > 7 (sim12)
   const indeg = new Array<number>(n).fill(0);
   const childCount = new Array<number>(n).fill(0);
-  for (let t = 0; t < n; t++) {
-    for (const j of tasks[t].needs) indeg[j]++;
-    if (tasks[t].parent !== -1) childCount[tasks[t].parent]++;
+  for (const d of tasks) {
+    for (const j of d.needs) indeg[j] = at(indeg, j) + 1;
+    if (d.parent !== -1) childCount[d.parent] = at(childCount, d.parent) + 1;
   }
   let color = tasks.map((d, t) => {
-    const seq = stepsByTask[t].map((s) => `${ROLE_CODE[s.role]}:${s.pos}`).join(",");
+    const seq = at(stepsByTask, t)
+      .map((s) => `${ROLE_CODE[s.role]}:${s.pos}`)
+      .join(",");
     return `${depthOf(t)}|${d.sub ? 1 : 0}|${d.merges ? 1 : 0}|${d.hasAttests ? 1 : 0}|${d.needs.length}|${d.attests.length}|${indeg[t]}|${childCount[t]}|${seq}`;
   });
   for (let round = 0; round < n; round++) {
@@ -1078,10 +1094,10 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
   }
   // Order tasks by refined colour; permute within small tie groups if total permutations <= 720
   const groups = new Map<string, number[]>();
-  for (let t = 0; t < n; t++) {
-    const g = groups.get(color[t]) ?? [];
+  for (const [t, c] of color.entries()) {
+    const g = groups.get(c) ?? [];
     g.push(t);
-    groups.set(color[t], g);
+    groups.set(c, g);
   }
   const sortedKeys = [...groups.keys()].sort((a, b) => Number(a) - Number(b));
   const buckets = sortedKeys.map((k) => groups.get(k) ?? []);
@@ -1100,7 +1116,7 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
     const recBucket = (bIdx: number) => {
       if (bIdx === buckets.length) {
         const perm = new Array<number>(n);
-        for (let pos = 0; pos < n; pos++) perm[order[pos]] = pos;
+        for (let pos = 0; pos < n; pos++) perm[at(order, pos)] = pos;
         const res = permuteBasePlan(tasks, steps, perm);
         if (bestKey === undefined || res.key < bestKey) {
           bestKey = res.key;
@@ -1109,7 +1125,7 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
         }
         return;
       }
-      const b = buckets[bIdx];
+      const b = at(buckets, bIdx);
       const used = new Array<boolean>(b.length).fill(false);
       const recElem = (k: number) => {
         if (k === b.length) {
@@ -1119,7 +1135,7 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
         for (let i = 0; i < b.length; i++) {
           if (used[i]) continue;
           used[i] = true;
-          order.push(b[i]);
+          order.push(at(b, i));
           recElem(k + 1);
           order.pop();
           used[i] = false;
@@ -1133,7 +1149,7 @@ function canonicalBase(p: Plan): { tasks: TaskDef[]; steps: StepDef[]; key: stri
   // Fallback for large symmetry buckets: use refined order directly
   const order = buckets.flat();
   const perm = new Array<number>(n);
-  for (let pos = 0; pos < n; pos++) perm[order[pos]] = pos;
+  for (let pos = 0; pos < n; pos++) perm[at(order, pos)] = pos;
   return permuteBasePlan(tasks, steps, perm);
 }
 
@@ -1213,9 +1229,9 @@ export function countLabelledExact(spec: FamilySpec): bigint {
             // lens[i] is the step count of step task (p + i)
             let treeProd = 1n;
             for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
-              const sibs = tree.siblingGroups[gIdx];
+              const sibs = at(tree.siblingGroups, gIdx);
               const k = sibs.length;
-              const graphs = sibGraphs[gIdx];
+              const graphs = at(sibGraphs, gIdx);
               let gsum = 0n;
               for (const mask of graphs) {
                 let used = 0;
@@ -1234,12 +1250,12 @@ export function countLabelledExact(spec: FamilySpec): bigint {
                 const mergesFactor = 1n << BigInt(used);
                 let prod = 1n;
                 for (let i = 0; i < k; i++) {
-                  const taskId = sibs[i];
+                  const taskId = at(sibs, i);
                   if (taskId < p) {
                     // Sub-owner task: no steps, no roles, no attests choice
                     continue;
                   }
-                  const len = lens[taskId - p];
+                  const len = at(lens, taskId - p);
                   const { other, attOnly } = rgCache.get(len) ?? { other: 0n, attOnly: 0n };
                   if (spec.attests === "any") {
                     let outdeg = 0;
@@ -1289,13 +1305,14 @@ export function allPermutations(k: number): number[][] {
   out.push([...a]);
   let i = 0;
   while (i < k) {
-    if (c[i] < i) {
-      const s = i % 2 === 0 ? 0 : c[i];
-      const tmp = a[s];
-      a[s] = a[i];
+    const ci = at(c, i);
+    if (ci < i) {
+      const s = i % 2 === 0 ? 0 : ci;
+      const tmp = at(a, s);
+      a[s] = at(a, i);
       a[i] = tmp;
       out.push([...a]);
-      c[i]++;
+      c[i] = ci + 1;
       i = 0;
     } else {
       c[i] = 0;
@@ -1316,7 +1333,7 @@ function cyclesOf(perm: number[], elements: number[]): number[][] {
     while (!seen.has(cur) && inSet.has(cur)) {
       seen.add(cur);
       cyc.push(cur);
-      cur = perm[cur];
+      cur = at(perm, cur);
     }
     cycles.push(cyc);
   }
@@ -1327,7 +1344,7 @@ function permPower(perm: number[], exp: number): number[] {
   const n = perm.length;
   let cur = Array.from({ length: n }, (_, i) => i);
   for (let e = 0; e < exp; e++) {
-    cur = cur.map((x) => perm[x]);
+    cur = cur.map((x) => at(perm, x));
   }
   return cur;
 }
@@ -1348,9 +1365,9 @@ function countFixedPartitions(
     usedTarget.fill(0);
     let ok = true;
     for (let s = 0; s < m; s++) {
-      const b = rgs[s];
-      const target = rgs[stepPerm[s]];
-      const prev = blockMap[b];
+      const b = at(rgs, s);
+      const target = at(rgs, at(stepPerm, s));
+      const prev = at(blockMap, b);
       if (prev === -1) {
         if (usedTarget[target]) {
           ok = false;
@@ -1368,13 +1385,13 @@ function countFixedPartitions(
       blockTaskMask.fill(0);
       let maxB = 0;
       for (let s = 0; s < m; s++) {
-        const b = rgs[s];
+        const b = at(rgs, s);
         if (b > maxB) maxB = b;
-        blockTaskMask[b] |= 1 << stepTask[s];
+        blockTaskMask[b] = at(blockTaskMask, b) | (1 << at(stepTask, s));
       }
       let shared = 0;
       for (let b = 0; b <= maxB; b++) {
-        const mask = blockTaskMask[b];
+        const mask = at(blockTaskMask, b);
         if ((mask & (mask - 1)) !== 0) shared++;
       }
       if (shared !== wantShared) continue;
@@ -1438,7 +1455,7 @@ export function countByBurnside(spec: FamilySpec): {
         let idCount = 0n;
 
         for (let permIdx = 0; permIdx < perms.length; permIdx++) {
-          const perm = perms[permIdx];
+          const perm = at(perms, permIdx);
           const isIdentity = permIdx === 0;
           const stepElems = Array.from({ length: n }, (_, i) => p + i);
           const stepCycles = cyclesOf(perm, stepElems);
@@ -1448,9 +1465,9 @@ export function countByBurnside(spec: FamilySpec): {
           // Compositions fixed by perm (constant on each step cycle)
           const fixedComps = allComps.filter((lens) => {
             for (const cyc of stepCycles) {
-              const l0 = lens[cyc[0] - p];
+              const l0 = at(lens, at(cyc, 0) - p);
               for (let k = 1; k < cyc.length; k++) {
-                if (lens[cyc[k] - p] !== l0) return false;
+                if (at(lens, at(cyc, k) - p) !== l0) return false;
               }
             }
             return true;
@@ -1467,16 +1484,16 @@ export function countByBurnside(spec: FamilySpec): {
             let off = 0;
             for (let i = 0; i < n; i++) {
               offsets[i] = off;
-              off += lens[i];
+              off += at(lens, i);
             }
             const stepPerm = new Array<number>(m);
             const stepTask = new Array<number>(m);
             for (let i = 0; i < n; i++) {
-              const targetI = perm[p + i] - p;
-              for (let r = 0; r < lens[i]; r++) {
-                const s = offsets[i] + r;
+              const targetI = at(perm, p + i) - p;
+              for (let r = 0; r < at(lens, i); r++) {
+                const s = at(offsets, i) + r;
                 stepTask[s] = p + i;
-                stepPerm[s] = offsets[targetI] + r;
+                stepPerm[s] = at(offsets, targetI) + r;
               }
             }
             return countFixedPartitions(m, stepPerm, stepTask, wantShared);
@@ -1485,9 +1502,9 @@ export function countByBurnside(spec: FamilySpec): {
           // Trees fixed by perm
           const fixedTrees = trees.filter((tree) => {
             for (let t = 0; t < p + n; t++) {
-              const pt = tree.parent[t];
-              const mappedPt = pt === -1 ? -1 : perm[pt];
-              if (tree.parent[perm[t]] !== mappedPt) return false;
+              const pt = at(tree.parent, t);
+              const mappedPt = pt === -1 ? -1 : at(perm, pt);
+              if (tree.parent[at(perm, t)] !== mappedPt) return false;
             }
             return true;
           });
@@ -1499,10 +1516,10 @@ export function countByBurnside(spec: FamilySpec): {
             let allGroupsSelfMapped = true;
             for (const sibs of tree.siblingGroups) {
               const posInSib = new Map<number, number>();
-              for (let idx = 0; idx < sibs.length; idx++) posInSib.set(sibs[idx], idx);
+              for (const [idx, t] of sibs.entries()) posInSib.set(t, idx);
               const localPerm: number[] = [];
               for (const t of sibs) {
-                const mapped = posInSib.get(perm[t]);
+                const mapped = posInSib.get(at(perm, t));
                 if (mapped === undefined) {
                   allGroupsSelfMapped = false;
                   break;
@@ -1516,9 +1533,10 @@ export function countByBurnside(spec: FamilySpec): {
                 ? allG
                 : allG.filter((mask) => {
                     for (let i = 0; i < k; i++) {
+                      const pi = at(localPerm, i);
                       for (let j = 0; j < k; j++) {
                         const a = (mask >> (i * k + j)) & 1;
-                        const b = (mask >> (localPerm[i] * k + localPerm[j])) & 1;
+                        const b = (mask >> (pi * k + at(localPerm, j))) & 1;
                         if (a !== b) return false;
                       }
                     }
@@ -1538,19 +1556,21 @@ export function countByBurnside(spec: FamilySpec): {
                 const adj: boolean[][] = Array.from({ length: p + n }, () =>
                   new Array<boolean>(p + n).fill(false)
                 );
-                for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
-                  const sibs = tree.siblingGroups[gIdx];
+                for (const [gIdx, sibs] of tree.siblingGroups.entries()) {
                   const k = sibs.length;
-                  const mask = gTuple[gIdx];
+                  const mask = at(gTuple, gIdx);
                   for (let i = 0; i < k; i++) {
+                    const row = at(adj, at(sibs, i));
                     for (let j = 0; j < k; j++) {
-                      if ((mask >> (i * k + j)) & 1) adj[sibs[i]][sibs[j]] = true;
+                      if ((mask >> (i * k + j)) & 1) row[at(sibs, j)] = true;
                     }
                   }
                 }
                 for (let u = 0; u < p + n; u++) {
+                  const row = at(adj, u);
+                  const mappedRow = at(adj, at(perm, u));
                   for (let v = 0; v < p + n; v++) {
-                    if (adj[u][v] !== adj[perm[u]][perm[v]]) return false;
+                    if (row[v] !== mappedRow[at(perm, v)]) return false;
                   }
                 }
                 return true;
@@ -1585,7 +1605,7 @@ export function countByBurnside(spec: FamilySpec): {
                     for (let mm = 0; mm < limit; mm++) {
                       let sum = 0;
                       for (let b = 0; b < usedCycles.length; b++) {
-                        if ((mm >> b) & 1) sum += usedCycles[b].length;
+                        if ((mm >> b) & 1) sum += at(usedCycles, b).length;
                       }
                       if (sum === target) cnt++;
                     }
@@ -1597,23 +1617,22 @@ export function countByBurnside(spec: FamilySpec): {
 
               // Attests orbits for each step-task cycle representative u = C[0] under perm^|C|
               const attOrbitCount = stepCycles.map((cyc) => {
-                const u = cyc[0];
+                const u = at(cyc, 0);
                 const pPow = permPower(perm, cyc.length);
-                return cyclesOf(pPow, needsByTask[u]).length;
+                return cyclesOf(pPow, at(needsByTask, u)).length;
               });
 
-              for (let cIdx = 0; cIdx < fixedComps.length; cIdx++) {
-                const lens = fixedComps[cIdx];
-                const keyCount = compKeyCounts[cIdx];
+              for (const [cIdx, lens] of fixedComps.entries()) {
+                const keyCount = at(compKeyCounts, cIdx);
                 if (keyCount === 0n) continue;
 
                 if (spec.keys !== "patterns") {
                   let prod = 1n;
-                  for (let q = 0; q < stepCycles.length; q++) {
-                    const lq = lens[stepCycles[q][0] - p];
+                  for (const [q, cyc] of stepCycles.entries()) {
+                    const lq = at(lens, at(cyc, 0) - p);
                     const { other, attOnly } = rgCache.get(lq) ?? { other: 0n, attOnly: 0n };
                     if (spec.attests === "any") {
-                      prod *= other + attOnly * (1n << BigInt(attOrbitCount[q]));
+                      prod *= other + attOnly * (1n << BigInt(at(attOrbitCount, q)));
                     } else {
                       prod *= other + attOnly;
                     }
@@ -1622,7 +1641,7 @@ export function countByBurnside(spec: FamilySpec): {
                 } else {
                   // Keys === "patterns": recurse over one RoleSeqInfo per step-task cycle
                   const cycSeqLists = stepCycles.map(
-                    (cyc) => roleSeqCache.get(lens[cyc[0] - p]) ?? []
+                    (cyc) => roleSeqCache.get(at(lens, at(cyc, 0) - p)) ?? []
                   );
                   const chosenByCyc: RoleSeqInfo[] = new Array(stepCycles.length);
                   const allowShared0 = wantShared === undefined || wantShared === 0;
@@ -1640,8 +1659,8 @@ export function countByBurnside(spec: FamilySpec): {
                       const attCountOfTask = new Int32Array(p + n);
 
                       for (let idx = 0; idx < stepCycles.length; idx++) {
-                        const cyc = stepCycles[idx];
-                        const seq = chosenByCyc[idx];
+                        const cyc = at(stepCycles, idx);
+                        const seq = at(chosenByCyc, idx);
                         let tI = 0;
                         let tR = 0;
                         let tA = 0;
@@ -1680,22 +1699,22 @@ export function countByBurnside(spec: FamilySpec): {
                       let attChoicesProd = 1n;
                       const uInfo: { choices: bigint; sumCross: bigint }[] = [];
                       for (let idx = 0; idx < stepCycles.length; idx++) {
-                        const seq = chosenByCyc[idx];
+                        const seq = at(chosenByCyc, idx);
                         if (seq.hasImpl || !seq.hasAttest) continue;
-                        const cyc = stepCycles[idx];
-                        const orbits = attOrbitCount[idx];
+                        const cyc = at(stepCycles, idx);
+                        const orbits = at(attOrbitCount, idx);
                         const choices = spec.attests === "needs" ? 1n : 1n << BigInt(orbits);
                         attChoicesProd *= choices;
 
                         if (allowShared1 && cyc.length === 1) {
-                          const u = cyc[0];
+                          const u = at(cyc, 0);
                           // Only targets j that are ALSO fixed points (length-1 cycles) can be fixed by perm
                           let fixedImplInNeeds = 0;
-                          for (const j of needsByTask[u]) {
-                            if (cycleLenOfTask[j] === 1) fixedImplInNeeds += implCountOfTask[j];
+                          for (const j of at(needsByTask, u)) {
+                            if (cycleLenOfTask[j] === 1) fixedImplInNeeds += at(implCountOfTask, j);
                           }
                           if (fixedImplInNeeds > 0) {
-                            const crossAll = BigInt(attCountOfTask[u] * fixedImplInNeeds);
+                            const crossAll = BigInt(at(attCountOfTask, u) * fixedImplInNeeds);
                             // When attests === "any", each fixed-point j is its own singleton orbit,
                             // so it appears in exactly half of the 2^orbits subsets!
                             const sumCross =
@@ -1717,7 +1736,7 @@ export function countByBurnside(spec: FamilySpec): {
                       }
                       return;
                     }
-                    for (const seq of cycSeqLists[q]) {
+                    for (const seq of at(cycSeqLists, q)) {
                       chosenByCyc[q] = seq;
                       recCyc(q + 1, groupProd * BigInt(seq.groupMasks.length));
                     }
@@ -1760,8 +1779,8 @@ export function countByBurnside(spec: FamilySpec): {
 function longestChainOfMasks(tree: TreeShape, graphTuple: number[]): number {
   let best = 0;
   for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
-    const k = tree.siblingGroups[gIdx].length;
-    const mask = graphTuple[gIdx];
+    const k = at(tree.siblingGroups, gIdx).length;
+    const mask = at(graphTuple, gIdx);
     // With a cycle, the longest path that visits no task twice, as plans.ts `shape` counts it.
     if (!isDag(k, mask)) {
       const walk = (u: number, visited: number, len: number): number => {
@@ -1780,7 +1799,8 @@ function longestChainOfMasks(tree: TreeShape, graphTuple: number[]): number {
     } else {
       const dp = new Array<number>(k).fill(0);
       const len = (u: number): number => {
-        if (dp[u] > 0) return dp[u];
+        const known = at(dp, u);
+        if (known > 0) return known;
         let m = 0;
         for (let v = 0; v < k; v++) {
           if ((mask >> (u * k + v)) & 1) m = Math.max(m, len(v));
@@ -1796,12 +1816,12 @@ function longestChainOfMasks(tree: TreeShape, graphTuple: number[]): number {
 
 function treeDepth(tree: TreeShape): number {
   let maxD = 0;
-  for (let t = 0; t < tree.parent.length; t++) {
+  for (const parent of tree.parent) {
     let d = 1;
-    let cur = tree.parent[t];
+    let cur = parent;
     while (cur !== -1) {
       d++;
-      cur = tree.parent[cur];
+      cur = at(tree.parent, cur);
     }
     if (d > maxD) maxD = d;
   }
@@ -1834,14 +1854,15 @@ function graphNeeds(
   const needsByTask: number[][] = Array.from({ length: tree.parent.length }, () => []);
   const needed = new Set<number>();
   for (let gIdx = 0; gIdx < tree.siblingGroups.length; gIdx++) {
-    const sibs = tree.siblingGroups[gIdx];
+    const sibs = at(tree.siblingGroups, gIdx);
     const k = sibs.length;
-    const mask = gTuple[gIdx];
+    const mask = at(gTuple, gIdx);
     for (let i = 0; i < k; i++) {
       for (let j = 0; j < k; j++) {
         if ((mask >> (i * k + j)) & 1) {
-          needsByTask[sibs[i]].push(sibs[j]);
-          needed.add(sibs[j]);
+          const need = at(sibs, j);
+          at(needsByTask, at(sibs, i)).push(need);
+          needed.add(need);
         }
       }
     }
@@ -1896,10 +1917,10 @@ function familyTasks(
 ): TaskDef[] {
   return Array.from({ length: tree.parent.length }, (_, t) => ({
     id: t < p ? `s${t}` : `t${t - p}`,
-    parent: tree.parent[t],
+    parent: at(tree.parent, t),
     sub: t < p,
     subAgent: t < p ? t + 1 : -1,
-    needs: needsByTask[t],
+    needs: at(needsByTask, t),
     merges: merges.has(t),
     attests: [],
     hasAttests: false,
@@ -1932,10 +1953,11 @@ function templateTasks(
   const tasks = familyTasks(p, tree, needsByTask);
   if (spec.attests === "any") {
     attOnlyIdx.forEach((i, k) => {
-      const d = tasks[p + i];
+      const d = at(tasks, p + i);
+      const mask = at(attMasks, k);
       setAttests(
         d,
-        d.needs.filter((_, b) => (attMasks[k] >> b) & 1)
+        d.needs.filter((_, b) => (mask >> b) & 1)
       );
     });
   }
@@ -2020,7 +2042,8 @@ export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans
                   // Enumerate attests choices for attOnly step tasks
                   const attOnlyIdx: number[] = [];
                   for (let i = 0; i < n; i++) {
-                    if (!chosenSeqs[i].hasImpl && chosenSeqs[i].hasAttest) attOnlyIdx.push(i);
+                    const seq = at(chosenSeqs, i);
+                    if (!seq.hasImpl && seq.hasAttest) attOnlyIdx.push(i);
                   }
                   const attMasks = new Array<number>(attOnlyIdx.length).fill(0);
 
@@ -2033,15 +2056,15 @@ export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans
                           // Build steps template (agents filled per key assignment)
                           const baseSteps: StepDef[] = [];
                           for (let i = 0; i < n; i++) {
-                            const seq = chosenSeqs[i];
-                            const positions = groupMaskToPos(seq.roles.length, chosenGroups[i]);
-                            for (let s = 0; s < seq.roles.length; s++) {
+                            const seq = at(chosenSeqs, i);
+                            const positions = groupMaskToPos(seq.roles.length, at(chosenGroups, i));
+                            for (const [s, role] of seq.roles.entries()) {
                               baseSteps.push({
                                 task: p + i,
-                                role: seq.roles[s],
+                                role,
                                 agent: p + 1 + baseSteps.length,
-                                pos: positions[s],
-                                label: roleLabel(seq.roles[s]),
+                                pos: at(positions, s),
+                                label: roleLabel(role),
                               });
                             }
                           }
@@ -2063,13 +2086,13 @@ export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans
 
                             const stepsWithAgents = baseSteps.map((s, idx) => ({
                               ...s,
-                              agent: agents[idx],
+                              agent: at(agents, idx),
                             }));
 
                             for (const mm of mergeMasks) {
                               const mergeSet = new Set<number>();
                               for (let b = 0; b < usedTasks.length; b++) {
-                                if ((mm >> b) & 1) mergeSet.add(usedTasks[b]);
+                                if ((mm >> b) & 1) mergeSet.add(at(usedTasks, b));
                               }
                               const tasksWithMerges = tasks.map((d, t) => ({
                                 ...d,
@@ -2081,7 +2104,7 @@ export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans
                           }
                           return;
                         }
-                        for (const gm of chosenSeqs[gPos].groupMasks) {
+                        for (const gm of at(chosenSeqs, gPos).groupMasks) {
                           chosenGroups[gPos] = gm;
                           recGroups(gPos + 1);
                         }
@@ -2089,8 +2112,9 @@ export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans
                       recGroups(0);
                       return;
                     }
-                    const taskId = p + attOnlyIdx[aPos];
-                    const choices = spec.attests === "needs" ? 1 : 1 << needsByTask[taskId].length;
+                    const taskId = p + at(attOnlyIdx, aPos);
+                    const choices =
+                      spec.attests === "needs" ? 1 : 1 << at(needsByTask, taskId).length;
                     for (let mask = 0; mask < choices; mask++) {
                       attMasks[aPos] = mask;
                       recAttests(aPos + 1);
@@ -2099,7 +2123,7 @@ export function enumeratePlans(spec: FamilySpec): { labelledCount: bigint; plans
                   recAttests(0);
                   return;
                 }
-                for (const seq of seqLists[tIdx]) {
+                for (const seq of at(seqLists, tIdx)) {
                   chosenSeqs[tIdx] = seq;
                   recRoles(tIdx + 1);
                 }
@@ -2150,12 +2174,12 @@ function withDrawnAgents(
     agents = freshAgents(m, firstFree);
   } else {
     const pats = patternAssignments(tasks, steps, p);
-    agents = pats[rng.nextInt(pats.length)];
+    agents = at(pats, rng.nextInt(pats.length));
   }
   return finalizePlan(
     "p",
     tasks,
-    steps.map((s, idx) => ({ ...s, agent: agents[idx] }))
+    steps.map((s, idx) => ({ ...s, agent: at(agents, idx) }))
   );
 }
 
@@ -2163,8 +2187,8 @@ function withDrawnAgents(
 function shuffle<T>(xs: T[], rng: SplitMix64): T[] {
   for (let i = xs.length - 1; i > 0; i--) {
     const j = rng.nextInt(i + 1);
-    const tmp = xs[i];
-    xs[i] = xs[j];
+    const tmp = at(xs, i);
+    xs[i] = at(xs, j);
     xs[j] = tmp;
   }
   return xs;
@@ -2215,9 +2239,9 @@ function buildExactSampleTable(spec: FamilySpec): ExactSampleTable {
             for (const lens of comps) {
               let taskProd = 1n;
               for (let i = 0; i < n; i++) {
-                const { other, attOnly } = rgCache.get(lens[i]) ?? { other: 0n, attOnly: 0n };
+                const { other, attOnly } = rgCache.get(at(lens, i)) ?? { other: 0n, attOnly: 0n };
                 if (spec.attests === "any") {
-                  taskProd *= other + attOnly * (1n << BigInt(needsByTask[p + i].length));
+                  taskProd *= other + attOnly * (1n << BigInt(at(needsByTask, p + i).length));
                 } else {
                   taskProd *= other + attOnly;
                 }
@@ -2242,7 +2266,7 @@ function sampleFromExactTable(spec: FamilySpec, table: ExactSampleTable, rng: Sp
   pick -= 1n;
 
   // A linear scan of the buckets for the one that holds the pick
-  let bucket = table.buckets[0];
+  let bucket = at(table.buckets, 0);
   for (const b of table.buckets) {
     if (pick < b.weight) {
       bucket = b;
@@ -2268,8 +2292,8 @@ function sampleFromExactTable(spec: FamilySpec, table: ExactSampleTable, rng: Sp
 
   for (let i = 0; i < n; i++) {
     const taskId = p + i;
-    const seqs = table.roleSeqs.get(lens[i]) ?? [];
-    const outdeg = needsByTask[taskId].length;
+    const seqs = table.roleSeqs.get(at(lens, i)) ?? [];
+    const outdeg = at(needsByTask, taskId).length;
     const weights = seqs.map((seq) => {
       const attFactor =
         spec.attests === "any" && !seq.hasImpl && seq.hasAttest ? 1n << BigInt(outdeg) : 1n;
@@ -2277,27 +2301,28 @@ function sampleFromExactTable(spec: FamilySpec, table: ExactSampleTable, rng: Sp
     });
     const sumW = weights.reduce((a, b) => a + b, 0n);
     let r = rng.nextBigInt(sumW);
-    let chosen = seqs[0];
-    for (let idx = 0; idx < seqs.length; idx++) {
-      if (r < weights[idx]) {
-        chosen = seqs[idx];
+    let chosen = at(seqs, 0);
+    for (const [idx, seq] of seqs.entries()) {
+      const w = at(weights, idx);
+      if (r < w) {
+        chosen = seq;
         break;
       }
-      r -= weights[idx];
+      r -= w;
     }
-    const gm = chosen.groupMasks[rng.nextInt(chosen.groupMasks.length)];
+    const gm = at(chosen.groupMasks, rng.nextInt(chosen.groupMasks.length));
     const positions = groupMaskToPos(chosen.roles.length, gm);
-    for (let s = 0; s < chosen.roles.length; s++) {
+    for (const [s, role] of chosen.roles.entries()) {
       steps.push({
         task: taskId,
-        role: chosen.roles[s],
+        role,
         agent: p + 1 + steps.length,
-        pos: positions[s],
-        label: roleLabel(chosen.roles[s]),
+        pos: at(positions, s),
+        label: roleLabel(role),
       });
     }
     if (spec.attests === "any" && !chosen.hasImpl && chosen.hasAttest) {
-      drawAttests(tasks[taskId], rng);
+      drawAttests(at(tasks, taskId), rng);
     }
   }
 
@@ -2333,11 +2358,11 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
     for (let s = chainLen; s < p; s++) {
       const candidates = [-1];
       for (let j = 0; j < s; j++) {
-        if (subDepth[j] < maxLevels) candidates.push(j);
+        if (at(subDepth, j) < maxLevels) candidates.push(j);
       }
-      const par = candidates[rng.nextInt(candidates.length)];
+      const par = at(candidates, rng.nextInt(candidates.length));
       subParent[s] = par;
-      subDepth[s] = par === -1 ? 1 : subDepth[par] + 1;
+      subDepth[s] = par === -1 ? 1 : at(subDepth, par) + 1;
     }
   }
 
@@ -2345,7 +2370,7 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
   // gets at least one step task (and every sub-owner gets at least one child).
   const stepParent = new Array<number>(n).fill(-1);
   const hasChild = new Array<boolean>(p).fill(false);
-  for (let s = 0; s < p; s++) if (subParent[s] !== -1) hasChild[subParent[s]] = true;
+  for (const par of subParent) if (par !== -1) hasChild[par] = true;
   const needStep: number[] = [];
   for (let s = 0; s < p; s++) if (!hasChild[s]) needStep.push(s);
 
@@ -2355,11 +2380,11 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
     rng
   );
   for (let i = 0; i < needStep.length && i < n; i++) {
-    stepParent[stepOrder[i]] = needStep[i];
+    stepParent[at(stepOrder, i)] = at(needStep, i);
   }
   for (let i = needStep.length; i < n; i++) {
     const choice = rng.nextInt(p + 1) - 1; // -1..p-1
-    stepParent[stepOrder[i]] = choice;
+    stepParent[at(stepOrder, i)] = choice;
   }
 
   const tree = buildTreeShape(p, [...subParent, ...stepParent]);
@@ -2368,7 +2393,8 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
   const lens = new Array<number>(n).fill(1);
   let extra = m - n;
   while (extra > 0) {
-    lens[rng.nextInt(n)]++;
+    const i = rng.nextInt(n);
+    lens[i] = at(lens, i) + 1;
     extra--;
   }
 
@@ -2386,8 +2412,9 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
       for (let i = 1; i < k; i++) {
         for (let j = 0; j < i; j++) {
           if (rng.nextInt(denom) === 0) {
-            needsByTask[topo[i]].push(topo[j]);
-            neededSet.add(topo[j]);
+            const need = at(topo, j);
+            at(needsByTask, at(topo, i)).push(need);
+            neededSet.add(need);
           }
         }
       }
@@ -2395,8 +2422,9 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
       for (let i = 0; i < k; i++) {
         for (let j = 0; j < k; j++) {
           if (rng.nextInt(3) === 0) {
-            needsByTask[sibs[i]].push(sibs[j]);
-            neededSet.add(sibs[j]);
+            const need = at(sibs, j);
+            at(needsByTask, at(sibs, i)).push(need);
+            neededSet.add(need);
           }
         }
       }
@@ -2416,24 +2444,24 @@ function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
   const steps: StepDef[] = [];
   for (let i = 0; i < n; i++) {
     const taskId = p + i;
-    const len = lens[i];
+    const len = at(lens, i);
     const roles: Role[] = [];
-    for (let s = 0; s < len; s++) roles.push(alphabet[rng.nextInt(alphabet.length)]);
+    for (let s = 0; s < len; s++) roles.push(at(alphabet, rng.nextInt(alphabet.length)));
     const masks = allowedGroupMasks(roles, spec.groups);
-    const gm = masks[rng.nextInt(masks.length)];
+    const gm = at(masks, rng.nextInt(masks.length));
     const positions = groupMaskToPos(len, gm);
-    for (let s = 0; s < len; s++) {
+    for (const [s, role] of roles.entries()) {
       steps.push({
         task: taskId,
-        role: roles[s],
+        role,
         agent: p + 1 + steps.length,
-        pos: positions[s],
-        label: roleLabel(roles[s]),
+        pos: at(positions, s),
+        label: roleLabel(role),
       });
     }
     const hasImpl = roles.includes("Impl");
     const hasAttest = roles.includes("Test") || roles.includes("Review");
-    if (spec.attests === "any" && !hasImpl && hasAttest) drawAttests(tasks[taskId], rng);
+    if (spec.attests === "any" && !hasImpl && hasAttest) drawAttests(at(tasks, taskId), rng);
   }
 
   return withDrawnAgents(spec, p, tasks, steps, rng);
@@ -2505,12 +2533,13 @@ function buildShapeSampleTable(spec: FamilySpec): { total: bigint; buckets: Shap
                 if (tIdx === n) {
                   const attOnlyIdx: number[] = [];
                   for (let i = 0; i < n; i++) {
-                    if (!chosenSeqs[i].hasImpl && chosenSeqs[i].hasAttest) attOnlyIdx.push(i);
+                    const seq = at(chosenSeqs, i);
+                    if (!seq.hasImpl && seq.hasAttest) attOnlyIdx.push(i);
                   }
                   const attMasks = new Array<number>(attOnlyIdx.length).fill(0);
                   const baseSteps: StepDef[] = [];
                   for (let i = 0; i < n; i++) {
-                    for (const role of chosenSeqs[i].roles) {
+                    for (const role of at(chosenSeqs, i).roles) {
                       baseSteps.push({
                         task: p + i,
                         role,
@@ -2547,8 +2576,9 @@ function buildShapeSampleTable(spec: FamilySpec): { total: bigint; buckets: Shap
                       });
                       return;
                     }
-                    const taskId = p + attOnlyIdx[aPos];
-                    const choices = spec.attests === "needs" ? 1 : 1 << needsByTask[taskId].length;
+                    const taskId = p + at(attOnlyIdx, aPos);
+                    const choices =
+                      spec.attests === "needs" ? 1 : 1 << at(needsByTask, taskId).length;
                     for (let mask = 0; mask < choices; mask++) {
                       attMasks[aPos] = mask;
                       recAttests(aPos + 1);
@@ -2557,7 +2587,7 @@ function buildShapeSampleTable(spec: FamilySpec): { total: bigint; buckets: Shap
                   recAttests(0);
                   return;
                 }
-                for (const seq of seqLists[tIdx]) {
+                for (const seq of at(seqLists, tIdx)) {
                   chosenSeqs[tIdx] = seq;
                   recRoles(tIdx + 1, groupProd * BigInt(seq.groupMasks.length));
                 }
@@ -2584,31 +2614,30 @@ function sampleFromShapeTable(
   let hi = table.buckets.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (table.buckets[mid].prefixEnd > pick) hi = mid;
+    if (at(table.buckets, mid).prefixEnd > pick) hi = mid;
     else lo = mid + 1;
   }
-  const b = table.buckets[lo];
+  const b = at(table.buckets, lo);
   if (b.templateTasks.length === 0) return emptyPlan("p");
 
-  const mm = b.validMergeMasks[rng.nextInt(b.validMergeMasks.length)];
+  const mm = at(b.validMergeMasks, rng.nextInt(b.validMergeMasks.length));
   const mergeSet = new Set<number>();
   for (let bit = 0; bit < b.usedTasks.length; bit++) {
-    if ((mm >> bit) & 1) mergeSet.add(b.usedTasks[bit]);
+    if ((mm >> bit) & 1) mergeSet.add(at(b.usedTasks, bit));
   }
   const tasks = b.templateTasks.map((d, t) => ({ ...d, merges: mergeSet.has(t) }));
-  const agents = b.validKeys[rng.nextInt(b.validKeys.length)];
+  const agents = at(b.validKeys, rng.nextInt(b.validKeys.length));
   const steps: StepDef[] = [];
-  for (let i = 0; i < b.chosenSeqs.length; i++) {
-    const seq = b.chosenSeqs[i];
-    const gm = seq.groupMasks[rng.nextInt(seq.groupMasks.length)];
+  for (const [i, seq] of b.chosenSeqs.entries()) {
+    const gm = at(seq.groupMasks, rng.nextInt(seq.groupMasks.length));
     const positions = groupMaskToPos(seq.roles.length, gm);
-    for (let s = 0; s < seq.roles.length; s++) {
+    for (const [s, role] of seq.roles.entries()) {
       steps.push({
         task: b.p + i,
-        role: seq.roles[s],
-        agent: agents[steps.length],
-        pos: positions[s],
-        label: roleLabel(seq.roles[s]),
+        role,
+        agent: at(agents, steps.length),
+        pos: at(positions, s),
+        label: roleLabel(role),
       });
     }
   }
@@ -2746,8 +2775,8 @@ function renderFamilyModule(
     `  import plan_form.* from "../plan_form"`,
     "",
   ];
-  for (let i = 0; i < plans.length; i++) {
-    lines.push(`  pure val p${i}: Plan = ${renderPlanValue(plans[i])}`);
+  for (const [i, plan] of plans.entries()) {
+    lines.push(`  pure val p${i}: Plan = ${renderPlanValue(plan)}`);
   }
   lines.push("");
   if (plans.length === 0) {
@@ -2932,7 +2961,7 @@ type ParsedArgs =
  */
 function parseShardArgs(args: string[]): ParsedArgs {
   const [familyName, countArg, shardArg, ...flags] = args;
-  if (shardArg === undefined) {
+  if (familyName === undefined || countArg === undefined || shardArg === undefined) {
     throw new Error("usage: families.ts shards <family> <count> <shard> [--out <dir>]");
   }
   const spec = namedFamily(familyName);
@@ -2948,7 +2977,7 @@ function parseShardArgs(args: string[]): ParsedArgs {
   for (let i = 0; i < flags.length; i++) {
     if (flags[i] !== "--out") throw new Error(`unknown option "${flags[i]}"`);
     if (i + 1 >= flags.length) throw new Error("missing value for --out");
-    outDir = flags[++i];
+    outDir = at(flags, ++i);
   }
   return { command: "shards", familyName, spec, count, shard, outDir };
 }
@@ -2979,7 +3008,7 @@ export function parseArgs(args: string[]): ParsedArgs {
     const flag = flagArgs[i];
     const nextVal = () => {
       if (i + 1 >= flagArgs.length) throw new Error(`missing value for ${flag}`);
-      return flagArgs[++i];
+      return at(flagArgs, ++i);
     };
     if (flag === "--tasks") spec.tasks = Number(nextVal());
     else if (flag === "--steps") spec.steps = Number(nextVal());
@@ -3011,7 +3040,7 @@ export function parseArgs(args: string[]): ParsedArgs {
     } else if (flag === "--canonical") spec.canonical = true;
     else if (flag === "--no-canonical") spec.canonical = false;
     else if (flag === "--shape") spec.shape = parseShape(nextVal());
-    else if (flag === "--no-shape") spec.shape = undefined;
+    else if (flag === "--no-shape") delete spec.shape;
     else if (flag === "--sample") spec.sample = Number(nextVal());
     else if (flag === "--seed") spec.seed = Number(nextVal());
     else if (flag === "--out") outDir = nextVal();
@@ -3031,7 +3060,7 @@ export async function writeFamily(
   spec: FamilySpec,
   outDir: string,
   command: string
-): Promise<{ path: string; count: number; fullBoundCount?: bigint }> {
+): Promise<{ path: string; count: number; fullBoundCount: bigint | undefined }> {
   const res = countFamily(spec);
   if (res.familyCount > BigInt(MAX_WRITE_PLANS)) {
     throw new Error(

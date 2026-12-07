@@ -31,6 +31,7 @@ import {
 } from "./families";
 import {
   CORPUS_DIR,
+  get,
   type Plan,
   planOf,
   type StepDef,
@@ -508,8 +509,7 @@ test("every committed plans/*.qnt equals the writer's output", async () => {
   const families: Readonly<Record<string, FamilySpec>> = FAMILIES;
   for (const file of committed) {
     const familyName = file.slice(0, -".qnt".length);
-    const spec = families[familyName];
-    expect(spec).toBeDefined();
+    const spec = get(families, familyName);
     const command = writeCommand(["write", familyName]);
     await writeFamily(familyName, spec, out, command);
     await expectCommitted(out, PLANS_DIR, [file], command);

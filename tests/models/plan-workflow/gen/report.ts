@@ -38,7 +38,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MODEL_DIR } from "./faults";
-import { CORPUS_DIR } from "./plans";
+import { at, CORPUS_DIR } from "./plans";
 
 const ROOT = join(MODEL_DIR, "..", "..", "..");
 const MANIFEST = join(MODEL_DIR, "..", "manifest.json");
@@ -346,9 +346,10 @@ export class Runner {
       const ended = await promise;
       if (interrupted) throw new Error(`quint ${args[0]}: interrupted`);
       if (ended.error) throw new Error(`quint ${args[0]}: ${ended.error.message}`);
-      const [stdout, stderr] = await Promise.all(paths.map((p) => readFile(p, "utf8")));
+      // Quint's stdout, then its stderr.
+      const out = (await Promise.all(paths.map((p) => readFile(p, "utf8")))).join("");
       const code: number | null | "timeout" = timedOut ? "timeout" : ended.code;
-      return { out: stdout + stderr, code, secs: (performance.now() - start) / 1000 };
+      return { out, code, secs: (performance.now() - start) / 1000 };
     } finally {
       await Promise.all(paths.map((p) => rm(p, { force: true })));
     }
@@ -432,6 +433,7 @@ export function show(v: Value): string {
   if (v instanceof Map) {
     const [first] = v;
     if (
+      first !== undefined &&
       v.size === 1 &&
       first[1] instanceof Map &&
       first[1].size === 1 &&
@@ -450,31 +452,31 @@ const CLOSE: Record<string, string> = { "[": "]", "(": ")", "{": "}", "<<": ">>"
 
 /** The value of TLC's tokens `toks` from the `i`th, and the index of the token after it. */
 function parseValue(toks: string[], i: number): [Value, number] {
-  const tok = toks[i];
+  const tok = at(toks, i);
   const close = Object.hasOwn(CLOSE, tok) ? CLOSE[tok] : undefined;
   if (close !== undefined) {
-    let at = i + 1;
+    let j = i + 1;
     const rec = new Map<string, Value>();
     const items: string[] = [];
     let value: Value;
-    while (toks[at] !== close) {
+    while (toks[j] !== close) {
       if (tok === "[") {
-        const name = toks[at];
-        [value, at] = parseValue(toks, at + 2);
+        const name = at(toks, j);
+        [value, j] = parseValue(toks, j + 2);
         rec.set(name, value);
       } else if (tok === "(") {
         let key: Value;
-        [key, at] = parseValue(toks, at);
-        [value, at] = parseValue(toks, at + 1);
+        [key, j] = parseValue(toks, j);
+        [value, j] = parseValue(toks, j + 1);
         rec.set(show(key), value);
       } else {
-        [value, at] = parseValue(toks, at);
+        [value, j] = parseValue(toks, j);
         items.push(show(value));
       }
-      if (toks[at] === "," || toks[at] === "@@") at += 1;
+      if (toks[j] === "," || toks[j] === "@@") j += 1;
     }
-    if (tok === "[" || tok === "(") return [rec, at + 1];
-    return [tok === "{" ? `{${items.sort().join(", ")}}` : `<<${items.join(", ")}>>`, at + 1];
+    if (tok === "[" || tok === "(") return [rec, j + 1];
+    return [tok === "{" ? `{${items.sort().join(", ")}}` : `<<${items.join(", ")}>>`, j + 1];
   }
   if (tok.startsWith('"')) return [tok.slice(1, -1), i + 1];
   if (/^-?\d+$/.test(tok)) return [BigInt(tok), i + 1];
@@ -572,15 +574,16 @@ export function tlcTrace(text: string): string[] {
   const parts = chunk.split(/^State (\d+):[^\n]*$/m);
   const states: Map<string, Value>[] = [];
   for (let i = 1; i < parts.length; i += 2) {
-    const body = parts[i + 1].split(/^(?:Back to state|Stuttering)/m)[0];
+    const state = at(parts, i + 1);
+    const body = at(state.split(/^(?:Back to state|Stuttering)/m), 0);
     const cur = new Map<string, Value>();
     for (const part of body.trim().split(/^\/\\ /m)) {
       const assignment = part.trim();
-      const at = assignment.indexOf(" = ");
-      const name = at < 0 ? assignment : assignment.slice(0, at);
-      const rest = at < 0 ? "" : assignment.slice(at + 3);
+      const eq = assignment.indexOf(" = ");
+      const name = eq < 0 ? assignment : assignment.slice(0, eq);
+      const rest = eq < 0 ? "" : assignment.slice(eq + 3);
       if (name) {
-        const toks = [...rest.matchAll(TOKEN)].map((m) => m[1]);
+        const toks = [...rest.matchAll(TOKEN)].map((m) => at(m, 1));
         cur.set(name.replace(/^.*_wf_/, ""), parseValue(toks, 0)[0]);
       }
     }
@@ -588,7 +591,7 @@ export function tlcTrace(text: string): string[] {
   }
   const lines = steps(states);
   const loop = /^(Back to state: ?\d+|Stuttering)/m.exec(chunk);
-  if (loop) lines.push(loop[1]);
+  if (loop) lines.push(at(loop, 1));
   return lines;
 }
 
@@ -679,7 +682,7 @@ export function parseArgs(args: string[]): ReportArgs {
   let steps = STEPS;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+    const arg = at(args, i);
     if (arg === "--budget" || arg === "--sim-samples" || arg === "--sim-steps") {
       const value = args[++i];
       if (value === undefined || !/^\d+$/.test(value)) {
@@ -695,8 +698,9 @@ export function parseArgs(args: string[]): ReportArgs {
       positionals.push(arg);
     }
   }
-  if (positionals.length === 0) throw new Error(USAGE);
-  return { out: positionals[0], units: positionals.slice(1), budget, samples, steps };
+  const [out, ...units] = positionals;
+  if (out === undefined) throw new Error(USAGE);
+  return { out, units, budget, samples, steps };
 }
 
 /** The corpus plans, by file name without `.qnt`, in order. */

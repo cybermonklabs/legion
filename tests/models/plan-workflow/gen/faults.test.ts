@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FAULTS, FAULTS_CI, FAULTS_DIR, MODEL_DIR, writeFaults } from "./faults";
+import { at } from "./plans";
 import { expectCommitted, scratchDirectories } from "./testing";
 
 const scratch = scratchDirectories("plan-faults-");
@@ -14,10 +15,11 @@ function quotedNames(source: string, name: string, item: RegExp): string[] {
   const open = code.slice(start).search(/= *(?:Set|Map)?[([]/) + start;
   let end = open;
   for (let depth = 0; end < code.length; end++) {
-    if ("([".includes(code[end])) depth++;
-    if (")]".includes(code[end]) && --depth === 0) break;
+    const ch = at(code, end);
+    if ("([".includes(ch)) depth++;
+    if (")]".includes(ch) && --depth === 0) break;
   }
-  return [...code.slice(open, end).matchAll(item)].map((m) => m[1]);
+  return [...code.slice(open, end).matchAll(item)].map((m) => at(m, 1));
 }
 
 test("every committed faults/*.patch and faults_ci.qnt is the output of gen/faults.ts", async () => {
@@ -108,7 +110,9 @@ test("faults_deep_test.qnt tests every manifest fault and no others", async () =
   for (const m of body.matchAll(
     /import\s+deep_fault\(\s*FAULT\s*=\s*"([^"]+)"\s*,\s*FIXTURE\s*=\s*"([^"]*)"\s*\)\s+as\s+([A-Za-z0-9_]+)/g
   )) {
-    const [, fault, fixture, alias] = m;
+    const fault = at(m, 1);
+    const fixture = at(m, 2);
+    const alias = at(m, 3);
     expect(instances.has(alias)).toBe(false);
     instances.set(alias, { fault, fixture });
   }
@@ -117,23 +121,25 @@ test("faults_deep_test.qnt tests every manifest fault and no others", async () =
   const runMatches = [...body.matchAll(/\brun\s+([A-Za-z0-9_]+)\s*=/g)];
   expect(runMatches.length).toBeGreaterThan(0);
   const testedFaults = new Map<string, { run: string; alias: string; runBody: string }>();
-  for (let i = 0; i < runMatches.length; i++) {
-    const runName = runMatches[i][1];
-    const matchIndex = runMatches[i].index ?? 0;
-    const start = matchIndex + runMatches[i][0].length;
-    const end =
-      i + 1 < runMatches.length ? (runMatches[i + 1].index ?? body.length) : body.lastIndexOf("}");
+  for (const [i, run] of runMatches.entries()) {
+    const runName = at(run, 1);
+    const matchIndex = run.index ?? 0;
+    const start = matchIndex + run[0].length;
+    const following = runMatches[i + 1];
+    const end = following !== undefined ? (following.index ?? body.length) : body.lastIndexOf("}");
     const runBody = body.slice(start, end);
-    const aliases = [...new Set([...runBody.matchAll(/\b([A-Za-z0-9_]+)::/g)].map((m) => m[1]))];
+    const aliases = [
+      ...new Set([...runBody.matchAll(/\b([A-Za-z0-9_]+)::/g)].map((m) => at(m, 1))),
+    ];
     expect({ run: runName, aliases }).toEqual({
       run: runName,
       aliases:
-        aliases.length === 1 && instances.has(aliases[0]) ? aliases : ["<one fault instance>"],
+        aliases.length === 1 && instances.has(at(aliases, 0)) ? aliases : ["<one fault instance>"],
     });
-    const alias = aliases[0];
-    const info = instances.get(alias);
+    const [alias] = aliases;
+    const info = alias === undefined ? undefined : instances.get(alias);
     expect(info).toBeDefined();
-    if (!info) continue;
+    if (alias === undefined || !info) continue;
     const { fault, fixture } = info;
     expect({ run: runName, fault, inManifest: manifestByName.has(fault) }).toEqual({
       run: runName,

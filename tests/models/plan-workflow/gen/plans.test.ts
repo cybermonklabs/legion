@@ -68,8 +68,9 @@ test("corpus/README.md has each plan's source row and its shape by the script in
     const rows = new Map<string, number>();
     for (const line of readme.slice(heading + 1)) {
       if (line.startsWith("#")) break;
-      const cells = line.split("|").map((c) => c.trim());
-      if (Object.hasOwn(FIELDS, cells[1])) rows.set(FIELDS[cells[1]], Number(cells[2]));
+      const [, label, value] = line.split("|").map((c) => c.trim());
+      const field = label !== undefined && Object.hasOwn(FIELDS, label) ? FIELDS[label] : undefined;
+      if (field !== undefined) rows.set(field, Number(value));
     }
     expect({ plan: p.name, ...Object.fromEntries(rows) }).toEqual({ plan: p.name, ...shape(p) });
   }

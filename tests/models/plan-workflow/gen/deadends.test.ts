@@ -54,14 +54,14 @@ test("the module without the move, R1 and R2 off, the sample of INFRA-1232 norma
 
 test("each of the 24 modules has its own name, its text and its mode's DROP and WITNESS_FLAGS", async () => {
   const names = new Set<string>();
-  for (const config of Object.keys(CONFIGS)) {
+  for (const [config, [imp]] of Object.entries(CONFIGS)) {
     for (const text of TEXTS) {
       for (const [mode, [drop, flags]] of Object.entries(MODES)) {
         for (const marked of [true, false]) {
           const name = deadendsModuleName(config, text, mode, marked);
           names.add(name);
           const source = deadendsModule(name, config, text, mode, marked);
-          expect(source.startsWith(`module ${name} {\n  ${CONFIGS[config][0]}\n`)).toBe(true);
+          expect(source.startsWith(`module ${name} {\n  ${imp}\n`)).toBe(true);
           expect(source).toContain(`TEXTS = Set("${text}"), SETUPS = [], DROP = "${drop}",`);
           expect(source).toContain(`WITNESS_FLAGS = ${flags}) as wf`);
           expect(source.includes("marked' = true")).toBe(marked);

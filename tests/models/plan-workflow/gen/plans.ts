@@ -23,6 +23,28 @@ import { join } from "node:path";
 
 export const CORPUS_DIR = join(import.meta.dir, "..", "corpus");
 
+/**
+ * `list[i]`, for an index that the caller holds to be in range: it throws, naming the index, where
+ * `list` has no element at `i`. The scripts and tests of gen/ share it.
+ */
+export function at<T>(list: ArrayLike<T>, i: number): T {
+  const x = list[i];
+  if (x === undefined) throw new Error(`no element at index ${i} of a list of ${list.length}`);
+  return x;
+}
+
+/**
+ * `record[key]`, for a key that the caller holds to be in `record`: it throws, naming the key and
+ * the keys that `record` has, where `record` has no value for `key`.
+ */
+export function get<V>(record: Readonly<Record<string, V>>, key: string): V {
+  const v = record[key];
+  if (v === undefined) {
+    throw new Error(`no entry "${key}" (known: ${Object.keys(record).join(", ")})`);
+  }
+  return v;
+}
+
 /** The failures that the model allows for each step: one added part for each such failure. */
 const FAILURES = 1;
 
@@ -153,16 +175,16 @@ function readBlocks(text: string, name: string): Block[] {
     let id: string | undefined;
     ATTRIBUTE.lastIndex = 0;
     while (ATTRIBUTE.lastIndex < body.trimEnd().length) {
-      const at = ATTRIBUTE.lastIndex;
-      const m = ATTRIBUTE.exec(body);
-      if (m === null)
-        throw new Error(`${where}: cannot read the attributes from "${body.slice(at)}"`);
-      if (m[1] !== undefined) {
-        if (id !== undefined) throw new Error(`${where}: a second id #${m[1]}`);
-        id = m[1];
+      const from = ATTRIBUTE.lastIndex;
+      const [, hash, attr, value] = ATTRIBUTE.exec(body) ?? [];
+      if (hash !== undefined) {
+        if (id !== undefined) throw new Error(`${where}: a second id #${hash}`);
+        id = hash;
+      } else if (attr !== undefined && value !== undefined) {
+        if (attrs.has(attr)) throw new Error(`${where}: a second ${attr}`);
+        attrs.set(attr, value);
       } else {
-        if (attrs.has(m[2])) throw new Error(`${where}: a second ${m[2]}`);
-        attrs.set(m[2], m[3]);
+        throw new Error(`${where}: cannot read the attributes from "${body.slice(from)}"`);
       }
     }
     if (id === undefined) throw new Error(`${where}: a plan_task with no #id`);
@@ -173,9 +195,9 @@ function readBlocks(text: string, name: string): Block[] {
 
 /** The block id of a reference `dispatch://.../artifact/<doc>#b-<id>`. */
 function blockId(reference: string, where: string): string {
-  const m = /#b-([^\s#]+)$/.exec(reference);
-  if (m === null) throw new Error(`${where}: "${reference}" names no block (#b-<id>)`);
-  return m[1];
+  const id = /#b-([^\s#]+)$/.exec(reference)?.[1];
+  if (id === undefined) throw new Error(`${where}: "${reference}" names no block (#b-<id>)`);
+  return id;
 }
 
 /** The plan value of a plan file, with the added parts that the model needs. */
@@ -203,13 +225,13 @@ export function planOf(name: string, text: string): Plan {
   const parents = blocks.map((b) => {
     const named = refs(b, "parent");
     if (named.length > 1) throw new Error(`${name}.md:${b.line}: block #${b.id} has two parents`);
-    return named.length === 0 ? -1 : named[0];
+    return named[0] ?? -1;
   });
   blocks.forEach((b, t) => {
-    const parent = parents[t];
-    if (parent !== -1 && !blocks[parent].attrs.has("owner")) {
+    const parent = at(parents, t);
+    if (parent !== -1 && !at(blocks, parent).attrs.has("owner")) {
       throw new Error(
-        `${name}.md:${b.line}: block #${b.id} is an element: its parent #${blocks[parent].id} has no owner, and a plan of the model has no element`
+        `${name}.md:${b.line}: block #${b.id} is an element: its parent #${at(blocks, parent).id} has no owner, and a plan of the model has no element`
       );
     }
   });
@@ -226,15 +248,17 @@ export function planOf(name: string, text: string): Plan {
     positions.forEach((position, pos) => {
       for (const label of position.split("+")) {
         const [role, key, ...rest] = label.split(":");
-        if (role === "" || key === "" || rest.length > 0) {
+        if (role === undefined || role === "" || key === "" || rest.length > 0) {
           throw new Error(
             `${name}.md:${b.line}: block #${b.id} has a step "${label}" that is not role or role:key`
           );
         }
         let agent: number;
         if (key === undefined) agent = next++;
-        else if (key === "owner") agent = parents[t] === -1 ? 0 : subAgents[parents[t]];
-        else {
+        else if (key === "owner") {
+          const parent = at(parents, t);
+          agent = parent === -1 ? 0 : at(subAgents, parent);
+        } else {
           const known = keys.get(key);
           if (known === undefined) keys.set(key, next);
           agent = known ?? next++;
@@ -251,9 +275,9 @@ export function planOf(name: string, text: string): Plan {
     }
     return {
       id: b.id,
-      parent: parents[t],
+      parent: at(parents, t),
       sub: b.attrs.has("owner"),
-      subAgent: subAgents[t],
+      subAgent: at(subAgents, t),
       needs: refs(b, "needs"),
       merges: merges === "true",
       attests: refs(b, "attests"),
@@ -289,7 +313,7 @@ export function withAddedParts(plan: Plan): Plan {
     for (let k = 1; k <= FAILURES; k++) {
       const part = tasks.length;
       tasks.push({
-        id: `${tasks[t].id}+added${k}`,
+        id: `${at(tasks, t).id}+added${k}`,
         parent: t,
         sub: false,
         subAgent: -1,
@@ -321,15 +345,14 @@ function implTask(p: Pick<Plan, "steps">, t: number): boolean {
 export function targets(p: Pick<Plan, "tasks" | "steps">, s: StepDef): number[] {
   if (s.role !== "Test" && s.role !== "Review") return [];
   if (implTask(p, s.task)) return [s.task];
-  const d = p.tasks[s.task];
-  return (d.hasAttests ? d.attests : d.needs).filter((j) => implTask(p, j) || p.tasks[j].sub);
+  const d = at(p.tasks, s.task);
+  return (d.hasAttests ? d.attests : d.needs).filter((j) => implTask(p, j) || at(p.tasks, j).sub);
 }
 
 /** plan_form.qnt `mergesBy`: the task merges by itself. */
 function mergesBy(p: Plan, t: number): boolean {
-  return (
-    p.tasks[t].merges || (p.tasks[t].parent === -1 && p.tasks.every((d) => !d.needs.includes(t)))
-  );
+  const d = at(p.tasks, t);
+  return d.merges || (d.parent === -1 && p.tasks.every((u) => !u.needs.includes(t)));
 }
 
 /** plan_form.qnt `subtree`: the task and its parts, at every level. */
@@ -342,14 +365,16 @@ function subtree(p: Plan, t: number): Set<number> {
 /** plan_form.qnt `lineage`: the task and the tasks it stands under. */
 function lineage(p: Plan, t: number): Set<number> {
   const seen = new Set<number>();
-  for (let j = t; j >= 0 && j < p.tasks.length && !seen.has(j); j = p.tasks[j].parent) seen.add(j);
+  for (let j = t; j >= 0 && j < p.tasks.length && !seen.has(j); j = at(p.tasks, j).parent) {
+    seen.add(j);
+  }
   return seen;
 }
 
 /** plan_form.qnt `ancestors`: every task that the task needs, directly or through others. */
 function ancestors(p: Plan, t: number): Set<number> {
-  const seen = new Set(p.tasks[t].needs);
-  for (const j of seen) for (const u of p.tasks[j].needs) seen.add(u);
+  const seen = new Set(at(p.tasks, t).needs);
+  for (const j of seen) for (const u of at(p.tasks, j).needs) seen.add(u);
   return seen;
 }
 
@@ -357,11 +382,13 @@ function ancestors(p: Plan, t: number): Set<number> {
 export function shape(p: Plan): Shape {
   const ts = p.tasks
     .map((_, t) => t)
-    .filter((t) => ![...lineage(p, t)].some((j) => p.tasks[j].added));
+    .filter((t) => ![...lineage(p, t)].some((j) => at(p.tasks, j).added));
   const counted = new Set(ts);
   const ss = p.steps.filter((s) => counted.has(s.task));
-  const needs = (t: number) =>
-    p.tasks[t].needs.filter((j) => counted.has(j) && p.tasks[j].parent === p.tasks[t].parent);
+  const needs = (t: number) => {
+    const d = at(p.tasks, t);
+    return d.needs.filter((j) => counted.has(j) && at(p.tasks, j).parent === d.parent);
+  };
   let longestChain = 0;
   if (ts.some((t) => ancestors(p, t).has(t))) {
     // On refused cycles, count simple paths, not walks around the cycle.
@@ -386,7 +413,7 @@ export function shape(p: Plan): Shape {
   }
   return {
     tasks: ts.length,
-    parts: ts.filter((t) => p.tasks[t].parent !== -1).length,
+    parts: ts.filter((t) => at(p.tasks, t).parent !== -1).length,
     depth: Math.max(0, ...ts.map((t) => lineage(p, t).size)),
     steps: ss.length,
     sharedKeys: sharedKeys(
@@ -405,7 +432,8 @@ export function shape(p: Plan): Shape {
 export function sharedKeys(steps: Pick<StepDef, "task">[], agents: number[]): number {
   const tasksOfAgent = new Map<number, Set<number>>();
   steps.forEach((s, i) => {
-    tasksOfAgent.set(agents[i], (tasksOfAgent.get(agents[i]) ?? new Set()).add(s.task));
+    const agent = at(agents, i);
+    tasksOfAgent.set(agent, (tasksOfAgent.get(agent) ?? new Set()).add(s.task));
   });
   return [...tasksOfAgent.values()].filter((tasks) => tasks.size > 1).length;
 }
@@ -451,11 +479,11 @@ export function renderPlanValue(p: Plan, roles = ROLE_NAMES): string {
     `    name: "${p.name}",`,
     "    tasks: Map(",
     ...entries(p.tasks, task, (d) =>
-      d.added ? `added part of #${p.tasks[d.parent].id}` : `#${d.id}`
+      d.added ? `added part of #${at(p.tasks, d.parent).id}` : `#${d.id}`
     ),
     "    ),",
     "    steps: Map(",
-    ...entries(p.steps, step, (s) => `#${p.tasks[s.task].id} ${s.label}`),
+    ...entries(p.steps, step, (s) => `#${at(p.tasks, s.task).id} ${s.label}`),
     "    )",
     "  }",
   ].join("\n");
@@ -468,7 +496,7 @@ export function renderPlanValue(p: Plan, roles = ROLE_NAMES): string {
 function renderPlan(p: Plan): string {
   const added = p.addedFor.map(({ task, reason }, k) => {
     const part = p.tasks.length - p.addedFor.length + k;
-    return `  // Added part: task ${part} under task ${task} (#${p.tasks[task].id}), because ${reason}.`;
+    return `  // Added part: task ${part} under task ${task} (#${at(p.tasks, task).id}), because ${reason}.`;
   });
   const s = shape(p);
   return [
@@ -588,18 +616,23 @@ export async function checkPlans(
 }
 
 async function main(args: string[]) {
-  const [command, ...rest] = args;
-  if (command === "extract" && rest.length === 2 && rest[0] === "--check") {
-    const { compared, differences } = await checkPlans(await readFile(rest[1], "utf8"), CORPUS_DIR);
+  const [command, first, second, ...more] = args;
+  if (command === "extract" && first === "--check" && second !== undefined && more.length === 0) {
+    const { compared, differences } = await checkPlans(await readFile(second, "utf8"), CORPUS_DIR);
     for (const d of differences) console.log(d);
     if (differences.length > 0) process.exit(1);
-    console.log(`each of the ${compared} plan files matches ${rest[1]}`);
-  } else if (command === "extract" && rest.length === 1 && rest[0] !== "--check") {
-    const plans = extractPlans(await readFile(rest[0], "utf8"));
+    console.log(`each of the ${compared} plan files matches ${second}`);
+  } else if (
+    command === "extract" &&
+    first !== undefined &&
+    first !== "--check" &&
+    second === undefined
+  ) {
+    const plans = extractPlans(await readFile(first, "utf8"));
     await writeFiles(CORPUS_DIR, new Map([...plans].map(([name, text]) => [`${name}.md`, text])));
     console.log(`wrote ${plans.size} plan files to ${CORPUS_DIR}`);
-  } else if (command === "write" && rest.length <= 1) {
-    const outDir = rest[0] ?? CORPUS_DIR;
+  } else if (command === "write" && second === undefined) {
+    const outDir = first ?? CORPUS_DIR;
     const written = await writeCorpus(CORPUS_DIR, outDir);
     console.log(`wrote ${written.length} Quint files to ${outDir}`);
   } else {
