@@ -1264,6 +1264,89 @@ test("a write answered 401 reads the sign-in check again as the person's read, p
   });
 });
 
+/** A page's query client signed in as alice, whose reads note what each names itself for
+ *  (`Dispatch-Web-Read`) as it goes out. Its budget of background starts hands out none, as
+ *  where the browser's storage refused it, and counts each start a background read waits for.
+ *  It holds one mounted read, the sign-in check, which a landing reads again. */
+function budgetlessPage() {
+  const named: (string | null)[] = [];
+  let waited = 0;
+  const admitsNothing: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      async (_path, init) => {
+        named.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return Response.json({ event_head: "0", kind: "user", login: "alice" });
+      },
+      undefined,
+      undefined,
+      "initial",
+      admitsNothing
+    ),
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const stop = new QueryObserver(client, {
+    queryFn: (context) => readerOf(context).whoAmI(),
+    queryKey: ["whoami"],
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => {});
+  return { client, named, stop, waited: () => waited };
+}
+
+// A Retry is a person's press, though no press awaits the write it makes again. So what that
+// write's landing reads again is the person's read, which waits for no budget of background
+// starts. A write a reload took up has no press behind it, so what its landing reads again is a
+// background read, which waits for that budget. Here the budget hands out no start at all.
+test("a retried write's landing reads again as the person's past a budget that admits nothing, and a reload's resumed write's as a background read", async () => {
+  await onFakeClock(async () => {
+    const retried = budgetlessPage();
+    const reloaded = budgetlessPage();
+    const tab = keptTab();
+    keptEntry(tab, "kept-1", { status: "sending" });
+    const writes = new Writes(retried.client, keptTab().page(), memoryFiles());
+    const resumed = new Writes(reloaded.client, tab.page(), memoryFiles());
+    const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1" } as never);
+    try {
+      let refuse = true;
+      void statusWrite(writes, () =>
+        refuse ? Promise.reject(verdict) : Promise.resolve({ key: "CORE-1" })
+      ).catch(() => {});
+      await settle();
+      expect(row(writes)?.status).toBe("refused");
+      refuse = false;
+      writes.retry(row(writes)?.id ?? 0);
+      resumed.resume("alice");
+      await tick(1_000);
+      expect({ resumed: resumed.rows(), retried: writes.rows() }).toEqual({
+        resumed: [],
+        retried: [],
+      });
+      expect({
+        reloaded: { named: reloaded.named, waited: reloaded.waited() },
+        retried: { named: retried.named, waited: retried.waited() },
+      }).toEqual({
+        reloaded: { named: [], waited: 1 },
+        retried: { named: ["interactive"], waited: 0 },
+      });
+    } finally {
+      send.mockRestore();
+      retried.stop();
+      reloaded.stop();
+      writes.clear();
+      resumed.clear();
+      tab.close();
+    }
+  });
+});
+
 // W32, W50. A sign-out still out when the session lapses has done what it was for: it lands, with
 // no answer, rather than waiting to sign the person out again the moment they sign back in, or
 // being refused and leaving its surface to keep what the person chose to discard.

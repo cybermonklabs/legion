@@ -27,7 +27,7 @@ import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
-import { BACKGROUND_READ, useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
+import { INTERACTIVE_READ, useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
@@ -1347,15 +1347,17 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
  *  login's; one that goes out before that read lands carries their `Dispatch-Login` and is
  *  refused `409 LOGIN_CHANGED` before it runs.
  *
- *  No one pressed anything for this check: another tab went away holding the sign-out, and this
- *  tab reads who is signed in on its own, so each read is a background read (`BACKGROUND_READ`).
+ *  Each read is the person's (`INTERACTIVE_READ`). Their writes stay held until these reads
+ *  answer, and only the answers let the writes go or drop them. A background read waits for the
+ *  browser's budget of background starts. Where the browser's storage refused that budget, it
+ *  waits for the page's life, and the writes would stay held as long.
  */
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   // The hold this read decides about. A sign-out of the same person that begins while it reads
   // takes a hold of its own, which this release must not lift (`Writes.heldSignOut`).
   const held = writes.heldSignOut(login);
-  const reader = api.reading(BACKGROUND_READ);
+  const reader = api.reading(INTERACTIVE_READ);
   const signedInNow = async () =>
     reader.whoAmI().then(
       (user) => user.login,

@@ -21,13 +21,14 @@ import {
   EDITED_AT,
   readAroundAFailedRefetch,
 } from "../__tests__/correction-feed";
+import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { api } from "../__tests__/shared-api";
 import { stripComments } from "../__tests__/strip-comments";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
-import { ApiError, ambiguousItems } from "./client";
+import { ApiError, ambiguousItems, createApiClient, type ReadAdmission } from "./client";
 import {
   CORRECTED_POST_FAMILIES,
   markCorrectedPost,
@@ -37,6 +38,7 @@ import {
 import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
+import { promoteFetchOut, readerOf, readInBackground } from "./read-purpose";
 import type {
   Artifact,
   CommentWithTrees,
@@ -1503,6 +1505,144 @@ test("references to: a delete writes its mark into an answer a refused prefix re
     unsubscribe();
     client.clear();
   }
+});
+
+/** A page's query client whose reads note, as each goes out, what it names itself for
+ *  (`Dispatch-Web-Read`), and are then held unanswered, so each stays out. Its budget of
+ *  background starts hands out none, as where the browser's storage refused it, and counts each
+ *  start a background read waits for. `watch` mounts a read of a query that reads through it. */
+function budgetlessReads() {
+  const sent: (string | null)[] = [];
+  let waited = 0;
+  const admitsNothing: ReadAdmission = {
+    admit: ({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const client = new DispatchQueryClient({
+    api: createApiClient(
+      (_path, init) => {
+        sent.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return Promise.withResolvers<Response>().promise;
+      },
+      undefined,
+      undefined,
+      "initial",
+      admitsNothing
+    ),
+    defaultOptions: { queries: { retry: false } },
+  });
+  const stops: (() => void)[] = [];
+  return {
+    client,
+    done: () => {
+      for (const stop of stops) stop();
+      client.clear();
+    },
+    sent,
+    waited: () => waited,
+    watch: (queryKey: QueryKey, answer: unknown) => {
+      const observer = new QueryObserver(client, {
+        queryFn: (context) =>
+          readerOf(context)
+            .whoAmI()
+            .then(() => answer),
+        queryKey,
+        retryOnMount: false,
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      stops.push(observer.subscribe(() => {}));
+    },
+  };
+}
+
+// A correction written over a read out gives that read up and asks the query again
+// (`replaceQueryData`), and a person whose read it gave up waits on the read asked again: a
+// Retry, or a press that holds its control through its read. So that read is theirs, past a
+// budget of background starts that hands out none, and so is one asked in place of a background
+// read a person's read has met (`promoteFetchOut`). One the event gave up in place of a
+// background read no person's read has met stays a background read, which waits for that budget.
+test("a correction written over a person's read out asks it again as the person's read, and over a background read out as a background read, past a budget that admits nothing", async () => {
+  await onFakeClock(async () => {
+    const reads = budgetlessReads();
+    const theirs = ["issue-messages", "CORE-1"];
+    const nobodys = ["issue-messages", "CORE-2"];
+    const met = ["issue-messages", "CORE-3"];
+    const read: MessageRead = { message: messageOf(), replies: [] };
+    try {
+      for (const queryKey of [theirs, nobodys, met]) {
+        reads.client.setQueryData(queryKey, [read]);
+        reads.watch(queryKey, [read]);
+      }
+      void reads.client.invalidateQueries({ exact: true, queryKey: theirs });
+      void readInBackground(reads.client, () =>
+        reads.client.invalidateQueries({ exact: true, queryKey: nobodys })
+      );
+      void readInBackground(reads.client, () =>
+        reads.client.invalidateQueries({ exact: true, queryKey: met })
+      );
+      await tick(1_000);
+      const metQuery = reads.client.getQueryCache().find({ exact: true, queryKey: met });
+      if (metQuery === undefined) throw new Error("The cache holds no query of CORE-3's messages.");
+      promoteFetchOut(reads.client, metQuery);
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive", "interactive"],
+        waited: 2,
+      });
+
+      markCorrectedPost(reads.client, correction("message", POST, false));
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive", "interactive", "interactive", "interactive"],
+        waited: 3,
+      });
+    } finally {
+      reads.done();
+    }
+  });
+});
+
+// A refusal's correction gives up a read out of a refused prefix that holds no answer, and asks
+// the prefix again (`correctRefusal`). A person whose read it gave up waits on that read, so it
+// is theirs, past a budget of background starts that hands out none. One given up in place of a
+// background read stays a background read, which waits for that budget.
+test("references to: a delete that gives up a person's read of a refused prefix asks it again as the person's read, and a background read's as a background read, past a budget that admits nothing", async () => {
+  await onFakeClock(async () => {
+    const reads = budgetlessReads();
+    const theirs = PREFIX_READ;
+    const nobodys = ["references", "to", "dispatch://CORE-2/comment/5e6f7a8b"];
+    try {
+      for (const queryKey of [theirs, nobodys]) {
+        await reads.client
+          .fetchQuery({ queryFn: () => Promise.reject(prefixRefusal()), queryKey })
+          .catch(() => undefined);
+        reads.watch(queryKey, undefined);
+      }
+      void reads.client.invalidateQueries({ exact: true, queryKey: theirs });
+      void readInBackground(reads.client, () =>
+        reads.client.invalidateQueries({ exact: true, queryKey: nobodys })
+      );
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive"],
+        waited: 1,
+      });
+
+      markCorrectedPost(reads.client, correction("comment", POST, false));
+      await tick(1_000);
+      expect({ sent: reads.sent, waited: reads.waited() }).toEqual({
+        sent: ["interactive", "interactive"],
+        waited: 2,
+      });
+      expect(refusedItems(reads.client)?.[0]?.deleted_at).toBe(DELETION.deleted_at);
+    } finally {
+      reads.done();
+    }
+  });
 });
 
 // The architect's ruling of 2026-11-20 07:52Z: an answer composed before a correction cannot take

@@ -412,6 +412,10 @@ interface Entry {
   readonly file: File | undefined;
   /** The press waiting for it, until it settles; none for a Retry or a reload. */
   press: Settlement | undefined;
+  /** Whether the reader's Retry made it again. No press awaits such a write, but a person's
+   *  press stands behind it, so its landing reads for them (`#landed`). A reload's write has no
+   *  such press until the reader retries it. */
+  pressedAgain: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
   /** Ends a quiet write left unconfirmed five minutes after its press. */
@@ -631,6 +635,7 @@ export class Writes {
       out: false,
       outdated: false,
       press,
+      pressedAgain: false,
       request: request ?? null,
       stop: new AbortController(),
       turn: undefined,
@@ -725,9 +730,11 @@ export class Writes {
 
   /** Puts the refused `entry` back in its target's line under `key`, at the back, to be made
    *  again: `sent` says whether something has already gone out under that key. A Retry under its
-   *  own key keeps the key it was pressed under (`Write.pressedKey`). */
+   *  own key keeps the key it was pressed under (`Write.pressedKey`). The reader's Retry stands
+   *  behind the write from then on (`Entry.pressedAgain`). */
   #retryUnder(entry: Entry, key: string, sent: boolean): void {
     entry.stop = new AbortController();
+    entry.pressedAgain = true;
     entry.write = {
       ...baseOf(entry.write),
       joined: this.#nextJoin(),
@@ -845,6 +852,7 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
+      pressedAgain: false,
       request,
       stop: new AbortController(),
       turn: undefined,
@@ -1152,6 +1160,7 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
+      pressedAgain: false,
       request,
       stop: new AbortController(),
       turn: undefined,
@@ -1439,9 +1448,9 @@ export class Writes {
    *  sent after it: a listener that orders Dispatch's answers by when each read went out
    *  (`issue-field-writes.ts`) counts those reads as newer than the landing. What the landing
    *  reads again - its kind's refresh, a listener's, and every query where its kind has no
-   *  `landed` of its own - reads for the press that awaits the write, a person's read; for a
-   *  write no press awaits - one a reload took up, or one sent again after a refusal - it is a
-   *  background read (`readInBackground`), as no press stands behind it. */
+   *  `landed` of its own - reads for the press that awaits the write, or for the reader's Retry
+   *  that made it again: a person's read. A write a reload took up has no press behind it, so
+   *  what its landing reads again is a background read (`readInBackground`). */
   #landed(entry: Entry, answer: unknown): void {
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
@@ -1461,7 +1470,7 @@ export class Writes {
       this.#emit({ answer, kind: "landed", write: entry.write });
       if (refreshedAll) void this.#client.invalidateQueries();
     };
-    if (awaited) land();
+    if (awaited || entry.pressedAgain) land();
     else readInBackground(this.#client, land);
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);

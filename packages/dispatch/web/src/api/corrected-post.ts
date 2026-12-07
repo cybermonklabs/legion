@@ -20,7 +20,7 @@ import { ApiError, ambiguousItems } from "./client";
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
-import { readInBackground } from "./read-purpose";
+import { readingAs, readInPlaceOf } from "./read-purpose";
 import type {
   Actor,
   Artifact,
@@ -420,7 +420,11 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
  * nothing.
  *
  * Every read this asks again - after an answer written over a read out, or a refusal corrected -
- * is the event's, which no one pressed for: a background read (`readInBackground`).
+ * is the event's, which no one pressed for: a background read, unless the read out it gives up is
+ * a person's. That read may be a Retry's, or one a press holds its control through, and the person
+ * then waits on the read asked in its place (`DispatchQueryClient`). So the read asked again takes
+ * the purpose of a read it gives up that is a person's or that a person's read has met
+ * (`readInPlaceOf`).
  */
 export function markCorrectedPost(queryClient: QueryClient, event: DispatchEvent): void {
   const post = correctedPost(event);
@@ -440,7 +444,9 @@ export function markCorrectedPost(queryClient: QueryClient, event: DispatchEvent
     const refusal = refusalWrite(family);
     const refused = refusal !== undefined && ambiguousItems(query.state.error) !== undefined;
     if (marked !== undefined && !refused) {
-      readInBackground(queryClient, () => replaceQueryData(queryClient, query.queryKey, marked));
+      readingAs(queryClient, readInPlaceOf(queryClient, query), () =>
+        replaceQueryData(queryClient, query.queryKey, marked)
+      );
       continue;
     }
     // A refusal's correction that gave up every read of the query from before the correction, and
@@ -545,6 +551,8 @@ function correctRefusal(
 ): boolean {
   const { queryKey } = query;
   const { data, errorUpdateCount, fetchStatus } = query.state;
+  // What the read asked again below reads for, taken from the read out before it is given up.
+  const read = readInPlaceOf(queryClient, query);
   const emptied = fetchStatus === "fetching" && data === undefined && errorUpdateCount > 0;
   if (emptied) {
     void queryClient.cancelQueries({ exact: true, queryKey });
@@ -564,7 +572,7 @@ function correctRefusal(
   if (!askAgain) {
     return false;
   }
-  void readInBackground(queryClient, () =>
+  void readingAs(queryClient, read, () =>
     queryClient.invalidateQueries({ exact: true, queryKey, refetchType: "active" })
   );
   // A read that starts on no answer empties the query's error again (`fetchState`).

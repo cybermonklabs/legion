@@ -93,6 +93,12 @@
  * ends without sending, and an attempt that the budget admitted meanwhile is not sent: TanStack
  * would drop its answer.
  *
+ * A caller no person stands behind can give up a query's fetch out and ask the query again: a
+ * correction an event writes over a read out does (`corrected-post.ts`). A person who waits on
+ * the fetch given up then waits on the one asked in its place (`DispatchQueryClient`). So that
+ * caller asks it for the purpose of the fetch it gives up, where that fetch is a person's or one a
+ * person's read has met, and as a background read otherwise (`readInPlaceOf`).
+ *
  * A targeted refresh of a query that finds the query's fetch out to be a background read of the
  * whole-cache refresh after an incomplete replay (`recovery`), which no person's read has met,
  * moves it to `targeted` (`retargetFetchOut`, `ReadOwner.targeted`): from then on its attempts
@@ -154,6 +160,10 @@ export const BACKGROUND_READ: ReadRequestContext = Object.freeze({
   origin: "targeted",
   purpose: "background",
 });
+
+/** A read of the page's first load, as the page-load scope decides one: what a fetch asked in
+ *  place of such a read reads (`readInPlaceOf`). */
+const INITIAL_READ: ReadRequestContext = Object.freeze({ purpose: "initial" });
 
 /** TanStack's fetch metadata, whose declaration it exports under no name a module could merge
  *  more members into. */
@@ -462,6 +472,31 @@ export class ReadPurposes {
     return undecidedRecovery(query, read);
   }
 
+  /** What a fetch asked in place of `query`'s fetch out reads for where that fetch is a person's
+   *  (`readInPlaceOf`): its own purpose for an initial or interactive read, and a person's for a
+   *  background read a person's read has met (`promote`). Undefined for a background read no
+   *  person's read has met, and where no fetch is out. A fetch out with no read decided yet is
+   *  read by its fetch metadata and its mark (`#marks`). */
+  inPlaceOf(query: Query): ReadRequestContext | undefined {
+    const read = this.#reads.get(query);
+    let purpose: ReadPurpose | undefined;
+    let promoted: boolean;
+    if (read !== undefined && isOut(query, read)) {
+      purpose = read.context.purpose;
+      promoted = read.context.query?.promoted.aborted === true;
+    } else {
+      const fetch = query.promise;
+      const mark = this.#marks.get(query);
+      purpose = undecidedMeta(query, read)?.read;
+      promoted = fetch !== undefined && mark?.fetch === fetch && mark.promoted;
+    }
+    if (purpose === "initial") return INITIAL_READ;
+    if (purpose === "interactive" || (purpose === "background" && promoted)) {
+      return INTERACTIVE_READ;
+    }
+    return undefined;
+  }
+
   /** Opens the page-load scope, once for the client's life: asked again, even once it has closed,
    *  it opens nothing. */
   openPageLoad(): void {
@@ -660,6 +695,18 @@ export function retargetFetchOut(client: QueryClient, query: Query): boolean {
  */
 export function fetchOutComposesAfterNow(client: QueryClient, query: Query): boolean {
   return readPurposes.get(client)?.composesAfter(query) ?? false;
+}
+
+/**
+ * The read for a fetch of `query` on `client` that a caller no person stands behind asks in place
+ * of the query's fetch out, which it gives up (the module's comment says why): that fetch's
+ * purpose where it is an initial or interactive read, a person's where it is a background read a
+ * person's read has met (`promoteFetchOut`), and a background read otherwise. It is read before
+ * the fetch is given up: once given up, no fetch is out. A client that keeps no purposes answers
+ * a background read.
+ */
+export function readInPlaceOf(client: QueryClient, query: Query): ReadRequestContext {
+  return readPurposes.get(client)?.inPlaceOf(query) ?? BACKGROUND_READ;
 }
 
 /** Opens the page-load scope of `client`: `main.tsx` does as the page loads. Once for the client's
