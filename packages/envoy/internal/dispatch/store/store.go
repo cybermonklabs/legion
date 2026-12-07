@@ -681,7 +681,8 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 // timed-out attempts and pauses have spent, plus the next pause, fits within the run's retry
 // budget (pgmigrate.LockTimeoutRetryBudget in production), whatever the attempt's number
 // (pgmigrate.RetryLockTimeouts), each pause between them, doubling from
-// pgmigrate.LockTimeoutRetryPause, on the store's clock (locking). A concurrent build's retry
+// pgmigrate.LockTimeoutRetryPause up to pgmigrate.LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then
+// 10 s), on the store's clock (locking). A concurrent build's retry
 // first drops an INVALID index of the migration's own name the previous attempt left on the
 // migration's own table, then builds the index again; each wait of the build and of that drop is
 // bounded by the store's IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout in every deployment,

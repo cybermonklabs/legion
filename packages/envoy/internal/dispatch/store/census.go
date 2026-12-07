@@ -33,7 +33,9 @@ func deployCensus(ctx context.Context, databaseURL string, fsys fs.FS) (*pgmigra
 	return census(ctx, databaseURL, fsys, pgmigrate.CensusOptions{Held: heldTables})
 }
 
-// census is Census of the migrations in fsys, under the zero Locking, production's (censusUnder).
+// census takes the census of the database databaseURL names against the migrations in fsys under
+// options, whatever its caller gives (deployCensus gives the deploy's), under the zero Locking,
+// production's (censusUnder).
 func census(ctx context.Context, databaseURL string, fsys fs.FS, options pgmigrate.CensusOptions) (*pgmigrate.Report, error) {
 	return censusUnder(ctx, pgmigrate.Locking{}, databaseURL, fsys, options)
 }
