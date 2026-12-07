@@ -2,6 +2,7 @@
   "issues": [
     {
       "key": "ACME-101",
+      "project": "ACME",
       "title": "Write the build and test sections of the widgets README",
       "status": "in_progress",
       "spec": "# Write the build and test sections of the widgets README\n\n## Summary\n\nNew contributors cannot build the widgets service from its README. This issue adds a build section and a test section to the README.\n\n## Requirements\n\n- The README names the command that builds the service.\n- The README names the command that runs its tests.\n- Only README.md changes.",
@@ -34,6 +35,7 @@
     },
     {
       "key": "ACME-214",
+      "project": "ACME",
       "title": "Fix the axis labels of the billing dashboard",
       "status": "in_progress",
       "spec": "# Fix the axis labels of the billing dashboard\n\n## Summary\n\nThe billing dashboard shows its monthly totals with the wrong axis labels. This issue corrects the labels in the dashboard's chart configuration.\n\n## Requirements\n\n- Each chart names its unit on its axis.\n- The data the charts read stays as it is.\n- A reviewer sees each chart before the change ships.",
@@ -60,6 +62,7 @@
     },
     {
       "key": "ACME-330",
+      "project": "ACME",
       "title": "Raise the log retention of the staging web app to 30 days",
       "status": "in_progress",
       "spec": "# Raise the log retention of the staging web app to 30 days\n\n## Summary\n\nThe staging web app keeps its logs for 7 days, too short to compare two releases. This issue raises the retention to 30 days.\n\n## Requirements\n\n- The staging web app's log workspace keeps logs for 30 days.\n- Production keeps its current retention.\n- No other setting of the staging environment changes.",
@@ -92,6 +95,7 @@
     },
     {
       "key": "ACME-412",
+      "project": "ACME",
       "title": "Rename the office printer in the device inventory",
       "status": "in_progress",
       "spec": "# Rename the office printer in the device inventory\n\n## Summary\n\nThe office printer appears in the inventory under its old name. This issue renames it so the help desk can find it.\n\n## Requirements\n\n- The inventory lists the printer under its new name.\n- The printer keeps its address and its access rules.",

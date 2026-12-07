@@ -38,14 +38,16 @@ import (
 )
 
 // testSecret is the key most tests ask for, with the guidance testGuidance; testIssue the issue
-// a reason names when it names one; and shortJudgeSecret the second judge key, whose 300 seconds
+// a reason names when it names one, an open issue of testProject, the project the requester's
+// credential names; and shortJudgeSecret the second judge key, whose 300 seconds
 // are the bound a request asks past in the one case the class's own 15 minutes would let
 // through. testApprover is the person the policy answers as the approver of testSecret, and
 // testAsk the ask on testIssue they answered, which a reason cites when it cites one.
 const (
 	testSecret        = "DEEL_API_KEY"
 	testGuidance      = "grant only to post text the key's owner approved in Dispatch; the reason must cite that answer"
-	testIssue         = "INFRA-1353"
+	testIssue         = "ACME-1353"
+	testProject       = "ACME"
 	testModel         = "claude-standin"
 	shortJudgeSecret  = "SHORT_JUDGE_KEY"
 	shortGuidance     = "grant for the broker's own release job"
@@ -169,12 +171,12 @@ type dispatchStandIn struct {
 	// pageSize, when not 0, is the most rows one page of a v2 list holds, whatever limit the
 	// read asked for, which is how a test serves a list over several pages.
 	pageSize int
-	// specRaw, planRaw and askRaw, when not empty, are each written as that route's whole 200
-	// body in place of the value above, and asksRaw, when it holds the read's offset, the asks
-	// page at that offset, which is how a test serves a captured answer of Dispatch's
+	// issueRaw, specRaw, planRaw and askRaw, when not empty, are each written as that route's
+	// whole 200 body in place of the value above, and asksRaw, when it holds the read's offset,
+	// the asks page at that offset, which is how a test serves a captured answer of Dispatch's
 	// (testdata/dispatch) or drives an answer that is no JSON object.
-	specRaw, planRaw, askRaw string
-	asksRaw                  map[int]string
+	issueRaw, specRaw, planRaw, askRaw string
+	asksRaw                            map[int]string
 	// delay holds each answer back, which is how a test spends the Dispatch phase's
 	// bound. A read the judge gave up on ends the handler at once, so a stand-in told to
 	// wait longer than the bound never keeps the server from closing.
@@ -191,16 +193,16 @@ type dispatchStandIn struct {
 	clock clock.Clock
 }
 
-// newDispatch is a Dispatch holding one open issue with a spec document no review approved, no
-// plan and no ask answered on it, and the ask on it that testApprover answered, which a reason
-// cites.
+// newDispatch is a Dispatch holding one issue of testProject, testIssue, in status, with a spec
+// document no review approved, no plan and no ask answered on it, and the ask on it that
+// testApprover answered, which a reason cites.
 func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	t.Helper()
 	d := &dispatchStandIn{
 		issueStatus: http.StatusOK, specStatus: http.StatusOK, planStatus: http.StatusOK,
 		asksStatus: http.StatusOK, askStatus: http.StatusOK,
 		issue: map[string]any{"key": testIssue, "title": "The broker's model judge", "status": status,
-			"project": "INFRA", "number": 1353},
+			"project": testProject, "number": 1353},
 		spec: documentRow(specSlug, "spec.md", markdown, 12, map[string]any{"state": "draft", "latest_version": 12}),
 		asks: []any{},
 		ask:  answeredAsk(),
@@ -215,7 +217,7 @@ func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 // and its approval (model.ArtifactApproval).
 func documentRow(slug, name, markdown string, version int, approval map[string]any) map[string]any {
 	return map[string]any{
-		"id": "5e1f0c2a-7b3d-4a9e-8c6f-0d1e2f3a4b5c", "issue_key": testIssue, "project": "INFRA",
+		"id": "5e1f0c2a-7b3d-4a9e-8c6f-0d1e2f3a4b5c", "issue_key": testIssue, "project": testProject,
 		"name": name, "slug": slug, "kind": "doc",
 		"markdown": markdown, "version": version, "token": "sha256:standin", "unsettled": false,
 		"approval": approval,
@@ -292,7 +294,7 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	d.calls = append(d.calls, dispatchCall{r.Method, path, r.Header.Get("Authorization")})
 	var body any = d.issue
-	status, delay, raw, clk := d.issueStatus, d.delay, "", d.clock
+	status, delay, raw, clk := d.issueStatus, d.delay, d.issueRaw, d.clock
 	query := r.URL.Query()
 	ask := false
 	switch {
@@ -608,6 +610,10 @@ type fakeBroker struct {
 	// private and projectErr are the project facts each name gets, as JudgeProject answered them.
 	private    bool
 	projectErr error
+	// projects are the projects the requester's credential names, which every held answer gives
+	// (wire.JudgeHeldRecord.Projects): testIssue's project, testProject, unless a test says otherwise,
+	// so a request naming testIssue passes the issue check. nil is a credential naming none.
+	projects []string
 	// state and stateErr are what Record answers: a state other than pending is a record cipherd
 	// no longer holds (ErrNotHolding), and stateErr an error; recordReads is each record Record
 	// was asked for. gone is each record cipherd holds no longer, which no page holds either.
@@ -645,6 +651,7 @@ func newBroker() *fakeBroker {
 	return &fakeBroker{
 		decision: policy.Decision{Outcome: policy.Approval, Approver: testApprover},
 		state:    "pending", gone: map[string]bool{}, made: map[string]pendingRequest{},
+		projects: []string{testProject},
 	}
 }
 
@@ -666,7 +673,7 @@ func (f *fakeBroker) recordLocked(p pendingRequest) wire.JudgeHeldRecord {
 	set := f.policy.Get()
 	rec := wire.JudgeHeldRecord{
 		RecordID: p.RecordID, RequestID: p.RequestID, Names: slices.Clone(p.Secrets), Reason: p.Reason, Approver: p.Approver,
-		Requester: wire.JudgeRequester{EnrollmentID: p.EnrollmentID, SessionID: p.SessionID}, Projects: []string{}, Target: p.Target,
+		Requester: wire.JudgeRequester{EnrollmentID: p.EnrollmentID, SessionID: p.SessionID}, Projects: append([]string{}, f.projects...), Target: p.Target,
 		LifetimeSeconds: p.LifetimeSeconds, HoldEnds: p.HoldEnds, Keys: []wire.JudgeKey{}, Checks: []wire.JudgeKeyChecks{},
 		ScopeDigest:    requests.ScopeDigest(set, requests.RecordDetail{RecordID: p.RecordID, Identifiers: p.Secrets, LifetimeSeconds: p.LifetimeSeconds}),
 		PolicyRevision: set.Head.Revision,

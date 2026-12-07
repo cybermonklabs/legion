@@ -53,8 +53,9 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 
 // TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew: a request for a secret of no private
 // project passes the project check and goes on exactly as before it existed — the six checks in
-// their order and the target check (R12), then the admitted check, the issue read's four GETs (the
-// issue, its spec, its plan and its asks) and no other Dispatch route, and the model's grant posted.
+// their order, then the issue check (R10) and the target check (R12), then the admitted check, the
+// issue read's four GETs (the issue, its spec, its plan and its asks) and no other Dispatch route,
+// and the model's grant posted.
 func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
 	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
 	New(t.Context(), testOptions(t, dispatch, model, broker)).consider(t.Context(), broker.request(pending()))
@@ -70,9 +71,9 @@ func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
 			t.Errorf("check %s failed: %s", c.Check, c.Detail)
 		}
 	}
-	want := []string{checkJudgeTag, checkLifetime, checkPolicy, checkAdmin, checkWithheld, checkProject, checkTarget, checkAdmitted}
+	want := []string{checkJudgeTag, checkLifetime, checkPolicy, checkAdmin, checkWithheld, checkProject, checkIssue, checkTarget, checkAdmitted}
 	if !slices.Equal(names, want) {
-		t.Errorf("the run made the checks %v; want %v, the project and target checks after withheld and before the Dispatch reads, and the admitted check last", names, want)
+		t.Errorf("the run made the checks %v; want %v: the six, then the issue and target checks after the Dispatch reads, and the admitted check last", names, want)
 	}
 	if got, want := sortedCalls(dispatch.got()), issueReads("Bearer projected-token"); !slices.Equal(got, want) {
 		t.Errorf("Dispatch got %+v; want only the issue read's four GETs, %+v", got, want)

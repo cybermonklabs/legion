@@ -76,9 +76,15 @@ sequenceDiagram
             CLI->>Broker: GET /v1/requests/{id}?wait=N, held while pending
             Judge->>Broker: GET /v1/judge/held as the caller judge
             Broker-->>Judge: held request, check facts, scope digest and policy revision; no value
-            Judge->>Dispatch: the named issue, its spec, plan and approvals, and the cited ask
-            Judge->>Model: this key's guidance, the request and target, and issue data
-            Model-->>Judge: grant, deny or person
+            Judge->>Dispatch: the named issue with its project, spec, plan and approvals
+            Judge->>Judge: issue check: open issue in the credential's projects
+            alt issue check fails
+                Note over Judge,Broker: hand-over to the key's owner, no model call or refusal
+            else issue check passes
+                Judge->>Dispatch: the cited ask, when present, as data
+                Judge->>Model: this key's guidance, the request and target, and issue data
+                Model-->>Judge: grant, deny or person
+            end
             Judge->>Broker: POST /v1/judge/verdicts with the scope digest and policy revision
             Broker->>Broker: recheck the scope and policy, then commit the verdict
             Broker-->>Judge: granted, refused or handed to the person
@@ -139,11 +145,14 @@ its machine-login page takes a machine's code, and its Settings page lists the l
 can revoke. A person approves a secret request on the broker's own page, signed in to the broker
 itself, never through Dispatch. The broker writes nothing in Dispatch: Dispatch's server reads
 what waits on the signed-in person, and relays that person's machine-login decisions and revokes.
-The broker's reads of Dispatch are few: the judge reads the issue a request's reason names, its
-title and status, the text of its spec document and the ask the reason cites; for a Legion worker
-pod's request for a shared secret the broker reads the assignee of the issue the pod's claim
-names; and the token exchange reads a person's project access. None of them reads anything that
-belongs to a person.
+The broker's reads of Dispatch are few.
+Its separate judge reads the issue a request's reason names: its title, status and project, its
+spec, plan and approvals, then the cited ask as data only if the issue check passed.
+Only a reason naming an open issue of a project the requester's credential names reaches the model;
+otherwise the request goes to its owner with no model call or refusal.
+For a Legion worker pod's request for a shared secret the broker reads the assignee of the issue
+the pod's claim names, and the token exchange reads a person's project access.
+None of them reads anything that belongs to a person.
 
 [Legion](/legion/legion/) runs agents. When its Kubernetes runtime is configured with the broker,
 the Legion daemon logs itself in with its own Kubernetes ServiceAccount token, which no person

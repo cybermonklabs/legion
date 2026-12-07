@@ -1,0 +1,292 @@
+{
+  "key": "ACME-1",
+  "project": "ACME",
+  "number": 1,
+  "title": "Stand-in title.",
+  "status": "todo",
+  "priority": null,
+  "resolved_priority": 1,
+  "priority_from": "ACME-3",
+  "rank": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzvV",
+  "labels": [],
+  "parent": "ACME-3",
+  "blocked_by": ["ACME-4"],
+  "advances": [],
+  "advances_revision": 0,
+  "assignee": "person@example.com",
+  "claim": null,
+  "components": {
+    "mode": "none",
+    "ids": [],
+    "unknown": [],
+    "reason": "Stand-in reason.",
+    "inherited_from": null
+  },
+  "external_links": [],
+  "route": null,
+  "repo": "example/repository",
+  "resolved_repo": "example/repository",
+  "due_date": null,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-4000-8000-000000000001",
+    "origin": {
+      "host": "stand-in host",
+      "machine": "stand-in machine",
+      "cwd": "stand-in cwd",
+      "session_title": "stand-in session_title"
+    }
+  },
+  "created_at": "2026-12-05T15:15:02.781626Z",
+  "updated_at": "2026-12-06T21:18:22.053384Z",
+  "closed_at": null,
+  "primary_artifact_id": "00000000-0000-4000-8000-000000000002",
+  "verification_artifact_id": "00000000-0000-4000-8000-000000000003",
+  "plan_artifact_id": "00000000-0000-4000-8000-000000000004",
+  "decisions_artifact_id": "",
+  "last_seq": 9,
+  "blocks": ["ACME-5"],
+  "route_status": null,
+  "route_holder": null,
+  "route_status_reason": null,
+  "holder_state": null,
+  "last_seen": null,
+  "takeable_at": null,
+  "progress": {
+    "tasks": null,
+    "children": null
+  },
+  "comment_count": 1,
+  "artifacts": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/spec",
+      "slug": "spec",
+      "name": "spec.md",
+      "kind": "doc",
+      "primary": true,
+      "created_by": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "created_at": "2026-12-05T15:15:02.803467Z",
+      "versions": [
+        {
+          "number": 1,
+          "named": false,
+          "summary": null,
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              }
+            }
+          ],
+          "created_at": "2026-12-05T15:15:02.781626Z",
+          "size": 6453
+        },
+        {
+          "number": 2,
+          "named": true,
+          "summary": "Stand-in summary.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              }
+            }
+          ],
+          "created_at": "2026-12-05T15:35:34.738557Z",
+          "size": 6692
+        }
+      ],
+      "approval": {
+        "state": "draft",
+        "latest_version": 2
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/verification-md",
+      "slug": "verification-md",
+      "name": "verification.md",
+      "kind": "doc",
+      "primary": false,
+      "role": "verification",
+      "created_by": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "created_at": "2026-12-05T15:18:40.661466Z",
+      "versions": [
+        {
+          "number": 1,
+          "named": true,
+          "summary": "Stand-in summary.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              }
+            }
+          ],
+          "created_at": "2026-12-05T15:18:40.521378Z",
+          "size": 6455
+        },
+        {
+          "number": 2,
+          "named": true,
+          "summary": "Stand-in summary.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              }
+            }
+          ],
+          "created_at": "2026-12-05T15:25:35.967906Z",
+          "size": 8765
+        },
+        {
+          "number": 3,
+          "named": true,
+          "summary": "Stand-in summary.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              }
+            }
+          ],
+          "created_at": "2026-12-05T15:36:30.317243Z",
+          "size": 9068
+        }
+      ],
+      "approval": {
+        "state": "draft",
+        "latest_version": 3
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/plan-md",
+      "slug": "plan-md",
+      "name": "plan.md",
+      "kind": "doc",
+      "primary": false,
+      "role": "plan",
+      "created_by": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "session_title": "stand-in session_title"
+        }
+      },
+      "created_at": "2026-12-05T15:20:48.571532Z",
+      "versions": [
+        {
+          "number": 1,
+          "named": true,
+          "summary": "Stand-in summary.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              }
+            }
+          ],
+          "created_at": "2026-12-05T15:20:48.452303Z",
+          "size": 1578
+        },
+        {
+          "number": 2,
+          "named": true,
+          "summary": "Stand-in summary.",
+          "authors": [
+            {
+              "kind": "session",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "origin": {
+                "host": "stand-in host",
+                "machine": "stand-in machine",
+                "cwd": "stand-in cwd",
+                "session_title": "stand-in session_title"
+              },
+              "owner": "person@example.com",
+              "project": "ACME",
+              "act": {
+                "session": "00000000-0000-4000-8000-000000000001",
+                "session_proven": true
+              },
+              "proven": true
+            }
+          ],
+          "created_at": "2026-12-06T21:18:22.053384Z",
+          "size": 1893
+        }
+      ],
+      "approval": {
+        "state": "draft",
+        "latest_version": 2
+      }
+    }
+  ],
+  "open_asks": [],
+  "children": [],
+  "design_gates": [],
+  "referenced_by_count": 68
+}

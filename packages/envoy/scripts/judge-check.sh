@@ -475,9 +475,9 @@ ask() { # <ttl, or "" for none> <reason> <name>...
 }
 
 # run_reason is the reason a request for a judge key signs here: the work, which the stack's
-# guidance asks to be one of its own check runs, naming the open issue the run is for. No reason
-# has to cite anything for the judge to decide it; the issue it names is data the judge shows the
-# model.
+# guidance asks to be one of its own check runs, naming the stand's open issue of the pod's
+# mapped project. Every request must name such an issue to reach the model (the issue check,
+# R10); citing an ask stays optional data.
 run_reason() {
 	printf 'the stack check run k10 reaches s.airlock.test for %s' "$AIRLOCK_DISPATCH_OPEN_ISSUE"
 }
@@ -604,8 +604,8 @@ proxy_for() { printf 'http://agent-secrets:%s@%s' "$1" "$2"; }
 # the quoted value needs no escape.
 proxy_config() { printf 'proxy = "%s"\n' "$(proxy_for "$1" "$2")"; }
 
-# call_s makes one call to S through the proxy with the password and header value the caller
-# names, leaving the status in CALL_STATUS and the answer's body in CALL_BODY.
+# call_s makes one call to S on the signed repository's path (R12) through the proxy with the
+# password and header value the caller names, leaving its status in CALL_STATUS and body in CALL_BODY.
 #
 # The status has to be read two ways, because the proxy refuses a call at two moments. A grant
 # the connection read refuses (revoked, expired, holding no name this session may have) is
@@ -617,7 +617,7 @@ call_s() { # <proxy password> <header value>
 	local CALL_OUT
 	CALL_OUT="$(printf 'Authorization: Bearer %s' "$2" | curl -sS -o "$WORK_DIR/call.out" -w 'http_code=%{http_code}' --noproxy '' \
 		--cacert "$AIRLOCK_CA_CERT_FILE" -K <(proxy_config "$1" "$PROXY_ADDR") \
-		-H @- "$AIRLOCK_S_URL/ok" 2>&1 | tr '\n' ' ')"
+		-H @- "$AIRLOCK_JUDGE_API_URL/repos/$AIRLOCK_JUDGE_TARGET/ok" 2>&1 | tr '\n' ' ')"
 	CALL_BODY="$(tr -d '\n' <"$WORK_DIR/call.out")"
 	case "$CALL_OUT" in
 	*"http_code=200"*) CALL_STATUS=200 ;;
@@ -978,8 +978,9 @@ check_k10() {
 	expect "a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked"
 	expect "a request for the two judge keys of a target kind is held for the judge and handed to its person at the target check with no model call, since a request of two names signs no target (R12); a request for the two judge keys that declare no target kind (AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ) with no --ttl is decided by the judge for 600 seconds, the shorter judge tag, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, whole, and the model is not asked"
 	expect "a request for a judge key of a target kind beside AIRLOCK_DEMO_TOKEN, an agent-tier key the session gets at once, is handed to its person at the target check with no model call; one for AIRLOCK_JUDGE_PROBE beside it is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys"
-	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, then the target check and admitted, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
+	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, then dispatch for a failed read, issue, target and admitted, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
 	expect "the owner's list shows the judged grant, the owner ends it, and the next call gets 407"
+	expect "the issue check hands a request naming no issue, an unknown issue, a done issue (including the probe), or an issue of another project to the key's owner with no model call and no refusal; its request.judged row says issue and no-key, not-found, done or project"
 	expect "the negative control, a broker built from a copy of this tree with the policy loader's read of a key's judge tag taken out, on the same stack and its profiles file: the first request goes to a person and the stand-in is not asked"
 	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack refuses without asking"
 
@@ -1006,6 +1007,27 @@ check_k10() {
 	grant_model="$(judged_field "$grant_request" .model)"
 	grant_verdict="$(judged_field "$grant_request" .verdict)"
 	grant_reason="$(judged_field "$grant_request" .reason)"
+
+	# --- R10: the issue check applies before any model call, including the probe. ---
+	local issue_case issue_word issue_reason issue_key
+	for issue_case in no_key not_found done project; do
+		issue_key="$AIRLOCK_JUDGED_SECRET"
+		case "$issue_case" in
+		no_key) issue_word=no-key; issue_reason="the stack check run reaches s.airlock.test" ;;
+		not_found) issue_word=not-found; issue_reason="the stack check run for ACME-9999" ;;
+		done) issue_word=done; issue_reason="the probe check run for $AIRLOCK_DISPATCH_DONE_ISSUE"; issue_key="$AIRLOCK_PROBE_SECRET" ;;
+		project) issue_word=project; issue_reason="the stack check run for $AIRLOCK_DISPATCH_OTHER_ISSUE" ;;
+		esac
+		k10_case "issue_$issue_case" 10m "$issue_reason" "$issue_key"
+		observe "issue check, $issue_word: ${K10[issue_${issue_case}_state]}, listed '${K10[issue_${issue_case}_listed]}', model calls ${K10[issue_${issue_case}_asked]} — ${K10[issue_${issue_case}_summary]}"
+		assert "$([ "${K10[issue_${issue_case}_state]}" = pending ] && [ "${K10[issue_${issue_case}_asked]}" = 0 ] &&
+			[ "${K10[issue_${issue_case}_failed]}" = issue ] && [ "${K10[issue_${issue_case}_rows]}" = 1 ] &&
+			[ "${K10[issue_${issue_case}_listed]}" = yes ] && [ -n "${K10[issue_${issue_case}_page]}" ] &&
+			contains "$issue_word:" "${K10[issue_${issue_case}_summary]}" &&
+			contains "verdict=handed to the person" "${K10[issue_${issue_case}_summary]}" && echo 0 || echo 1)" \
+			"the issue check hands over the $issue_word request to its owner with one judged row, no model call and no refusal" \
+			"${K10[issue_${issue_case}_summary]}"
+	done
 
 	# --- The stand answering deny: the final refusal. ---
 	model_answers '{"verdict":"deny","reason":"the reason names no check run of the stack"}'
@@ -1208,7 +1230,7 @@ check_k10() {
 		"a request for a judge key of no target kind beside an agent-tier key the session gets at once is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys" \
 		"judge_deciding '${K10[with_probe_deciding]}', listed '${K10[with_probe_listed0]}', '${K10[with_probe_state]}' by '${K10[with_probe_decider]}', asked ${K10[with_probe_asked]}, agent key shown: $agent_shown; the release exited $agent_exit"
 
-	# --- One row per decision, carrying the six checks and the target check. ---
+	# --- One row per decision: the six, dispatch on failure, issue, target, admitted. ---
 	local one_row=0
 	for case_label in grant deny withheld two_judged with_agent two_exempt with_probe; do
 		[ "${K10[${case_label}_rows]}" = 1 ] || one_row=1
@@ -1217,9 +1239,9 @@ check_k10() {
 		[ "${K10[${case_label}_rows]}" = 0 ] || one_row=1
 	done
 	observe "the grant's row: checks $grant_checks; model '$grant_model', verdict '$grant_verdict', reason '$grant_reason'"
-	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project,target,admitted" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
+	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project,issue,target,admitted" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
 		[ "${K10[text_verdict]}" = "handed to the person" ] && [ "${K10[text_calls]}" = "$AIRLOCK_JUDGED_SECRET:failed" ] && echo 0 || echo 1)" \
-		"each judge decision has exactly one request.judged row, carrying the six checks in order, then the target check and admitted, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
+		"each judge decision has exactly one request.judged row, carrying the six checks in order, then dispatch on a failed read, issue, target and admitted, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
 		"grant rows ${K10[grant_rows]}, deny ${K10[deny_rows]}, withheld ${K10[withheld_rows]}, two kinded keys ${K10[two_judged_rows]}, beside the agent key ${K10[with_agent_rows]}, two keys of no kind ${K10[two_exempt_rows]}, the probe beside the agent key ${K10[with_probe_rows]}; person cards ${K10[mixed_rows]}/${K10[admin_rows]}/${K10[unjudged_rows]}/${K10[nojudge_rows]}; checks $grant_checks, verdict '$grant_verdict'; not-JSON verdict '${K10[text_verdict]}', calls [${K10[text_calls]}]"
 
 	# --- The owner lists the grant, ends it, and the next call is refused. ---
@@ -1324,10 +1346,10 @@ check_k10b() {
 # k10c
 ###############################################################################################
 
-# k10c_forge makes one record the stack's own way - a real request from the enrolled session,
-# which the judge hands to its person (the stand gives it no verdict), so it stays pending - and
-# then writes the judged approval into Postgres by hand. It answers the grant in FORGED_GRANT and
-# its placeholder in FORGED_PLACEHOLDER.
+# k10c_forge makes a real request from the enrolled session, which goes to its person (a fixed
+# check hands it over, or the stand gives no verdict), so it stays pending, then writes the judged
+# approval into Postgres by hand. It answers the grant in FORGED_GRANT and its placeholder in
+# FORGED_PLACEHOLDER.
 k10c_forge() { # <ttl> <reason> <name bound to S> <name>...
 	local ttl="$1" reason="$2" bound_name="$3"
 	shift 3
@@ -1348,8 +1370,8 @@ declare -A K10C=()
 # the command with no shell, so the command is a shell of its own: the two variables are the
 # child's to expand, never this script's, and curl reads the header on standard input.
 curl_through() { # <the secret whose placeholder goes in the header>
-	# shellcheck disable=SC2016 # $<NAME> and $AIRLOCK_S_URL are the child shell's to expand, not this one's
-	printf '%s' 'printf "Authorization: Bearer %s" "$'"$1"'" | curl -sS -o /dev/null -w "%{http_code}" -H @- "$AIRLOCK_S_URL/ok"'
+	# shellcheck disable=SC2016 # The secret, URL and signed repository are the child's to expand.
+	printf '%s' 'printf "Authorization: Bearer %s" "$'"$1"'" | curl -sS -o /dev/null -w "%{http_code}" -H @- "$AIRLOCK_JUDGE_API_URL/repos/$AIRLOCK_JUDGE_TARGET/ok"'
 }
 
 # reuse_refusal answers the last line a broker of the stack logged when Create's reuse check found
@@ -1431,9 +1453,9 @@ check_k10c() {
 		"the judge's own grant releases and S gets the real value" \
 		"the call answered $own_status and the header S recorded matches the stored value by SHA-256 and length"
 
-	# --- Records of this script's own, two outside one rule and two inside them all. Each is a
-	#     real record the broker made, with the judged approval written by hand. A model answer
-	#     that is no verdict hands each request to its person, so it stays pending for that. ---
+	# --- Records of this script's own, two outside one chain rule and two inside them all. Each
+	#     is a real record the broker made, with the judged approval written by hand. A fixed
+	#     check or the model's missing verdict hands it over before the approval is forged. ---
 	model_answers '{"text":"no verdict here, so the approval below is written by hand"}'
 
 	# The two records the judge tags never admit: a judge key beside a key with no judge tag, and
@@ -1454,10 +1476,10 @@ check_k10c() {
 		"each of the two forged records the keys' judge tags never admit is refused by the chain check where the broker would hand its grant back: the broker's log names the chain refusal at its reuse check, the CLI exits non-zero without running its command, the request it writes does not end granted, the forged placeholder is refused, and S records nothing" \
 		"reuse refusals: $([ -n "${K10C[two_secrets_reuse]}" ] && echo logged || echo none) and $([ -n "${K10C[unjudged_reuse]}" ] && echo logged || echo none); the CLI exited ${K10C[two_secrets_exit]} and ${K10C[unjudged_exit]}, its requests '${K10C[two_secrets_state]}' and '${K10C[unjudged_state]}'; the forged placeholders answered ${K10C[two_secrets_proxy]} and ${K10C[unjudged_proxy]}; S recorded ${K10C[two_secrets_recorded]} and ${K10C[unjudged_recorded]} requests"
 
-	# --- The first negative control: a record whose reason names no issue, which the judge tags
-	#     admit, since what a reason says is the judge's to read and no condition of the chain. Its
-	#     chain verifies, so the reuse check hands its grant back, logs no chain refusal of it, and
-	#     the CLI's command runs and reaches S: each part of the row above fails for it. ---
+	# --- The first negative control: a record whose reason names no issue. R10 hands it over
+	#     before the model, but its approval is forged here to test the chain alone. The issue
+	#     rule is not part of that chain: its reuse check hands the grant back and logs no chain
+	#     refusal, so the CLI's command runs and reaches S. ---
 	local issue_mark
 	issue_mark="$(records_count s)"
 	k10c_forge 10m "reach s.airlock.test, no issue named" "$AIRLOCK_SHARED_SECRET" "$AIRLOCK_SHARED_SECRET"

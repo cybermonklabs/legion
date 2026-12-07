@@ -66,13 +66,14 @@ type Key struct {
 }
 
 // Held is a request for k alone, record and request id, its signed reason, lifetime and target
-// (nil for none), as cipherd's held answer would answer it on the key's current facts: k of tier
-// judge, with its guidance, judge seconds and target kind, which the policy held for approval,
-// which is no administrator's, is withheld from nobody and belongs to no private project, as the
-// broker answered each request it held for a person.
-func (k Key) Held(id, reason string, lifetime *int, target *wire.JudgeTarget) wire.JudgeHeldRecord {
+// (nil for none), from a requester whose credential names projects (nil for none), which the issue
+// check holds the reason's issue to, as cipherd's held answer would answer it on the key's current
+// facts: k of tier judge, with its guidance, judge seconds and target kind, which the policy held
+// for approval, which is no administrator's, is withheld from nobody and belongs to no private
+// project, as the broker answered each request it held for a person.
+func (k Key) Held(id, reason string, lifetime *int, target *wire.JudgeTarget, projects []string) wire.JudgeHeldRecord {
 	return wire.JudgeHeldRecord{
-		RecordID: id, RequestID: id, Names: []string{k.Name}, Reason: reason, Projects: []string{}, LifetimeSeconds: lifetime,
+		RecordID: id, RequestID: id, Names: []string{k.Name}, Reason: reason, Projects: append([]string{}, projects...), LifetimeSeconds: lifetime,
 		Target: target,
 		Keys: []wire.JudgeKey{{
 			Name: k.Name, Tier: wire.JudgeTier, Guidance: k.Guidance, GuidanceDigest: Digest([]byte(k.Guidance)),

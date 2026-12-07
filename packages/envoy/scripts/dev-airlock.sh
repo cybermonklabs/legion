@@ -102,12 +102,11 @@
 #     have its calls refused 407 midway. Each renewal sends the pod token dev-oidc-issuer
 #     rewrites in place, as a kubelet rewrites a projected token.
 #
-# Every bound host but one is a name of this stack's own (s.airlock.test and the rest), which no
-# resolver answers; the one is api.anthropic.com, the anthropic kind's host as the spec writes
-# it. BROKER_AIRLOCK_TEST_RESOLVE tells the proxy where each one is, the Admin API stand for
-# api.anthropic.com, so no call of this stack reaches Anthropic, and
-# BROKER_AIRLOCK_TEST_DIAL_ALLOW lets it dial that one loopback address and port, while every
-# other loopback, private and link-local address stays refused - which is what check k4 reads.
+# Most bound hosts are names of this stack's own (s.airlock.test and the rest), which no resolver
+# answers. The exceptions are api.anthropic.com and api.github.com, the hosts the anthropic kind
+# and the judged target rule require. BROKER_AIRLOCK_TEST_RESOLVE points both at local stands,
+# so no call reaches Anthropic or GitHub. BROKER_AIRLOCK_TEST_DIAL_ALLOW permits those loopback
+# addresses and ports while every other loopback, private and link-local address stays refused.
 # Each of them listens on port 443 of a loopback address of its own (127.0.0.2 and up): the
 # airlock refuses a request whose Host header is not its CONNECT target, and an HTTP client
 # writes the port into that header for every port but 443, so a bound host anywhere else is
@@ -247,10 +246,9 @@ SECRETS_PREFIX="example/agent-secrets/"
 # only when both halves name that one service, as a deployment's daemon and its worker pods do,
 # so a request of the pod's for one of those secrets is granted at once.
 SERVICE="legion-daemon"
-# The names a check asks for, the stand-in hosts the kinds their proxy tags name bind them to, and
-# where each one listens. Each host but api.anthropic.com is a .test name no resolver answers:
-# BROKER_AIRLOCK_TEST_RESOLVE tells the proxy where it is and BROKER_AIRLOCK_TEST_DIAL_ALLOW lets
-# it dial that one address.
+# The names a check asks for, their bound hosts and where each one listens. The public API names
+# api.anthropic.com and api.github.com also resolve to these stands, never to their providers;
+# the other hosts are .test names. The test resolve and dial allow settings hold each to loopback.
 #
 # Every bound host listens on port 443 of a loopback address of its own, rather than on one
 # address and a port the system picks. The airlock refuses a request whose Host header is not
@@ -349,6 +347,9 @@ SECOND_JUDGE_GUIDANCE="grant for the stack release job"
 # and a request of several names can sign none, so a request for two of them is its person's too.
 JUDGE_TARGET_KIND="github-repository"
 JUDGE_TARGET="acme-org/widgets"
+# The judged kind reaches the GitHub API host, whose confined routes the target rule recognizes.
+# It resolves to S in this stack, never to GitHub; other checks still use S's ordinary .test host.
+JUDGE_API_HOST="api.github.com"
 # PROBE_SECRET and RUM_SECRET are the two judge keys the broker serves with no target kind, each
 # by its own name alone (policy's judgeScopesWithNoTarget). They are the approver's, bound to S as
 # JUDGED_SECRET is, with the judge seconds of JUDGED_SECRET and SECOND_JUDGED_SECRET and guidance of
@@ -574,7 +575,7 @@ echo "dev-airlock: starting dev-airlock-stands..." >&2
 : >"$STANDS_LOG"
 printf '0s\n' >"$CLOCK_OFFSET_FILE"
 "$STANDS_BIN" --dir "$STANDS_DIR" --clock-offset-file "$CLOCK_OFFSET_FILE" \
-  --address "s=$S_ADDRESS" --host "s=$S_HOST" \
+  --address "s=$S_ADDRESS" --host "s=$S_HOST" --host "s=$JUDGE_API_HOST" \
   --address "t=$T_ADDRESS" --host "t=$T_HOST" \
   --address "microsoft=$MICROSOFT_ADDRESS" \
   --host "microsoft=$MICROSOFT_HOST" --host "microsoft=$AZURE_RESOURCE_HOST" \
@@ -623,10 +624,13 @@ METADATA_URL="$(stand '.stands.metadata.url')"
 METADATA_ADDRESS="$(stand '.stands.metadata.address')"
 DISPATCH_OPEN_ISSUE="$(stand .dispatch_open_issue)"
 DISPATCH_DONE_ISSUE="$(stand .dispatch_done_issue)"
+DISPATCH_OTHER_ISSUE="$(stand .dispatch_other_issue)"
+DISPATCH_PROJECT="$(stand .dispatch_project)"
 DISPATCH_ANSWERED_ASK="$(stand .dispatch_answered_ask)"
 # Every bound host is reached by its name on 443, which is how its Host header matches its
 # CONNECT target, so no URL here carries a port.
 S_URL="https://${S_HOST}"
+JUDGE_API_URL="https://${JUDGE_API_HOST}"
 T_URL="https://${T_HOST}"
 MICROSOFT_URL="https://${MICROSOFT_HOST}"
 AZURE_RESOURCE_URL="https://${AZURE_RESOURCE_HOST}"
@@ -635,8 +639,8 @@ ANTHROPIC_URL="https://${ANTHROPIC_HOST}"
 # What the proxy may dial although it resolves to loopback, and where each name is. The two
 # together are what check k4 reads: in one run S and T on loopback are reachable and the
 # broker's own loopback port is still refused, which no switch for loopback could give.
-DIAL_ALLOW="${S_HOST}:443 ${T_HOST}:443 ${MICROSOFT_HOST}:443 ${AZURE_RESOURCE_HOST}:443 ${AWS_HOST}:443 ${ANTHROPIC_HOST}:443"
-RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${T_HOST}=${T_ADDRESS%:*} ${MICROSOFT_HOST}=${MICROSOFT_ADDRESS%:*} ${AZURE_RESOURCE_HOST}=${MICROSOFT_ADDRESS%:*} ${AWS_HOST}=${AWS_ADDRESS%:*} ${ANTHROPIC_HOST}=${ANTHROPIC_ADDRESS%:*}"
+DIAL_ALLOW="${S_HOST}:443 ${JUDGE_API_HOST}:443 ${T_HOST}:443 ${MICROSOFT_HOST}:443 ${AZURE_RESOURCE_HOST}:443 ${AWS_HOST}:443 ${ANTHROPIC_HOST}:443"
+RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${JUDGE_API_HOST}=${S_ADDRESS%:*} ${T_HOST}=${T_ADDRESS%:*} ${MICROSOFT_HOST}=${MICROSOFT_ADDRESS%:*} ${AZURE_RESOURCE_HOST}=${MICROSOFT_ADDRESS%:*} ${AWS_HOST}=${AWS_ADDRESS%:*} ${ANTHROPIC_HOST}=${ANTHROPIC_ADDRESS%:*}"
 
 # --- The profiles file, in the kinds form. Its kinds say where a credential of each kind may go
 # and in which headers; a secret is behind the proxy when its proxy tag in the memory store below
@@ -659,7 +663,7 @@ cat >"$PROFILES_FILE" <<EOF
   {"name": "glogin", "hosts": ["$S_HOST"], "ways": ["mint"]},
   {"name": "azure", "hosts": ["$MICROSOFT_HOST", "$AZURE_RESOURCE_HOST"], "ways": ["exchange"]},
   {"name": "aws", "hosts": ["$AWS_HOST"], "ways": ["sign"]},
-  {"name": "judged", "hosts": ["$S_HOST"], "ways": ["swap"]},
+  {"name": "judged", "hosts": ["$S_HOST", "$JUDGE_API_HOST"], "ways": ["swap"]},
   {"name": "anthropic", "hosts": ["$ANTHROPIC_HOST"], "headers": ["Authorization"], "variables": ["ANTHROPIC_ADMIN_TOKEN"],
    "ways": ["mint"], "max_grant": "$ANTHROPIC_MAX_GRANT", "allow": $ANTHROPIC_ALLOW}
 ],
@@ -834,6 +838,13 @@ PROXY_FRONT_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 # its reader of a Legion pod's issue's assignee, and GCE_METADATA_HOST, which the
 # anthropic-federation minter spends the metadata stand's access token through.
 #
+# BROKER_EXCHANGE_ACCOUNTS maps the enrolled pod's account to the dispatch stand's project for the
+# approver, as a deployment's entry maps a project's pods, so the projects the held answer gives
+# for the pod's requests are that project's and the judge's issue check (R10) puts a request naming
+# the stand's open issue to the model. The entry needs BROKER_EXCHANGE_K8S_AUDIENCE, the audience
+# a pod's token would name to the exchange, which no pod of this stack trades. The pod acts for no
+# person at the broker all the same: only BROKER_POD_OPERATORS makes a pod act for its person.
+#
 # And each is started with KUBERNETES_SERVICE_HOST empty. Kubernetes sets it in every container,
 # so a run in a Legion pod would hand it to both brokers, and a broker with an airlock that sees it
 # is one deployed in a cluster: it refuses to start unless BROKER_AIRLOCK_CLUSTER_RANGES holds that
@@ -857,6 +868,8 @@ start_broker() {
   BROKER_API_ACCOUNTS="dispatch=$API_ACCOUNT listener=$LISTENER_ACCOUNT judge=$JUDGE_ACCOUNT access-review=$REVIEW_ACCOUNT" \
   BROKER_SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT" \
   BROKER_SERVICES="$SERVICE=$POD_ACCOUNT" \
+  BROKER_EXCHANGE_ACCOUNTS="$POD_ACCOUNT=$DISPATCH_PROJECT=$APPROVER_LOGIN" \
+  BROKER_EXCHANGE_K8S_AUDIENCE="$BROKER_AUDIENCE-exchange" \
   BROKER_SIGNIN_ISSUER="$ISSUER_URL" \
   BROKER_SIGNIN_CLIENT_ID="$SIGNIN_CLIENT_ID" \
   BROKER_SIGNIN_CLIENT_SECRET_FILE="$SIGNIN_SECRET_FILE" \
@@ -1065,6 +1078,8 @@ dev-airlock: ready.
   export AIRLOCK_DISPATCH_TOKEN_FILE=$JUDGE_DISPATCH_TOKEN_FILE
   export AIRLOCK_DISPATCH_OPEN_ISSUE=$DISPATCH_OPEN_ISSUE
   export AIRLOCK_DISPATCH_DONE_ISSUE=$DISPATCH_DONE_ISSUE
+  export AIRLOCK_DISPATCH_OTHER_ISSUE=$DISPATCH_OTHER_ISSUE
+  export AIRLOCK_DISPATCH_PROJECT=$DISPATCH_PROJECT
   export AIRLOCK_DISPATCH_ANSWERED_ASK=$DISPATCH_ANSWERED_ASK
   export AIRLOCK_METADATA_URL=$METADATA_URL
   export AIRLOCK_METADATA_RECORDS=$RECORDS_URL/records/metadata
@@ -1101,6 +1116,7 @@ dev-airlock: ready.
   export AIRLOCK_SECOND_JUDGE_GUIDANCE='$SECOND_JUDGE_GUIDANCE'
   export AIRLOCK_JUDGE_TARGET_KIND=$JUDGE_TARGET_KIND
   export AIRLOCK_JUDGE_TARGET=$JUDGE_TARGET
+  export AIRLOCK_JUDGE_API_URL=$JUDGE_API_URL
   export AIRLOCK_PROBE_SECRET=$PROBE_SECRET
   export AIRLOCK_RUM_SECRET=$RUM_SECRET
   export AIRLOCK_PROBE_GUIDANCE='$PROBE_GUIDANCE'
@@ -1135,11 +1151,12 @@ $BROKER_BANNER
                        whose token cipher-judge replay reads the grant log with. It asks
                        $JUDGE_MODEL at $MODEL_URL, which answers grant until a check
                        POSTs another answer to $MODEL_ANSWER_URL, about the keys its
-                       admitted-keys file $ADMITTED_FILE names; it reads, as data for the
-                       model, $DISPATCH_OPEN_ISSUE (open) and $DISPATCH_DONE_ISSUE (done) at
-                       $JUDGE_DISPATCH_URL and the one ask the stand holds, $DISPATCH_ANSWERED_ASK on
-                       $DISPATCH_OPEN_ISSUE, answered by $APPROVER_LOGIN, and mints its own
-                       credential at the metadata stand on $METADATA_ADDRESS.
+                       admitted-keys file $ADMITTED_FILE names; the issue check admits only a
+                       reason naming an open issue of the pod's project, $DISPATCH_PROJECT.
+                       The Dispatch stand holds $DISPATCH_OPEN_ISSUE (open), $DISPATCH_DONE_ISSUE
+                       (done) and $DISPATCH_OTHER_ISSUE (another project) at $JUDGE_DISPATCH_URL,
+                       and the ask $DISPATCH_ANSWERED_ASK on $DISPATCH_OPEN_ISSUE, answered by
+                       $APPROVER_LOGIN. The judge mints its model credential at $METADATA_ADDRESS.
                        Who decides each key is its own judge tag: the judge decides up to
                        $JUDGE_SECONDS seconds of $JUDGED_SECRET and $SECOND_JUDGE_SECONDS of
                        $SECOND_JUDGED_SECRET (owned by $APPROVER_LOGIN, each against its guidance

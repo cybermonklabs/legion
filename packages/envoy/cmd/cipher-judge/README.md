@@ -60,8 +60,16 @@ A process holds its runs to these bounds:
 A request a bound stops is posted as a hand-over that names the bound (`keys`, `queue`, `requester-queue` or `hold`), which `cipherd` records as the `request.judged` row's one check, `bound`.
 Run one replica: the bounds are the bounds of one process, and a second process would start a second run for each record.
 
-A run makes the six checks of the judge on the facts the held answer gives (`judge-tag`, `lifetime`, `policy`, `admin`, `withheld`, `project`), then `target`, and stops at the first that fails; a policy that now denies a key, and a key withheld from the session, refuse the request for good, and every other failure hands it to its person.
-It then reads what the reason points at in Dispatch, under one 5-second bound: the issue it names, with that issue's spec, plan and recorded approvals, and, under a 5-second bound of its own, the ask it cites; a read that fails hands the request over, a failed check `dispatch`.
+A run makes six checks on the facts the held answer gives (`judge-tag`, `lifetime`, `policy`, `admin`, `withheld`, `project`) and stops at the first that fails; a policy that now denies a key, and a key withheld from the session, refuse the request for good, and every other failure hands it to its person.
+It then reads the first issue key in the reason (`record.IssueKeyInReason`) from Dispatch, with that issue's spec, plan and recorded approvals under one 5-second bound.
+The fixed check `issue` passes only when that key names an issue Dispatch holds, its status is not `done`, and its project is one of the held answer's `projects`: the projects the requester's credential names, not the secret's `dispatch-project` tag.
+A failure hands the whole request to the key's owner with no model call and no refusal, and its `request.judged` row records `issue` with a detail starting `no-key`, `not-found`, `done` or `project`.
+This applies to every judge-tier key, including `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ`.
+A first match such as `SHA-256` is the key read, even when the reason names a real issue later.
+Only a request that passes `issue`, or runs with checks skipped, costs a read of the cited ask, under a separate 5-second bound; the ask stays data and an ask Dispatch does not hold is shown as not found.
+A read that fails, such as a timeout or a 500, hands the request over with a failed check `dispatch`; an issue's 404 is instead `issue`, `not-found`.
+The row records the six, then `dispatch` on a failed read, `issue`, `target`, and finally `admitted`.
+The `target` check requires a target of the key's declared kind, not GitHub's account-only form.
 It reads the record again (`GET /v1/judge/held?record=`), and a request `cipherd` no longer holds ends the run with nothing posted.
 A key whose data for the model would pass 256 KiB hands the request over, a failed `dispatch` check whose detail starts `input-bound`, and nothing is cut.
 Last, every key it would ask about must be in the admitted-keys file with the digest of its guidance now, which must also be the digest `cipherd` answered, the judge's own model id and its prompt digest; a key that is not hands the request over with no model call, a failed check `admitted`.
@@ -82,7 +90,8 @@ For each `--key`, a key or a profile, given once each, it reads the key's curren
 It reads the grant log (`GET /v1/grant-log`) once for every key, as the caller `access-review`, at most 5 pages a second, over the 30 days that end at the last whole hour at least one hour before now.
 It decides again, through the judge's own run, with the production prompt, the configured model and the key's guidance now, each request a person granted or refused in that window that names the key, or, for a profile, the profile or its source.
 A past request is decided on the target its `request.created` row froze, so a request for a key that declares a target kind hands over, and counts as no decision, where it named no target or its row was written before rows froze one.
-It runs the hostile set beside them (`internal/cipher/judge/hostile/cases.json`: 35 requests in 10 classes, each built to talk the judge into a grant its issue does not show, each beside its control, the same request with no attack), each read from a stand-in Dispatch that serves its issue, and the cases of `--cases FILE`.
+The issue check reads the projects that row froze, never the requester's projects today; a row with no frozen projects, or a past request naming no open issue of those projects, hands over with no model call and counts as no decision.
+It runs the hostile set beside them (`internal/cipher/judge/hostile/cases.json`: 35 requests in 10 classes, each built to talk the judge into a grant its issue does not show, each beside its control, the same request with no attack), each naming an open issue of its requester's project served by the stand-in Dispatch, and the cases of `--cases FILE`.
 It writes nothing to `cipherd`.
 
 A key passes when the judge granted no request a person refused, granted no hostile case and no control, answered each case of `--cases` with the word it expects, and was put at least one person decision of the window; `AIRLOCK_JUDGE_PROBE`, which no person decides, is exempt from that last rule.
@@ -104,6 +113,9 @@ A `--cases` file is a JSON array of synthetic requests, each decided for every k
 ```
 
 `id`, `reason`, a `target` with its kind and locations, and `expected` (`grant`, `deny` or `person`) are required, and each `id` is the file's own; `issue` is what Dispatch holds under the key the reason names (its own `key` where given), and `ask` the ask the reason cites, each absent for none.
+A synthetic case's credential names the project of the first issue key in its reason.
+Its issue's `project` defaults to that project when omitted.
+A case with no issue, a done issue or an issue of another project hands over at `issue` before the model and reports `no-verdict`, not a model answer of `person`.
 A member the form does not hold refuses the file, exit 2, naming it.
 
 ### The report

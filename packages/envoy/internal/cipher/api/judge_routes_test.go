@@ -817,8 +817,9 @@ func TestAResentVerdictChangesNothing(t *testing.T) {
 // TestEachHandOverWritesItsJudgedRow: each verdict that hands the request to its person writes one
 // request.judged row naming its word or its check, and the request is on its person's list: the
 // word person, a word outside the three, each bound of the judge process (keys, queue,
-// requester-queue, hold), which the row names as its one check, bound, and a failed read of
-// Dispatch, check dispatch.
+// requester-queue, hold), which the row names as its one check, bound, a failed read of
+// Dispatch, check dispatch, and each failure of the judge's issue check (R10), check issue with
+// what failed (no-key, not-found, done, project) starting its detail.
 func TestEachHandOverWritesItsJudgedRow(t *testing.T) {
 	t.Parallel()
 	type rowCheck func(t *testing.T, judged judgedRowOf)
@@ -860,6 +861,20 @@ func TestEachHandOverWritesItsJudgedRow(t *testing.T) {
 		}, func(t *testing.T, judged judgedRowOf) {
 			if want := []wire.JudgeCheck{{Check: wire.CheckBound, Detail: bound}}; !slices.Equal(judged.Checks, want) || len(judged.Calls) != 0 {
 				t.Fatalf("the row's checks = %+v, calls %+v; want %+v alone and no call", judged.Checks, judged.Calls, want)
+			}
+		}})
+	}
+	for _, failed := range []string{wire.IssueNoKey, wire.IssueNotFound, wire.IssueDone, wire.IssueProject} {
+		detail := failed + ": the issue check's " + failed + " failure"
+		rows = append(rows, struct {
+			name    string
+			verdict func(read wire.JudgeHeldRecord) wire.JudgeVerdict
+			check   rowCheck
+		}{"the issue check, " + failed, func(read wire.JudgeHeldRecord) wire.JudgeVerdict {
+			return handOverOn(read, append(passedChecks(), wire.JudgeCheck{Check: wire.CheckIssue, Detail: detail})...)
+		}, func(t *testing.T, judged judgedRowOf) {
+			if last := judged.Checks[len(judged.Checks)-1]; len(judged.Checks) != 7 || last.Check != wire.CheckIssue || last.Passed || last.Final || last.Detail != detail || len(judged.Calls) != 0 {
+				t.Fatalf("the row's checks = %+v, calls %+v; want the six passed and issue failed last, saying %q, and no call", judged.Checks, judged.Calls, detail)
 			}
 		}})
 	}

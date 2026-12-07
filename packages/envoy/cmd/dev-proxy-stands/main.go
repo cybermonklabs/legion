@@ -249,12 +249,15 @@ func writeGitHubAppKey(dir string) (string, *rsa.PublicKey, error) {
 	return path, &key.PublicKey, nil
 }
 
-// The two issues the dispatch stand holds: one being worked and one that is over, so a check
-// drives both the issue a reader may act on and the issue it must not. Every other key is a
-// 404, which is the third case and needs no fixture.
+// The dispatch stand holds an open and a done issue of standInProject, and an open issue of a
+// different project. The stack's pod names standInProject (dev-airlock.sh's
+// BROKER_EXCHANGE_ACCOUNTS), so the judge's issue check admits only the first. Every other key
+// answers 404.
 const (
-	standInOpenIssue = "ACME-1353"
-	standInDoneIssue = "ACME-1200"
+	standInProject    = "ACME"
+	standInOpenIssue  = "ACME-1353"
+	standInDoneIssue  = "ACME-1200"
+	standInOtherIssue = "OTHER-7"
 )
 
 // The one ask the dispatch stand holds: an answered ask on the open issue, which the judge reads
@@ -287,12 +290,12 @@ granted in the place of the person who decides it today.
 `
 
 // standInIssues is the fixture the dispatch stand answers from. The done issue carries no spec
-// document, which is the other answer a spec read gives: an issue is judged on what Dispatch
-// holds of it, and an issue with no spec is one of them.
+// document; its status stops the judge before any model call, as the other project's issue does.
 func standInIssues() []proxyrulestest.DispatchIssue {
 	return []proxyrulestest.DispatchIssue{
-		{Key: standInOpenIssue, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec},
-		{Key: standInDoneIssue, Title: "The airlock's own local stack", Status: "done"},
+		{Key: standInOpenIssue, Project: standInProject, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec},
+		{Key: standInDoneIssue, Project: standInProject, Title: "The airlock's own local stack", Status: "done"},
+		{Key: standInOtherIssue, Project: "OTHER", Title: "Another project's local checks", Status: "in_progress"},
 	}
 }
 
@@ -521,12 +524,13 @@ type report struct {
 	AnthropicAnswerURL string `json:"anthropic_answer_url"`
 	AnthropicTokensURL string `json:"anthropic_tokens_url"`
 	IAMTokensURL       string `json:"iam_tokens_url"`
-	// DispatchOpenIssue and DispatchDoneIssue are the two issues the dispatch stand holds,
-	// which is what a check names in a request's reason: the open one for a reason a judge
-	// may act on, the done one for a reason it must not, and any other key for no issue at
-	// all.
-	DispatchOpenIssue string `json:"dispatch_open_issue"`
-	DispatchDoneIssue string `json:"dispatch_done_issue"`
+	// DispatchOpenIssue and DispatchDoneIssue belong to DispatchProject, which the stack's pod
+	// names. DispatchOtherIssue is an open issue of another project. A reason naming the done
+	// issue, the other project's issue, or a key the stand does not hold fails the issue check.
+	DispatchOpenIssue  string `json:"dispatch_open_issue"`
+	DispatchDoneIssue  string `json:"dispatch_done_issue"`
+	DispatchOtherIssue string `json:"dispatch_other_issue"`
+	DispatchProject    string `json:"dispatch_project"`
 	// DispatchAnsweredAsk is the one ask the dispatch stand holds: an answered ask on
 	// DispatchOpenIssue, which a reason may cite as dispatch://<open issue>/ask/<this id>, and
 	// which the judge then reads as data for the model. DispatchAskAnsweredBy is the login it
@@ -604,6 +608,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		GitHubAppID: standInGitHubAppID, GitHubAppKeyFile: appKeyFile, GitHubCommitSHA: proxyrulestest.GitHubCommitSHA,
 		GitHubLogins:      loginOf,
 		DispatchOpenIssue: standInOpenIssue, DispatchDoneIssue: standInDoneIssue,
+		DispatchOtherIssue: standInOtherIssue, DispatchProject: standInProject,
 		DispatchAnsweredAsk: standInAnsweredAsk, DispatchAskAnsweredBy: o.askAnsweredBy,
 		Stands: map[string]standReport{},
 	}

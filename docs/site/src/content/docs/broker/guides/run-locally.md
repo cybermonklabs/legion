@@ -921,8 +921,14 @@ API front.
 Both brokers list its account as the caller `judge` and hold requests for it; no broker gets a
 model setting or `BROKER_JUDGE_TEST_SKIP_CHECKS`.
 Three more stand-ins of `cmd/dev-proxy-stands` serve the judge: a model endpoint, a Dispatch
-holding one open issue, one done one and one answered ask, and a Compute Engine metadata server,
-where the judge obtains the identity token it presents to the model.
+holding an open and a done issue of `ACME`, an open issue of `OTHER`, and one answered ask, and a
+Compute Engine metadata server, where the judge obtains the identity token it presents to the model.
+The stack maps its pod's account to `ACME` through `BROKER_EXCHANGE_ACCOUNTS`, so a request naming
+`AIRLOCK_DISPATCH_OPEN_ISSUE` passes the fixed check `issue`.
+A request naming no issue, an unknown issue, `AIRLOCK_DISPATCH_DONE_ISSUE` or
+`AIRLOCK_DISPATCH_OTHER_ISSUE` hands over to the key's owner with no model call and no refusal;
+its row says `issue`, with detail starting `no-key`, `not-found`, `done` or `project`.
+This applies to the probe and RUM keys too.
 The script writes the judge's admitted-keys file, waits for its `judge serving` line and prints a
 banner line `judge: pid <pid>, log <file>`.
 It exports `AIRLOCK_JUDGE_PID`, `AIRLOCK_JUDGE_LOG`, `AIRLOCK_JUDGE_BIN`,
@@ -945,6 +951,10 @@ Ask for a kinded key alone with `--target "$AIRLOCK_JUDGE_TARGET"` (`acme-org/wi
 A request without a target, or for two kinded judge keys together, goes to its person without a
 model call, since a request of two names cannot sign a target.
 The target kind is exported as `AIRLOCK_JUDGE_TARGET_KIND`.
+For calls under a judged grant, use
+`$AIRLOCK_JUDGE_API_URL/repos/$AIRLOCK_JUDGE_TARGET/ok`.
+That API hostname resolves to S in this stack and S's certificate covers it, so the call exercises
+the target rule's real GitHub host and repository route without reaching GitHub.
 To change what a stack key's judge may grant, change its `judge` and `guidance` tags and its
 admitted-keys entry together; a changed guidance digest needs a new admission
 ([the model judge](/legion/broker/concepts/#the-model-judge)).
@@ -1026,12 +1036,13 @@ spent at, an AWS service that verifies Signature Version 4, and Anthropic's Admi
 answers, and the Admin API stand stands in for Anthropic's own name; `BROKER_AIRLOCK_TEST_RESOLVE`
 and `BROKER_AIRLOCK_TEST_DIAL_ALLOW` point each at one loopback address of its own, so the proxy
 reaches those and refuses every other private address, as it does in production.
-The judge's own process, its six checks, target check and admitted-keys gate, its model call for
-each key and its verdict post to the broker are real as well.
+The judge's own process, its six checks, issue and target checks and admitted-keys gate, its model
+call for each key and its verdict post to the broker are real as well.
+The row records the six, `dispatch` on a failed read, `issue`, `target`, then `admitted`.
 Three more of that command's stands serve it, on loopback addresses the judge reaches directly
 rather than through the proxy: a model endpoint that answers whatever was last set for it, a
-Dispatch holding one open issue, one done one and one answered ask on the open one, and a metadata
-server that mints the judge's identity token and answers an access token. Two more,
+Dispatch holding the three issues and answered ask above, and a metadata server that mints the
+judge's identity token and answers an access token. Two more,
 also reached directly, are where an `anthropic-federation` secret is minted: IAM's
 generateIdToken and Anthropic's token exchange. The profiles file the script writes stands in for
 the deployment's own, which lives in the deployment's repository. The `ca` stand stands in for the

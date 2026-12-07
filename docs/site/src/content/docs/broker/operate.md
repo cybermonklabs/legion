@@ -1642,6 +1642,21 @@ its model about. The
 [configuration reference](/legion/broker/reference/config/#variables-cipher-judge-reads) lists
 each.
 
+Before any model call, the judge makes the fixed check `issue`.
+The signed reason must name an issue Dispatch holds, with status other than `done`, whose project
+is in the credential's projects from the broker's held answer.
+The key's `dispatch-project` tag cannot supply that list.
+A failure hands the whole request to the key's owner, with no model call and no refusal.
+The `request.judged` row names `issue`; its detail starts `no-key`, `not-found`, `done` or `project`.
+The order is the six checks, `dispatch` on a failed read, `issue`, `target`, then `admitted`.
+The issue's 404 is `issue`, `not-found`, not a failed Dispatch read; timeouts and 500s are `dispatch`.
+The cited ask stays data and is not read for a request the issue check stops.
+Neither the probe nor the RUM key is exempt from this check.
+For a pod, the credential's projects come from its account's exchange mapping; for a person's
+session, they are the projects its enrollment names.
+Replay uses the projects the past request's `request.created` row froze; no frozen projects means
+a hand-over, no model call and no decision counted.
+
 A key reaches the judge's model only once `cipher-judge replay` admits it. Run it with the same
 model settings and the token of the caller `access-review` (`JUDGE_REVIEW_TOKEN_FILE`), which reads
 the grant log:

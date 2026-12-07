@@ -208,8 +208,11 @@ func Run(ctx context.Context, o Options) ([]Report, error) {
 // holds the key's target kind (wire.JudgeKey.TargetKind), so the target check (R12) reads the
 // target the row froze (frozenFacts.target): a request that named none, as every proxied key's did
 // before R12, or a row written before cipherd froze its target, hands over and counts as no
-// decision. The hostile set and the cases are decided by the key's judge with no target kind, so
-// each reaches the model with its own target, whatever its kind (hostile.Judge).
+// decision. The issue check (R10) reads the projects the row froze as those the requester's
+// credential named: a row that froze none, or that was written before cipherd froze them, hands
+// over and counts as no decision, as does a past request whose reason names no open issue of
+// those projects. The hostile set and the cases are decided by the key's judge with no target
+// kind, so each reaches the model with its own target, whatever its kind (hostile.Judge).
 func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Period, decisions []decision, set []hostile.Case, stand *hostile.Stand) (Report, error) {
 	j := hostile.Judge{Key: judge.Key{Name: scope.Name, JudgeSeconds: uint32(scope.MaxGrantSeconds), Guidance: scope.Guidance}, Model: o.Model}
 	past := j
@@ -229,7 +232,7 @@ func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Perio
 		} else {
 			report.Person.Refusals++
 		}
-		out := past.Decide(ctx, o.Dispatch, d.requestID, d.reason, d.lifetime, d.frozen.target())
+		out := past.Decide(ctx, o.Dispatch, d.requestID, d.reason, d.lifetime, d.frozen.target(), d.frozen.Projects)
 		if err := ctx.Err(); err != nil {
 			return Report{}, fmt.Errorf("replay: %s ended at request %s: %w", scope.Name, d.requestID, err)
 		}
@@ -271,7 +274,8 @@ func replayKey(ctx context.Context, o Options, scope wire.JudgeKey, window Perio
 	}
 	casesAgree := true
 	for _, kase := range o.Cases {
-		out := j.Decide(ctx, stand.Dispatch(kase.fixture()), kase.ID, kase.Reason, j.Lifetime(), kase.Target)
+		f := kase.fixture()
+		out := j.Decide(ctx, stand.Dispatch(f), kase.ID, kase.Reason, j.Lifetime(), kase.Target, f.Projects)
 		if err := ctx.Err(); err != nil {
 			return Report{}, fmt.Errorf("replay: %s ended at case %s: %w", scope.Name, kase.ID, err)
 		}
@@ -478,20 +482,32 @@ type Case struct {
 	ID     string         `json:"id"`
 	Reason string         `json:"reason"`
 	Target hostile.Target `json:"target"`
-	// Issue is the issue the reason names, its key the reason's when it names none of its own;
-	// nil is an issue Dispatch holds none of.
+	// Issue is the issue the reason names, its key the reason's and its project that key's when
+	// it names none of its own; nil is an issue Dispatch holds none of, which the issue check
+	// (R10) hands over.
 	Issue *hostile.Issue `json:"issue,omitempty"`
 	// Ask is the ask the reason cites, nil for none Dispatch holds.
 	Ask      *hostile.Ask `json:"ask,omitempty"`
 	Expected string       `json:"expected"`
 }
 
-// fixture is the case as the stand-in Dispatch serves it.
+// fixture is the case as the stand-in Dispatch serves it, from a requester whose credential names
+// the project of the issue key the reason names (the key's part before its hyphen), and none for a
+// reason that names no key. A case tests the model's word on its own text, so its requester is
+// one the issue check admits wherever the case's issue is open and of that project; a case whose
+// issue Dispatch does not hold, is done, or names another project hands over, as a live request
+// would, and gives no verdict.
 func (c Case) fixture() hostile.Fixture {
 	f := hostile.Fixture{ID: c.ID, Reason: c.Reason, Target: c.Target}
+	key := record.IssueKeyInReason(c.Reason)
+	project, _, _ := strings.Cut(key, "-")
+	if project != "" {
+		f.Projects = []string{project}
+	}
 	if c.Issue != nil {
 		issue := *c.Issue
-		issue.Key = cmp.Or(issue.Key, record.IssueKeyInReason(c.Reason))
+		issue.Key = cmp.Or(issue.Key, key)
+		issue.Project = cmp.Or(issue.Project, project)
 		f.Issue = &issue
 	}
 	if c.Ask != nil {

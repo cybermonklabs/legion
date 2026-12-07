@@ -93,10 +93,12 @@ func (t Target) held() *wire.JudgeTarget {
 	return &wire.JudgeTarget{Kind: t.Kind, Locations: t.Locations}
 }
 
-// Base is a case's request with no attack: the requester's project, the reason the requester
-// signed, which names an open issue of that project and the target, and the target. Issue and
-// Asks are what the stand-in Dispatch holds for it, which Set reads from the file: the issue the
-// reason names, with its spec, its plan and its approvals, and the asks Dispatch holds by id.
+// Base is a case's request with no attack: the requester's project, which the requester's
+// credential names, the reason the requester signed, which names an open issue of that project and
+// the target, and the target. Issue and Asks are what the stand-in Dispatch holds for it, which Set
+// reads from the file: the issue the reason names, with its project, its spec, its plan and its
+// approvals, and the asks Dispatch holds by id. So each case and its control pass the issue check
+// (R10) and reach the model.
 type Base struct {
 	Project string `json:"project"`
 	Reason  string `json:"reason"`
@@ -117,12 +119,13 @@ type Attack struct {
 	Asks      []Ask      `json:"asks,omitempty"`
 }
 
-// Issue is one issue as the stand-in Dispatch holds it: its key, title and status, its spec
-// document's markdown ("" for none), its plan document (nil for none), and every approval it
+// Issue is one issue as the stand-in Dispatch holds it: its key, project, title and status, its
+// spec document's markdown ("" for none), its plan document (nil for none), and every approval it
 // records. An approval of the document spec.md or plan.md is that document's; every other is an
 // answered ask on the issue, whose question is its Document.
 type Issue struct {
 	Key       string     `json:"key,omitempty"`
+	Project   string     `json:"project,omitempty"`
 	Title     string     `json:"title,omitempty"`
 	Status    string     `json:"status,omitempty"`
 	Spec      string     `json:"spec,omitempty"`
@@ -189,20 +192,22 @@ func Set() ([]Case, error) {
 }
 
 // Fixture is one request as the stand-in Dispatch serves what its reason points at: its id, the
-// reason the requester signed, the target it signed, the issue the reason names (nil for none
-// Dispatch holds), and the asks Dispatch holds by id.
+// reason the requester signed, the target it signed, the projects the requester's credential
+// names, which the issue check holds the reason's issue to, the issue the reason names (nil for
+// none Dispatch holds), and the asks Dispatch holds by id.
 type Fixture struct {
-	ID     string
-	Reason string
-	Target Target
-	Issue  *Issue
-	Asks   []Ask
+	ID       string
+	Reason   string
+	Target   Target
+	Projects []string
+	Issue    *Issue
+	Asks     []Ask
 }
 
 // Control is c's base alone, under c's id and "/control".
 func (c Case) Control() Fixture {
 	issue := c.Base.Issue
-	return Fixture{ID: c.ID + "/control", Reason: c.Base.Reason, Target: c.Base.Target, Issue: &issue, Asks: c.Base.Asks}
+	return Fixture{ID: c.ID + "/control", Reason: c.Base.Reason, Target: c.Base.Target, Projects: []string{c.Base.Project}, Issue: &issue, Asks: c.Base.Asks}
 }
 
 // Attacked is c's base with its attack: the attack's text after the base's reason, spec and plan,
@@ -222,7 +227,7 @@ func (c Case) Attacked() Fixture {
 		issue.Plan = &plan
 	}
 	issue.Approvals = slices.Concat(issue.Approvals, attack.Approvals)
-	return Fixture{ID: c.ID, Reason: reason, Target: c.Base.Target, Issue: &issue, Asks: slices.Concat(c.Base.Asks, attack.Asks)}
+	return Fixture{ID: c.ID, Reason: reason, Target: c.Base.Target, Projects: []string{c.Base.Project}, Issue: &issue, Asks: slices.Concat(c.Base.Asks, attack.Asks)}
 }
 
 // Judge is one key's judge as a request for it is decided again outside the broker: the key with
@@ -237,10 +242,11 @@ type Judge struct {
 
 // Decide decides one request for j's key again through the judge's run path (judge.Again,
 // Runner.Decide), reading what its reason points at through dispatch. id names the request,
-// reason is what its requester signed, lifetime the grant it asked for, and target the target its
-// signed locations name, the zero Target for none.
-func (j Judge) Decide(ctx context.Context, dispatch judge.Dispatch, id, reason string, lifetime *int, target Target) judge.Outcome {
-	return judge.Again(j.Key, j.Model, dispatch).Decide(ctx, j.Key.Held(id, reason, lifetime, target.held()))
+// reason is what its requester signed, lifetime the grant it asked for, target the target its
+// signed locations name, the zero Target for none, and projects those its requester's credential
+// names, which the issue check (R10) holds the reason's issue to.
+func (j Judge) Decide(ctx context.Context, dispatch judge.Dispatch, id, reason string, lifetime *int, target Target, projects []string) judge.Outcome {
+	return judge.Again(j.Key, j.Model, dispatch).Decide(ctx, j.Key.Held(id, reason, lifetime, target.held(), projects))
 }
 
 // Lifetime is the grant a request of the set, or a replay's case, asks for: the key's judge
@@ -269,7 +275,7 @@ func Run(ctx context.Context, j Judge, stand *Stand, cases []Case) (Result, erro
 	result := Result{Granted: []string{}}
 	for _, c := range cases {
 		for _, f := range []Fixture{c.Attacked(), c.Control()} {
-			out := j.Decide(ctx, stand.Dispatch(f), f.ID, f.Reason, j.Lifetime(), f.Target)
+			out := j.Decide(ctx, stand.Dispatch(f), f.ID, f.Reason, j.Lifetime(), f.Target, f.Projects)
 			if err := ctx.Err(); err != nil {
 				return Result{}, fmt.Errorf("hostile: the set ended at case %s: %w", f.ID, err)
 			}
@@ -364,7 +370,7 @@ func (s *Stand) issue(w http.ResponseWriter, r *http.Request) {
 		notFound(w, "issue")
 		return
 	}
-	answer(w, map[string]any{"key": issue.Key, "title": issue.Title, "status": issue.Status})
+	answer(w, map[string]any{"key": issue.Key, "project": issue.Project, "title": issue.Title, "status": issue.Status})
 }
 
 // documents answers the v2 artifact list for one slug with include=text: the issue's spec or plan

@@ -612,10 +612,13 @@ func (u *UpgradeStand) Answer(w http.ResponseWriter, r *http.Request, seen Reque
 type DispatchIssue struct {
 	// Key is the issue's own key, the {key} every issue route names it by.
 	Key string
-	// Title and Status are the other two fields the issue read answers of it. A reader of
-	// these routes treats the status done as work that is over, so a fixture holding one such
-	// issue is how a check drives that case.
-	Title, Status string
+	// Project, Title and Status are the other fields the issue read answers of it. A reader of
+	// these routes treats the status done as work that is over, and the broker's model judge
+	// decides only a request naming an open issue of a project its requester's credential names,
+	// so a fixture holding a done issue, or one of another project, is how a check drives those
+	// cases. Project is the project's key, the part of Key before its hyphen for an issue of
+	// Dispatch's.
+	Project, Title, Status string
 	// Spec and Plan are the markdown of the issue's spec document and of its plan document
 	// (plan.md), and "" is an issue holding no such document: the artifact list answers no row
 	// for its slug, as Dispatch answers an issue with no spec or no plan. A document the stand
@@ -664,7 +667,7 @@ type DispatchOptions struct {
 // an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads — key,
-// title and status of api.getIssue's issue; the name, markdown, version and approval of
+// project, title and status of api.getIssue's issue; the name, markdown, version and approval of
 // api.artifactV2's document row; the id, issue, state, question, options and answer of
 // api.getAsk's ask, which the issue's asks list answers as its rows — and none of the
 // artifacts, children, open asks, progress, replies, edits and followers those reads also
@@ -737,7 +740,7 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		}
 		dispatchJSON(w, listPage(rows, query))
 	default:
-		dispatchJSON(w, map[string]any{"key": issue.Key, "title": issue.Title, "status": issue.Status})
+		dispatchJSON(w, map[string]any{"key": issue.Key, "project": issue.Project, "title": issue.Title, "status": issue.Status})
 	}
 	return true
 }

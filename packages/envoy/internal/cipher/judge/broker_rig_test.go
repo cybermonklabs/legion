@@ -83,10 +83,21 @@ func newBrokerRig(t *testing.T, st *store.Store, local *memory.Store, cur *polic
 
 // hold makes one request for name, signed with reason for lifetime seconds and for the target of
 // the kind policytest.Judged gives a key (policytest.JudgedTarget), from a session of
-// testApprover's own, which the machine holds for the judge, and answers its record and request.
+// testApprover's own whose enrollment names testProject, so a reason naming testIssue passes the
+// issue check, which the machine holds for the judge, and answers its record and request.
 func (r *brokerRig) hold(t *testing.T, name, reason string, lifetime int) (recordID, requestID string) {
 	t.Helper()
+	return r.holdFrom(t, name, reason, lifetime, []string{testProject})
+}
+
+// holdFrom is hold from a session whose enrollment names projects, the projects the held answer
+// gives (wire.JudgeHeldRecord.Projects); an empty list is a session naming none.
+func (r *brokerRig) holdFrom(t *testing.T, name, reason string, lifetime int, projects []string) (recordID, requestID string) {
+	t.Helper()
 	enrollmentID, key := ciphertest.InsertSession(t, r.st.Pool, testApprover)
+	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set projects = $2 where id = $1`, enrollmentID, projects); err != nil {
+		t.Fatalf("name the session's projects: %v", err)
+	}
 	signed, err := record.Sign(key, r.machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: []string{policytest.JudgedTarget}}}, reason, "", &lifetime, time.Now())
 	if err != nil {
 		t.Fatal(err)

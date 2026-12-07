@@ -303,8 +303,8 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	service.AnswerWith(NewDispatchStand(DispatchOptions{
 		Issues: []DispatchIssue{
-			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides.", Plan: "# Plan\n\nOne commit adds the model."},
-			{Key: "ACME-1200", Title: "The local stack", Status: "done"},
+			{Key: "ACME-1353", Project: "ACME", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides.", Plan: "# Plan\n\nOne commit adds the model."},
+			{Key: "ACME-1200", Project: "ACME", Title: "The local stack", Status: "done"},
 		},
 		Asks: []DispatchAsk{{
 			ID: "4f3c2a10-5b6d-4e7f-8a9b-0c1d2e3f4a5b", IssueKey: "ACME-1353", State: "answered",
@@ -322,8 +322,8 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the open issue: %v", err)
 	}
-	if issue.Key != "ACME-1353" || issue.Title != "The broker's model judge" || issue.Status != "in_progress" {
-		t.Errorf("the issue read is %+v; want the fixture's own key, title and status", issue)
+	if issue.Key != "ACME-1353" || issue.Project != "ACME" || issue.Title != "The broker's model judge" || issue.Status != "in_progress" {
+		t.Errorf("the issue read is %+v; want the fixture's own key, project, title and status", issue)
 	}
 	if !issue.HasSpec || !strings.Contains(issue.Spec, "One model decides.") {
 		t.Errorf("the spec read is %q (held: %v); want the fixture's markdown", issue.Spec, issue.HasSpec)
@@ -346,8 +346,8 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the done issue: %v", err)
 	}
-	if done.Status != "done" || done.HasSpec || done.HasPlan || len(done.Approvals) != 0 {
-		t.Errorf("the done issue read is %+v; want it done, holding no spec, no plan and no approval", done)
+	if done.Status != "done" || done.Project != "ACME" || done.HasSpec || done.HasPlan || len(done.Approvals) != 0 {
+		t.Errorf("the done issue read is %+v; want it done, of ACME, holding no spec, no plan and no approval", done)
 	}
 
 	if _, err := reader.Issue(t.Context(), "ACME-9999"); !errors.Is(err, judge.ErrNoIssue) {

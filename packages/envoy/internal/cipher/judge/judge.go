@@ -20,8 +20,12 @@
 // policy now denies a key, or a key is withheld from the session. Every other failure hands the
 // request over. The judge never grants a private project's request, since its own token names no
 // person and may see no private project: the project check hands such a request to its person. A
-// run whose checks pass reads what the reason points at in Dispatch — the issue it names, with its
-// spec, its plan and its recorded approvals, and the ask it cites — as data, reads the request again
+// run whose checks pass reads the issue the reason names in Dispatch, with its spec, plan and
+// recorded approvals, and makes the fixed check issue (R10): the reason names an issue key,
+// Dispatch holds that issue, it is not done, and its project is one the requester's credential
+// names (wire.JudgeHeldRecord.Projects). A request that fails it goes to its person with no model
+// call and no refusal; otherwise the run reads the cited ask as data. The target check (R12)
+// follows. The run then reads the request again
 // (Broker.Record), which a request cipherd no longer holds ends with nothing posted, and asks the
 // model only about keys the admitted-keys file names with their guidance digest, this judge's model
 // and its prompt digest (R8, the check admitted). It puts each key it decides to one model through
@@ -116,9 +120,9 @@ const (
 	answerUnknown    = "unknown"
 )
 
-// The six checks a run makes before the model, in the order it makes them, and the seventh, the
-// target check of R12. These are the names a request.judged row calls them by, so a reader of the
-// row and a reader of this package see one set of words.
+// The six checks a run makes before the model, in the order it makes them, then the issue check of
+// R10 and the target check of R12. These are the names a request.judged row calls them by, so a
+// reader of the row and a reader of this package see one set of words.
 //
 // They read from the request outwards: what each key's tags give the judge, what the request
 // itself asks for, what the policy answers for each key now, what each key is, what this session has had
@@ -126,10 +130,13 @@ const (
 // because the two are one read of cipherd's per key (requests.Machine.JudgePolicy): the policy's
 // outcome and the key's admin tag come back together. Two of them refuse the request for good when
 // they fail — the policy denying a key, and a key withheld from the session — since no decision of
-// anyone's could grant it; the rest hand the request to its person, who may. checkProject and then
-// checkTarget come last, before the reads of what the reason points at, so that a private
-// project's request, and one that names no target its keys can be held to, cost no Dispatch read
-// of its issue or its ask: the judge leaves every such request to a person.
+// anyone's could grant it; the rest hand the request to its person, who may. checkProject comes
+// last of the six, before the reads of what the reason points at, so that a private project's
+// request costs no Dispatch read of its issue or its ask: the judge leaves every such request to a
+// person. checkIssue and checkTarget come after those reads, since the issue check reads what
+// Dispatch holds of the issue, and before the model: the judge decides only a request that names
+// an open issue of its requester's project and one target its keys can be held to. The record's
+// checks are the six, then dispatch (a failed read), issue and target, then admitted.
 const (
 	checkJudgeTag = "judge-tag"
 	checkLifetime = "lifetime"
@@ -137,6 +144,7 @@ const (
 	checkAdmin    = "admin"
 	checkWithheld = "withheld"
 	checkProject  = "project"
+	checkIssue    = wire.CheckIssue
 	checkTarget   = "target"
 	// checkDispatch is no check of the request: it is the run's read of what the reason points
 	// at, recorded as a failed check when a read fails, so the row says why the request went to
@@ -157,8 +165,8 @@ type Options struct {
 	// only when it names the key with its guidance digest, Model's id and PromptDigest, and hands
 	// the request to its person otherwise (checkAdmitted). A nil Admitted admits no key.
 	Admitted *Admitted
-	// SkipChecks turns the six checks off as a bar: each is still made and still recorded,
-	// and none of them holds a request back, so the model is asked about a request a check
+	// SkipChecks turns the six checks, issue and target off as a bar: each is still made and
+	// recorded, and none holds a request back, so the model is asked about a request a check
 	// would have stopped. It is the negative control of the judge's own checks and is for
 	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS): serve honours it only
 	// beside a development store (Serve). The admitted check is no check of the request and
@@ -515,13 +523,15 @@ func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 	return Verdict{Word: Grant, Reason: record.Sanitize(strings.Join(reasons, "; "), maxReasonRunes)}, usage, "", nil
 }
 
-// beforeTheModel makes the six checks, in order, then the reads of what the reason points at,
-// and builds the data the model would be shown but its keys, which run reads off the request as
-// it reads it again. The checks read the facts cipherd gave of each name in the held answer
-// (wire.JudgeKeyChecks), so they ask nothing of cipherd or Dispatch. It stops at the first failure,
-// so a request whose keys' tags do not let the judge decide it costs no Dispatch read and no model
-// call. Under Options.SkipChecks it makes every check all the same, recording each, so the
-// negative control shows the model a request a check would have stopped.
+// beforeTheModel makes the six checks, in order, then the reads of what the reason points at, the
+// issue check and the target check, and builds the data the model would be shown but its keys,
+// which run reads off the request as it reads it again. The six read the facts cipherd gave of
+// each name in the held answer (wire.JudgeKeyChecks), so they ask nothing of cipherd or Dispatch.
+// It stops at the first failure, so a request whose keys' tags do not let the judge decide it
+// costs no Dispatch read and no model call. Under Options.SkipChecks it makes every check all the
+// same, recording each, so the negative control shows the model a request a check would have
+// stopped; a read of Dispatch that failed still ends the checks, since no check after it has what
+// it reads. A request that fails the issue check costs no ask read, unless the checks are off.
 func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeCheck, Data) {
 	var checks []wire.JudgeCheck
 	// add records one check and answers whether the run goes on: it stops at the first
@@ -626,28 +636,40 @@ func (r *Runner) beforeTheModel(ctx context.Context, p request) ([]wire.JudgeChe
 	if !add(checkProject, projectOK, projectDetail, false) {
 		return checks, data
 	}
-	// The target check (R12): a judged grant reaches only the target its request names, so a key
-	// that declares a target kind is decided only for a request that names one target of it.
-	if ok, detail := targetNamed(p); !add(checkTarget, ok, detail, false) {
-		return checks, data
-	}
 
-	// What the reason points at, read as data. A key or an id Dispatch holds nothing under is
-	// shown to the model as that; a read that failed hands the request to its person, since
-	// the guidance may need what the read would have shown. The issue's reads run under one
-	// dispatchPhase, armed on the run's clock and ended rowReserve before the run's end (runEnd)
-	// at the latest, so however slowly Dispatch answers, the ask read, the model call and the
-	// verdict's post keep the parts of runBudget the arithmetic gives them; the ask has a bound of
-	// its own.
+	// What the reason points at, read from Dispatch. A read that failed hands the request to its
+	// person, since neither the issue check nor the guidance can be judged without what it would
+	// have shown. The issue's reads run under one dispatchPhase, armed on the run's clock and
+	// ended rowReserve before the run's end (runEnd) at the latest, so however slowly Dispatch
+	// answers, the ask read, the model call and the verdict's post keep the parts of runBudget the
+	// arithmetic gives them; the ask has a bound of its own. An ask id Dispatch holds nothing
+	// under is shown to the model as that.
 	phase, cancel := dispatchPhase(ctx, r.clock(), runEnd(ctx))
 	defer cancel()
-	if ok, detail := r.issue(phase, p, &data); !ok {
+	key := record.IssueKeyInReason(p.Reason)
+	issue, ok, detail := r.issue(phase, key, &data)
+	if !ok {
 		add(checkDispatch, false, detail, false)
 		return checks, data
 	}
-	if ok, detail := r.ask(ctx, p, &data); !ok {
-		add(checkDispatch, false, detail, false)
+	// The issue check (R10): the judge decides only a request whose reason names an open issue of
+	// a project its requester's credential names. It is made on the issue read alone, so a request
+	// that fails it costs no ask read; it is recorded after a failed ask read, as the record's
+	// order (dispatch, then issue) has it.
+	issueOK, issueDetail := issueOpen(p, key, issue)
+	if issueOK || r.opts.SkipChecks {
+		if ok, detail := r.ask(ctx, p, &data); !ok {
+			add(checkDispatch, false, detail, false)
+			return checks, data
+		}
 	}
+	if !add(checkIssue, issueOK, issueDetail, false) {
+		return checks, data
+	}
+	// The target check (R12): a judged grant reaches only the target its request names, so a key
+	// that declares a target kind is decided only for a request that names one target of it.
+	ok, detail = targetNamed(p)
+	add(checkTarget, ok, detail, false)
 	return checks, data
 }
 
@@ -771,26 +793,27 @@ func decidedByAPerson(name string) string {
 	return fmt.Sprintf("%s is an administrator's secret or an Anthropic federation secret, and a person approves every release of one", name)
 }
 
-// issue reads the Dispatch issue the signed reason names, when it names one, into data, so the
-// model can read the act against it: its spec extract, its whole plan, and every approval it
-// records, newest first. A key Dispatch holds no issue for is shown as not found; a read that
-// failed answers false, and the run hands the request over with no model call.
+// issue reads the Dispatch issue key names, the first issue key of the signed reason, when there
+// is one, into data, so the model can read the act against it: its spec extract, its whole plan,
+// and every approval it records, newest first. It answers the issue as Dispatch holds it, which
+// the issue check reads (issueOpen), and nil for no key and for a key Dispatch holds no issue for,
+// which data shows as not found; a read that failed answers false, and the run hands the request
+// over with no model call.
 //
 // ctx is the Dispatch phase's: the issue's reads share one dispatchBound, so the phase costs the
 // run what runBudget gave it however the reads go.
-func (r *Runner) issue(ctx context.Context, p request, data *Data) (bool, string) {
-	key := record.IssueKeyInReason(p.Reason)
+func (r *Runner) issue(ctx context.Context, key string, data *Data) (*Issue, bool, string) {
 	if key == "" {
-		return true, ""
+		return nil, true, ""
 	}
 	issue, err := r.opts.Dispatch.Issue(ctx, key)
 	switch {
 	case errors.Is(err, ErrNoIssue):
 		data.Issue = &IssueData{Key: key, Status: notFound}
-		return true, ""
+		return nil, true, ""
 	case err != nil:
 		data.Issue = &IssueData{Key: key}
-		return false, fmt.Sprintf("issue %s could not be read: %v", key, err)
+		return nil, false, fmt.Sprintf("issue %s could not be read: %v", key, err)
 	}
 	data.Issue = &IssueData{
 		Key: issue.Key, Title: issue.Title, Status: issue.Status,
@@ -798,6 +821,38 @@ func (r *Runner) issue(ctx context.Context, p request, data *Data) (bool, string
 		Plan:      PlanData{Text: issue.Plan, Version: issue.PlanVersion, Present: issue.HasPlan},
 		Approvals: newestFirst(issue.Approvals),
 		Found:     true,
+	}
+	return &issue, true, ""
+}
+
+// doneStatus is the status Dispatch gives an issue whose work is over (model.IssueStatuses): a
+// request naming such an issue names no work the judge could hold it to.
+const doneStatus = "done"
+
+// issueOpen is the issue check (R10), on what the run's issue read found of key, the first issue
+// key of p's signed reason (record.IssueKeyInReason): it passes only when there is a key, Dispatch
+// holds an issue under it, the issue is not done, and its project is one of those the requester's
+// credential names (wire.JudgeHeldRecord.Projects, which cipherd reads as
+// requests.Machine.credentialProjects). A request that fails it goes to its person with no model
+// call and no refusal, since a person may decide it; the failed check's detail starts with what
+// failed: wire.IssueNoKey, wire.IssueNotFound, wire.IssueDone or wire.IssueProject. The first key
+// is the one read, as the model's grant must name it (Model.Ask): a reason whose first word of a
+// key's form is no issue, such as "SHA-256", names no issue Dispatch holds, and goes to its
+// person.
+func issueOpen(p request, key string, issue *Issue) (bool, string) {
+	switch {
+	case key == "":
+		return false, wire.IssueNoKey + ": the reason names no Dispatch issue key, and the judge decides only a request whose reason names an open issue of its requester's project"
+	case issue == nil:
+		return false, fmt.Sprintf("%s: Dispatch holds no issue %s, the first issue key the reason names", wire.IssueNotFound, key)
+	case issue.Status == doneStatus:
+		return false, fmt.Sprintf("%s: issue %s is done, so the request names no open work", wire.IssueDone, key)
+	case !slices.Contains(p.Projects, issue.Project):
+		named := "none"
+		if len(p.Projects) > 0 {
+			named = strings.Join(p.Projects, ", ")
+		}
+		return false, fmt.Sprintf("%s: issue %s belongs to project %q, which the requester's credential does not name (it names %s)", wire.IssueProject, key, issue.Project, named)
 	}
 	return true, ""
 }

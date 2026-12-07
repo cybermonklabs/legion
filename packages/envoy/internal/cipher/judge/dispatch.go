@@ -17,15 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// ErrNoIssue is Dispatch answering 404 for the key a request's reason named: the key has an
-// issue key's form, as record.IssueKeyInReason reads one, and no issue carries it. The judge
-// shows the model that no such issue exists rather than handing the request over, so a run tells
-// "no such issue" from "Dispatch could not be read" and records the one it met.
+// ErrNoIssue is Dispatch answering 404 for the key a request's reason named. The issue check
+// hands the request over with detail not-found, rather than recording a failed Dispatch read:
+// Dispatch answered that it holds no such issue.
 var ErrNoIssue = errors.New("dispatch holds no issue with this key")
 
 // ErrNoAsk is Dispatch answering 404 for the ask a request's reason cited: the reference has an
 // ask reference's form, as record.AskRefInReason reads one, and no ask carries that id. The judge
-// shows the model that no such ask exists, as ErrNoIssue is for the issue.
+// shows the model that no such ask exists; the ask stays data, unlike the issue check.
 var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 
 // maxDispatchAnswer bounds what one answer is read of, as the secret minters bound an upstream
@@ -60,11 +59,12 @@ type Dispatch struct {
 	Commit string
 }
 
-// Issue is what the judge reads of one issue: whether the reason's issue is open, what it is
-// about, and what was approved of its work (R9).
+// Issue is what the judge reads of one issue: whether the reason's issue is open and of the
+// requester's project, what it is about, and what was approved of its work (R9, R10).
 type Issue struct {
-	// Key, Title and Status are the issue as Dispatch shows it.
-	Key, Title, Status string
+	// Key, Title, Status and Project are the issue as Dispatch shows it: Project is the key of
+	// the project it belongs to, which the issue check holds to the requester's projects.
+	Key, Title, Status, Project string
 	// Spec is the whole markdown of the issue's spec document, and HasSpec whether Dispatch
 	// holds one at all. An issue with no spec document is judged on its key, title and
 	// status, and the data object in front of the model says the spec is absent (D14).
@@ -165,13 +165,14 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	if err != nil {
 		return Issue{}, err
 	}
-	// Only these three fields of the issue read are decoded. The route answers the whole
+	// Only these four fields of the issue read are decoded. The route answers the whole
 	// issue with its artifacts, children, open asks and assignee (api.issueDetail), and the
 	// judge reads none of that.
 	var row struct {
-		Key    string `json:"key"`
-		Title  string `json:"title"`
-		Status string `json:"status"`
+		Key     string `json:"key"`
+		Title   string `json:"title"`
+		Status  string `json:"status"`
+		Project string `json:"project"`
 	}
 	switch status, err := d.get(ctx, issueURL(d.BaseURL, key), token, &row); {
 	case err != nil:
@@ -181,7 +182,7 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	case status != http.StatusOK:
 		return Issue{}, fmt.Errorf("dispatch answered %d for issue %s", status, key)
 	}
-	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status}
+	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status, Project: row.Project}
 
 	var (
 		spec, plan                document

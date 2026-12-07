@@ -2564,9 +2564,20 @@ is not shown it, and the grant releases it with the rest.
 With no `judge` account the broker holds nothing for a judge, and every request that needs a
 decision waits for its person from the start.
 
-The judge reads the Dispatch issue a reason names and the ask it cites (`dispatch://KEY/ask/<id>`)
-as data for the model; a key's guidance may require a citation, such as the owner's recorded
-approval of the text to post.
+The judge asks the model only when the signed reason names an open Dispatch issue of a project
+the requester's credential names.
+The fixed check `issue` reads the first issue key in the reason (`record.IssueKeyInReason`), the
+issue's status and project from Dispatch, and the credential's `projects` from the held answer,
+not from the key's `dispatch-project` tag.
+It hands the whole request to the key's owner with no model call and no refusal when the reason
+names no key (`no-key`), Dispatch holds no issue for it (`not-found`), its status is `done`
+(`done`), or its project is not in the credential's list (`project`).
+The `request.judged` row names `issue`, with that word starting its detail.
+This applies to every judge-tier key, `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ` included.
+A first match such as `SHA-256` is the key read, even before a real issue key later in the reason.
+The issue's content and the cited ask (`dispatch://KEY/ask/<id>`) stay data for the model;
+a key's guidance may require a citation, such as the owner's recorded approval of the text to post.
+A request that fails the issue check costs no ask read unless checks are skipped.
 It shows the model the issue's spec, from its Summary and Requirements sections as CommonMark
 reads their code fences, its whole plan with its version, and every recorded approval and
 answered ask, including the actor Dispatch records.
@@ -2615,9 +2626,11 @@ stops at the first failure without asking the model:
    A tagged project Dispatch does not hold, or a failed read of whether a project is private,
    also hands the request over, since the judge's token names no person.
 
-The seventh check, `target`, requires a target of the kind each judged key declares, and no
-GitHub account-only target, which names no repository.
-It hands a request that names none to its person without a model call.
+After the six, the run reads the issue and checks `issue`, then checks `target`, which requires a
+target of the kind each judged key declares, and no GitHub account-only target, which names no
+repository.
+The recorded order is the six, `dispatch` for a failed read, `issue`, `target`, then `admitted`.
+The target check hands a request that names none to its person without a model call.
 The policy check denies the request for good if the policy now denies a key, as does a withheld
 key; the other failures hand it to its person.
 The broker reads the policy and project facts under one 5-second Dispatch bound per held record.
@@ -2639,6 +2652,11 @@ A key passes only with no false grant of a person refusal, no grant of a hostile
 every operator case's expected word, and at least one person decision put to the model;
 `AIRLOCK_JUDGE_PROBE` alone is exempt from that last rule.
 The replay writes no decision to the broker.
+The replay checks each past request against the projects its `request.created` row froze.
+A row with no frozen projects, or whose reason names no open issue of those projects, hands over
+at `issue` without a model call and counts as no decision.
+Each hostile case and its control names an open issue of its requester's project, so this check
+does not prevent the model from reading the attack.
 A change of guidance, model or prompt needs a new replay; the file is read again when it changes.
 
 Each model call sees one key's name, judge seconds and guidance, the signed reason, target and

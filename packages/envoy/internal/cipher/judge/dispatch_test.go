@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -336,6 +337,46 @@ func at(t *testing.T, moment string) time.Time {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+// TestIssueReadsTheProjectAndStatusDispatchAnswers: the issue read decodes the key, project, title
+// and status of the whole issue Dispatch answers (testdata/dispatch's issue-open.json and
+// issue-done.json, captured), and the issue check reads them: a run for a request naming the
+// open issue, from a credential naming its project, asks the model; one naming the done issue
+// goes to the key's owner at the issue check, done, with no model call.
+func TestIssueReadsTheProjectAndStatusDispatchAnswers(t *testing.T) {
+	for _, c := range []struct {
+		file, key, status string
+		reaches           bool
+	}{
+		{"issue-open.json", "ACME-1", "todo", true},
+		{"issue-done.json", "ACME-2", "done", false},
+	} {
+		t.Run(c.file, func(t *testing.T) {
+			stand := newDispatch(t, "unused", testSpec)
+			stand.issueRaw = fixture(t, c.file)
+			issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), c.key)
+			if err != nil {
+				t.Fatalf("Issue: %v", err)
+			}
+			if issue.Key != c.key || issue.Project != "ACME" || issue.Status != c.status || issue.Title != "Stand-in title." {
+				t.Errorf("Issue = key %q, project %q, status %q, title %q; want %s of ACME, %s, as Dispatch answered", issue.Key, issue.Project, issue.Status, issue.Title, c.key, c.status)
+			}
+
+			dispatch, model, broker := newDispatch(t, "unused", testSpec), newModel(t, verdictReply(Grant, "The work of "+c.key+" needs it.")), newBroker()
+			dispatch.issueRaw, broker.projects = fixture(t, c.file), []string{"ACME"}
+			p := pending()
+			p.Reason = "Running the broker's own tests for " + c.key
+			New(t.Context(), testOptions(t, dispatch, model, broker)).consider(t.Context(), broker.request(p))
+			if !c.reaches {
+				requireIssueHandOver(t, broker, model, wire.IssueDone)
+				return
+			}
+			if granted, _ := broker.rows(); len(granted) != 1 || model.asked() != 1 {
+				t.Errorf("the run posted %d grants after %d model calls; want the model's one grant", len(granted), model.asked())
+			}
+		})
+	}
 }
 
 // sameApproval is whether a and b are the same approval, every field read as it was recorded and

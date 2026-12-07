@@ -316,6 +316,11 @@ The caller `judge` holds one power, `judgesRequests` (`internal/cipher/api/route
   `cipher-judge replay` reads it for each key it replays.
 
 Each `request.created` row records the projects the requester's credential named (`projects`) and the target's locations (`target_locations`), which a replay of the request reads.
+The judge's fixed check `issue` reads those credential projects from the held answer, never from a key's `dispatch-project` tag.
+After the six checks and its Dispatch reads, a run records `issue`, then `target`, then `admitted`; a failed Dispatch read is `dispatch` before `issue`.
+The reason must name an issue Dispatch holds, whose status is not `done` and whose project the credential names.
+Otherwise the judge posts a hand-over, with no model call and no refusal: one `request.judged` row names `issue`, with a detail starting `no-key`, `not-found`, `done` or `project`.
+This includes the probe and RUM keys, and replay uses the row's frozen projects; no frozen projects means a hand-over and no decision counted.
 Migration 0059 adds the column `request_secrets.target_locations`: the one location of a target of a kind beyond GitHub's (an Azure resource group, a Google project or a Tailscale device), which a release answers as the grant's locations and a reuse compares, null for a GitHub target, for no target and for every row written before it.
 It is nullable with no default, so it rewrites no row, and the release before it, which writes none, inserts as it did.
 An older broker refuses a `BROKER_API_ACCOUNTS` entry named `judge`, a caller its table does not know, so take that entry out, and give the older broker its judge settings back if it is to run a judge, before rolling the broker back past this release.

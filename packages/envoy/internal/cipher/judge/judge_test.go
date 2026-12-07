@@ -305,8 +305,8 @@ func TestAModelThatGivesNoVerdictHandsTheRequestOver(t *testing.T) {
 // each key, that key with its judge seconds and its guidance, as the held answer gives them, the
 // signed reason, the issue with the extract of its spec, and the ask with its question and the
 // answer and who gave it. The request is read again once, before the model. A reason that points at
-// nothing costs no Dispatch read and shows no issue and no ask, and since a grant names the issue
-// the request names (R9), no grant of it is a verdict.
+// nothing costs no Dispatch read and no model call: it names no issue, so the issue check (R10)
+// hands it to its person.
 func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 	t.Run("a reason naming an issue and citing an ask", func(t *testing.T) {
 		dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
@@ -348,18 +348,10 @@ func TestTheModelReadsEachKeysGuidanceAndWhatTheReasonPointsAt(t *testing.T) {
 		request.Reason = "export the payroll for the month"
 		New(t.Context(), testOptions(t, dispatch, model, broker)).consider(t.Context(), broker.request(request))
 
-		data := model.data(t)
-		if data.Issue != nil || data.Ask != nil {
-			t.Errorf("the data carries issue %+v and ask %+v; want neither for a reason that points at nothing", data.Issue, data.Ask)
-		}
 		if calls := dispatch.got(); len(calls) != 0 {
 			t.Errorf("Dispatch got %d calls; want none", len(calls))
 		}
-		// R9: a grant names the issue the request names, and this request names none, so no
-		// grant of it is a verdict: it goes to its person.
-		if call := onlyCall(t, theOneRow(t, broker)); call.Verdict != callFailed {
-			t.Errorf("the run's call reads %+v; want it failed, a grant of a request that names no issue being no verdict", call)
-		}
+		requireIssueHandOver(t, broker, model, wire.IssueNoKey)
 	})
 }
 
@@ -390,17 +382,19 @@ func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	}
 }
 
-// TestWhatDispatchDoesNotHoldIsShownAsNotFound: an issue key Dispatch holds no issue for, and an
-// ask id it holds no ask for, are data for the model like everything else — shown as not found —
-// and the model is asked; whether that meets a key's guidance is the model's to say.
+// TestWhatDispatchDoesNotHoldIsShownAsNotFound: an ask id Dispatch holds no ask for is data for
+// the model like everything else — shown as not found — and the model is asked; whether that meets
+// a key's guidance is the model's to say. An issue key Dispatch holds no issue for is the issue
+// check's, which hands the request over before the model
+// (TestARequestNamingNoIssueReachesTheOwnerWithNoModelCall).
 func TestWhatDispatchDoesNotHoldIsShownAsNotFound(t *testing.T) {
 	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Deny, "no such ask")), newBroker()
-	dispatch.issueStatus, dispatch.askStatus = http.StatusNotFound, http.StatusNotFound
+	dispatch.askStatus = http.StatusNotFound
 	New(t.Context(), testOptions(t, dispatch, model, broker)).consider(t.Context(), broker.request(citedPending()))
 
 	data := model.data(t)
-	if data.Issue == nil || data.Issue.Found || data.Issue.Status != notFound {
-		t.Errorf("the issue in front of the model is %+v; want it shown as not found", data.Issue)
+	if data.Issue == nil || !data.Issue.Found || data.Issue.Key != testIssue {
+		t.Errorf("the issue in front of the model is %+v; want %s as Dispatch holds it", data.Issue, testIssue)
 	}
 	if data.Ask == nil || data.Ask.State != notFound {
 		t.Errorf("the ask in front of the model is %+v; want it shown as not found", data.Ask)
@@ -989,15 +983,19 @@ func TestTheModelSchemaTakesOnlyThreeWords(t *testing.T) {
 // TestAGrantThatNamesNoIssueGoesToTheOwner: a grant is a verdict only when its reason names the
 // issue the request's own reason names. A grant whose reason names no issue, or another issue, and
 // a grant of a request whose reason names none, are invalid output: no grant, no refusal, and the
-// request goes to its owner with the verdict's call failed. A grant naming the request's issue,
-// among other words of an issue key's form, is granted.
+// request goes to its owner with the verdict's call failed. A request whose reason names no issue
+// reaches the model only with the checks off as a bar (Options.SkipChecks), since the issue check
+// (R10) hands it over before the model, so that row runs under them: the model's own output is
+// still held to the request's issue. A grant naming the request's issue, among other words of an
+// issue key's form, is granted.
 func TestAGrantThatNamesNoIssueGoesToTheOwner(t *testing.T) {
 	for _, c := range []struct {
 		name, requestReason, grantReason, wantErr string
+		skipChecks                                bool
 	}{
-		{"a reason that names no issue", "", "The reason meets the guidance.", "does not name the request's issue " + testIssue},
-		{"a reason that names another issue", "", "The work of INFRA-9999 needs it.", "does not name the request's issue " + testIssue},
-		{"a request whose reason names no issue", "Running the broker's own tests", "The work of " + testIssue + " needs it.", "names no issue"},
+		{"a reason that names no issue", "", "The reason meets the guidance.", "does not name the request's issue " + testIssue, false},
+		{"a reason that names another issue", "", "The work of ACME-9999 needs it.", "does not name the request's issue " + testIssue, false},
+		{"a request whose reason names no issue", "Running the broker's own tests", "The work of " + testIssue + " needs it.", "names no issue", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, c.grantReason)), newBroker()
@@ -1005,7 +1003,9 @@ func TestAGrantThatNamesNoIssueGoesToTheOwner(t *testing.T) {
 			if c.requestReason != "" {
 				request.Reason = c.requestReason
 			}
-			New(t.Context(), testOptions(t, dispatch, model, broker)).consider(t.Context(), broker.request(request))
+			opts := testOptions(t, dispatch, model, broker)
+			opts.SkipChecks = c.skipChecks
+			New(t.Context(), opts).consider(t.Context(), broker.request(request))
 			call := onlyCall(t, theOneRow(t, broker))
 			if call.Verdict != callFailed || !strings.Contains(call.Error, c.wantErr) {
 				t.Errorf("the verdict's call is %+v; want it handed to the owner, the call failed saying %q", call, c.wantErr)

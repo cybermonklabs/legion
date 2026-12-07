@@ -213,6 +213,24 @@ judge's `judge serving` line, and the banner names it in `  judge: pid P, log L`
 `AIRLOCK_JUDGE_TOKEN_FILE` and `AIRLOCK_REVIEW_TOKEN_FILE`. `--judge-skip-checks` is
 `BROKER_JUDGE_TEST_SKIP_CHECKS=true` on the judge, the model judge's negative control.
 
+The stack maps its pod's account to the Dispatch stand's project (`ACME`) through
+`BROKER_EXCHANGE_ACCOUNTS`, with the exchange audience that entry needs.
+`AIRLOCK_DISPATCH_PROJECT`, `AIRLOCK_DISPATCH_OPEN_ISSUE`, `AIRLOCK_DISPATCH_DONE_ISSUE` and
+`AIRLOCK_DISPATCH_OTHER_ISSUE` identify that project and the stand's three issues: an open issue,
+a done issue, and an open issue of another project.
+Every model-call case names the open issue of the pod's project.
+The fixed check `issue` hands other requests to the key's owner with no model call and no refusal,
+including requests for the probe and RUM keys.
+Its row's detail starts `no-key`, `not-found`, `done` or `project`.
+The recorded order is the six checks, `dispatch` on a failed read, `issue`, `target`, `admitted`.
+`judge-check.sh k10` proves the four issue hand-overs as well as the model decisions;
+`k10c` keeps its issue-free forged-approval control, since that tests the approval chain rather
+than whether the judge would make the approval.
+Positive judged calls use `AIRLOCK_JUDGE_API_URL/repos/$AIRLOCK_JUDGE_TARGET/ok`: the GitHub API
+host and the signed repository path, which R12's confined route rule requires.
+The stack resolves that API host to S and includes it in S's certificate and the `judged` kind;
+the request never leaves the local stack.
+
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/dev-airlock.sh
 ```

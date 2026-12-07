@@ -51,11 +51,16 @@ import (
 
 // The accounts and the service of this test's pods: the service's token login enrols each pod,
 // and each pod's request is one of that service's, which a person decides for a human-tier key.
+// An operator's entry (BROKER_EXCHANGE_ACCOUNTS) maps the pods' account to targetProject, the
+// project of the issue every request's reason names, as a deployment maps a project's pods, so
+// the judge's issue check (R10) puts each request to the model.
 const (
 	targetPodAudience   = "example-broker-pod"
 	targetService       = "example-target-service"
 	targetLoginAccount  = "system:serviceaccount:example-system:example-target-login"
 	targetPodAccount    = "system:serviceaccount:example:example-target-worker"
+	targetProject       = "ACME"
+	targetPodPerson     = "ada@example.com"
 	targetJudgeModel    = "the-stand-in-judge-model"
 	targetModelAudience = "https://model.example"
 )
@@ -74,8 +79,9 @@ const (
 	targetTailscale    = "TS_TOKEN"
 	targetJudgeSeconds = 900
 	targetGuidance     = "grant a write or a read the issue's plan names, on the one target the request names"
-	// targetReason is every request's reason: it names the issue the Dispatch stand holds, which
-	// the judge reads and a grant's reason must name (judge.Model.Ask).
+	// targetReason is every request's reason: it names the issue the Dispatch stand holds, an
+	// open issue of targetProject, which the judge reads and a grant's reason must name
+	// (judge.Model.Ask).
 	targetReason = "ACME-7: write the commit status and read the resources the plan names on the target"
 	// targetLifetime is what every request signs: within the judge tag and the judge's 15 minutes.
 	targetLifetime = 600
@@ -194,7 +200,7 @@ func newTargetRig(t *testing.T) *targetRig {
 		proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{Verdict: "grant"}}).Answer)
 	dispatch := standService(t, proxyrulestest.ServiceOptions{Plain: true}, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{
 		Issues: []proxyrulestest.DispatchIssue{{
-			Key: "ACME-7", Title: "Report the build on each target", Status: "in_progress",
+			Key: "ACME-7", Project: targetProject, Title: "Report the build on each target", Status: "in_progress",
 			Spec: "## Summary\n\nWrite the build's commit status on the repository and read the resources it ran on.",
 			Plan: "## Plan\n\n1. Write the commit status.\n2. Read the group, the project and the device the build ran on.",
 		}},
@@ -226,6 +232,10 @@ func newTargetRig(t *testing.T) *targetRig {
 		"BROKER_K8S_OIDC_AUDIENCE="+targetPodAudience,
 		"BROKER_SERVICE_LOGINS="+targetService+"="+targetLoginAccount,
 		"BROKER_SERVICES="+targetService+"="+targetPodAccount,
+		// The operator's entry that maps the pods' account to targetProject, and the audience its
+		// pods' tokens would present to the exchange, which the entry needs; no pod exchanges here.
+		"BROKER_EXCHANGE_ACCOUNTS="+targetPodAccount+"="+targetProject+"="+targetPodPerson,
+		"BROKER_EXCHANGE_K8S_AUDIENCE=example-broker-exchange",
 		// The caller judge, cipher-judge's account: the broker holds each request for a judge key
 		// for it.
 		"BROKER_API_ACCOUNTS=judge="+judgeAccount,

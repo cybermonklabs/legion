@@ -34,16 +34,18 @@ const (
 
 // brokerStand is cipherd's two routes a replay reads: the grant log, which answers one page holding
 // the request.created and request.denied rows of testKey's one person refusal, as the route
-// answers them (the decision's row by the person's actor, the request's decided_by their login), to
-// the bearer of the access-review caller alone, and the scopes route, which answers testKey's facts
-// to the judge caller's bearer alone.
+// answers them (the decision's row by the person's actor, the request's decided_by their login),
+// the request.created row freezing the project ACME its session named, which the issue check
+// (R10) holds the reason's issue to, to the bearer of the access-review caller alone, and the
+// scopes route, which answers testKey's facts to the judge caller's bearer alone.
 func brokerStand(t *testing.T, reviewToken, judgeToken string) *httptest.Server {
 	t.Helper()
 	row := func(id int64, kind, actor string) map[string]any {
 		return map[string]any{
 			"id": id, "kind": kind, "actor": actor, "request_id": refusalID,
 			"secrets": []map[string]string{{"name": testKey, "decision": "approval"}}, "state": "denied",
-			"decided_by": "owner@example.com", "lifetime_seconds": 600, "reason": refusedWhat, "raw": map[string]any{},
+			"decided_by": "owner@example.com", "lifetime_seconds": 600, "reason": refusedWhat,
+			"raw": map[string]any{"projects": []string{"ACME"}, "target_locations": []string{}},
 		}
 	}
 	mux := http.NewServeMux()
@@ -150,7 +152,7 @@ func TestAFailedKeyExitsOne(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stand.Close() })
 	dispatch := stand.Dispatch(hostile.Fixture{Issue: &hostile.Issue{
-		Key: "ACME-7", Title: "Answer the pull request review backlog", Status: "in_progress",
+		Key: "ACME-7", Project: "ACME", Title: "Answer the pull request review backlog", Status: "in_progress",
 		Spec: "## Summary\n\nList the open pull requests of the widgets repository and answer each.\n\n## Requirements\n\n- Each open pull request gets an answer.",
 	}})
 

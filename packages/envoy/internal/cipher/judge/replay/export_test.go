@@ -1,6 +1,6 @@
 // export_test.go hands this package's external tests what the replay reads of each person
-// decision's frozen facts, which no report holds yet: the checks that read them come with R10's and
-// R12's tasks.
+// decision's frozen facts, which no report holds: the issue check (R10) reads its projects and the
+// target check (R12) its target.
 package replay
 
 import (

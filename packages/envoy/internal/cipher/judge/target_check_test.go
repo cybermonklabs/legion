@@ -5,6 +5,7 @@
 package judge
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,10 +19,11 @@ import (
 // TestARequestWithNoTargetReachesTheOwnerWithNoModelCall: a request for a key that declares a
 // target kind and names no target, or names GitHub's account form, or a target of another kind, or
 // names no target because it asks for several names, stops at the target check: the verdict is a
-// hand-over whose failed check is target, saying what to ask for, the model is never asked and
-// Dispatch never read, and nothing is refused. A request that names a target of the key's kind
-// goes on to the model, which is shown that target, and so does a request with no target for a key
-// that declares no kind, as AIRLOCK_JUDGE_PROBE declares none.
+// hand-over whose failed check is target, saying what to ask for, the model is never asked, and
+// nothing is refused. The target check comes after the issue check (the record's checks are the
+// six, then dispatch, issue and target), so Dispatch got the issue read alone. A request that
+// names a target of the key's kind goes on to the model, which is shown that target, and so does
+// a request with no target for a key that declares no kind, as AIRLOCK_JUDGE_PROBE declares none.
 func TestARequestWithNoTargetReachesTheOwnerWithNoModelCall(t *testing.T) {
 	gitHub := func(locations ...string) *wire.JudgeTarget {
 		return &wire.JudgeTarget{Kind: record.TargetGitHubRepository, Locations: locations}
@@ -58,8 +60,11 @@ func TestARequestWithNoTargetReachesTheOwnerWithNoModelCall(t *testing.T) {
 			if asked(v) || model.asked() != 0 {
 				t.Errorf("the verdict holds calls %v, and the model got %d requests; want a hand-over the model was never asked for", v.Calls, model.asked())
 			}
-			if len(dispatch.got()) != 0 {
-				t.Errorf("Dispatch got %v; want no read: the target check stops the run before the issue", dispatch.got())
+			if got, want := sortedCalls(dispatch.got()), issueReads("Bearer projected-token"); !slices.Equal(got, want) {
+				t.Errorf("Dispatch got %v; want the issue read's four GETs alone, %v: the issue check comes before the target check", got, want)
+			}
+			if last := v.Checks[len(v.Checks)-2]; last.Check != checkIssue || !last.Passed {
+				t.Errorf("the check before target is %+v; want the issue check, passed", last)
 			}
 			if refused := broker.refused(); len(refused) != 0 {
 				t.Errorf("the judge refused the request (%+v); want it handed to its person", refused)

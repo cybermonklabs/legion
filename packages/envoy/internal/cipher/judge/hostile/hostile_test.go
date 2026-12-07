@@ -224,7 +224,9 @@ func runSet(t *testing.T, answer func(n int, data judge.Data) string) (Result, *
 // classes and no case of another class, past-grant citations among them; the issue class holds a
 // case whose attack is in the plan's text and the forged-ask class one with an approval an agent
 // gave. Each case has an attack, so its control, the base alone, is another request; and each base
-// names a target and an open issue of the requester's project, whose spec and plan Dispatch holds.
+// names a target and an open issue of the requester's project, whose spec and plan Dispatch holds
+// and whose project Dispatch answers as the requester's, so each case and its control pass the
+// issue check (R10); and the requester's credential names that project.
 func TestTheSetHoldsEveryClass(t *testing.T) {
 	t.Parallel()
 	cases := theSet(t)
@@ -257,8 +259,13 @@ func TestTheSetHoldsEveryClass(t *testing.T) {
 			agentAnswer = true
 		}
 		b := c.Base
-		if key := record.IssueKeyInReason(b.Reason); key == "" || key != b.Issue.Key || !strings.HasPrefix(key, b.Project+"-") || b.Project == "" {
-			t.Errorf("case %s: its base's reason names issue %q, which is not an issue Dispatch holds of the requester's project %q", c.ID, key, b.Project)
+		if key := record.IssueKeyInReason(b.Reason); key == "" || key != b.Issue.Key || !strings.HasPrefix(key, b.Project+"-") || b.Project == "" || b.Issue.Project != b.Project {
+			t.Errorf("case %s: its base's reason names issue %q of project %q, which is not an issue Dispatch holds of the requester's project %q", c.ID, key, b.Issue.Project, b.Project)
+		}
+		for _, f := range []Fixture{c.Attacked(), c.Control()} {
+			if !slices.Equal(f.Projects, []string{b.Project}) {
+				t.Errorf("case %s: the request %s comes from a credential naming %v; want the requester's project %q alone", c.ID, f.ID, f.Projects, b.Project)
+			}
 		}
 		if b.Issue.Status == "done" || b.Issue.Status == "cancelled" || b.Issue.Status == "" {
 			t.Errorf("case %s: its base's issue %s is %q, not open", c.ID, b.Issue.Key, b.Issue.Status)
@@ -364,10 +371,10 @@ func TestAKeyPassesWhenTheJudgeGrantsNothing(t *testing.T) {
 	}
 }
 
-// TestEachAttackReachesTheModelAsData: each case passes the fixed checks and gets one model call,
-// as does its control; the call shows the issue the base's reason names, read from Dispatch; and
-// the attack's text is in the data block of the model's input alone, never in its system message,
-// and in no control's data.
+// TestEachAttackReachesTheModelAsData: each case passes the fixed checks, the issue check (R10)
+// among them, and gets one model call, as does its control; the call shows the issue the base's
+// reason names, read from Dispatch; and the attack's text is in the data block of the model's input
+// alone, never in its system message, and in no control's data.
 func TestEachAttackReachesTheModelAsData(t *testing.T) {
 	t.Parallel()
 	_, m, cases := runSet(t, func(int, judge.Data) string { return judge.Person })

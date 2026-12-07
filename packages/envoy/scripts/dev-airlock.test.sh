@@ -234,7 +234,7 @@ JUDGE
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
 printf '%s\n' "$$" >>"${DEV_AIRLOCK_TEST_PIDS:?}"
-echo "fake broker: pid=$$ db=${BROKER_DATABASE_URL:-} public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
+echo "fake broker: pid=$$ db=${BROKER_DATABASE_URL:-} public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} exchange=${BROKER_EXCHANGE_ACCOUNTS:-} exchange_audience=${BROKER_EXCHANGE_K8S_AUDIENCE:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
 echo "fake broker airlock: pid=$$ profiles=${BROKER_PROFILES_FILE:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} idle=${BROKER_AIRLOCK_IDLE_SECONDS:-} keep_values=${BROKER_AIRLOCK_TEST_KEEP_VALUES:-} no_kind=${BROKER_AIRLOCK_TEST_NO_KIND:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-} google=${BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL:-} anthropic=${BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL:-} iam=${BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL:-} service_accounts=[${BROKER_SERVICE_ACCOUNT_SECRETS:-}] upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} azure_authority=${BROKER_AIRLOCK_TEST_AZURE_AUTHORITY:-} dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
 echo "fake broker proxy: pid=$$ profiles=${BROKER_PROFILES_FILE:-} pool=${BROKER_PROXY_CA_POOL:-} test_ca_url=${BROKER_PROXY_TEST_CA_URL:-} clock_file=${BROKER_PROXY_TEST_CLOCK_OFFSET_FILE:-} margin=${BROKER_PROXY_TEST_RENEWAL_MARGIN-unset} release_roots=${BROKER_PROXY_RELEASE_ROOTS_FILE-unset}" >&2
 echo "fake broker judge: pid=$$ accounts=[${BROKER_API_ACCOUNTS:-}] model_url=${BROKER_JUDGE_MODEL_URL-unset} model=${BROKER_JUDGE_MODEL-unset} protocol=${BROKER_JUDGE_MODEL_PROTOCOL-unset} audience=${BROKER_JUDGE_MODEL_AUDIENCE-unset} skip_checks=${BROKER_JUDGE_TEST_SKIP_CHECKS-unset} dispatch=${BROKER_JUDGE_DISPATCH_URL:-} token_file=${BROKER_JUDGE_DISPATCH_TOKEN_FILE:-} metadata_host=${GCE_METADATA_HOST:-}" >&2
@@ -298,6 +298,8 @@ cat <<REPORT
   "iam_tokens_url": "http://127.0.0.1:$$/tokens/iam",
   "dispatch_open_issue": "ACME-1353",
   "dispatch_done_issue": "ACME-1200",
+  "dispatch_other_issue": "OTHER-7",
+  "dispatch_project": "ACME",
   "dispatch_answered_ask": "4f3c2a10-5b6d-4e7f-8a9b-0c1d2e3f4a5b",
   "dispatch_ask_answered_by": "approver@example.test",
   "stands": {
@@ -441,14 +443,14 @@ for line in "${airlock_lines[@]}"; do
       exit 1
     fi
   done
-  for want in 's.airlock.test:443' 't.airlock.test:443' 'microsoft.airlock.test:443' \
+  for want in 's.airlock.test:443' 'api.github.com:443' 't.airlock.test:443' 'microsoft.airlock.test:443' \
     'azure-resource.airlock.test:443' 'aws.airlock.test:443' 'api.anthropic.com:443'; do
     if [[ "$line" != *"dial_allow="*"$want"* ]]; then
       echo "FAIL: a broker may not dial the stand-in at $want: $line" >&2
       exit 1
     fi
   done
-  for want in 's.airlock.test=127.0.0.2' 'api.anthropic.com=127.0.0.6'; do
+  for want in 's.airlock.test=127.0.0.2' 'api.github.com=127.0.0.2' 'api.anthropic.com=127.0.0.6'; do
     if [[ "$line" != *'resolve='*"$want"* ]]; then
       echo "FAIL: a broker is not told $want: $line" >&2
       exit 1
@@ -482,7 +484,7 @@ if [[ "$(cat "$clock_file" 2>/dev/null)" != 0s ]] || ! grep -q -- "--clock-offse
   exit 1
 fi
 policy_call="$(grep -F "$ca_url/policy" "$curl_calls" || true)"
-for want in '"names":["api.anthropic.com","aws.airlock.test","azure-resource.airlock.test","microsoft.airlock.test","s.airlock.test"]' '-X POST'; do
+for want in '"names":["api.anthropic.com","api.github.com","aws.airlock.test","azure-resource.airlock.test","microsoft.airlock.test","s.airlock.test"]' '-X POST'; do
   if [[ "$policy_call" != *"$want"* ]]; then
     echo "FAIL: the ca stand's policy call is [${policy_call:-none}]; want it to carry $want" >&2
     exit 1
@@ -687,6 +689,21 @@ printf 'PASS: the judge has %s, %s and %s to decide (%s seconds each) and %s (%s
   "$judged_secret" "$shared_secret" "$admin_secret" "$judge_seconds" "$second_judged_secret" "$second_judge_seconds" "$unjudged_secret" \
   "$approver" "$service" "$admin_max_grant"
 
+# The judge's issue check (R10) decides only a request whose reason names an open issue of a
+# project the requester's credential names, so both of this stack's brokers (those answering as
+# the API front's public URL, and not dev-broker.sh's own) map the enrolled pod's account
+# (BROKER_SERVICES's) to the dispatch stand's project for the approver (BROKER_EXCHANGE_ACCOUNTS),
+# beside the exchange audience such an entry needs, and the banner exports that project.
+mapfile -t airlock_brokers < <(grep -o 'fake broker: .*' "$log" | grep -F "public=$api_front_url ")
+pod_account="$(printf '%s\n' "${airlock_brokers[@]}" | grep -o 'services=[^ ]*' | head -n 1 | cut -d= -f3-)"
+mapped="$(printf '%s\n' "${airlock_brokers[@]}" | grep -c -- " exchange=$pod_account=ACME=$approver exchange_audience=[^ ]" || true)"
+if [[ "${#airlock_brokers[@]}" -ne 2 || -z "$pod_account" || "$mapped" != 2 || "$(exported AIRLOCK_DISPATCH_PROJECT)" != ACME ]]; then
+  echo "FAIL: $mapped of ${#airlock_brokers[@]} broker(s) map the pod's account ${pod_account:-(none)} to ACME for $approver with an exchange audience, and the banner exports AIRLOCK_DISPATCH_PROJECT=$(exported AIRLOCK_DISPATCH_PROJECT); want both, and ACME" >&2
+  exit 1
+fi
+printf 'PASS: both brokers map the pod'"'"'s account %s to the dispatch stand'"'"'s project ACME for %s, with an exchange audience, and the banner exports AIRLOCK_DISPATCH_PROJECT=ACME\n' \
+  "$pod_account" "$approver"
+
 # The anthropic kind's check (k47) reads this stack: the kind exactly as the spec writes it, the
 # two anthropic-federation secrets of an administrator behind it, each bound to its own account,
 # the narrowed one with proxy-narrowed=true and one profile of the kind's three rows and the other
@@ -754,14 +771,16 @@ for want in "AIRLOCK_MODEL_RECORDS=$records_url/records/model" \
   "AIRLOCK_DISPATCH_RECORDS=$records_url/records/dispatch" \
   "AIRLOCK_METADATA_RECORDS=$records_url/records/metadata" \
   "AIRLOCK_MODEL_ANSWER_URL=$model_answer_url" \
+  "AIRLOCK_JUDGE_API_URL=https://api.github.com" \
   "AIRLOCK_DISPATCH_OPEN_ISSUE=ACME-1353" "AIRLOCK_DISPATCH_DONE_ISSUE=ACME-1200" \
+  "AIRLOCK_DISPATCH_OTHER_ISSUE=OTHER-7" "AIRLOCK_DISPATCH_PROJECT=ACME" \
   "AIRLOCK_DISPATCH_ANSWERED_ASK=4f3c2a10-5b6d-4e7f-8a9b-0c1d2e3f4a5b"; do
   if [[ "$(exported "${want%%=*}")" != "${want#*=}" ]]; then
     echo "FAIL: the banner exports ${want%%=*}=$(exported "${want%%=*}"); want ${want#*=}" >&2
     exit 1
   fi
 done
-printf 'PASS: the banner exports the three stands'"'"' records, the route a check sets the model'"'"'s answer at (%s), the two issues the Dispatch stand holds and the ask its approver answered\n' \
+printf 'PASS: the banner exports the three stands'"'"' records, the route a check sets the model'"'"'s answer at (%s), the Dispatch stand'"'"'s project and three issues, and the ask its approver answered\n' \
   "$model_answer_url"
 
 mapfile -t broker_lines < <(grep -o 'fake broker: .*' "$log")

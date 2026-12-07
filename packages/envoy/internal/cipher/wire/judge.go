@@ -47,9 +47,25 @@ const (
 	// CheckBound is the one check of a hand-over that met a bound of the judge process, with the
 	// bound's name as its detail.
 	CheckBound = "bound"
-	// CheckIssue is a grant whose verdict reason names another issue than the request's signed
-	// reason, or none, which cipherd does not take.
+	// CheckIssue is the judge's fixed check issue (R10), which hands a request to its person
+	// before the model unless its reason names an open issue of a project the requester's
+	// credential names, its detail starting with what failed (IssueNoKey, IssueNotFound,
+	// IssueDone or IssueProject); and cipherd's name for a grant whose verdict reason names
+	// another issue than the request's signed reason, or none, which cipherd does not take.
 	CheckIssue = "issue"
+)
+
+// What the judge's issue check (CheckIssue) found failed, the word its detail starts with.
+const (
+	// IssueNoKey is a reason that names no issue key (record.IssueKeyInReason).
+	IssueNoKey = "no-key"
+	// IssueNotFound is a reason whose first issue key names no issue Dispatch holds.
+	IssueNotFound = "not-found"
+	// IssueDone is a reason that names an issue whose status is done.
+	IssueDone = "done"
+	// IssueProject is a reason that names an issue of a project the requester's credential does
+	// not name (JudgeHeldRecord.Projects).
+	IssueProject = "project"
 )
 
 // The answer codes of POST /v1/judge/verdicts that cipher-judge reads, each spelled out again as a
@@ -254,12 +270,14 @@ type JudgeVerdictKey struct {
 
 // JudgeCheck is one check a run made, as a request.judged row records it.
 type JudgeCheck struct {
-	// The check's name: judge-tag, lifetime, policy, admin, withheld, project, dispatch, issue or
-	// bound.
+	// The check's name: judge-tag, lifetime, policy, admin, withheld, project, dispatch, issue,
+	// target, admitted or bound.
 	Check string `json:"check"`
 	// Whether it passed.
 	Passed bool `json:"passed"`
-	// What a check that failed read; absent for one that passed.
+	// What a check that failed read; absent for one that passed. An issue check's detail starts
+	// no-key, not-found, done or project, for a reason with no issue key, an issue Dispatch does
+	// not hold, a done issue or one outside the requester's credential projects.
 	Detail string `json:"detail,omitempty"`
 	// Whether a failed check refuses the request for good rather than handing it to its person.
 	Final bool `json:"final,omitempty"`
