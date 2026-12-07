@@ -396,8 +396,10 @@ func marksInNodes(nodes []*Node) []MarkRef {
 }
 
 // PadTables is doc with each table in its document-level blocks first to last given a full width
-// of cells in every row, as the browser editor's table plugin pads a table after any change
-// (prosemirror-tables' fixTables): a Splice, like ProseMirror's own replace, can leave a row short,
+// of cells in every row, as the browser editor's table plugin pads a table at a reader's own edit
+// of it (an edit, a paste, an undo or a redo), not at a load or at another writer's change
+// (prosemirror-tables' fixTables, packages/proof-editor/src/table-editing.ts): a Splice, like
+// ProseMirror's own replace, can leave a row short,
 // which would be written narrower than the table and read back so. The rows that need cells get
 // empty ones of their row's kind, a header row header cells; the last such row takes them at its
 // start when it is the table's first row, or follows the first such row, and every other row takes
