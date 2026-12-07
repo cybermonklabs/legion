@@ -51,7 +51,7 @@ function verdict(log: string, own: string, other?: string): string {
  * `codex exec`'s (`rollout-V-exec.jsonl`) for each V of VERSIONS, and those of the task that
  * `codex agents` started (`rollout-V-agents.jsonl`) for each V of AGENTS_VERSIONS.
  *
- * They were captured on 2026-12-07 in a gVisor pod, one release at a time, each in temporary homes
+ * They were captured in a gVisor pod, one release at a time, each in temporary homes
  * of its own: a HOME, a CODEX_HOME for the TUI, `codex queue` and `codex agents`, and another
  * CODEX_HOME for `codex exec`. Each V came from `npm install @openai/codex@V`, its package and
  * native integrity equal to the pins of `scripts/check-codex-shared.sh`. Each Codex home held
@@ -474,6 +474,29 @@ describe.skipIf(withoutShell)("reply_verdict", () => {
       test(`row 8: own ${queued} at a path that holds no file: UNKNOWN`, () => {
         expect(verdict(join(root, "missing", name), queued)).toBe("UNKNOWN\n")
       })
+    })
+  }
+})
+
+// Each pair of the two thread verdicts of L2 and the verdict `pair_verdict` gives it: one thread's
+// FAIL wins over the other's UNKNOWN, and UNKNOWN names the threads whose reply could not be read.
+describe.skipIf(withoutShell)("pair_verdict", () => {
+  const pairs: readonly (readonly [first: string, second: string, expected: string])[] = [
+    ["PASS", "PASS", "PASS"],
+    ["PASS", "FAIL", "FAIL"],
+    ["PASS", "UNKNOWN", "UNKNOWN second"],
+    ["FAIL", "PASS", "FAIL"],
+    ["FAIL", "FAIL", "FAIL"],
+    ["FAIL", "UNKNOWN", "FAIL"],
+    ["UNKNOWN", "PASS", "UNKNOWN first"],
+    ["UNKNOWN", "FAIL", "FAIL"],
+    ["UNKNOWN", "UNKNOWN", "UNKNOWN both"],
+  ]
+
+  for (const [first, second, expected] of pairs) {
+    test(`first ${first}, second ${second}: ${expected}`, () => {
+      const run = smoke(["pair_verdict", first, second])
+      expect({ code: run.code, stdout: run.stdout }).toEqual({ code: 0, stdout: `${expected}\n` })
     })
   }
 })

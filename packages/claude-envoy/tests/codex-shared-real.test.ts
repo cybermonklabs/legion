@@ -645,13 +645,12 @@ function exeVersion(path: string | null): string {
 }
 
 /** Prints one `CODEX_SHARED_SERVED_BY` line for each version of the process that served the case's
- *  plugin servers, and returns why the run counts for no version, if it does not: a version other
- *  than the binary's (in `own-process`, other than either binary's), a version that could not be
- *  read, or no plugin server at all in a case other than `own-process`. Each reason makes a passing
- *  and a failing run alike UNKNOWN. */
-function printServedBy(): string | undefined {
+ *  plugin servers, and returns why the run counts for no version, if another version served it: a
+ *  version other than the binary's (in `own-process`, other than either binary's), or a version
+ *  that could not be read. Either reason makes a passing and a failing run alike UNKNOWN. */
+function printServedBy(started: readonly ServerStart[] = launches()): string | undefined {
   const served = new Map<string, ServerStart[]>()
-  for (const launch of launches()) {
+  for (const launch of started) {
     const version = exeVersion(launch.parentExe)
     const group = served.get(version)
     if (group === undefined) served.set(version, [launch])
@@ -669,10 +668,15 @@ function printServedBy(): string | undefined {
   if (others.length > 0) {
     return `plugin servers were served by ${others.join(" and ")}, not by ${allowed.join(" or ")}`
   }
-  if (served.size === 0 && activeCase !== "own-process") {
-    return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
-  }
   return undefined
+}
+
+/** Why a passing run counts for no version when no plugin server started in a case other than
+ *  `own-process`: no process of the version under test is known to have served it. A failing run
+ *  with no plugin server stays a failure, since no other version is in evidence. */
+function noPluginServer(started: readonly ServerStart[]): string | undefined {
+  if (activeCase === "own-process" || started.length > 0) return undefined
+  return `no plugin server started, so no process of ${codexVersion} is known to have served the case`
 }
 
 interface TeardownProcess {
@@ -1381,9 +1385,10 @@ function hookCalls(): { event: string; at: number }[] {
 }
 
 /** Why a run counts for no result: a run that passed every check did not drive the path it exists
- *  for, or the Codex version under test is not known to have served a run, passed or failed. The
- *  check reads its marker as UNKNOWN, and attempts a `stopped` run again for the first reason,
- *  never for the second. */
+ *  for, or the Codex version under test is not known to have served a run: another or an
+ *  unreadable version served it, passed or failed, or it passed with no plugin server. The check
+ *  reads its marker as UNKNOWN, and attempts a `stopped` run again for the first reason, never for
+ *  the second. */
 interface Unknown {
   readonly marker:
     | "CODEX_SHARED_ORDER_UNKNOWN"
@@ -2634,11 +2639,13 @@ describe("the Envoy plugin on the real Codex binary", () => {
             await observeCaseThreads()
             await roster()
           }
-          const why = printServedBy()
+          // One read of the launch log for both, so a pass with no served-by line cannot escape.
+          const started = launches()
+          const why = printServedBy(started) ?? noPluginServer(started)
           servedPrinted = true
           if (why !== undefined) unknown.push({ marker: VERSION_UNKNOWN, reason: why })
-          // Only a run that passed every check reads UNKNOWN by these: a failure stands, unless the
-          // version under test is not known to have served it (below).
+          // Only a run that passed every check reads UNKNOWN by these, no plugin server among them:
+          // a failure stands, unless another or an unreadable version served it (below).
           for (const { marker, reason } of unknown) console.error(`${marker}: ${reason}`)
           if (unknown.length > 0) {
             throw new Error(
@@ -2647,8 +2654,9 @@ describe("the Envoy plugin on the real Codex binary", () => {
           }
         } catch (error) {
           if (!servedPrinted) {
-            // A failure that the version under test is not known to have served counts for no
-            // version, as a pass does: the check reads it as UNKNOWN.
+            // A failure that another or an unreadable version served counts for no version, as a
+            // pass does: the check reads it as UNKNOWN. A failure with no plugin server stands,
+            // since no other version is in evidence, so this asks printServedBy alone.
             try {
               const why = printServedBy()
               if (why !== undefined) console.error(`${VERSION_UNKNOWN}: ${why}`)

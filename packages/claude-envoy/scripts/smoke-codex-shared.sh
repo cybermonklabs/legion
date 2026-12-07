@@ -228,6 +228,22 @@ reply_verdict() {
     echo PASS
   fi
 }
+# Print L2's verdict from FIRST and SECOND, its threads' verdicts. FAIL comes first: one thread's
+# failure shows that isolation broke, whatever the other thread's reply reads.
+pair_verdict() {
+  local first="$1" second="$2"
+  if [[ "$first" == FAIL || "$second" == FAIL ]]; then
+    echo FAIL
+  elif [[ "$first" == PASS && "$second" == PASS ]]; then
+    echo PASS
+  elif [[ "$first" == PASS ]]; then
+    echo UNKNOWN second
+  elif [[ "$second" == PASS ]]; then
+    echo UNKNOWN first
+  else
+    echo UNKNOWN both
+  fi
+}
 # Print the one rollout whose thread is not in KNOWN_IDS (one ID per line) and that holds an
 # assistant reply. Return 1 when there is none and 2 when there is more than one.
 new_thread() {
@@ -348,12 +364,12 @@ operator "From an Oh My Pi session send 'Reply with $nonce_first' to $first_targ
 # first prompt of L1, and not its nonce.
 first_verdict="$(reply_verdict "$first_log" "$nonce_first" "$nonce_second")"
 second_verdict="$(reply_verdict "$second_log" "$nonce_second" "$nonce_first")"
-case "$first_verdict $second_verdict" in
-  "UNKNOWN UNKNOWN") unknown "L2 could not read a reply of either thread, $first_id or $second_id" ;;
-  "UNKNOWN "*) unknown "L2 could not read a reply of the first thread $first_id" ;;
-  *" UNKNOWN") unknown "L2 could not read a reply of the second thread $second_id" ;;
-  "PASS PASS") ;;
-  *) fail "L2 the replies did not contain only their own message nonce" ;;
+case "$(pair_verdict "$first_verdict" "$second_verdict")" in
+  PASS) ;;
+  FAIL) fail "L2 the replies did not contain only their own message nonce" ;;
+  "UNKNOWN both") unknown "L2 could not read a reply of either thread, $first_id or $second_id" ;;
+  "UNKNOWN first") unknown "L2 could not read a reply of the first thread $first_id" ;;
+  "UNKNOWN second") unknown "L2 could not read a reply of the second thread $second_id" ;;
 esac
 pass "L2 each thread replied to its own message"
 

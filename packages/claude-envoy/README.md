@@ -422,7 +422,7 @@ stand-in model; it skips without one, and nothing in CI installs Codex.
 Set `LEGION_TEST_PG_DSN` to a test Postgres server.
 The check creates and drops its own database through the shared Dispatch fixture.
 It exits 1 if any version fails, even if another version is unknown.
-With no failures, a missing prerequisite or skipped case exits 2 (`UNKNOWN`).
+With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
 The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
@@ -473,8 +473,8 @@ The `own-process` case also checks interactive Codex 0.154.0.
 Every own-process launch must receive its nonce in the original tool turn's first request
 containing the completed `sleep 4` tool output, including interactive launches.
 Each `own-process` row prints its parent process's version as soon as the harness finds the plugin server.
-A version mismatch prints `CODEX_SHARED_VERSION_UNKNOWN` immediately, so a later failure cannot lose it.
-Failures on the expected version still stand.
+A version mismatch prints `CODEX_SHARED_VERSION_UNKNOWN` as soon as the row finds its plugin server, and the check reads that marker anywhere in the log.
+So one mismatched row makes the whole `own-process` run UNKNOWN, a later row's failure on its own binary's version included.
 For `codex agents`, the terminal check presses `n` to start a task.
 It repeats at most once every 750 ms while the footer shows `n new`.
 The split Command Center of 0.174.0 can hide that hint, so the check presses `n` once there.
@@ -498,9 +498,10 @@ The runner executes a recorded path with `--version` once, when a row or the cas
 At case end, the runner prints `CODEX_SHARED_SERVED_BY <reported version>` with the plugin and parent PIDs.
 Readable versions have the form `codex-cli <version>`.
 An unreadable version is `unreadable`.
-Each verdict line ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
-A `CODEX_SHARED_VERSION_UNKNOWN` marker makes a run UNKNOWN whether its assertions passed or failed.
-The marker reports a version mismatch, unreadable version evidence, or a shared case without any plugin server.
+Each version's verdict line, and each run's line in `stopped`, ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
+The case's final `PASS` line lists the versions it ran on, with no such suffix.
+A run that another version, or a version that could not be read, served prints a `CODEX_SHARED_VERSION_UNKNOWN` marker, which makes it UNKNOWN whether its assertions passed or failed.
+A shared case with no plugin server prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
 The grouped `own-process` check allows both binaries' versions, but each row must use its own binary's version.
 In `stopped`, a version marker does not permit another attempt.
 
@@ -583,6 +584,8 @@ L2 judges each of its two threads, and L5 its one thread, from the replies in th
 - UNKNOWN, naming the thread, when the smoke can read no reply there, including when the rollout is missing or unreadable.
 - FAIL when no reply holds the thread's own nonce, or when a reply holds the nonce sent to the other thread of L2.
 - PASS otherwise.
+
+L2 reads FAIL when either thread fails, even if the other thread's reply cannot be read, and reads UNKNOWN only when no thread fails and one or both cannot be read.
 
 Each thread has answered its first prompt before it is judged, so a rollout the smoke can read always holds a reply.
 The misroute control therefore reads FAIL, not UNKNOWN: the second thread's rollout holds its first reply, but not its nonce.

@@ -151,9 +151,10 @@ run_shown() {
 }
 
 # Judge the log $1 of a run that exited $2, setting $outcome to UNKNOWN, completed or FAIL. A run
-# that printed CODEX_SHARED_VERSION_UNKNOWN counts for no version, failed or not: a Codex version
-# other than the one under test served it, the version that served it could not be read, or no
-# plugin server started in a shared case.
+# that printed CODEX_SHARED_VERSION_UNKNOWN counts for no version. A run prints it, failed or not,
+# when a Codex version other than the one under test served it or the version that served it could
+# not be read; a shared case prints it when it passed with no plugin server, and one that failed
+# with no plugin server prints none and stays FAIL.
 judge() {
   if grep -qE 'CODEX_SHARED_SETUP_FAILED|CODEX_SHARED_STOP_HANG|CODEX_SHARED_ORDER_UNKNOWN|CODEX_SHARED_HELD_UNKNOWN|CODEX_SHARED_VERSION_UNKNOWN|^[[:space:]]*[1-9][0-9]* skip' "$1"; then
     outcome=UNKNOWN
@@ -186,9 +187,10 @@ served_by() {
 # left before the exit (CODEX_SHARED_HELD_UNKNOWN), is attempted again; the test prints these
 # only when every check of the attempt passed, so a failure is never attempted again. Codex's own
 # daemon stop hang (CODEX_SHARED_STOP_HANG) is attempted again once: a second hang in the run
-# ends it, as UNKNOWN. An attempt that counts for no version (CODEX_SHARED_VERSION_UNKNOWN:
-# another Codex version served it, the version that served it could not be read, or no plugin
-# server started) is judged at once, as UNKNOWN, even when it also printed one of the reasons above.
+# ends it, as UNKNOWN. An attempt that counts for no version (CODEX_SHARED_VERSION_UNKNOWN: passed
+# or failed, another Codex version served it or the version that served it could not be read; or it
+# passed with no plugin server) is judged at once, as UNKNOWN, even when it also printed one of the
+# reasons above. An attempt that failed with no plugin server prints no such marker.
 run_stopped() {
   local test_name=$1 label=after-owner attempt=1 hangs=0 log why
   if [[ $test_name == stopped-together* ]]; then label=together; fi
