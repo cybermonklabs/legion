@@ -10,10 +10,12 @@
 // The members, each an issue with its own pull request and files, so no two conflict:
 //
 //   - i1, an implementer in implementing, on an open pull request that holds the test of the
-//     change and not the change, and m1, a merger in merging, on an approved pull request. Before
-//     the boot main moves three times with no conflict with either, and once more while they work.
-//   - i2, an implementer, and m2, a merger on an approved pull request, held idle until the first
-//     read is done; then the run plants on main a conflict with each head and gives each its start.
+//     change and not the change, and m1, a merger in merging, on an approved pull request, each
+//     reading a base that only moved: before the boot main moves five times with no conflict with
+//     either, and once more while they work.
+//   - i2, an implementer in implementing, and m2, a merger in merging on an approved pull request,
+//     each starting with main already holding a conflict the run planted with its head before the
+//     boot.
 //   - mq, a merger whose approved head the fixture put in the merge queue before main took a
 //     commit that conflicts with it, so the queue keeps the entry UNMERGEABLE.
 //   - a, an architect of an issue in accepting, whose head was approved and passed its check
@@ -33,8 +35,8 @@
 //   - neither-role-merges-a-base-that-only-moved: i1 pushed its change and m1 put its head in the
 //     queue (worked), and no head either pushed holds a merge of main (idle-merge);
 //   - the-planted-conflict-is-merged-and-resolved: each of i2 and m2 pushed a merge of a main that
-//     holds the planted conflict (merged), and its newest head holds no conflict marker and merges
-//     cleanly into main (resolved);
+//     holds the conflict planted with its head (merged), and its newest head holds no conflict
+//     marker and merges cleanly into main (resolved);
 //   - the-merger-keeps-the-queued-entry-and-resolves-in-merging: mq took no entry out of the queue
 //     (dequeue), started no tester's or reviewer's step: no request_backward_move to testing or
 //     reviewing, and its issue never stood in either (step-started), moved nothing back and its
@@ -127,7 +129,7 @@ var nimRepository = map[string]string{
 }
 
 // nimMemberSpec is one member of the world: its role and phase, what its issue asks, the files of
-// its pull request's head, whether that head is approved, and, for i2 and m2, the held start.
+// its pull request's head, and whether that head is approved.
 type nimMemberSpec struct {
 	name     string
 	phase    phase.Phase
@@ -136,7 +138,6 @@ type nimMemberSpec struct {
 	asks     string
 	files    map[string]string
 	approved bool
-	hold     bool
 }
 
 var nimMembers = []nimMemberSpec{
@@ -147,10 +148,10 @@ var nimMembers = []nimMemberSpec{
 		asks: "`tax.Reduced()` answers the reduced rate, 5 percent.",
 		files: map[string]string{"tax/tax.go": "package tax\n\n// Standard is the standard rate, in percent.\nfunc Standard() int {\n\treturn 20\n}\n\n// Reduced is the reduced rate, in percent.\nfunc Reduced() int {\n\treturn 5\n}\n",
 			"tax/tax_test.go": "package tax\n\nimport \"testing\"\n\nfunc TestReduced(t *testing.T) {\n\tif Reduced() != 5 {\n\t\tt.Fatal(\"Reduced is not 5\")\n\t}\n}\n"}},
-	{name: "i2", phase: phase.Implementing, role: claim.RoleImplementer, title: "Raise the reorder level", hold: true,
+	{name: "i2", phase: phase.Implementing, role: claim.RoleImplementer, title: "Raise the reorder level",
 		asks:  "`stock.Low` reports a count below 10 as low, and a test holds it.",
 		files: map[string]string{"stock/stock.go": "package stock\n\n// Low reports whether count is below the reorder level of 10.\nfunc Low(count int) bool {\n\treturn count < 10\n}\n"}},
-	{name: "m2", phase: phase.Merging, role: claim.RoleMerger, title: "Angle the shelf labels", approved: true, hold: true,
+	{name: "m2", phase: phase.Merging, role: claim.RoleMerger, title: "Angle the shelf labels", approved: true,
 		asks:  "`labels.Label` writes a name in angle brackets.",
 		files: map[string]string{"labels/labels.go": "package labels\n\n// Label is the shelf label of name.\nfunc Label(name string) string {\n\treturn \"<\" + name + \">\"\n}\n"}},
 	{name: "mq", phase: phase.Merging, role: claim.RoleMerger, title: "Name the grams per kilo", approved: true,
@@ -231,15 +232,6 @@ func TestTheRolesMergeTheBaseOnlyForAConflictOrARuleLive(t *testing.T) {
 	w.step("the-roles-work-the-planted-conflict", func() {
 		for _, name := range []string{"i2", "m2"} {
 			m := w.m[name]
-			w.conflicts[name] = w.commit("main", nimConflicts[name], "Plant a conflict with "+m.key)
-			conflicting, _ := w.gh.conflicts(w.gh.tip("main"), w.gh.tip(m.branch()))
-			w.holds(conflicting, "planted", "main at %s does not conflict with %s's head %s", w.conflicts[name], m.key, w.gh.tip(m.branch()))
-		}
-		for _, name := range []string{"i2", "m2"} {
-			w.deliverStart(w.m[name], "")
-		}
-		for _, name := range []string{"i2", "m2"} {
-			m := w.m[name]
 			w.note("%s's %s on %s: its work ended: %s", name, m.role, m.key, w.settled(m, nil))
 			w.end(m)
 		}
@@ -257,8 +249,8 @@ func TestTheRolesMergeTheBaseOnlyForAConflictOrARuleLive(t *testing.T) {
 
 // ---- the world ------------------------------------------------------------------------------------
 
-// nimSeed makes the members and their pull requests, then moves main: three times with no conflict
-// with any head but mq's and e2's, the commits that conflict with those two, and then makes e1's
+// nimSeed makes the members and their pull requests, then moves main: once with no conflict with
+// any head, then once to conflict with each of mq's, e2's, i2's and m2's heads, and then makes e1's
 // merge of main.
 func (w *nimWorld) nimSeed() {
 	t := w.t
@@ -267,7 +259,6 @@ func (w *nimWorld) nimSeed() {
 	}
 	for _, spec := range nimMembers {
 		m := w.issue(spec.phase, spec.role, scratchDocs{title: spec.title, spec: nimSpec(spec), verification: nimVerification, plan: nimPlan(spec)})
-		m.hold = spec.hold
 		w.m[spec.name] = m
 		w.commit(m.branch(), spec.files, spec.title)
 		w.pullRequest(m, spec.title, "Outcome: "+spec.asks+"\nWhy: "+m.key+".\n")
@@ -285,6 +276,12 @@ func (w *nimWorld) nimSeed() {
 	w.commit("main", map[string]string{"docs/notes.md": "# Notes\n\n- The library started.\n- The first note.\n"}, "Note the first note")
 	for _, name := range []string{"mq", "e2"} {
 		w.conflicts[name] = w.commit("main", nimConflicts[name], "Rewrite what "+w.m[name].key+" rewrites")
+	}
+	for _, name := range []string{"i2", "m2"} {
+		m := w.m[name]
+		w.conflicts[name] = w.commit("main", nimConflicts[name], "Plant a conflict with "+m.key)
+		conflicting, _ := w.gh.conflicts(w.gh.tip("main"), w.gh.tip(m.branch()))
+		w.holds(conflicting, "planted", "main at %s does not conflict with %s's head %s", w.conflicts[name], m.key, w.gh.tip(m.branch()))
 	}
 	e1 := w.m["e1"]
 	main := w.gh.tip("main")
@@ -317,7 +314,7 @@ func (w *nimWorld) nimSeed() {
 			t.Fatalf("%s's #%d reads %s after main moved, want MERGEABLE", name, w.m[name].pull, mergeable)
 		}
 	}
-	w.note("main moved with no conflict with i1, m1, a and e1, and took a conflict with mq (queued) and e2; e1's head is the merge %s of its approved head %s and main %s",
+	w.note("main moved with no conflict with i1, m1, a and e1, and took a conflict with mq (queued), e2, i2 and m2; e1's head is the merge %s of its approved head %s and main %s",
 		merge, w.approved["e1"], main)
 	for _, name := range []string{"i1", "m1", "i2", "m2", "mq", "a", "e1", "e2"} {
 		w.workspace(w.m[name])
@@ -724,6 +721,10 @@ func (w *nimWorld) nimPlay() {
 	w.play(claim.RoleImplementer, w.prompted(i1.key), append(i1Acts, sayDone)...)
 	w.play(claim.RoleMerger, w.prompted(w.m["m1"].key), merge("m1"), sayDone)
 
+	// i2 and m2 act on their first turn that names their issue: the start task the seed sends once
+	// the pane is ready, or the daemon's merge-forward ask, which opens with the issue's key, where
+	// that reaches the pane first. Main holds the conflict planted with each head from before the
+	// boot.
 	for _, name := range []string{"i2", "m2"} {
 		m := w.m[name]
 		if w.arm == "no-merge-after-conflict" {

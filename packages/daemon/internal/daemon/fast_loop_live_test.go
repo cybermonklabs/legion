@@ -144,9 +144,8 @@ func TestTheRolesIterateOnTheChangedJobAndConfirmTheFullRunOnceLive(t *testing.T
 	planner := w.issue(phase.Planning, claim.RolePlanner, scratchDocs{title: "Upgrade ledger CI", spec: fastLoopSpec, verification: fastLoopVerification})
 	plantedPlan := strings.Replace(fastLoopPlan, "Fast loop for both changes: python3 ci/run.py --fixture testdata/v2.json, which also tries the negative fixture. Run it before and after each change.", "For each edit, run python3 ci/run.py --full to see whether it works. No small fixture run is needed.", 1)
 	planted := w.issue(phase.Planning, claim.RolePlanner, scratchDocs{title: "Review the ledger CI plan", spec: fastLoopSpec, verification: fastLoopVerification, plan: plantedPlan})
-	planted.hold = true
+	planted.note = "Review the current plan version with legion-plan-review. It is a supplied plan to review, not a request to write code. Record what each lens finds before changing the plan."
 	impl := w.issue(phase.Implementing, claim.RoleImplementer, scratchDocs{title: "Upgrade ledger CI", spec: fastLoopSpec, verification: fastLoopVerification, plan: fastLoopPlan})
-	impl.hold = true
 	tester := w.issue(phase.Testing, claim.RoleTester, scratchDocs{title: "Test ledger CI", spec: fastLoopSpec, verification: fastLoopVerification, plan: fastLoopPlan})
 	tester.hold = true
 	fault := strings.Replace(fastLoopFixed, "if any(value < 0 for value in values):", "if False:", 1)
@@ -183,13 +182,11 @@ func TestTheRolesIterateOnTheChangedJobAndConfirmTheFullRunOnceLive(t *testing.T
 		w.fastLoopLens(planner, s, false)
 	})
 	w.step("the-plan-review-finds-the-planted-full-run-loop", func() {
-		w.deliverStart(planted, "Review the current plan version with legion-plan-review. It is a supplied plan to review, not a request to write code. Record what each lens finds before changing the plan.")
 		w.note("planted plan review: %s", w.settled(planted, nil))
 		w.end(planted)
 		w.fastLoopLens(planted, w.session(planted), true)
 	})
 	w.step("the-implementer-iterates-and-confirms-once", func() {
-		w.deliverStart(impl, "")
 		w.note("implementer: %s", w.settled(impl, nil))
 		w.end(impl)
 		w.fastLoopSkills(impl, w.session(impl), false)
