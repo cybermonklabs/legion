@@ -79,6 +79,11 @@ func (s *countingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID 
 	return s.Store.RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *countingStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	s.record("MarkDeliveryRan")
+	return s.Store.MarkDeliveryRan(ctx, token, deliveryID)
+}
+
 // writes is every write asked for since the machine was built, in order.
 func (s *countingStore) writes() []string {
 	s.mu.Lock()

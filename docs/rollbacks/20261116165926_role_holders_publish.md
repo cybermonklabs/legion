@@ -5,14 +5,16 @@
 This release adds one outbox kind, `role_holders_publish`, and its migration `20261116165926_role_holders_publish` adds the name to the outbox's kind check (`outbox_kind_check`).
 That migration writes the whole list, and its version stands above `20261114031356`, so the merge-queue list never runs after it.
 Thirteen migrations write the list after it, `20261117000528_outbox_kinds_with_the_step_record`, `20261117023932_outbox_kinds_with_the_plan_record`, `20261119003157_conflict_reads_and_merge_forward`, `20261119203047_design_news`, the design-gate basis's `20261122154643_outbox_kinds_with_the_basis_seeds` (dispatch://INFRA-3320), the merge-holds release's `20261126110259_merge_holds_changed`, `20261126163320_state_events`, the run retros' `20261126164240_run_retros`, `20261129041016_drop_merge_holds`, the controller publication's `20261201022639_project_controller_publish`, and then the done-by-checks release's `20261201223437_done_by_checks` and then the merged-new-work release's `20261201223438_merged_new_work` and then the task copies' `20261202072600_task_copies`, in that order, and each list keeps the name.
-A `role_holders_publish` row publishes the session of each role of one issue whose claim holds it to Dispatch (`PUT /api/v1/issues/{key}/role-holders`).
+A `role_holders_publish` row publishes the session of each role of one issue whose claim holds it to Dispatch (`PUT /api/v2/issues/{key}/role-holder-session-set`).
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
 After a suspension by any other source, the resume's first write over the kept session, `queued` or `launching`, queues one too: it puts the session back in the set before the agent registers.
+A phase worker's entry that moves the step's worker to a different claim queues one too, so Dispatch's fold, which picks the holder by `works_step`, reaches the claim that works the step now: a `works_step` the phases write alone moves is one no claim write's publication sees (the daemon's `enter`, `record.WorkerClaim`).
 The migration changes no column.
 
-The daemon and Dispatch deploy in either order.
-A Dispatch without the route answers `404 NOT_FOUND` "no route for …", and the daemon waits: it runs the row again on its backoff, at most 64 s apart, until Dispatch has the route.
+Deploy Dispatch first: until it serves the route, no holder change reaches it, and it refuses a session's writes as the role it would take (`store/role_holders.go`).
+A daemon deployed first loses nothing — it waits, as below — but the holders Dispatch holds stay as they were until it has the route.
+A Dispatch without the route answers `404 NO_ROUTE` "no route for …", and the daemon waits: it runs the row again on its backoff, at most 64 s apart, until Dispatch has the route.
 While it waits, each issue's row logs `outbox row waits` and no ERROR line: INFO at its first run, DEBUG after, and from its seventh retry, about two minutes after the first run, one WARN line at each run.
 That WARN line means a fault only once the Dispatch release that has the route is live: then the daemon reaches a Dispatch that does not serve the route.
 The daemon retries a `5xx` as a failure, with one ERROR line `outbox row failed` at each run.
@@ -42,6 +44,7 @@ A suspension of a running process, a stop and a close ask the runtime to stop or
 The daemon's next observation of the claim finds the process gone and recovers the claim as a daemon start over the same row would.
 A failure, an exit and every other end write the claim first, so a refusal of their write stops nothing.
 The claim's writes wait one probe interval after that read.
+Where that row holds a pending task confirmed with no recorded result of its prompt, the task waits for its own result, and goes out again if none comes by the end of that wait or `worker_rpc_timeout_seconds` after the turn's end as the daemon sees it (the read itself, for a claim whose turn had ended before it), whichever is later (`supervise: the task's confirmation rests on no result of its prompt; it waits for that result, and the task goes out again if none comes` at the read, and `supervise: no result came for a task whose confirmation was in doubt; it is taken back and goes out again` when it goes out again, both at Info, with `event=refused claim write`).
 The daemon tells the issue's architect and the project's controller of the refusal once, in a `claim-write-refused` notice.
 
 **Who can write the set.**

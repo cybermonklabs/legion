@@ -23,6 +23,7 @@ import (
 // queued head "Not judged: the reviews of #1"; one that judges them before the read bound names
 // the reviews of #1 past the bound, where #2's verdict names the read.
 func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "A")
