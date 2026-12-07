@@ -134,26 +134,6 @@ func (h *memoryHarness) tryWaitForSettled(ctx context.Context, testName, artifac
 	})
 }
 
-// waitForMemory keeps the shared polling bound and returns the last reading or a terminal error
-// to a caller that cannot end the test.
-func waitForMemory(ctx context.Context, testName, what string, read func() (string, bool, error)) error {
-	var last string
-	var readErr error
-	waitErr := testwait.InHelper(testName, what, func() bool {
-		if err := ctx.Err(); err != nil {
-			readErr = fmt.Errorf("waiting for %s: %w; last read: %s", what, err, last)
-			return true
-		}
-		var done bool
-		last, done, readErr = read()
-		return done || readErr != nil
-	})
-	if waitErr != nil {
-		return fmt.Errorf("%w; last read: %s", waitErr, last)
-	}
-	return readErr
-}
-
 // memoryTestCollectEnv makes a memory test's server collect its heap each time it is sent SIGUSR1
 // and then report that collection on its standard error (collectOnSignal).
 const memoryTestCollectEnv = "DISPATCH_MEMORY_TEST_COLLECT_ON_SIGNAL"
@@ -931,9 +911,10 @@ const blockIndexLeaseWait = 2 * time.Minute
 // holds it: a window that owes the index of what it just wrote leaves that work to a tick after
 // the lease is given back. It does not replace drainBeforeStart, which clears what was owed
 // before the server started, work the lease only postpones; the two together leave the window
-// clean. The test's wait bound (p.waitCtx) bounds the take, and blockIndexLeaseWait the wait.
+// clean. The test's wait bound (p.waitCtx) bounds the take, and blockIndexLeaseWait the wait,
+// which polls through waitForMemory, that is testwait, under the test's name (p.testName).
 func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.database.Pool, blockIndexLeaseWait, p.outputTail)
+	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, blockIndexLeaseWait, p.outputTail)
 }
 
 // reportMemoryWindowError reports err under the window's name: every error joined in it, and,
