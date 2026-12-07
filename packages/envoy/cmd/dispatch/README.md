@@ -3054,7 +3054,7 @@ What the operator does:
   Its new text creates `project_rank_orders`, which holds a project's delivery-rank setting: each project that a create route of this release makes gets its row there, holding the column's default, null, which reads `priority_first`.
   A project created before this release, or by an older process while it rolls, has no row, and reads `priority_first` too.
   Its first text added the column `projects.rank_order` instead.
-  A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which nothing reads.
+  A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.

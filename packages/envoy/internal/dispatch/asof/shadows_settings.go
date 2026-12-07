@@ -150,7 +150,7 @@ func projectsShadow(cut string) string {
 // deliveryrank.SettingJoin reads the table from a project. A lateral join reads each project's
 // newest such event once, for the select list and the where clause alike, and a subquery checks
 // for a later one; events_project_setting serves both, as it serves the projects shadow's
-// subqueries. A project with a row now needs no event to have its row.
+// subqueries.
 func projectRankOrdersShadow(cut string) string {
 	return `select p.key as project_key,
 		coalesce(newest.rank_order,

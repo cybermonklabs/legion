@@ -162,5 +162,5 @@ Each project that a create route of this release makes (`POST /api/v1/projects`,
 A project created before this release, or by an older process while this release rolls, has no row.
 Migration `20261201141645_project_rank_order` creates the table with a `select 0` census, writes no row and takes no lock on `projects`.
 Its first text added the column `projects.rank_order` instead, whose `ALTER TABLE` takes ACCESS EXCLUSIVE on `projects`, and the edited file names that text in a replaces line.
-A database that ran the first text gets the table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, which reads `projects` under ACCESS SHARE alone and keeps the column, which nothing reads.
+A database that ran the first text gets the table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, which reads `projects` under ACCESS SHARE alone and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
 The `project_rank_orders` shadow answers the setting at a cut from the newest `project.created` or `project.updated` at the cut that carries it, else the present row while no such event is later than the cut.

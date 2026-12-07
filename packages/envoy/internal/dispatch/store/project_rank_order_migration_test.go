@@ -144,43 +144,18 @@ func requireRankOrderVersionsRecorded(t *testing.T, database *Store) {
 	}
 }
 
-// 20261201141645 leaves a project that the release before it created as that release wrote it,
-// adds no column to projects, and creates project_rank_orders in the shape a project create of this
-// release writes its row into. On a database at the version before it, a project inserted naming
-// only the columns that release names keeps its row version and every column once the migrations
-// through it have run, projects has no rank_order, and project_rank_orders exists and holds no row:
-// the migration writes none for a project that exists already, so the project reads
-// priority_first. The catalog holds the table's columns as exactly project_key (text, not null, the
-// primary key) and rank_order (text, nullable, with no default), so a create's row, which names
-// only project_key, holds null, which reads priority_first too. The check on rank_order admits
-// priority_first, board_rank_alone and null, and refuses any other value with SQLSTATE 23514: each
-// value is inserted in a savepoint rolled back, in a transaction rolled back.
-func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
-	t.Parallel()
+// requireRankOrderTableShape fails t unless project_rank_orders has the shape a project create of
+// this release writes its row into. Both creates of the table must give it that shape:
+// 20261201141645's on a database that never ran that version's first text, and 20261206233626's
+// `create table if not exists` on one that did. The catalog holds the table's columns as exactly
+// project_key (text, not null, the primary key) and rank_order (text, nullable, with no default),
+// so a create's row, which names only project_key, holds null, which reads priority_first. The
+// check on rank_order admits priority_first, board_rank_alone and null, and refuses any other
+// value with SQLSTATE 23514: each value is inserted under the key RANK, which the table must not
+// hold, in a savepoint rolled back, in a transaction rolled back.
+func requireRankOrderTableShape(t *testing.T, database *Store) {
+	t.Helper()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, rankOrderVersion-1)
-	// Name only the columns the previous release inserts on project creation.
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('RANK', 'Ranked work', 'alice')
-	`); err != nil {
-		t.Fatalf("create the project before %d: %v", rankOrderVersion, err)
-	}
-	before := projectRowsAsStored(t, database)
-
-	if err := database.migrate(ctx, migrationsThrough(t, rankOrderVersion)); err != nil {
-		t.Fatalf("migrate through %d: %v", rankOrderVersion, err)
-	}
-	if after := projectRowsAsStored(t, database); after != before {
-		t.Errorf("the migration changed the existing project:\n before %s\n after  %s", before, after)
-	}
-	if projectsHaveRankOrder(t, database) {
-		t.Errorf("projects has rank_order after %d, want the setting in project_rank_orders alone", rankOrderVersion)
-	}
-	if stored := rankOrdersStored(t, database); len(stored) != 0 {
-		t.Errorf("project_rank_orders holds %v after %d, want no row", stored, rankOrderVersion)
-	}
-
-	// Each column of the table as the catalog holds it, in the table's order.
 	var columns []string
 	if err := database.Pool.QueryRow(ctx, `
 		select array(
@@ -211,7 +186,8 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	}
 
 	// The check, by insert: each value goes in a savepoint that is rolled back, so each insert meets
-	// the empty table, and the transaction holding them is rolled back too, so none is stored.
+	// the table as the caller left it, and the transaction holding them is rolled back too, so none
+	// is stored.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the inserts into project_rank_orders: %v", err)
@@ -239,6 +215,40 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 			t.Errorf("project_rank_orders answered rank_order %q with %v, want its check to refuse it (SQLSTATE 23514)", value, err)
 		}
 	}
+}
+
+// 20261201141645 leaves a project that the release before it created as that release wrote it,
+// adds no column to projects, and creates project_rank_orders in the shape a project create of this
+// release writes its row into (requireRankOrderTableShape). On a database at the version before
+// it, a project inserted naming only the columns that release names keeps its row version and
+// every column once the migrations through it have run, projects has no rank_order, and
+// project_rank_orders exists and holds no row: the migration writes none for a project that exists
+// already, so the project reads priority_first.
+func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, rankOrderVersion-1)
+	// Name only the columns the previous release inserts on project creation.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('RANK', 'Ranked work', 'alice')
+	`); err != nil {
+		t.Fatalf("create the project before %d: %v", rankOrderVersion, err)
+	}
+	before := projectRowsAsStored(t, database)
+
+	if err := database.migrate(ctx, migrationsThrough(t, rankOrderVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", rankOrderVersion, err)
+	}
+	if after := projectRowsAsStored(t, database); after != before {
+		t.Errorf("the migration changed the existing project:\n before %s\n after  %s", before, after)
+	}
+	if projectsHaveRankOrder(t, database) {
+		t.Errorf("projects has rank_order after %d, want the setting in project_rank_orders alone", rankOrderVersion)
+	}
+	if stored := rankOrdersStored(t, database); len(stored) != 0 {
+		t.Errorf("project_rank_orders holds %v after %d, want no row", stored, rankOrderVersion)
+	}
+	requireRankOrderTableShape(t, database)
 }
 
 // Both migrations of the setting run beside a session that holds projects in EXCLUSIVE mode, which
@@ -303,9 +313,10 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 // in projects.rank_order into project_rank_orders, and leaves each project as that release stored
 // it. The database is one such a release left (openBeforeTheRankOrderSetting, first true), holding
 // a project set to board_rank_alone, one set to priority_first and one with no setting. Once
-// Migrate has run, as the next release's boot does, project_rank_orders holds the two settings by
-// their projects' keys and nothing for the third, each project keeps its row version and every
-// column, the old column is still there, and schema_migrations records both versions.
+// Migrate has run, as the next release's boot does, project_rank_orders has the shape
+// 20261201141645 gives it (requireRankOrderTableShape) and holds the two settings by their
+// projects' keys and nothing for the third, each project keeps its row version and every column,
+// the old column is still there, and schema_migrations records both versions.
 func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -325,6 +336,7 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database as the next release's boot does: %v", err)
 	}
+	requireRankOrderTableShape(t, database)
 	want := map[string]string{"BOARD": "board_rank_alone", "PRIO": "priority_first"}
 	if stored := rankOrdersStored(t, database); !maps.Equal(stored, want) {
 		t.Errorf("project_rank_orders holds %v after the carry, want %v", stored, want)
