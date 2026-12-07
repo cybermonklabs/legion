@@ -14,8 +14,8 @@ The pass of the task's last step starts you and the retro together: your task's 
 The retro is the implementer's task of no phase, in its own session.
 It moves no work back and holds neither the merge nor the close, so wait for no retro: the merge moves the issue on, into `verifying` while its close waits for its checks, while the retro may still run.
 A run that started before this release keeps the retro before the merge: its `Steps:` line ends `then Legion's retro and merge.`, and its retro completed before your start.
-Where the task has no acceptance step, the retro reports an unmet requirement with `report_defect` while the issue is open.
-After the issue closes, it sends findings to the tree's root architect, as its task says.
+Where the task has no acceptance step, the retro reports an unmet requirement with `report_defect` while the issue is open, unless its pull request merged into another issue's branch.
+After the issue closes, or after such a merge, it sends findings to the tree's root architect, as its task says.
 Neither report holds your merge.
 
 ## The merge, step by step

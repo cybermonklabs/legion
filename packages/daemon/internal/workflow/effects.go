@@ -1720,8 +1720,10 @@ const (
 //
 // The retro of an open issue whose own pull request merged reports an unmet requirement as a defect
 // with report_defect, which starts the issue's next change (openMergedFindingsClause). A merge into
-// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue and adds
-// no such clause.
+// another issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, which
+// stays in merging and never reaches a next change, so its retro sends an unmet requirement and
+// each other defect to the tree's root architect, as a retro after the close does (findingsClause).
+// A root architect's topic that cannot be built (rootArchitectTopic) is the task's error.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1729,8 +1731,12 @@ const (
 // So the task a start of a phase keeps as the task its role was given (enter, restart) and the
 // task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
 // none of them.
-func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, reason string) string {
-	return taskReported(issue, at, startReport(issue, handoff, pr), reason)
+func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.PullRequest, reason string) (string, error) {
+	report, err := startReport(issue, handoff, pr)
+	if err != nil {
+		return "", err
+	}
+	return taskReported(issue, at, report, reason), nil
 }
 
 // taskReported is task with what it tells between where the work stands and its reason composed
@@ -1749,9 +1755,10 @@ func taskReported(issue record.Issue, at Standing, report, reason string) string
 // (task): the report of the step before it that handoff is the row of (Handoff:, Handoff commit:,
 // the tester's verdict or the report of a step of the deployment's), then pr, the task's pull
 // request, with what a retro and a merge read of it, each sentence after a space. It reads issue's
-// key and phase and no standing, so the start of a step that waits for its agent keeps it as
-// written (Engine.start), and the start after the wait tells it in its place.
-func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) string {
+// key, phase, project and tree and no standing, so the start of a step that waits for its agent
+// keeps it as written (Engine.start), and the start after the wait tells it in its place. Its one
+// error is the root architect's topic a retro's findings name (rootArchitectTopic).
+func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullRequest) (string, error) {
 	var text string
 	if handoff.HandoffRecord != "" {
 		word := handoffWord(handoff.Role)
@@ -1779,13 +1786,20 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
+	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged && pr.MergedIntoIssueBase {
+		topic, err := rootArchitectTopic(issue)
+		if err != nil {
+			return "", err
+		}
+		text += findingsClause(topic)
+	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase."+
 			" Merge head %s only as step 4 of *A head that conflicts with its base* in your role says."+
 			" A clean merge needs no new approval, and a merge that resolved a conflict needs an independent approval of that head.",
 			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
 	}
-	return text
+	return text, nil
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question

@@ -49,6 +49,7 @@ The table lists the steps in the order of the default steps:
 
 Without `acceptance:owner`, a reviewer step holds the checks where the task has one: it approves only once a pass stands for every `before_merge` check at the head.
 The retro holds nothing: it runs beside the merge and reports a check with no pass standing, and a requirement it finds unmet, with `report_defect` (`skill://legion-retro`).
+Where the pull request merged into another issue's branch, it sends them instead, like a retro after the close, to the tree's root architect, as its task says.
 It leaves a failed `ci_check` to the merger and names one whose run has not concluded.
 A run that started before this release keeps the retro before the merge, and that retro moves no work back either.
 So on a task with no tester, reviewer or `acceptance:owner` step, a check with no pass standing holds the merge only where it is among the checks the base branch requires.

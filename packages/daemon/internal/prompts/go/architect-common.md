@@ -61,8 +61,8 @@ You keep `sign_off` and `request_backward_move` on it.
 The move counts no review round: only a review that requests changes counts one.
 A task with no `acceptance:owner` step has no `accepting`.
 Its last step passing starts the merger and the retro together, or holds a parent before both (`retro-held`, above).
-Its retro reports an unmet requirement with `report_defect` while the issue is open.
-After the issue closes, the retro sends findings to the tree's root architect, as its task says.
+Its retro reports an unmet requirement with `report_defect` while the issue is open, unless its pull request merged into another issue's branch.
+After the issue closes, or after such a merge, the retro sends findings to the tree's root architect, as its task says.
 The daemon refuses acceptance while an issue beneath the one you accept is in the workflow and not in `verifying`.
 That refusal is `SIGNOFF_CHILD_IN_WORKFLOW`, naming each one.
 At the close, an issue whose pull request merged waits in `verifying` for the issues beneath it.

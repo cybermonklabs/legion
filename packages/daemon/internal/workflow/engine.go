@@ -2948,8 +2948,12 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 		if err != nil {
 			return "", err
 		}
+		work, err := task(issue, at, record.PhaseRow{}, pr, reason)
+		if err != nil {
+			return "", err
+		}
 		return phase.AwaitingChildren, e.awaitChildren(ctx, tx, s, childrenHold{Start: from,
-			Task: task(issue, at, record.PhaseRow{}, pr, reason), Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
+			Task: work, Cause: reason, Open: open, Readmission: readmissionIn(ctx, issue.Key)})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return "", err
@@ -2978,8 +2982,12 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 			reason += ": " + r.reason
 		}
 	}
+	report, err := startReport(issue, record.PhaseRow{}, pr)
+	if err != nil {
+		return "", err
+	}
 	if err := e.restart(ctx, tx, s, role, func(at Standing) string {
-		return task(issue, at, record.PhaseRow{}, pr, reason)
+		return taskReported(issue, at, report, reason)
 	}, freshSession); err != nil {
 		return "", err
 	}
@@ -3800,8 +3808,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if err != nil {
 		return err
 	}
+	report, err := startReport(issue, handoff, pr)
+	if err != nil {
+		return err
+	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting,
-		start: record.WaitedStart{StartReport: startReport(issue, handoff, pr),
+		start: record.WaitedStart{StartReport: report,
 			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
 		notice: noticeFor(trigger, issue, from, row.To, handoff, reason, ended)}); err != nil {
 		return err

@@ -153,56 +153,72 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 	}
 }
 
-// The findings clause holds of the issue's own merge alone, which put its work on the base
-// already (openMergedFindingsClause). A pull request that merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue, so its retro is the ordinary
-// one, with no such clause. The control is the same issue whose pull request merged into main,
-// whose retro task carries the clause. Neither task names the root architect's topic. Both merge
-// in testing, after the implementer's move on, which no merge into another issue's branch lets the
-// issue make (record.LetsImplementationMove), and walk on from there to the retro by the moves
-// walkTo makes (retroRig.walkTo, which starts its walk at implementing).
-func TestTheRetroTaskOfAnIssueWhosePullRequestMergedIntoAnotherIssuesBranchNamesNoRootArchitect(t *testing.T) {
+// A pull request that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
+// is no merge of the issue, which never reaches a next change: it stays in merging until its owner
+// writes done. So its retro sends an unmet requirement to the tree's root architect, as a retro
+// after the close does (findingsClause with LEGION-208's topic), and never to report_defect
+// (openMergedFindingsClause), on both paths: the retro phase of a run of today's line, which the
+// sign-off starts (startReport), and the retro beside the merge, which the sign-off of a run on that
+// line opens in merging (retroStackedMergeTask). The control is the same issue whose pull request
+// merged into main, whose retro phase task carries openMergedFindingsClause and names no root
+// architect's topic. Each merges in testing, after the implementer's move on, which no merge into
+// another issue's branch lets the issue make (record.LetsImplementationMove), and walks on from
+// there to its retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at
+// implementing).
+func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		base    string
 		stacked bool
+		// beside is a run on the line of the retro beside the merge, whose sign-off moves the issue
+		// into merging and opens the retro there; a run of today's line moves into retro instead.
+		beside bool
 	}{
-		{name: "merged into another issue's branch", base: "legion/LEGION-209", stacked: true},
+		{name: "retro phase after a stacked merge", base: "legion/LEGION-209", stacked: true},
+		{name: "beside a stacked merge", base: "legion/LEGION-209", stacked: true, beside: true},
 		{name: "merged into main", base: "main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			taskTree(t, r, 44)
-			// The retro of this test is the retro phase of a run of today's line, whose sign-off moves
-			// the issue into retro, before its merge.
-			walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
+			signedOff := phase.Merging
+			if !tc.beside {
+				walksTodaysLine(t, r.pool, "LEGION-210", issueRecord(t, r.pool, "LEGION-210").Generation)
+				signedOff = phase.Retro
+			}
 			r.walkTo(t, "LEGION-210", phase.Testing)
 			r.apply("merged-44", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44", Base: tc.base})
 			if got := recordedPR(t, r.pool, "LEGION-210"); got.State != record.PullRequestMerged || got.MergedIntoIssueBase != tc.stacked {
 				t.Fatalf("the grandchild's pull request after its merge into %s = %s, merged into another issue's branch %t; want merged, %t",
 					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
 			}
+			mark := lastOutboxID(t, r.pool)
 			for _, step := range []struct {
 				to      phase.Phase
 				trigger TriggerKind
-			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {phase.Retro, TriggerSignOff}} {
+			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {signedOff, TriggerSignOff}} {
 				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
 				issueStandsIn(t, r.pool, "LEGION-210", step.to)
 			}
 
-			retro := phaseStartsOf(superviseRowsOf(t, r.pool, "LEGION-210", "start"), phase.Retro)
+			starts := supervisesSince(t, r.pool, "LEGION-210", mark)
+			retro := phaseStartsOf(starts, phase.Retro)
+			if tc.beside {
+				retro = retroStartsOf(starts)
+			}
 			if len(retro) != 1 {
 				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
 			}
-			if root := architectTopic(t, "LEGION-208"); strings.Contains(retro[0].Task, root) {
-				t.Fatalf("the retro task of an issue whose pull request merged into %s names %s, the root architect's topic:\n%s",
-					tc.base, root, retro[0].Task)
+			task, root := retro[0].Task, architectTopic(t, "LEGION-208")
+			if tc.stacked && (!strings.Contains(task, findingsClause(root)) || strings.Contains(task, openMergedFindingsClause)) {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to send its findings to %s, the root architect's topic, and not to report_defect:\n%s",
+					tc.base, root, task)
 			}
-			if has := strings.Contains(retro[0].Task, openMergedFindingsClause); has == tc.stacked {
-				t.Fatalf("the retro task of an issue whose pull request merged into %s carries the findings clause: %t, want %t:\n%s",
-					tc.base, has, !tc.stacked, retro[0].Task)
+			if !tc.stacked && (!strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root)) {
+				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
+					tc.base, root, task)
 			}
 		})
 	}

@@ -309,19 +309,19 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
+	topic, err := rootArchitectTopic(issue)
+	if err != nil {
+		return err
+	}
 	var text string
 	switch {
 	case !plan.besideMerge:
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return err
-		}
 		text = retroAfterCloseTask(stood, at, pr, topic)
 	case mergeClosesAtMove(pr, phase.Merging):
 		text = retroMergedTask(stood, at, pr)
 	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
 	case record.MergedInMerging(pr, phase.Merging):
-		text = retroStackedMergeTask(stood, at, pr)
+		text = retroStackedMergeTask(stood, at, pr, topic)
 	default:
 		text = retroBesideMergeTask(stood, at, pr)
 	}
@@ -429,11 +429,13 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 
 // rootArchitectTopic is the Envoy role topic of the architect of issue's tree root: the role topic
 // prefix and that architect's claim token, as the daemon spells every role topic it publishes to.
-// A retro after the close sends its findings there (R2), whichever architect owns the issue.
+// A retro sends its findings there (R2), whichever architect owns the issue, after the issue's
+// close and where the issue's pull request merged into another issue's branch, since such an issue
+// never reaches a next change (findingsClause).
 func rootArchitectTopic(issue record.Issue) (string, error) {
 	token, err := stepClaim(issue, issue.Tree, claim.RoleArchitect)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("the root architect's topic of %s: %w", issue.Key, err)
 	}
 	return notify.RoleTopicPrefix + string(token), nil
 }
@@ -442,16 +444,17 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 // the same parent carries stays pending and goes to no one.
 const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
 
-// findingsClause is what the task of a retro after the close says of its findings (R2): an unmet
-// requirement goes to the tree's root architect on its role topic, which puts it to the person as
-// one decision. The task also includes pendingSiblingClause.
+// findingsClause is what the task of a retro says of its findings (R2) after its issue's close, and
+// where its issue's pull request merged into another issue's branch: an unmet requirement goes to
+// the tree's root architect on its role topic, which puts it to the person as one decision. The
+// task also includes pendingSiblingClause.
 func findingsClause(topic string) string {
 	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
 		", and that architect puts it to the person as one decision." + pendingSiblingClause
 }
 
-// openMergedFindingsClause tells a retro of an open issue how to report an unmet requirement
-// and what is pending, including when its pull request has already merged.
+// openMergedFindingsClause tells the retro of an open issue how to report an unmet requirement and
+// what is pending, including when the issue's own pull request has already merged.
 const openMergedFindingsClause = " Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change." +
 	pendingSiblingClause
 
@@ -487,13 +490,14 @@ func retroMergedTask(stood record.Issue, at Standing, pr *record.PullRequest) st
 // not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
 // close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
 // architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere.
-func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullRequest) string {
+// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
+// root architect on topic (findingsClause).
+func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullRequest, topic string) string {
 	closer := "a person or its architect writes done."
 	if claim.IsTreeRoot(stood.Key, stood.Tree) {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."
 	}
-	return retroTask(stood, at, pr, openMergedFindingsClause, " This issue is not closed: its pull request merged into another issue's branch, "+
+	return retroTask(stood, at, pr, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+
 		"and it stays in merging until "+closer+" The retro moves the issue nowhere.")
 }
 
@@ -502,8 +506,9 @@ func retroStackedMergeTask(stood record.Issue, at Standing, pr *record.PullReque
 // writes again for the process the task goes to, then the continue line), then the standing of its
 // run's retro (for a run with plan rows its task and its `Steps:` line), the pull request where the
 // issue has one, then what R2 says: where the issue stands and that the retro moves it nowhere
-// (stands, its caller's sentences), and where a finding goes (findings, selected by its caller from
-// the issue's open or closed state), then how the retro is reported. The start names no phase.
+// (stands, its caller's sentences), and where a finding goes (findings, selected by its caller:
+// the root architect's for a closed issue or a pull request merged into another issue's branch,
+// report_defect's otherwise), then how the retro is reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, pr *record.PullRequest, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines
 	if pr != nil && pr.Number != 0 {

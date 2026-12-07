@@ -26,7 +26,8 @@ Retro returns no task, for any cause: no `request_backward_move`, no wait for an
 A defect in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with its file and line or command and output.
 So do an unmet requirement, a check that step 1 sends here (its block id in `check`), and work that a news task's approved version makes stale.
 Then finish and complete.
-After your issue's close each goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
+After your issue's close, or where its pull request merged into another issue's branch, each goes instead to the tree's root architect with your other findings, as your task says.
+`DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
 Name each defect in step 5's message.
 
 ## When retro stops
@@ -98,7 +99,7 @@ Send the command and its output to the architect's topic on your `Legion address
    EOF
    ```
 
-   A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs the footer.
+   A Dispatch comment or message never carries the `<!-- legion: … -->` footer; only a pull-request comment or review needs it.
 
 6. **Complete** as `skill://legion-retro/references/pr-body-content.md`, "Completing the retro", says.
 
