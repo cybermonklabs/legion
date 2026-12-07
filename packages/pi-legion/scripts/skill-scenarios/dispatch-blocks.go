@@ -8,7 +8,9 @@
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
 // dispatch-blocks-docs-anchor.go, the form of the version-blocks glue the checkout's declaration
 // of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go or
-// dispatch-blocks-docs-without-version-blocks.go,
+// dispatch-blocks-docs-without-version-blocks.go, the form of the ask-state glue the checkout's
+// declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
+// dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go,
 // dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, and
 // the form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
@@ -23,7 +25,8 @@
 // is refused: dispatch-blocks.ts sends it on every call (DispatchParser), so no call runs under
 // the schema the build embeds for want of one. A document the stand-in holds is
 // `{markdown, ids, asks}`: its stored text, its block ids in document order (heldTree), and the
-// captured ask answers that survive its writes.
+// ask entries its last text answer carried (textAnswer), the captured ask answers that survive
+// its writes among them.
 // A command answers `{text}`, the document it leaves (heldText): its markdown, its ids, its
 // blocks, each block as GET /api/v1/artifacts/{id}/blocks lists it before it writes onto it what
 // the document's rows say of it (docs.SkillScenariosBlocks), at any depth, with its markdown and,
@@ -152,10 +155,11 @@ type request struct {
 }
 
 // document is a document the stand-in holds: its stored text, its block ids in document order,
-// and its captured ask entries, which an upload's parse does not hold in the new tree.
+// and the ask entries it carries (textAnswer), which an upload's parse does not hold in the new
+// tree.
 type document struct {
-	Markdown string   `json:"markdown"`
-	IDs      []string `json:"ids"`
+	Markdown string                   `json:"markdown"`
+	IDs      []string                 `json:"ids"`
 	Asks     []docs.SkillScenariosAsk `json:"asks"`
 }
 
@@ -185,13 +189,13 @@ type block struct {
 }
 
 type text struct {
-	Markdown string    `json:"markdown"`
-	IDs      []string  `json:"ids"`
-	Blocks   []block   `json:"blocks"`
-	Pointers []pointer `json:"pointers"`
-	Asks     []docs.SkillScenariosAsk `json:"asks,omitempty"`
-	Read     *rendering `json:"read,omitempty"`
-	SeparateAsks bool `json:"separateAsks,omitempty"`
+	Markdown     string                   `json:"markdown"`
+	IDs          []string                 `json:"ids"`
+	Blocks       []block                  `json:"blocks"`
+	Pointers     []pointer                `json:"pointers"`
+	Asks         []docs.SkillScenariosAsk `json:"asks,omitempty"`
+	Read         *rendering               `json:"read,omitempty"`
+	SeparateAsks bool                     `json:"separateAsks,omitempty"`
 }
 
 // rendering is the text route's rendering where it differs from the stored tree.
@@ -367,7 +371,10 @@ func blockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // heldText is the text tree leaves: its rendering, the markdown Dispatch stores, its block ids in
 // document order, its blocks as GET /api/v1/artifacts/{id}/blocks lists them, placed in that
 // rendering, before it writes onto each what the document's rows say of it
-// (docs.SkillScenariosBlocks), and its block pointers (pointersOf).
+// (docs.SkillScenariosBlocks), its block pointers (pointersOf), the text route's rendering where
+// it differs from that one, with its blocks placed in it (Read, docs.SkillScenariosServedBlocks),
+// and whether the checkout's text route answers an asks member beside its markdown
+// (SeparateAsks, docs.SkillScenariosSeparateAsks).
 func heldText(tree *pmdoc.Node) (*text, error) {
 	markdown, listed, err := docs.SkillScenariosBlocks(tree)
 	if err != nil {
@@ -552,11 +559,18 @@ func rowsAgree(table *pmdoc.Node, rows []model.BlockTableRow) bool {
 	return true
 }
 
+// textAnswer is the text tree leaves (heldText), with asks, the ask entries the document it was
+// read or written from carries, restored onto their blocks first (docs.SkillScenariosCapturedAsks).
+// Its asks are the entries the next write carries, and where the checkout's text route answers an
+// asks member (docs.SkillScenariosSeparateAsks) they are that member: one entry per ask block of
+// tree, at any depth, in document order, as Dispatch's textAsks answers it, the entry asks holds
+// for the block where it holds one, else the block's id alone, as Dispatch answers a block no ask
+// indexes. The stand-in opens no ask for an ask block a write adds, so it holds no state of one.
+// Where the route answers no such member, they are the entries of asks whose ask block tree still
+// holds.
 func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error) {
 	if len(asks) > 0 {
-		var err error
-		tree, err = docs.SkillScenariosCapturedAsks(tree, asks)
-		if err != nil {
+		if err := docs.SkillScenariosCapturedAsks(tree, asks); err != nil {
 			return answer{}, err
 		}
 	}
@@ -564,17 +578,22 @@ func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error)
 	if err != nil {
 		return answer{}, err
 	}
-	if len(asks) > 0 {
-		byID := make(map[string]docs.SkillScenariosAsk, len(asks))
-		for _, ask := range asks {
-			byID[ask.BlockID] = ask
-		}
-		for _, block := range held.Blocks {
-			if ask, ok := byID[block.ID]; ok && block.Type == "ask" {
-				held.Asks = append(held.Asks, ask)
-			}
-		}
+	byID := make(map[string]docs.SkillScenariosAsk, len(asks))
+	for _, ask := range asks {
+		byID[ask.BlockID] = ask
 	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != "ask" {
+			return true
+		}
+		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		if ask, ok := byID[id]; ok {
+			held.Asks = append(held.Asks, ask)
+		} else if docs.SkillScenariosSeparateAsks {
+			held.Asks = append(held.Asks, docs.SkillScenariosAsk{BlockID: id})
+		}
+		return true
+	})
 	return answer{Text: held}, nil
 }
 

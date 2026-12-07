@@ -29,6 +29,7 @@ import {
   ROLE_NAME_GLUE_SOURCES,
   roleNameGlue,
   VERSION_BLOCKS_GLUE_SOURCES,
+  type VersionBlocksGlue,
   versionBlocksGlue,
 } from "./dispatch-blocks-glue";
 import { repositoryParser } from "./dispatch-fixtures";
@@ -635,10 +636,7 @@ test("the role-name glue's form a module's declaration chooses builds there, and
  *  where `declares`, a VersionBlocks of Dispatch's signature that answers from what it is given,
  *  and holds the version-blocks glue's form `form`, else the one its declaration chooses
  *  (versionBlocksGlue), at the path a build places it, beside a probe that calls that form once. */
-function versionBlocksProbeModule(
-  declares: boolean,
-  form?: (typeof VERSION_BLOCKS_GLUE_SOURCES)[keyof typeof VERSION_BLOCKS_GLUE_SOURCES]["source"]
-): string {
+function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): string {
   const module = fresh();
   const write = (file: string, lines: readonly string[]) => {
     mkdirSync(path.dirname(path.join(module, file)), { recursive: true });

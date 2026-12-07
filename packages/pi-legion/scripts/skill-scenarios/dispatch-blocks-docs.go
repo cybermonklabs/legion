@@ -19,6 +19,15 @@
 // skillScenariosReplaceRefusal and skillScenariosCheckText; the functions here call the last
 // two. A step both forms run alike, refuseGrowth's weigh of a changed rendering, is here
 // (refuseWrittenText).
+//
+// How a commit's docs package keeps an ask's state is the ask-state glue's, the form
+// dispatch-blocks.ts adds beside this file that the checkout's declarations choose:
+// dispatch-blocks-docs-with-ask-attributes.go, for a docs package that writes the state onto the
+// ask block (setAskServerAttributes), or dispatch-blocks-docs-with-node-asks.go, for one that
+// keeps it on the ask's node and serves its text routes an attribute-free tree beside an asks
+// member (keptAskState, servedAskTree). Each defines skillScenariosSetCapturedAsk, which
+// SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
+// calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 
 package docs
 
@@ -43,9 +52,10 @@ type SkillScenariosAsk struct {
 	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
 }
 
-// SkillScenariosCapturedAsks restores the captured asks after their blocks have their captured
-// ids, or the ids an upload carries from the live document, and before the tree is rendered.
-func SkillScenariosCapturedAsks(tree *pmdoc.Node, entries []SkillScenariosAsk) (*pmdoc.Node, error) {
+// SkillScenariosCapturedAsks restores the captured asks onto tree, in place, after their blocks
+// have their captured ids, or the ids an upload carries from the live document, and before the
+// tree is rendered.
+func SkillScenariosCapturedAsks(tree *pmdoc.Node, entries []SkillScenariosAsk) error {
 	type captured struct {
 		ask    model.Ask
 		copied string
@@ -59,7 +69,7 @@ func SkillScenariosCapturedAsks(tree *pmdoc.Node, entries []SkillScenariosAsk) (
 		if entry.AnsweredBy != "" {
 			at, err := time.Parse(time.RFC3339Nano, entry.AnsweredAt)
 			if err != nil {
-				return nil, fmt.Errorf("read captured ask %s answer time: %w", entry.BlockID, err)
+				return fmt.Errorf("read captured ask %s answer time: %w", entry.BlockID, err)
 			}
 			ask.Answer = &model.AskAnswer{User: entry.AnsweredBy, At: at, Text: entry.Answer}
 			if entry.Selected != nil {
@@ -77,7 +87,7 @@ func SkillScenariosCapturedAsks(tree *pmdoc.Node, entries []SkillScenariosAsk) (
 		}
 		return true
 	})
-	return tree, nil
+	return nil
 }
 
 // SkillScenariosServedBlocks renders the text reader's tree only when it differs from the stored

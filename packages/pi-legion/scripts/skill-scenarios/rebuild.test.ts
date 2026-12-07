@@ -28,6 +28,7 @@ import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
 import { captureDispatch, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
+  builtParserCheck,
   capturedAnswer,
   dispatchIssue,
   parserFor,
@@ -126,16 +127,8 @@ function fixture(task = "Decide the next action.") {
     fetches,
     uploads,
     deps: {
-      parser: async (commit: string) => ({
-        commit,
-        built: true,
-        glue: parser.glue,
-        docsGlue: parser.docsGlue,
-        versionBlocksGlue: null,
-        roleNameGlue: null,
-        askGlue: null,
-        firstError: null,
-      }),
+      parser: async (commit: string) =>
+        builtParserCheck(commit, { glue: parser.glue, docsGlue: parser.docsGlue }),
       async fetchCommits(commits: readonly string[], directory: string) {
         fetches.push(commits);
         await mkdir(directory);

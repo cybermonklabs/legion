@@ -96,12 +96,13 @@ export const ROLE_NAME_GLUE_SOURCES = {
   undeclared: "dispatch-blocks-api-without-role-name.go",
 } as const;
 
+/** The source of a form of the role-name glue (ROLE_NAME_GLUE_SOURCES). */
+export type RoleNameGlue = (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES];
+
 /** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api and
  *  model packages declare (parserDeclarations), chooses: the one that calls Dispatch's refusal
  *  where it declares `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
-export function roleNameGlue(
-  declares: ParserDeclarations
-): (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES] {
+export function roleNameGlue(declares: ParserDeclarations): RoleNameGlue {
   return ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"];
 }
 
@@ -125,28 +126,33 @@ export const VERSION_BLOCKS_GLUE_SOURCES = {
   undeclared: { source: "dispatch-blocks-docs-without-version-blocks.go" },
 } as const;
 
+/** The source of a form of the version-blocks glue (VERSION_BLOCKS_GLUE_SOURCES). */
+export type VersionBlocksGlue =
+  (typeof VERSION_BLOCKS_GLUE_SOURCES)[keyof typeof VERSION_BLOCKS_GLUE_SOURCES]["source"];
+
 /** Each declaration of `VersionBlocks` a Go file holds, as a line of it. */
 const VERSION_BLOCKS = /^func VersionBlocks\(.*$/gm;
 
 /**
  * The source of the version-blocks glue's form (VERSION_BLOCKS_GLUE_SOURCES) that `module`, a
- * checkout's envoy module at `commit`, takes: the one that calls VersionBlocks where the Go files of
- * its docs package declare it once, as the form's declaration matches, and the one that reads
- * nothing where they declare none. A module that declares it in another way throws, naming what it
- * declares: a rig error, as a build that fails is, never a form chosen otherwise.
+ * checkout's envoy module at `commit`, whose docs package's code (goSources) is `docs`, takes: the
+ * one that calls VersionBlocks where the Go files of its docs package declare it once, as the
+ * form's declaration matches, and the one that reads nothing where they declare none. A module
+ * that declares it in another way throws, naming what it declares: a rig error, as a build that
+ * fails is, never a form chosen otherwise.
  */
 export function versionBlocksGlue(
   module: string,
-  commit: string
-): (typeof VERSION_BLOCKS_GLUE_SOURCES)[keyof typeof VERSION_BLOCKS_GLUE_SOURCES]["source"] {
-  const docs = path.join(module, "internal", "dispatch", "docs");
-  const declared = goSources(docs).flatMap((source) => source.match(VERSION_BLOCKS) ?? []);
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): VersionBlocksGlue {
+  const declared = docs.flatMap((source) => source.match(VERSION_BLOCKS) ?? []);
   const [only] = declared;
   if (only === undefined) return VERSION_BLOCKS_GLUE_SOURCES.undeclared.source;
   if (declared.length === 1 && VERSION_BLOCKS_GLUE_SOURCES.declared.declaration.test(only))
     return VERSION_BLOCKS_GLUE_SOURCES.declared.source;
   throw new Error(
-    `dispatch-blocks.go does not build against ${module} at ${commit}: no form of its version-blocks glue calls VersionBlocks as ${docs} declares it: ${declared.join("; ")}`
+    `dispatch-blocks.go does not build against ${module} at ${commit}: no form of its version-blocks glue calls VersionBlocks as ${docsPackage(module)} declares it: ${declared.join("; ")}`
   );
 }
 
@@ -169,10 +175,19 @@ export const ASK_GLUE_SOURCES = {
   },
 } as const;
 
-/** Selects a call by its declaration, never by a commit's date or by the captured answer's state. */
-export function askGlue(module: string, commit: string): string {
-  const docs = path.join(module, "internal", "dispatch", "docs");
-  const declared = goSources(docs).flatMap(
+/** The source of a form of the ask-state glue (ASK_GLUE_SOURCES). */
+export type AskGlue = (typeof ASK_GLUE_SOURCES)[keyof typeof ASK_GLUE_SOURCES]["source"];
+
+/** The source of the ask-state glue's form (ASK_GLUE_SOURCES) whose declarations `docs`, the code
+ *  (goSources) of the docs package of `module` at `commit`, all hold, where one form alone
+ *  matches. Selects a call by its declaration, never by a commit's date or by the captured
+ *  answer's state. */
+export function askGlue(
+  module: string,
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): AskGlue {
+  const declared = docs.flatMap(
     (source) =>
       source.match(/^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm) ?? []
   );
@@ -182,12 +197,12 @@ export function askGlue(module: string, commit: string): string {
   const [form] = forms;
   if (form !== undefined && forms.length === 1) return form.source;
   throw new Error(
-    `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its ask-state glue matches what ${docs} declares: ${declared.join("; ") || "it declares none"}`
+    `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its ask-state glue matches what ${docsPackage(module)} declares: ${declared.join("; ") || "it declares none"}`
   );
 }
 
 /** The paths of the program's sources in this checkout, each form of its glue, of its docs glue,
- *  of its version-blocks glue and of its role-name glue among them. */
+ *  of its version-blocks glue, of its role-name glue and of its ask-state glue among them. */
 export const SOURCE_FILES = [
   ...SOURCES.map(([, source]) => source),
   ...Object.values(GLUE_SOURCES).map(({ source }) => source),
@@ -210,6 +225,11 @@ export function glueForm(module: string, commit: string): ParserGlue {
 /** The api package of `module`, a checkout's envoy module. */
 export function apiPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "api");
+}
+
+/** The docs package of `module`, a checkout's envoy module. */
+export function docsPackage(module: string): string {
+  return path.join(module, "internal", "dispatch", "docs");
 }
 
 /** glueForm of `module` at `commit`, whose api package's code (goSources) is `api`. */
@@ -259,23 +279,25 @@ function declaresFunction(sources: readonly string[], name: string): boolean {
 
 /**
  * The form of the docs glue (DOCS_GLUE_SOURCES) that `module`, a checkout's envoy module at
- * `commit`, takes: the one for a docs package that declares every one of DOCS_NAMES where the Go
- * files of its docs package declare them all, and the one for a docs package that declares none
- * where they declare none. A module that declares some of them and not the others matches no form
- * and throws, naming what it declares: a rig error, as a build that fails is, never a form chosen
- * otherwise.
+ * `commit`, whose docs package's code (goSources) is `docs`, takes: the one for a docs package
+ * that declares every one of DOCS_NAMES where the Go files of its docs package declare them all,
+ * and the one for a docs package that declares none where they declare none. A module that
+ * declares some of them and not the others matches no form and throws, naming what it declares: a
+ * rig error, as a build that fails is, never a form chosen otherwise.
  */
-export function docsGlueForm(module: string, commit: string): ParserDocsGlue {
-  const docs = path.join(module, "internal", "dispatch", "docs");
-  const sources = goSources(docs);
-  const declared = DOCS_NAMES.filter((name) => declaresFunction(sources, name));
+export function docsGlueForm(
+  module: string,
+  commit: string,
+  docs: readonly string[] = goSources(docsPackage(module))
+): ParserDocsGlue {
+  const declared = DOCS_NAMES.filter((name) => declaresFunction(docs, name));
   const forms = parserDocsGlue.options.filter(
     (form) => declared.length === (DOCS_GLUE_SOURCES[form].declares ? DOCS_NAMES.length : 0)
   );
   const [form] = forms;
   if (form === undefined || forms.length > 1) {
     throw new Error(
-      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docs} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}, and not ${DOCS_NAMES.filter((name) => !declared.includes(name)).join(", ")}`
+      `dispatch-blocks.go does not build against ${module} at ${commit}: no one form of its docs glue (${parserDocsGlue.options.join(", ")}) matches what ${docsPackage(module)} declares of ${DOCS_NAMES.join(", ")}: ${declared.join(", ")}, and not ${DOCS_NAMES.filter((name) => !declared.includes(name)).join(", ")}`
     );
   }
   return form;

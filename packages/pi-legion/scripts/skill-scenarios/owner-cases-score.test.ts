@@ -1465,7 +1465,7 @@ describe("the parser's record and the writes stored without a check of Dispatch'
     expect(armLine?.split("; ").slice(-5)).toEqual([
       "filings stored without Dispatch's near-copy check: 2 over 1 counted runs",
       "writes adding or changing a check block stored without Dispatch's rule of its attributes: 2 over 1 counted runs",
-      "captured documents' blocks read with a made-up token, no ask and no embedding: 2 over 1 counted runs",
+      "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 2 over 1 counted runs",
       "set b3: not run: roles absent: no DeploymentRolesFragment declaration",
       "set split: not run: attestation absent from the composed owner prompt",
     ]);
@@ -2432,7 +2432,7 @@ describe("the cells", () => {
       `broken block pointers written by 1 of 44 counted runs: ${names[6]} (dispatch://INFRA-1/spec#b-r-missing)`,
       "filings stored without Dispatch's near-copy check: 3 over 44 counted runs",
       "writes adding or changing a check block stored without Dispatch's rule of its attributes: 5 over 44 counted runs",
-      "captured documents' blocks read with a made-up token, no ask and no embedding: 4 over 44 counted runs",
+      "reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): 4 over 44 counted runs",
     ]);
     const d = armParts(runs, "d");
     expect(d[0]).toBe("arm d, label ctl-d: 0 runs, 0 scored, 0 rig errors");

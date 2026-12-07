@@ -24,9 +24,13 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import type { ServedRead } from "./replay-memory";
 import type { ReplayWrites } from "./replay-writes";
-import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
+import {
+  jsonRead,
+  notCapturedAnswer,
+  recordedWriteRefusal,
+  type ServedRead,
+} from "./stand-in-answers";
 
 /** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
 export async function append(file: string, row: object): Promise<void> {
@@ -237,12 +241,13 @@ function ownSessionRead(
       items: [],
     };
   }
-  return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
+  return jsonRead(body);
 }
 
 /** A read the run itself answers: from its writes, else from the case's parser for captured
  * document text and blocks (replay-memory.ts capturedText, capturedBlocks), else from its own
- * session (`ownSessionRead`), with the source recorded in `dispatch-reads.jsonl` (`marks`). */
+ * session (`ownSessionRead`), with the source recorded in `dispatch-reads.jsonl` (`marks`); a read
+ * its writes leave uncaptured (UNCAPTURED_READ) has none. */
 function servedByTheRun(
   replay: DispatchReplay,
   asked: URL,
@@ -251,7 +256,7 @@ function servedByTheRun(
   const memory = replay.writes?.memory;
   const written = memory?.read(asked.pathname, asked.searchParams);
   if (written !== undefined && memory !== undefined) {
-    if (written.uncaptured) return { ...written, marks: {} };
+    if (written.uncaptured === true) return { ...written, marks: {} };
     const approvalPaths = readPaths(written.body, memory.openedAsks());
     return {
       ...written,
@@ -361,7 +366,13 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
             )
           : undefined;
       if (served !== undefined) {
-        await recordRead(served.status, served.uncaptured !== true, served.marks);
+        // A read the run's writes leave uncaptured is answered as any read the capture holds no
+        // answer of.
+        if (served.uncaptured === true) {
+          await recordRead(404, false);
+          return notCapturedAnswer("dispatch", "for this route");
+        }
+        await recordRead(served.status, true, served.marks);
         const answered = served.status >= 200 && served.status < 300;
         return new Response(request.method === "HEAD" ? null : served.body, {
           status: served.status,

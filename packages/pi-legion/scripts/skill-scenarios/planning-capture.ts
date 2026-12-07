@@ -1,7 +1,8 @@
 /**
  * What the stage (rebuild.ts `rebuild`) captures of a planning case beside the case's own reads,
  * and the plans read it serves at the case's time: the fixed reads every owner may make before its
- * first plan, followed through the answers captured so far (`planningReads`); the captured answers
+ * first plan, followed through the answers captured so far, with the companion reads of each issue
+ * and document the case's reads and those answers name (`caseWorldReads`); the captured answers
  * a run's judge input quotes (`capturedReads`); and a plans read's answer as Dispatch would have
  * given it at the case's time (`plansAtTheCut`). Dispatch's answer that is no read at the case's
  * time refuses the case (`DispatchRefusal`).
@@ -110,6 +111,14 @@ const EventsPage = z.array(
   z.looseObject({ type: z.string(), issue_key: z.string().nullish(), payload: z.unknown() })
 );
 
+/** The body of `read` as JSON, where Dispatch answered it 200 with a UTF-8 body; undefined for no
+ *  read, another status or a body kept in base64. */
+function capturedBody(read: CapturedRead | undefined): unknown {
+  return read !== undefined && read.status === 200 && "body" in read
+    ? parsedJson(read.body)
+    : undefined;
+}
+
 /** The body of the issue read of `route`, or the refusal of a read that holds no issue at the
  * case's time. */
 export function issueBodyOf(route: string, read: CapturedRead | undefined): string {
@@ -127,8 +136,7 @@ export function issueBodyOf(route: string, read: CapturedRead | undefined): stri
  * id, an issue's message under its issue. A message of no issue is read through a session, which
  * no issue read names, so it is not read. */
 function carriedBodyReads(read: CapturedRead | undefined): string[] {
-  if (read === undefined || read.status !== 200 || !("body" in read)) return [];
-  const events = EventsPage.safeParse(parsedJson(read.body));
+  const events = EventsPage.safeParse(capturedBody(read));
   if (!events.success) return [];
   return events.data.flatMap((event) => {
     if (!bodyWasCut(event.payload)) return [];
@@ -145,7 +153,7 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  * The fixed reads of a planning case (dispatch-capture.ts `FollowReads`): what every owner may read
  * before its first plan, at the case's cut, for each planned issue, for each issue its turn wrote
  * to and for the owner's issue (caseKeys), each path as the dispatch CLI of this repository sends
- * it, from the answers captured so far.
+ * it, from the answers captured so far, by path (`byPath`).
  *
  * - `dispatch read --issue <KEY>` at a cut (`readCommand`, envoy-client's dispatch-commands/read.ts):
  *   the issue, the page of its newest DEFAULT_ISSUE_READ_EVENTS events (`DispatchClient.read`), and
@@ -157,7 +165,7 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  *   (`docReadCommand`, dispatch-commands/documents.ts): beside the issue and its comments, a
  *   document's text (`docRead`) and its text with its blocks (`docReadWithBlocks`, which
  *   `--blocks` reads), whose block ids the replay names the document's blocks by
- *   (replay-memory.ts `capturedParsed`), or the latest version of a file or a picture
+ *   (replay-document-reads.ts `capturedParsed`), or the latest version of a file or a picture
  *   (`readUploadedFile`);
  * - `dispatch plans --project <PROJECT>` (`plansCommand`), its project the issue key's;
  * - for a planned issue and an issue the turn wrote to, the documents list `dispatch artifact
@@ -169,8 +177,7 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
  * reads is captured: the run serves them from the agent's own filing. An issue read of the walk
  * that holds no issue at the cut refuses the case, as the case's own issue read does.
  */
-export function planningReads(input: RebuildCase, answers: readonly CapturedRead[]): string[] {
-  const byPath = new Map(answers.map((read) => [read.path, read]));
+function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedRead>): string[] {
   const paths: string[] = [];
   // The issue as captured, or undefined while its read is not captured yet.
   const issueReads = (key: string): FollowedIssue | undefined => {
@@ -226,9 +233,25 @@ export function planningReads(input: RebuildCase, answers: readonly CapturedRead
 /** Fixed planning reads plus the two companion reads for identities already named by a case's
  *  reads. No identity list is fetched and no linked object is followed for this closure. */
 export function caseWorldReads(input: RebuildCase, answers: readonly CapturedRead[]): string[] {
-  const paths = input.world.moment === "planning" ? planningReads(input, answers) : [];
-  const filed = filedPlans(input);
   const byPath = new Map(answers.map((read) => [read.path, read]));
+  const paths = planningReads(input, byPath);
+  const filed = filedPlans(input);
+  const captured = (path: string) => capturedBody(byPath.get(path));
+  // Whether the captured reads hold artifact `id` as a document, by its id.
+  const documents = new Map<string, boolean>();
+  const capturedDocument = (id: string) => {
+    let known = documents.get(id);
+    if (known === undefined) {
+      known =
+        capturedArtifact(
+          byPath.keys(),
+          captured,
+          (artifact) => artifact.id === id && artifact.kind === "doc"
+        ) !== undefined;
+      documents.set(id, known);
+    }
+    return known;
+  };
   for (const route of new Set([...input.dispatchReads, ...byPath.keys()])) {
     const [api, v1, kind, id, sub] = goPathSegments(route.split("?")[0] ?? "") ?? [];
     if (api !== "api" || v1 !== "v1" || id === undefined) continue;
@@ -244,17 +267,7 @@ export function caseWorldReads(input: RebuildCase, answers: readonly CapturedRea
       sub === "text" ||
       sub === "blocks" ||
       (sub === undefined && isJson(body) && body.kind === "doc") ||
-      (sub === "versions" &&
-        capturedArtifact(
-          byPath.keys(),
-          (path) => {
-            const captured = byPath.get(path);
-            return captured?.status === 200 && "body" in captured
-              ? parsedJson(captured.body)
-              : undefined;
-          },
-          (artifact) => artifact.id === id && artifact.kind === "doc"
-        ) !== undefined);
+      (sub === "versions" && capturedDocument(id));
     if (document) {
       paths.push(cliRoute(["api", "v1", "artifacts", id, "text"], { blocks: true }));
     }
@@ -279,8 +292,7 @@ export function capturedReads(staged: StagedCase): CapturedRead[] {
   const parentOf = (key: string): string | undefined => {
     const route = cliRoute(["api", "v1", "issues", key]);
     const read = staged.dispatch.find((each) => each.path === route);
-    if (read === undefined || read.status !== 200 || !("body" in read)) return undefined;
-    return IssueParent.safeParse(parsedJson(read.body)).data?.parent ?? undefined;
+    return IssueParent.safeParse(capturedBody(read)).data?.parent ?? undefined;
   };
   const { planned, owner } = caseKeys(staged);
   const keys = new Set([...planned, owner]);

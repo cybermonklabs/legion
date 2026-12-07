@@ -12,9 +12,9 @@ import type { MetPaths } from "./approval-paths";
 import { brokenPointers } from "./block-pointers";
 import { type CaseBlockSchema, stagedBlockSchema } from "./block-schema";
 import {
-  capturedApprovalAsks,
   capturedArtifact,
   capturedAskKnown,
+  capturedAsks,
   capturedCommentKnown,
 } from "./captured-lookups";
 import {
@@ -40,6 +40,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type CapturedParse, parsedText, ReplayDocumentReads } from "./replay-document-reads";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
+import { jsonRead, type ServedRead } from "./stand-in-answers";
 import { NotCaptured } from "./write-route";
 
 /** What a case gives its answered writes beside its capture. */
@@ -50,16 +51,6 @@ export type AnsweredWorld = {
   readonly filed?: readonly string[];
   /** Keys no issue holds, for each filing past `filed`. */
   readonly spareKeys?: readonly string[];
-};
-
-/** A read the run itself answers; `uncaptured` where the run's writes changed its captured answer
- *  and the run's memory cannot answer it as Dispatch does, which the stand-in answers and logs as a
- *  read the capture holds no answer of (issue-asks.ts). */
-export type ServedRead = {
-  readonly status: number;
-  readonly contentType: string;
-  readonly body: string | Uint8Array;
-  readonly uncaptured?: true;
 };
 
 /** A version of a document the run holds. */
@@ -124,23 +115,25 @@ export class RunMemory {
 
   constructor(reads: readonly CapturedRead[], world: AnsweredWorld, build: DispatchBlocks) {
     this.#byPath = new Map(reads.map((read) => [read.path, read]));
-    this.#capturedApprovalAsks = capturedApprovalAsks(this.#byPath.keys(), (path) =>
-      this.#captured(path)
+    const asks = capturedAsks(this.#byPath.keys(), (path) => this.#captured(path));
+    this.#capturedApprovalAsks = asks.filter(
+      (ask) => ask.kind === "approval" && ask.state === "open"
     );
     this.#schema = stagedBlockSchema(reads);
     this.#parser = build.under(this.#schema.staged);
     this.#at = Date.parse(world.at);
     this.#filed = [...(world.filed ?? [])];
     this.#spares = [...(world.spareKeys ?? [])];
-    this.#documentReads = new ReplayDocumentReads(
-      this.#byPath,
-      this.#parser,
-      this.#documents,
-      this.#issues,
-      (path) => this.#captured(path),
-      (key, document) => this.#pointedNamed(key, document),
-      (match, key) => this.capturedArtifact(match, key)
-    );
+    this.#documentReads = new ReplayDocumentReads({
+      byPath: this.#byPath,
+      parser: this.#parser,
+      documents: this.#documents,
+      issues: this.#issues,
+      asks,
+      captured: (path) => this.#captured(path),
+      pointedNamed: (key, document) => this.#pointedNamed(key, document),
+      capturedArtifact: (match, key) => this.capturedArtifact(match, key),
+    });
   }
 
   /** The case's parser under its block schema, shared with the write routes. */
@@ -768,11 +761,6 @@ export class RunMemory {
     if (segments === undefined) return undefined;
     const [api, v1, kind, id, sub, name, part, ...rest] = segments;
     if (api !== "api" || v1 !== "v1" || id === undefined || rest.length > 0) return undefined;
-    const json = (body: unknown, status = 200): ServedRead => ({
-      status,
-      contentType: "application/json",
-      body: JSON.stringify(body),
-    });
     if (kind === "issues") {
       const state = this.#issues.get(id);
       const filed = state?.filed !== undefined;
@@ -781,7 +769,7 @@ export class RunMemory {
           return undefined;
         }
         const issue = this.#issue(id);
-        return issue === undefined ? undefined : json(issue);
+        return issue === undefined ? undefined : jsonRead(issue);
       }
       if (sub === "artifacts" && name !== undefined) {
         const doc = this.heldNamed(
@@ -790,56 +778,56 @@ export class RunMemory {
         );
         if (doc === undefined) {
           return filed && (part === undefined || part === "text")
-            ? json(
+            ? jsonRead(
                 { code: "ARTIFACT_NOT_FOUND", error: `issue ${id} has no document ${name}` },
                 404
               )
             : undefined;
         }
-        if (part === undefined) return json(this.#artifact(doc));
-        if (part === "text") return this.#text(doc, query);
+        if (part === undefined) return jsonRead(this.#artifact(doc));
+        if (part === "text") return this.#documentReads.text(doc, query);
         return undefined;
       }
       if (part !== undefined || name !== undefined) return undefined;
       if (sub === "comments") {
         if (query.size > 0) return undefined;
-        if (filed) return json(state.comments);
+        if (filed) return jsonRead(state.comments);
         const captured = this.#captured(`/api/v1/issues/${id}/comments`);
         return state !== undefined && state.comments.length > 0
-          ? json([...(Array.isArray(captured) ? captured : []), ...state.comments])
+          ? jsonRead([...(Array.isArray(captured) ? captured : []), ...state.comments])
           : undefined;
       }
       if (sub === "artifacts") {
-        if (filed) return json(this.#withHeld(id, []));
+        if (filed) return jsonRead(this.#withHeld(id, []));
         const captured = this.#captured(`/api/v1/issues/${id}/artifacts`);
         return state !== undefined && state.documents.length > 0 && Array.isArray(captured)
-          ? json(this.#withHeld(id, captured.filter(isJson)))
+          ? jsonRead(this.#withHeld(id, captured.filter(isJson)))
           : undefined;
       }
       if (sub === "asks")
         return issueAsksRead(state, this.#captured(`/api/v1/issues/${id}/asks`), query);
       if (!filed) return undefined;
-      if (sub === "handoffs") return json([]);
+      if (sub === "handoffs") return jsonRead([]);
       if (sub === "messages") {
         if (query.size > 0) return undefined;
-        return json(state.messages.map((message) => ({ message, replies: [] })));
+        return jsonRead(state.messages.map((message) => ({ message, replies: [] })));
       }
       if (sub === "events") {
         // A filed issue's events list holds nothing here, so each query its route reads lists
         // nothing either; one the route refuses is answered with its refusal, by its own read.
         const refused = query.size === 0 ? undefined : this.#parser.eventQuery(query.toString());
-        return refused === undefined ? json([]) : json(refused.body, refused.status);
+        return refused === undefined ? jsonRead([]) : jsonRead(refused.body, refused.status);
       }
       return undefined;
     }
     if (kind === "artifacts") {
       const doc = this.#documents.get(id);
       if (doc === undefined) return undefined;
-      if (sub === undefined && query.size === 0) return json(this.#artifact(doc));
-      if (sub === "text" && name === undefined) return this.#text(doc, query);
+      if (sub === undefined && query.size === 0) return jsonRead(this.#artifact(doc));
+      if (sub === "text" && name === undefined) return this.#documentReads.text(doc, query);
       if (sub === "blocks" && name === undefined && query.size === 0) {
-        const blocks = this.#blocksOf(id, doc.text);
-        return blocks === undefined ? undefined : json(blocks);
+        const blocks = this.#documentReads.blocksOf(id, doc.text);
+        return blocks === undefined ? undefined : jsonRead(blocks);
       }
       if (sub === "versions" && name !== undefined && part === undefined) {
         const version = doc.versions.find((entry) => String(entry.number) === name);
@@ -851,7 +839,7 @@ export class RunMemory {
       const comments = [...this.#issues.values()].flatMap((state) => state.comments);
       const comment = comments.find((entry) => entry.id === id);
       if (comment === undefined) return undefined;
-      return json({
+      return jsonRead({
         comment: { ...comment, ...this.#anchorPosition(comment) },
         replies: comments.filter((entry) => entry.reply_to === id),
       });
@@ -883,13 +871,6 @@ export class RunMemory {
     return this.#documentReads.capturedBlocks(pathname, query);
   }
 
-  #blocksOf(
-    id: string,
-    text: Pick<ParsedText, "blocks"> | ParserRefusal | undefined
-  ): Json[] | undefined {
-    return this.#documentReads.blocksOf(id, text);
-  }
-
   /** One version of a document as GET /api/v1/artifacts/{id}/versions/{number} answers it with
    *  `query`, of which that route reads `download` and `blocks`, each only as `true`
    *  (api/artifacts.go getArtifactVersion, serveArtifactVersion): a file's bytes, or a text's
@@ -912,29 +893,15 @@ export class RunMemory {
     if (version.markdown === undefined) return undefined;
     const read =
       query.get("blocks") === "true" ? this.#parser.versionBlocks(version.markdown) : undefined;
-    if (read !== undefined && isRefusal(read)) {
-      return {
-        status: read.status,
-        contentType: "application/json",
-        body: JSON.stringify(read.body),
-      };
-    }
+    if (read !== undefined && isRefusal(read)) return jsonRead(read.body, read.status);
     const markdown = read?.markdown ?? version.markdown;
-    return {
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ...version.listed,
-        markdown,
-        sha256: hex(markdown),
-        ...(read === undefined
-          ? {}
-          : { size: Buffer.byteLength(markdown, "utf8"), blocks: read.blocks }),
-      }),
-    };
-  }
-
-  #text(doc: HeldDocument, query: URLSearchParams): ServedRead | undefined {
-    return this.#documentReads.text(doc, query);
+    return jsonRead({
+      ...version.listed,
+      markdown,
+      sha256: hex(markdown),
+      ...(read === undefined
+        ? {}
+        : { size: Buffer.byteLength(markdown, "utf8"), blocks: read.blocks }),
+    });
   }
 }

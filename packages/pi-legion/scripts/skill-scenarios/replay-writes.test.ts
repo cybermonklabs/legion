@@ -528,12 +528,18 @@ test("an issue asks read keeps the capture and the run's own approval asks, or a
     .trim()
     .split("\n")
     .map((line) => DispatchReadLine.parse(JSON.parse(line)));
-  expect(lines[0]).toMatchObject({ captured: true, status: 200 });
+  expect(lines.map(({ status, captured, from }) => [status, captured, from])).toEqual([
+    [200, true, undefined],
+    [200, true, "writes"],
+    [200, true, "writes"],
+    [200, true, "writes"],
+    [200, true, "writes"],
+    [404, false, undefined],
+    [404, false, undefined],
+    [404, false, undefined],
+    [404, false, undefined],
+  ]);
   expect(lines[0]).not.toHaveProperty("from");
-  expect(lines.slice(1, 5).every((line) => line.from === "writes" && line.captured)).toBe(true);
-  expect(
-    lines.slice(5).every((line) => line.status === 404 && !line.captured && line.from === undefined)
-  ).toBe(true);
 
   const absent = replay(capture, { at });
   await send(absent, "POST", "/api/v1/artifacts/art-21/approval-requests", {

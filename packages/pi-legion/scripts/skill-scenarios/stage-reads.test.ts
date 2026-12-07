@@ -7,7 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Server } from "bun";
 import { z } from "zod";
 import { captureDispatch } from "./dispatch-capture";
-import { dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
@@ -121,16 +121,7 @@ async function stage(dispatchReads: string[] = []) {
       HOME: directory,
     },
     {
-      parser: async (commit) => ({
-        commit,
-        built: true,
-        glue: null,
-        docsGlue: null,
-        versionBlocksGlue: null,
-        roleNameGlue: null,
-        askGlue: null,
-        firstError: null,
-      }),
+      parser: async (commit) => builtParserCheck(commit),
       fetchCommits: async (_commits, repository) => {
         await mkdir(repository);
       },

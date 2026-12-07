@@ -231,10 +231,9 @@ function read(writes: ReplayWrites, route: string) {
 // Catches a captured answer omitted before the first render or lost by an edit's tree rebuild.
 test("a captured answered ask survives edits with the served commit's own rendering", async () => {
   const { writes } = fixture();
+  const initial = oracleText(markdown).markdown;
   for (const suffix of ["", "?blocks=true"]) {
-    expect(read(writes, `/api/v1/artifacts/art-21/text${suffix}`).markdown).toBe(
-      oracleText(markdown).markdown
-    );
+    expect(read(writes, `/api/v1/artifacts/art-21/text${suffix}`).markdown).toBe(initial);
   }
   for (const addition of ["First addition.", "Second addition."]) {
     const result = await send(writes, "POST", "/api/v1/artifacts/art-21/edits", {
@@ -244,13 +243,12 @@ test("a captured answered ask survives edits with the served commit's own render
     expect([result.status, result.body.changed]).toEqual([200, true]);
     const text = read(writes, "/api/v1/artifacts/art-21/text?blocks=true");
     expect(text).not.toHaveProperty("asks");
-    expect(text.markdown).toBe(oracleText(text.markdown).markdown);
+    const oracle = oracleText(text.markdown);
+    expect(text.markdown).toBe(oracle.markdown);
     expect(text.markdown).toContain('state="answered"');
     expect(text.markdown).toContain('answer="Use the early train."');
     const ask = text.blocks.find((block: { id: string }) => block.id === blockID);
-    expect(ask.attributes).toEqual(
-      oracleText(text.markdown).blocks.find((block) => block.id === blockID)?.attributes
-    );
+    expect(ask.attributes).toEqual(oracle.blocks.find((block) => block.id === blockID)?.attributes);
   }
 });
 
@@ -365,8 +363,8 @@ test("captured ask state is applied after the listing assigns the block ids", ()
   expect(empty.markdown).toBe(plain.markdown);
 });
 
-// Catches positional naming when a captured listing is incomplete or disagrees in type. These
-// rows retain the exact-range behavior used before full-list correspondence.
+// Catches positional naming when a captured listing is incomplete or disagrees in type: such a
+// listing names a block only where a listed block has its type and its exact range.
 test("a missing or differently typed listed block retains the sparse range fallback", () => {
   const build = servedBuild().build;
   const parser = build.under(JSON.parse(build.embeddedSchema()));
@@ -402,13 +400,14 @@ test("uploads over a captured document retain the served ask answer through repe
     });
     expect(uploaded.status).toBe(201);
     const text = read(writes, "/api/v1/artifacts/art-21/text");
-    expect(text.markdown).toBe(oracleText(expected).markdown);
+    const oracle = oracleText(expected);
+    expect(text.markdown).toBe(oracle.markdown);
     expect(text.markdown).toContain('state="answered"');
     expect(
       read(writes, "/api/v1/artifacts/art-21/blocks").find(
         (block: { id: string }) => block.id === blockID
       ).attributes
-    ).toEqual(oracleText(expected).blocks.find((block) => block.id === blockID)?.attributes);
+    ).toEqual(oracle.blocks.find((block) => block.id === blockID)?.attributes);
   }
 });
 
@@ -462,6 +461,33 @@ test("node-only served builds retain captured text asks through edits and upload
   });
   expect(dropped.status).toBe(200);
   expect(read(writes, textPath)).not.toHaveProperty("asks");
+});
+
+// Catches a text read's asks member listing only the ask blocks the capture answered, where
+// Dispatch's lists every ask block of the text in document order, one no ask indexes by its id
+// alone.
+test("a node-asks build's text read lists each ask block in document order, one the run added by its id alone", async () => {
+  const { writes } = fixture(repositoryParser());
+  const added = `:::ask{#a-added urgency="med" multiple="false"}
+Ship the docs too?
+
+- Yes: With the code.
+- No: After it.
+:::
+`;
+  const upload = await send(writes, "POST", "/api/v1/issues/DEMO-21/artifacts", {
+    name: "spec.md",
+    content: `${markdown}\n${added}`,
+    actor,
+  });
+  expect(upload.status).toBe(201);
+  for (const route of [
+    "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-21/text?blocks=true",
+    "/api/v1/issues/DEMO-21/artifacts/spec/text",
+  ]) {
+    expect([route, read(writes, route).asks]).toEqual([route, [answered, { block_id: "a-added" }]]);
+  }
 });
 
 // Catches asks anchored to blocks being hard-coded to zero, double-counted across reads, or
@@ -528,6 +554,7 @@ test("the replay serves restored captured text before the first write", async ()
     },
   });
   try {
+    const initial = oracleText(markdown).markdown;
     for (const path of [
       "/api/v1/artifacts/art-21/text?blocks=true",
       "/api/v1/issues/DEMO-21/artifacts/spec/text",
@@ -536,7 +563,7 @@ test("the replay serves restored captured text before the first write", async ()
       const response = await fetch(new URL(path, server.url));
       expect(response.status).toBe(200);
       const text = (await response.json()) as { markdown: string };
-      expect(text.markdown).toBe(oracleText(markdown).markdown);
+      expect(text.markdown).toBe(initial);
     }
   } finally {
     await server.stop(true);

@@ -1,51 +1,67 @@
-/** A disposable build of the parser a replay would build, shared by staging and the commit census. */
+/** A disposable build of the parser a replay would build, shared by staging and by the CLI's
+ *  `rebuild.ts parser`. */
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Checkout, checkoutFrom } from "./case-patch";
-import { buildDispatchBlocks } from "./dispatch-blocks";
+import { buildDispatchBlocks, ParserBuildFailed } from "./dispatch-blocks";
 import {
+  type AskGlue,
+  apiPackage,
   askGlue,
+  declarationsOf,
   docsGlueForm,
-  glueForm,
-  parserDeclarations,
+  docsPackage,
+  glueOf,
+  goSources,
+  type RoleNameGlue,
   roleNameGlue,
+  type VersionBlocksGlue,
   versionBlocksGlue,
 } from "./dispatch-blocks-glue";
 import { commitId } from "./record-values";
 import type { ParserDocsGlue, ParserGlue } from "./scored-runs-contracts";
 
-export type ParserBuildCheck = {
-  commit: string;
-  built: boolean;
+/** The forms of the parser's glues a check selected, each null where it selected none before a
+ *  failure. */
+export type ParserBuildForms = {
   glue: ParserGlue | null;
   docsGlue: ParserDocsGlue | null;
-  versionBlocksGlue: string | null;
-  roleNameGlue: string | null;
-  askGlue: string | null;
-  firstError: string | null;
+  versionBlocksGlue: VersionBlocksGlue | null;
+  roleNameGlue: RoleNameGlue | null;
+  askGlue: AskGlue | null;
 };
 
-/** The first diagnostic, not Go's package heading or module-download progress. */
-function firstError(error: unknown, buildPrefix: string): string {
+/** A check of the parser's build at `commit`: the forms it selected, and whether the build
+ *  succeeded, with its first diagnostic where it did not. */
+export type ParserBuildCheck = { commit: string } & (
+  | ({ built: true } & ParserBuildForms & { firstError: null })
+  | ({ built: false } & ParserBuildForms & { firstError: string })
+);
+
+/** The first diagnostic, not Go's package heading or module-download progress: of the compiler's
+ *  output for a build Go refused (ParserBuildFailed), else of the error's message; else the
+ *  message's first line, else "parser build failed". */
+function firstError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  const diagnostic = message.startsWith(buildPrefix) ? message.slice(buildPrefix.length) : message;
+  const diagnostic = error instanceof ParserBuildFailed ? error.stderr : message;
   return (
     diagnostic
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find(
         (line) => line !== "" && !line.startsWith("# ") && !line.startsWith("go: downloading ")
-      ) ??
-    message.split(/\r?\n/)[0] ??
+      ) ||
+    message.split(/\r?\n/)[0] ||
     "parser build failed"
   );
 }
 
 /**
  * Builds this program against `commit` in a fresh checkout, with the same selectors and builder
- * as a replay. No binary is kept or handed to a run. A checkout failure throws; a selection or
- * build failure returns the forms selected before it and its first diagnostic.
+ * as a replay, reading the checkout's api and docs packages' code once each. No binary is kept or
+ * handed to a run. A checkout failure throws; a selection or build failure returns the forms
+ * selected before it and its first diagnostic.
  */
 export async function checkParserBuild(
   commit: string,
@@ -56,35 +72,30 @@ export async function checkParserBuild(
 ): Promise<ParserBuildCheck> {
   commitId.parse(commit);
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-parser-check-"));
-  const result: ParserBuildCheck = {
-    commit,
-    built: false,
+  const forms: ParserBuildForms = {
     glue: null,
     docsGlue: null,
     versionBlocksGlue: null,
     roleNameGlue: null,
     askGlue: null,
-    firstError: null,
   };
   try {
     const directory = path.join(scratch, "checkout");
     await checkout(commit, directory);
     const module = path.join(directory, "packages", "envoy");
     try {
-      result.glue = glueForm(module, commit);
-      result.docsGlue = docsGlueForm(module, commit);
-      result.versionBlocksGlue = versionBlocksGlue(module, commit);
-      result.roleNameGlue = roleNameGlue(parserDeclarations(module));
-      result.askGlue = askGlue(module, commit);
+      const api = goSources(apiPackage(module));
+      forms.glue = glueOf(module, commit, api);
+      const docs = goSources(docsPackage(module));
+      forms.docsGlue = docsGlueForm(module, commit, docs);
+      forms.versionBlocksGlue = versionBlocksGlue(module, commit, docs);
+      forms.roleNameGlue = roleNameGlue(declarationsOf(module, api));
+      forms.askGlue = askGlue(module, commit, docs);
       build(module, commit, path.join(scratch, "dispatch-blocks"));
-      result.built = true;
+      return { commit, built: true, ...forms, firstError: null };
     } catch (error) {
-      result.firstError = firstError(
-        error,
-        `dispatch-blocks.go does not build against ${module} at ${commit} with the glue's form ${result.glue} and the docs glue's form ${result.docsGlue}: `
-      );
+      return { commit, built: false, ...forms, firstError: firstError(error) };
     }
-    return result;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

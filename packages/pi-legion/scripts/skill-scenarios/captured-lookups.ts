@@ -157,10 +157,3 @@ export function capturedAsks(paths: Iterable<string>, captured: CapturedLookup):
   }
   return [...asks.values()];
 }
-
-/** Captured open approval asks. */
-export function capturedApprovalAsks(paths: Iterable<string>, captured: CapturedLookup): Json[] {
-  return capturedAsks(paths, captured).filter(
-    (ask) => ask.kind === "approval" && ask.state === "open"
-  );
-}

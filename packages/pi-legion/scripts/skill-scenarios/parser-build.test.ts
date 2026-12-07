@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { access, mkdir, readFile, symlink } from "node:fs/promises";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { DispatchBlocks, ENVOY_MODULE } from "./dispatch-blocks";
+import { DispatchBlocks, ENVOY_MODULE, ParserBuildFailed } from "./dispatch-blocks";
 import { docsGlueForm, glueForm, parserDeclarations } from "./dispatch-blocks-glue";
 import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import { rebuild } from "./rebuild";
@@ -49,8 +49,12 @@ test("the stage refuses an unbuildable parser at the run's commit and records it
         checkout,
         build(module, builtAt, binary) {
           binaries.push(binary);
-          throw new Error(
-            `dispatch-blocks.go does not build against ${module} at ${builtAt} with the glue's form ${glueForm(module, builtAt)} and the docs glue's form ${docsGlueForm(module, builtAt)}: # example/docs\n${diagnostic}\nsecond compiler error`
+          throw new ParserBuildFailed(
+            module,
+            builtAt,
+            glueForm(module, builtAt),
+            docsGlueForm(module, builtAt),
+            `# example/docs\n${diagnostic}\nsecond compiler error`
           );
         },
       });

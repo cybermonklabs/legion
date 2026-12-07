@@ -268,18 +268,18 @@ export async function rebuild(
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
+    const served = servedCommit(input.world);
     if (input.world.writes === "answered") {
-      const commit = servedCommit(input.world) ?? input.commit;
+      const commit = served ?? input.commit;
       const parser = await deps.parser(commit);
       if (!parser.built) {
-        const reason = parser.firstError ?? "parser build failed";
+        const reason = parser.firstError;
         await record({ event: "parser", result: "refused", commit, reason });
         throw new Error(`case ${input.id} parser does not build at ${commit}: ${reason}`);
       }
     }
     // The case's commit, the pull's base and the commit Dispatch served, each where the world names
     // it and each once.
-    const served = servedCommit(input.world);
     const commits = [
       ...new Set([
         input.commit,
@@ -642,10 +642,11 @@ export function keptParsers(directory: string): CaseParser {
  * parser is built, or else the case's commit, in its checkout before the patch changes it; or the
  * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
  * default in KEPT_PARSERS): a commit the program does not build against, one where no form of its
- * glue or of its docs glue matches what the commit declares among them, fails the run with the
- * build's error, and a parser that names another commit than the one asked for, wherever `parse`
- * took it from (a build kept, SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming
- * both before the owner starts, a rig error, never a fall back to another commit's parser.
+ * glue, of its docs glue, of its version-blocks glue or of its ask-state glue matches what the
+ * commit declares among them, fails the run with the build's error, and a parser that names
+ * another commit than the one asked for, wherever `parse` took it from (a build kept,
+ * SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming both before the owner starts, a
+ * rig error, never a fall back to another commit's parser.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
  * as `glue`, the form of its docs glue as `docsGlue` and what that commit's api and model packages
  * declare (ParserDeclarations) as `declares` (ParserBuilt), which the run answers too (undefined

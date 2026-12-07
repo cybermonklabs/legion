@@ -4,9 +4,8 @@
  * captured list with the asks the run opened, or not captured where the stand-in cannot answer
  * the read as Dispatch does (`issueAsksRead`).
  */
-import type { ServedRead } from "./replay-memory";
 import { isJson, type Json } from "./replay-values";
-import { notCapturedBody } from "./stand-in-answers";
+import { jsonRead, type ServedRead, UNCAPTURED_READ } from "./stand-in-answers";
 
 /** What the run wrote of one issue, as far as its asks list reads it: the issue a filing made, the
  *  asks the run opened on it, each as Dispatch stores it (model.Ask), and its comments. */
@@ -19,16 +18,6 @@ type WrittenIssue = {
 /** The values of `state` the route filters by, `all` where it names none (api/asks.go
  *  parseAskListState). */
 const ASK_STATES: readonly string[] = ["all", "open", "answered"];
-
-/** The answer of a read whose captured answer the run's writes changed and that the run's memory
- *  cannot answer as Dispatch does: the stand-in answers and logs it as a read the capture holds no
- *  answer of. */
-const UNCAPTURED: ServedRead = {
-  status: 404,
-  contentType: "application/json",
-  body: JSON.stringify(notCapturedBody("dispatch", "for this route")),
-  uncaptured: true,
-};
 
 /**
  * Leaves an untouched issue's answer to the capture. Otherwise lists the captured rows followed
@@ -56,14 +45,10 @@ export function issueAsksRead(
     !ASK_STATES.includes(state) ||
     [...query.keys()].some((name) => name !== "state")
   )
-    return UNCAPTURED;
+    return UNCAPTURED_READ;
   const rows: Json[] = [
     ...captured.filter(isJson),
     ...written.asks.map((ask) => ({ ...ask, last_reply: null })),
   ];
-  return {
-    status: 200,
-    contentType: "application/json",
-    body: JSON.stringify(state === "all" ? rows : rows.filter((row) => row.state === state)),
-  };
+  return jsonRead(state === "all" ? rows : rows.filter((row) => row.state === state));
 }
