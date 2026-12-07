@@ -54,13 +54,13 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import {
   alice,
   BODY,
   commentA,
   commentB,
-  commentThreadPage,
   expectedBack,
   HELD,
   type Held,

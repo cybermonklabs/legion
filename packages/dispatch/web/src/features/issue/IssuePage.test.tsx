@@ -11,7 +11,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
   type FakeDocumentRuntime,
@@ -241,7 +241,7 @@ function stubIssuePage(
   api.listIssueAsks = async () => [];
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
-  api.listCommentThreads = async () => ({ before: null, remaining: 0, threads: [] });
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;

@@ -88,7 +88,7 @@ export function useMarkThreadRead({
   const subscribed = !useContext(ReferenceReadsHeld);
   // The routes need the `person` scope, which a signed-in browser holds; any other principal
   // never asks, so never cycles on a 403.
-  const human = useIsHuman(freshness, { subscribed });
+  const human = useIsHuman({ freshness, subscribed });
   const watching = enabled && human && owner !== undefined && newestShownAt !== undefined;
   const unreadSetQuery = { ...myRepliesOwnerQuery(owner ?? NO_OWNER), ...freshness };
   const unreadSet = useQuery({ ...unreadSetQuery, enabled: watching, subscribed });

@@ -58,7 +58,7 @@ function reloaded(host: Host): Answer[] {
 /** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. The editor's address is its comment (`edit`, under the send name `[\"comment-edit\", id]`): another comment's editor is another address under a name of its own, so no move of the host's gives an editor another comment.",
-  2: "2. A comment that leaves its thread's list, and a thread that leaves the Conversation's or the margin's list (its resolution, the Conversation's All, Open and Closed filter, another document's list), unmount the editor with its row or its card, as Collapse thread and another thread's opening do in the rows above. The Conversation draws its cards a few at a time (`useDrawnCount`), from the first again once its filter changes, so a card further down is drawn some steps after it is listed, as one listed again is.",
+  2: "2. A comment that leaves its thread's list, and a thread that leaves the Conversation's or the margin's list (its resolution, the Conversation's All, Open and Closed filter, another document's list), unmount the editor with its row or its card, as Collapse thread and another thread's opening do in the rows above. The Conversation draws its cards in steps (`useDrawnCount`) and keeps each card a step has drawn mounted while the list holds it and its filter stands, whatever is listed above it; a change of its filter draws the list from its first ten cards again, which unmounts each card further down with its editor, as a thread leaving the list does, and the step that draws it again draws it as one listed again.",
   3: "3. The Conversation's loading line in place of the list (until each of its reads has answered its first time; a read that fails takes no card down), the margin's loading or error lines in place of the list, leaving the issue or the document, a page with no margin, and the margin's Pinned tab, phone thread view and rail (`MarginSheet` draws the list only on the Comments tab, uncovered) unmount the editor with its card as the rows above do.",
   4: "4. Which end of a thread its replies are drawn from (`useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick reverses the replies of an open card on screen; each reply's row is keyed by its comment (`<li key={reply.id}>`), so an editor open in one moves with its row and stays mounted at its comment, and the card's reply moving to its other end moves no editor.",
   5: "5. On a phone a comment's Expand thread and a margin card's tap open the thread full-screen in place of opening it in the list (`CommentTurn`'s `isPhone`, `useMarginSheet`'s `onToggleThread` and `selectMarginItem`); the editor there is the phone rows' above, and Back is the way off. A comment link opens the Conversation's view as Expand thread does (`ConversationTab`'s focus effect), a decision landing on the comment closes it as Back does (`phone.hide`), and a comment's Reply on a phone answers in the view's own composer and leaves the editor open in its card.",
@@ -141,13 +141,13 @@ export const coverage: readonly CoverageEntry[] = [
     away(MARGIN_CARD),
     onScreen(MARGIN_CARD)
   ),
-  ...answers("ConversationTab | ConversationTurn | key | <ConversationTurn key={item.id}>", {
+  ...answers("DrawnTurns | ConversationTurn | key | <HeldUntilNear key={item.id}>", {
     reason: REASONS[2],
   }),
   ...answers("ConversationTab | CommentTurn | early return | if (loading) return …", {
     reason: REASONS[3],
   }),
-  ...answers("ConversationTab | ConversationTurn | early return | if (loading) return …", {
+  ...answers("ConversationTab | DrawnTurns | early return | if (loading) return …", {
     reason: REASONS[3],
   }),
   ...answers(
@@ -166,14 +166,8 @@ export const coverage: readonly CoverageEntry[] = [
     "MarginSheet | ThreadCard | form | (isPhoneViewport && phoneThread !== undefined && owner !== undefined && visibleArtifact !== undefined) ? …",
     { reason: REASONS[6] }
   ),
-  ...answers("ConversationTurn | CommentTurn | form | isPhone={isPhoneViewport}", {
-    reason: REASONS[5],
-  }),
-  ...answers("ConversationTab | ConversationTurn | form | isPhoneViewport={isPhoneViewport}", {
-    reason: REASONS[5],
-  }),
   ...answers(
-    "ConversationTab | ConversationTurn | form | register={ item.id === newestId && phoneThread === undefined ? registerNewest : undefined }",
+    "ConversationTab | - | form | (item.id === newestId && phoneThread === undefined) ? …",
     { reason: REASONS[7] }
   ),
   ...answers("ConversationTab | CommentTurn | form | !(phoneThread === undefined) ? …", {
@@ -182,9 +176,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ConversationTab | CommentTurn | form | key={phoneThread.id}", { reason: REASONS[6] }),
   ...answers("ConversationTab | - | form | if (isPhoneViewport)", { reason: REASONS[5] }),
   ...answers("MarginSheet | - | form | (covered) ? …", { reason: REASONS[7] }),
-  ...answers("CommentTurn | - | form | if (forceExpanded || (isPhone && !expanded)) return …", {
-    reason: REASONS[5],
-  }),
   ...answers("usePhoneThread | - | form | if (isPhoneViewport || outlived) return …", {
     reason: REASONS[6],
   }),

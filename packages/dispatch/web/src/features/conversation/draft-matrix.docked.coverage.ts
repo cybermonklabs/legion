@@ -67,6 +67,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ConversationTab | - | form | if (phone.id === id)", { reason: REASONS[8] }),
   ...answers("ConversationTab | - | form | if (isPhoneViewport)", { reason: REASONS[8] }),
   ...answers("ConversationTab | - | form | (jumpShown) ? …", { reason: REASONS[9] }),
+  ...answers(
+    "ConversationTab | - | form | (item.id === newestId && phoneThread === undefined) ? …",
+    { reason: REASONS[9] }
+  ),
   ...answers("usePhoneThread | - | form | if (isPhoneViewport || outlived) return …", {
     reason: REASONS[9],
   }),

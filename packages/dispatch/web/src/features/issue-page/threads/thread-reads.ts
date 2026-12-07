@@ -44,8 +44,9 @@ export function isOlderBuild(error: unknown): boolean {
 }
 
 /** A page read is retried as every read of the page is (`queryRetry`), but an older build's bare
- *  list, which `queryRetry` would read twice more as a `404`. */
-function pageRetry(failureCount: number, error: unknown): boolean {
+ *  list, which `queryRetry` would read twice more as a `404`: the Threads view's reads and the
+ *  Conversation's (`conversation/conversation-comments.ts`). */
+export function pageRetry(failureCount: number, error: unknown): boolean {
   return !isOlderBuild(error) && queryRetry(failureCount, error);
 }
 

@@ -262,7 +262,7 @@ export function AskRecipients({
   // as the cache holds them and follows neither until it comes near: every ask of the largest
   // issue's Conversation observed them (dispatch://INFRA-7630).
   const subscribed = !useContext(ReferenceReadsHeld);
-  const human = useIsHuman(undefined, { subscribed });
+  const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
   // Same key as the issue header (`IssueHeader`) and the project document page
   // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each

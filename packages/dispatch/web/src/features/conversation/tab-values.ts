@@ -1,8 +1,11 @@
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import type { Agent } from "../../api/types";
 import { keyedListeners } from "../../lib/keyed-listeners";
+import { agentsQuery } from "../refs/agent-registry";
 import { isUnread } from "./conversation-model";
+import { useAgents } from "./useAgents";
 
 /**
  * What the Conversation tab holds for all its cards alike that a few parts of a card read and the
@@ -31,23 +34,29 @@ export interface TabValuesStore {
   readonly unreadFrom: () => TabValues["unreadFrom"];
   readonly subscribeAgents: (listener: () => void) => () => void;
   readonly subscribeUnreadFrom: (listener: () => void) => () => void;
-  /** Holds `next`, and tells the readers of each value that changed. */
-  readonly set: (next: TabValues) => void;
+  /** Holds `agents`, and tells its readers where it changed. */
+  readonly setAgents: (agents: TabValues["agents"]) => void;
+  /** Holds `unreadFrom`, and tells its readers where it changed. */
+  readonly setUnreadFrom: (unreadFrom: TabValues["unreadFrom"]) => void;
 }
 
 function tabValuesStore(initial: TabValues): TabValuesStore {
-  let values = initial;
+  let { agents, unreadFrom } = initial;
   const listeners = keyedListeners();
   return {
-    agents: () => values.agents,
-    unreadFrom: () => values.unreadFrom,
+    agents: () => agents,
+    unreadFrom: () => unreadFrom,
     subscribeAgents: (listener) => listeners.subscribe("agents", listener),
     subscribeUnreadFrom: (listener) => listeners.subscribe("unreadFrom", listener),
-    set: (next) => {
-      const before = values;
-      values = next;
-      if (next.agents !== before.agents) listeners.tell("agents");
-      if (next.unreadFrom !== before.unreadFrom) listeners.tell("unreadFrom");
+    setAgents: (next) => {
+      if (next === agents) return;
+      agents = next;
+      listeners.tell("agents");
+    },
+    setUnreadFrom: (next) => {
+      if (next === unreadFrom) return;
+      unreadFrom = next;
+      listeners.tell("unreadFrom");
     },
   };
 }
@@ -58,16 +67,43 @@ export const TabValuesContext = createContext<TabValuesStore>(
   tabValuesStore({ agents: undefined, unreadFrom: undefined })
 );
 
-/** A tab's store: made once, with the values of the tab's first render, and given the values of
- *  each commit after in a layout effect of the tab, which tells the readers before the browser
- *  paints that commit. A reader drawn in the same commit reads the values of the one before and,
- *  having missed the change, is drawn again by React as it starts to listen. */
-export function useTabValuesStore({ agents, unreadFrom }: TabValues): TabValuesStore {
-  const [store] = useState(() => tabValuesStore({ agents, unreadFrom }));
+/** The agent list as the cache holds it now, as the tab's read of it reads it (`TabAgents`): the
+ *  list where its latest read succeeded, which `useAgents` calls current, else undefined. */
+function cachedAgents(client: QueryClient): TabValues["agents"] {
+  const state = client.getQueryState(agentsQuery().queryKey);
+  return state?.status === "success" ? state.data : undefined;
+}
+
+/** A tab's store: made once, with the unread boundary of the tab's first render and the agent
+ *  list as the cache holds it then, and given the boundary of each commit after in a layout effect
+ *  of the tab, which tells the readers before the browser paints that commit; the agent list after
+ *  that is the tab's read's to give (`TabAgents`). A reader drawn in the same commit reads the
+ *  value of the one before and, having missed the change, is drawn again by React as it starts to
+ *  listen. */
+export function useTabValuesStore(unreadFrom: TabValues["unreadFrom"]): TabValuesStore {
+  const client = useQueryClient();
+  const [store] = useState(() => tabValuesStore({ agents: cachedAgents(client), unreadFrom }));
   useLayoutEffect(() => {
-    store.set({ agents, unreadFrom });
-  }, [agents, store, unreadFrom]);
+    store.setUnreadFrom(unreadFrom);
+  }, [store, unreadFrom]);
   return store;
+}
+
+/**
+ * The tab's read of the agent list (`useAgents`), which gives it to the tab's store in a layout
+ * effect, so a change of the list draws this and the parts that read it (`useTabAgents`) and not
+ * the tab, whose every render hands each drawn card props to compare again (`DrawnTurns`). The tab
+ * draws it in the same place in each of its returns, so it reads the list from the tab's first
+ * render to its last. Delivery capabilities come only from a current list: one that is refilling or
+ * unreachable leaves every mode unknown, never "not supported".
+ */
+export function TabAgents({ store, visible }: { store: TabValuesStore; visible: boolean }): null {
+  const { agents, current } = useAgents(visible);
+  const held = current ? agents : undefined;
+  useLayoutEffect(() => {
+    store.setAgents(held);
+  }, [held, store]);
+  return null;
 }
 
 /** The tab's agent list (`TabValues["agents"]`). */

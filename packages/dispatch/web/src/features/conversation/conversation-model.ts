@@ -328,9 +328,11 @@ export function buildConversations({
   );
 }
 
-/** Whether two lists hold the same objects in the same places. */
-function sameObjects<T>(left: readonly T[], right: readonly T[]): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index]);
+/** Whether two lists hold the same objects in the same places; two nulls do. */
+export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || left.length !== right.length) return false;
+  return left.every((item, index) => item === right[index]);
 }
 
 /**

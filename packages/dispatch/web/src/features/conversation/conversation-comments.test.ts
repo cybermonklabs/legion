@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
-import { commentThreadPage } from "../../__tests__/draft-matrix-fixture";
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { comment } from "../margin/margin-fixture";

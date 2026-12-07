@@ -61,10 +61,10 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { appQueryClient } from "./__tests__/app-query-client";
+import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
   commentA,
   commentB,
-  commentThreadPage,
   endAsAReload,
   listTurn,
   planner,

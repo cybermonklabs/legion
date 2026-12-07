@@ -819,7 +819,8 @@ export function useReferenceData(
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  useRegistryPolling(readsRegistry && !useContext(ReferenceReadsHeld));
+  const held = useContext(ReferenceReadsHeld);
+  useRegistryPolling(readsRegistry && !held);
   const registry = useReferenceQuery(
     readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
   );

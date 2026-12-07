@@ -11,19 +11,13 @@ import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants"
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
-import { queryRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
-import { isOlderBuild } from "../issue-page/threads/thread-reads";
+import { pageRetry } from "../issue-page/threads/thread-reads";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { sameObjects } from "./conversation-model";
 
 /** The pages the read holds, each `before` the parameter of the page under it. */
 export type ConversationCommentPages = InfiniteData<CommentThreadPage>;
-
-/** A page read is retried as every read of the page is (`queryRetry`), but an older build's bare
- *  list, which a read again would reach as likely as not (`isOlderBuild`). */
-function pageRetry(failureCount: number, error: unknown): boolean {
-  return !isOlderBuild(error) && queryRetry(failureCount, error);
-}
 
 /** Every comment `pages` holds, by id: each thread's root and its replies. */
 function commentsById(pages: ConversationCommentPages): Map<string, CommentWithTrees> {
@@ -37,11 +31,16 @@ function commentsById(pages: ConversationCommentPages): Map<string, CommentWithT
   return byId;
 }
 
-/** Whether two lists hold the same objects in the same places. */
-function sameMembers<T>(previous: readonly T[] | null, next: readonly T[] | null): boolean {
-  if (previous === next) return true;
-  if (previous === null || next === null || previous.length !== next.length) return false;
-  return next.every((item, index) => item === previous[index]);
+/** Each comment as the read keeps it: the object `held` holds under its id, with the parts that
+ *  differ taken from the comment (`replaceEqualDeep`), or the comment itself where `held` holds
+ *  none. */
+function keptAs(
+  held: ReadonlyMap<string, CommentWithTrees>
+): (comment: CommentWithTrees) => CommentWithTrees {
+  return (comment) => {
+    const old = held.get(comment.id);
+    return old === undefined ? comment : replaceEqualDeep(old, comment);
+  };
 }
 
 /**
@@ -53,20 +52,19 @@ function sameMembers<T>(previous: readonly T[] | null, next: readonly T[] | null
  * thread whose root and replies are all kept keeps its row, a page of kept rows keeps its page,
  * and an answer of kept pages is the answer the read held.
  */
-export function shareCommentsById(previous: unknown, next: unknown): unknown {
+function shareCommentsById(previous: unknown, next: unknown): unknown {
   const before = previous as ConversationCommentPages | undefined;
   const after = next as ConversationCommentPages;
   if (before === undefined || before === after) return after;
-  const kept = commentsById(before);
-  const keep = (comment: CommentWithTrees): CommentWithTrees => {
-    const old = kept.get(comment.id);
-    return old === undefined ? comment : replaceEqualDeep(old, comment);
-  };
+  const keep = keptAs(commentsById(before));
   const rows = new Map<string, CommentThreadRow>();
   for (const page of before.pages) {
     for (const row of page.threads ?? []) rows.set(row.comment.id, row);
   }
   const pages = after.pages.map((page, index): CommentThreadPage => {
+    // A page TanStack hands back as the read held it, as it does each held page beside the next
+    // page's answer, is kept as it is.
+    if (page === before.pages[index]) return page;
     const threads =
       page.threads === null
         ? null
@@ -77,7 +75,7 @@ export function shareCommentsById(previous: unknown, next: unknown): unknown {
             return old !== undefined &&
               old.comment === comment &&
               old.last_activity_at === row.last_activity_at &&
-              sameMembers(old.replies, replies)
+              sameObjects(old.replies, replies)
               ? old
               : { ...row, comment, replies };
           });
@@ -85,11 +83,11 @@ export function shareCommentsById(previous: unknown, next: unknown): unknown {
     return old !== undefined &&
       old.before === page.before &&
       old.remaining === page.remaining &&
-      sameMembers(old.threads, threads)
+      sameObjects(old.threads, threads)
       ? old
       : { ...page, threads };
   });
-  return sameMembers(before.pages, pages) && sameMembers(before.pageParams, after.pageParams)
+  return sameObjects(before.pages, pages) && sameObjects(before.pageParams, after.pageParams)
     ? before
     : { pageParams: after.pageParams, pages };
 }
@@ -112,10 +110,7 @@ function shareWithFlatList(page: CommentThreadPage, flat: unknown): CommentThrea
   const list = flat as readonly CommentWithTrees[];
   const byId = flatListsById.get(list) ?? new Map(list.map((comment) => [comment.id, comment]));
   flatListsById.set(list, byId);
-  const keep = (comment: CommentWithTrees): CommentWithTrees => {
-    const listed = byId.get(comment.id);
-    return listed === undefined ? comment : replaceEqualDeep(listed, comment);
-  };
+  const keep = keptAs(byId);
   return {
     ...page,
     threads: page.threads.map(
@@ -171,10 +166,11 @@ export function activityFrontier(
   pages: ConversationCommentPages | undefined,
   nextPageFailed: boolean
 ): string | undefined {
-  const last = pages?.pages.at(-1);
+  const all = pages?.pages ?? [];
+  const last = all.at(-1);
   if (last === undefined || last.before === null || nextPageFailed) return undefined;
-  for (let index = (pages?.pages.length ?? 0) - 1; index >= 0; index -= 1) {
-    const thread = pages?.pages[index]?.threads?.at(-1);
+  for (let index = all.length - 1; index >= 0; index -= 1) {
+    const thread = all[index]?.threads?.at(-1);
     if (thread !== undefined) return thread.last_activity_at;
   }
   return undefined;

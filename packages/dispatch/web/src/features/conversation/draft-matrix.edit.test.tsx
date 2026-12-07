@@ -92,9 +92,9 @@ import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   commentA,
-  commentThreadPage,
   endAsAReload,
   HELD,
   type Held,

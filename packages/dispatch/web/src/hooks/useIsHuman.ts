@@ -9,12 +9,17 @@ export type EventFreshness = Readonly<{ refetchOnWindowFocus: FocusRule; staleTi
 /** Whether the signed-in principal is a person (`/auth/whoami`'s `kind: "user"`), whose sign-in
  *  holds the `person` scope that the routes behind these surfaces require: false while the
  *  principal is still loading and for every other principal, so a surface waits for the sign-in
- *  read before it asks and nothing without the scope cycles on a 403. `subscribed` false reads
- *  the sign-in check the cache holds as the caller renders, without following it: a card far off
- *  the screen in a long list (`features/refs/reference-reads-held.ts`). */
-export function useIsHuman(
-  options?: EventFreshness,
-  { subscribed = true }: { readonly subscribed?: boolean } = {}
-): boolean {
-  return useQuery({ ...whoAmIQuery(), ...options, subscribed }).data?.kind === "user";
+ *  read before it asks and nothing without the scope cycles on a 403. `freshness` reads the
+ *  sign-in check as a caller whose reads events keep fresh reads them (`EVENT_FRESH`).
+ *  `subscribed` false reads the sign-in check the cache holds as the caller renders, without
+ *  following it: a card far off the screen in a long list
+ *  (`features/refs/reference-reads-held.ts`). */
+export function useIsHuman({
+  freshness,
+  subscribed = true,
+}: {
+  readonly freshness?: EventFreshness;
+  readonly subscribed?: boolean;
+} = {}): boolean {
+  return useQuery({ ...whoAmIQuery(), ...freshness, subscribed }).data?.kind === "user";
 }

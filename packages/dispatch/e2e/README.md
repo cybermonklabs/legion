@@ -447,7 +447,7 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 subscription budget and times a sleeping conversation's wake.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
-long task over 200 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.

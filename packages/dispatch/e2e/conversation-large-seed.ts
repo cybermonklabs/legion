@@ -38,7 +38,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { CommentThreadPage } from "@legion/contracts";
+import type { AskTurn, CommentThreadPage } from "@legion/contracts";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 
 import { routeUrl } from "../web/src/api/paths";
 import type { Actor, HandoffSummary } from "../web/src/api/types";
@@ -56,7 +57,13 @@ import { authorLiteral } from "./inbox-threads";
 import { pause } from "./issue-layout-seed-support";
 import { readAs } from "./issue-page-threads";
 import { sql } from "./psql";
-import { awaitBlockIndexCursor, awaitBlockIndexDrained, tenAtATime } from "./scale-seed";
+import {
+  awaitBlockIndexCursor,
+  awaitBlockIndexDrained,
+  tenAtATime,
+  type WrittenComment,
+  writeCommentsWithEvents,
+} from "./scale-seed";
 import { sqlLiteral } from "./seed";
 
 /** The project the issue stands in, which holds nothing else. */
@@ -126,9 +133,6 @@ const HANDOFFS: readonly { readonly phase: string; readonly versions: number }[]
 const BODY_MIN = 800;
 const BODY_MAX = 1_200;
 
-/** The most threads one page of the paged comments route answers (`MaxThreadPageLimit`). */
-const THREAD_PAGE_LIMIT = 100;
-
 /** How often, and for how long, the seed reads whether the server has stored the display tree of
  *  every body: the read that builds them stores them on a goroutine of its own, after its answer
  *  (`displayTreeReader.resolve`, `api/text_trees.go`). */
@@ -160,7 +164,7 @@ interface PlannedComment {
   readonly askId: string | null;
   /** Whose turn a comment on an open ask hands the ask to: a person's hands it to the agent, a
    *  session's to the person (migration 0028). */
-  readonly turn: "agent" | "human" | null;
+  readonly turn: AskTurn | null;
 }
 
 /** The subjects, commands and sentences the bodies are made of. None names an issue key. */
@@ -278,17 +282,15 @@ function uuidOrNull(id: string | null): string {
 
 /**
  * The comments and their `comment.created` events, in one transaction and one statement, as
- * `scale-seed.ts`'s `writeComments` writes them (its file's head says why each step is there):
- * the transaction id first, `events_id_seq` moved past the block index's cursor, then the
- * comments with their ids, each a millisecond after the one before and the newest just before
- * the statement, the issue's `last_seq` moved on by their count, and one event for each in
- * `seq` order with no gap, whose payload is `model.CommentEventPayload`'s fields. Answers each
+ * `scale-seed.ts` writes a copy's (`writeCommentsWithEvents`, whose file's head says why each step
+ * is there): the comments with their ids, each a millisecond after the one before and the newest
+ * just before the statement, and one event for each in `seq` order with no gap. Answers each
  * event's `seq` with its comment's id, the oldest first.
  */
 async function writeComments(
   key: string,
   comments: readonly PlannedComment[]
-): Promise<{ readonly id: string; readonly seq: number }[]> {
+): Promise<WrittenComment[]> {
   const count = comments.length;
   const issue = sqlLiteral(key);
   const entered = comments
@@ -299,23 +301,10 @@ async function writeComments(
         `${uuidOrNull(comment.askId)}, ${comment.turn === null ? "null" : sqlLiteral(comment.turn)}::text)`
     )
     .join(",\n");
-  const payload = `jsonb_build_object(
-      'id', w.id::text, 'issue_key', ${issue}, 'artifact_id', null, 'author', w.author,
-      'body', w.body, 'anchor', null, 'reply_to', w.reply_to::text, 'answers', w.answers::text,
-      'ask_id', w.ask_id::text, 'turn', w.turn, 'resolved', false, 'resolved_by', null,
-      'resolved_at', null, 'edited_at', null, 'deleted_at', null, 'deleted_by', null,
-      'suggestion', null,
-      'created_at', to_char(w.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-      'mentions', '[]'::jsonb, 'deliveries', '[]'::jsonb, 'reply_block', null,
-      'artifact_name', '', 'suppress_route', false
-    ) || case when w.reply_to is null then '{}'::jsonb
-              else jsonb_build_object('thread_root_id', w.reply_to::text) end`;
-  const out = await sql(
-    "begin",
-    "select pg_current_xact_id()",
-    `select setval('events_id_seq', greatest(nextval('events_id_seq'),
-       (select coalesce(max(event_id), 0) + 1 from block_index_event_cursors)))`,
-    `with entered (n, id, author, body, reply_to, ask_id, turn) as (values
+  return writeCommentsWithEvents(
+    key,
+    count,
+    `entered (n, id, author, body, reply_to, ask_id, turn) as (values
 ${entered}
      ),
      written as (
@@ -324,29 +313,8 @@ ${entered}
               now() - (${count} - n) * interval '1 millisecond'
        from entered
        returning id, author, body, reply_to, answers, ask_id, turn, created_at
-     ),
-     bumped as (
-       update issues set last_seq = last_seq + ${count} where key = ${issue}
-       returning last_seq - ${count} as before
-     ),
-     logged as (
-       insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-       select ${issue}, ordered.seq, 'comment.created', ordered.author, ordered.payload, false, now()
-       from (
-         select bumped.before + row_number() over (order by w.created_at, w.id) as seq,
-                w.author, ${payload} as payload
-         from written w cross join bumped
-         order by 1
-       ) ordered
-       returning seq, payload->>'id' as id
-     )
-     select seq || '|' || id from logged order by seq`,
-    "commit"
+     )`
   );
-  return out.split("\n").flatMap((line) => {
-    const written = /^(\d+)\|([0-9a-f-]{36})$/u.exec(line.trim());
-    return written === null ? [] : [{ id: written[2] ?? "", seq: Number(written[1]) }];
-  });
 }
 
 /** Waits, reading every `TREES_POLL_MS` within `TREES_BOUND_MS`, until `text_trees` holds a tree
@@ -389,7 +357,7 @@ function sameIds(left: readonly string[], right: readonly string[]): boolean {
 async function expectWritten(
   seed: LargeConversation,
   comments: readonly PlannedComment[],
-  events: readonly { readonly id: string; readonly seq: number }[]
+  events: readonly WrittenComment[]
 ): Promise<void> {
   const { key } = seed;
   const before = (events[0]?.seq ?? 1) - 1;
@@ -435,23 +403,23 @@ async function expectWritten(
       routeUrl(
         "/api/v1/issues/{key}/comments",
         { key },
-        { before: cursor ?? undefined, limit: THREAD_PAGE_LIMIT, order: "activity" }
+        { before: cursor ?? undefined, limit: MAX_THREAD_PAGE_LIMIT, order: "activity" }
       ),
       READER
     );
     paged.push(...(page.threads ?? []).map((row) => row.comment.id));
     cursor = page.before;
     pages += 1;
-  } while (cursor !== null && pages <= Math.ceil(THREADS / THREAD_PAGE_LIMIT));
+  } while (cursor !== null && pages <= Math.ceil(THREADS / MAX_THREAD_PAGE_LIMIT));
   if (cursor !== null || !sameIds(paged, seed.roots)) {
     throw new Error(
-      `GET /api/v1/issues/${key}/comments?order=activity&limit=${THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${THREADS} threads`
+      `GET /api/v1/issues/${key}/comments?order=activity&limit=${MAX_THREAD_PAGE_LIMIT} answered ${paged.length} threads over ${pages} pages, ${cursor === null ? "the last" : "none"} of them with before null, where the seed wrote ${THREADS} threads`
     );
   }
   const [asks, messages, handoffs] = await Promise.all([
     listIssueAsks(key),
     listIssueMessages(key),
-    readAs<HandoffSummary[]>(`/api/v1/issues/${encodeURIComponent(key)}/handoffs`, READER),
+    readAs<HandoffSummary[]>(routeUrl("/api/v1/issues/{key}/handoffs", { key }), READER),
   ]);
   if (
     !sameIds(
@@ -516,7 +484,7 @@ export async function seedLargeConversation(): Promise<LargeConversation> {
             phase,
             {
               proof: [`${nth(COMMANDS, version)} passes`, `version ${version} of the ${phase}`],
-              summary: `${nth(SENTENCES, version + phaseIndex)}`,
+              summary: nth(SENTENCES, version + phaseIndex),
             },
             nth(SESSIONS, phaseIndex)
           );
