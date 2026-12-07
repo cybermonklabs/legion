@@ -1,4 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
+import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -16,22 +17,33 @@ import {
   useState,
 } from "react";
 
+import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import {
+  focusBorder,
+  pageHairBorder,
+  pagePaperBg,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
 import {
   inputClasses,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
+  pageInkText,
+  pageMutedText,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
-import {
-  applyInsertion,
-  isCompositionKey,
-  type RefPickerInsertion,
-  type RefPickerWords,
-} from "../refs/ref-picker";
+import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
+import { textareaListKey } from "./textarea-list-tab";
+
+/** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
+const ON_PAGE = {
+  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
+  label: pageMutedText,
+  mentions: `${pageHairBorder} ${pageInkText}`,
+} as const;
 
 /** The parties a pick can name - the sessions the registry lists and the roles they hold - are
  *  `features/refs/party-options.ts`, not this file: the picker builds its agent and role rows
@@ -68,12 +80,10 @@ export interface MentionFieldHandle {
 }
 
 /**
- * The body field of a draft and the reference picker in it: one textarea, the mentions accepted
- * in it, and the rows that `[[`, `@` and `#` open (`useRefPicker`). The host holds the draft -
- * the text and the accepted mentions reach it through `onChange`, and come back as props -
- * because the host is what sends it; the field holds only where the caret is and what the
- * picker is showing. Every box a person writes prose in mounts it, so each one has the same
- * picker with the same rules (`DISPATCH_WRITING_BOXES`).
+ * One textarea and the reference picker that `[[`, `@` and `#` open (`useRefPicker`).
+ * The host owns the draft text and sends it. A pick writes a reference into that text,
+ * which the field returns through `onChange`. The field holds only the caret and the picker.
+ * Each host gets the same picker rules (`DISPATCH_WRITING_BOXES`).
  *
  * While the picker is open it owns the arrow keys, Enter, Tab and Escape, on a listener of the
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
@@ -90,7 +100,7 @@ export function MentionField({
   disabled = false,
   fieldClassName,
   fieldRef,
-  hintClassName,
+  held = false,
   inline = false,
   issueKey,
   label,
@@ -122,12 +132,11 @@ export function MentionField({
   /** What this host's layout asks of the box itself, after the field's own classes: a height
    *  the host holds it to, or the text size its surface writes in. */
   readonly className?: string;
-  /** Ids of the host's own text about this box, read out with the field's own hint: the count
-   *  of what may still be written, where the host draws one. */
+  /** Ids of the host's own text about this box, read out as its description: the count of what
+   *  may still be written, where the host draws one. */
   readonly describedBy?: readonly string[];
-  /** The words read out as the box's own description, in place of its row's hint
-   *  (`writing.hint`): a host that says in words of its own what the box's keys do - the issue
-   *  page's box, whose line under the box is off screen (`look`). */
+  /** The words read out as the box's own description, where a host says in words of its own
+   *  what the box's keys do: the issue page's box (`look`), which draws them off screen. */
   readonly description?: string;
   /** Takes no typing: a draft whose own send is out, which the host shows the reader rather than
    *  letting them write over what is already on the wire. The picker is shut with it. */
@@ -138,16 +147,14 @@ export function MentionField({
   /** How the host reaches this field (`MentionFieldHandle`): a ref it holds, or, for a host
    *  with a field per row, a callback that files the handle under its row. */
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
-  /** What this host's layout asks of the line under the box, in place of the field's own
-   *  classes. A host whose box sits in a layout of its own places that line as it places the
-   *  label; a panel held to a share of a phone's screen (the Agents broadcast composer) makes
-   *  it the box's description there rather than a line of its own, which costs it none of that
-   *  share and still reaches a reader who cannot see the box. */
-  readonly hintClassName?: string;
+  /** Held while a write that holds the form this box is part of is out: `aria-disabled` and
+   *  read-only (`heldField`), never disabled, so the box the reader submitted from keeps the
+   *  focus. The picker is shut with it. */
+  readonly held?: boolean;
   /** A one-line field that grows with what is typed, as a reply's does. */
   readonly inline?: boolean;
-  /** The issue this box writes on, where it has one: the picker offers that issue's people. A
-   *  box with none offers everyone who has signed in (`DISPATCH_WRITING_BOXES`'s `issueRows`). */
+  /** The issue provides collaborators and the project for bare issue numbers.
+   *  Every box can find a person who has signed in. */
   readonly issueKey?: string;
   /** The field's accessible name, shown above it unless `labelHidden`. */
   readonly label: string;
@@ -160,9 +167,9 @@ export function MentionField({
    *  look of its own: the issue page's box at the foot of its outline (`pageComposer.field`). The
    *  box then grows with what is typed, to `LOOK_LINE_MAX`, scrolls inside itself past that, and
    *  shrinks back as the draft empties; the label draws no box of its own (`contents`, unless the
-   *  host dresses it), so the box is an item of the host's line; the list of mention targets and
-   *  the hint under the box are off screen, and still read out through `aria-describedby`; and an
-   *  open picker takes a row of its own at the end of the host's line, which wraps for it. */
+   *  host dresses it), so the box is an item of the host's line; the list of mention targets is
+   *  off screen, and still read out; and an open picker takes a row of its own at the end of the
+   *  host's line, which wraps for it. */
   readonly look?: string;
   /** The most the box takes, in the UTF-16 units the server counts, where the write has a bound
    *  a host says so at the box rather than leaving it to a refusal (the decline note's). */
@@ -184,7 +191,8 @@ export function MentionField({
    *  above while the list is showing. */
   readonly onPickerOpenChange?: (open: boolean) => void;
   /** The words the picker draws in this box (`RefPickerWords`), where the host has its own: the
-   *  issue page's box. With none, the picker's own. */
+   *  issue page's box, and the ask card's answer box (`REF_PICKER_ASK_ANSWER_WORDS`). With
+   *  none, the picker's own. */
   readonly pickerWords?: RefPickerWords;
   /** What the empty box says it takes, where the host has words for it (an ask's answer box
    *  names what the picked option asks of the reader). */
@@ -206,10 +214,14 @@ export function MentionField({
     readonly label: string;
     readonly nameOf: (target: string) => string;
   };
-  /** This box's row of the writing list, for the write it is making now: the line under the box
-   *  is the row's `hint`, so the words a person reads and the list cannot disagree. */
+  /** This box's row of the writing list, for the write it is making now: whether a party picked
+   *  in it is told (`delivers`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
+  const tooltips = useTooltips();
+  const fieldLook =
+    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
+  const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   /** Where the caret is, which is what the picker reads the open door from. It follows the
    *  box's own selection rather than the end of the text: a trigger typed in the middle of a
@@ -226,12 +238,12 @@ export function MentionField({
     undefined
   );
   const listboxId = useId();
-  const hintId = useId();
+  const descriptionId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
     caret,
     delivers: delivered,
-    enabled: !disabled && !readOnly && focused,
+    enabled: !disabled && !readOnly && !held && focused,
     issueKey,
     project,
     text: body,
@@ -254,36 +266,50 @@ export function MentionField({
   useEffect(() => {
     onPickerOpenChange?.(open);
   }, [onPickerOpenChange, open]);
+  const pendingPick = useRef<{ readonly text: string; readonly caret: number } | undefined>(
+    undefined
+  );
+  // Restore the caret after React writes the new value, before the reader can type again.
+  useLayoutEffect(() => {
+    const after = pendingPick.current;
+    const node = element.current;
+    if (after === undefined || node === null || body !== after.text) return;
+    pendingPick.current = undefined;
+    node.focus();
+    node.setSelectionRange(after.caret, after.caret);
+  }, [body]);
   /** A row taken: the picker says what to write and which stretch of the draft it replaces, and
    *  the field writes it. A party's pick writes the link that names it, which is what the body
    *  is read for; nothing is recorded beside the words. */
   const takePick = (insertion: RefPickerInsertion) => {
     const current = element.current?.value ?? body;
     const after = applyInsertion(current, insertion);
+    pendingPick.current = after;
     setCaret(after.caret);
     onChange({ body: after.text });
-    requestAnimationFrame(() => {
-      element.current?.focus();
-      element.current?.setSelectionRange(after.caret, after.caret);
-    });
   };
   const changed = (value: string, selectionStart: number | null) => {
+    pendingPick.current = undefined;
     const pending = pendingTextEdit.current;
     pendingTextEdit.current = undefined;
     onChange({ body: value, inputType: pending?.inputType, range: pending?.range });
     setCaret(selectionStart ?? value.length);
   };
-  /** The keys an open picker owns, on a listener of the field's own. React's handlers run when
-   *  the event reaches the root, by which time it has passed every host between - the Inbox's
-   *  window-bound hotkeys, an ask option's Enter, a card's or a dialog's Escape - so stopping it
-   *  there would stop nothing: only a listener on the field itself is in front of them. It is
-   *  written on every render and read through a ref, so it sees the picker as it stands without
-   *  being bound again. */
+  /** The keys an open picker owns, and the list keys (`textareaListKey`) while the picker is
+   *  closed, on a listener of the field's own. React's handlers run when the event reaches the
+   *  root, by which time it has passed every host between - the Inbox's window-bound hotkeys, an
+   *  ask option's Enter, a card's or a dialog's Escape - so stopping it there would stop nothing:
+   *  only a listener on the field itself is in front of them. It is written on every render and
+   *  read through a ref, so it sees the picker as it stands without being bound again. */
   const pickerKey = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   pickerKey.current = (event) => {
     // A composition's keys are the input method's: it confirms, cancels or moves in its word.
-    if (isCompositionKey(event)) return;
-    if (!pickerNow.current.open) return;
+    if (inputMethodKey(event)) return;
+    if (!pickerNow.current.open) {
+      const node = element.current;
+      if (node !== null) textareaListKey(event, node);
+      return;
+    }
     // A modified Enter is not the picker's: Ctrl/Cmd+Enter is the host's submit and Shift+Enter
     // the reader's newline, picker or no picker.
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey))
@@ -316,6 +342,7 @@ export function MentionField({
     node.addEventListener("beforeinput", recordEdit);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
+      cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;
@@ -353,18 +380,23 @@ export function MentionField({
       <label
         className={
           labelClassName ??
-          (look === undefined ? `block text-sm font-medium ${textSecondaryOnSurface}` : "contents")
+          (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
         }
       >
         {labelHidden ? null : label}
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={[hintId, ...(describedBy ?? [])].join(" ")}
+          aria-describedby={
+            [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
+              " "
+            ) || undefined
+          }
+          aria-disabled={held || undefined}
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldClassName ?? `${inputClasses(true)} ${textPrimaryOnSurface}`} ${className ?? ""}`
+              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           disabled={disabled}
@@ -399,7 +431,7 @@ export function MentionField({
             setCaret(event.currentTarget.selectionStart)
           }
           placeholder={placeholder}
-          readOnly={readOnly}
+          readOnly={readOnly || held}
           ref={bodyFieldRef}
           rows={rows}
           value={body}
@@ -410,11 +442,16 @@ export function MentionField({
         <ul
           aria-label={targets?.label ?? "Mention targets"}
           className={
-            look === undefined ? `flex flex-wrap gap-2 text-xs ${textPrimaryOnSurface}` : "sr-only"
+            look === undefined
+              ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
+              : "sr-only"
           }
         >
           {parties.map((target) => (
-            <li className="rounded-full border px-2 py-1" key={target}>
+            <li
+              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+              key={target}
+            >
               {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}
             </li>
           ))}
@@ -431,17 +468,11 @@ export function MentionField({
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       ) : null}
-      {/* What this box does with a pick, in the writing list's own words, so the line under the
-          box and the list that drives the browser rows cannot drift apart - or, where the host
-          says what the box's keys do in its own words, those (`description`). */}
-      <p
-        className={
-          look === undefined ? (hintClassName ?? `text-xs ${textMutedOnSurface}`) : "sr-only"
-        }
-        id={hintId}
-      >
-        {description ?? writing.hint}
-      </p>
+      {description === undefined ? null : (
+        <p className="sr-only" id={descriptionId}>
+          {description}
+        </p>
+      )}
     </>
   );
 }

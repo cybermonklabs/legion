@@ -3,7 +3,6 @@
 import { expect, test } from "bun:test"
 import { sessionAdmission } from "../src/channel-connection"
 
-/** Whether `promise` has settled after the turns already queued have run. */
 async function settled(promise: Promise<void>): Promise<boolean> {
   let done = false
   void promise.then(() => {
@@ -21,7 +20,6 @@ test("the dial's id is admitted at once, and a /clear's once its move lands", as
   admission.admit("ses_next")
   expect(await settled(next)).toBe(true)
   expect(await settled(admission.admitted("ses_next"))).toBe(true)
-  // The id before is no longer the connection's.
   expect(await settled(admission.admitted("ses_first"))).toBe(false)
 })
 

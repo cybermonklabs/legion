@@ -1,92 +1,20 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { type ReactNode, useRef } from "react";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { paintInlineMarkdown } from "./paint-inline-markdown";
+import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import type { TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
-import {
-  ATTACH_BATCH,
-  type PaintMarkdown,
-  type SliceYield,
-  useRenderedMarkdown,
-} from "./useRenderedMarkdown";
+import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
-/** The first textblock's own inline content (marks intact), plus the flattened plain text of
- * every textblock after it, joined with a single space - see `flattenInline`. */
-interface InlineContent {
-  head: ProseMirrorNode;
-  extra: string;
-}
-
-/** A textblock's own text, skipping any code span or code block content — used only for the
- * "extra" (non-first) textblocks `flattenInline` yields, which flatten to plain text and so
- * would otherwise re-expose a code span's `dispatch://` ref as linkifiable bare text once its
- * `code` mark is gone. The first textblock keeps its marks (serialized, not flattened), so its
- * own code spans stay real `<code>` elements and need no such filtering. */
-function plainTextExcludingCode(node: ProseMirrorNode): string {
-  const parts: string[] = [];
-  node.descendants((child) => {
-    if (child.type.name === "code_block") {
-      return false;
-    }
-    if (child.isText) {
-      const hasCode = child.marks.some((mark) => mark.type.name === "inlineCode");
-      if (!hasCode) {
-        parts.push(child.text ?? "");
-      }
-    }
-    return true;
-  });
-  return parts.join("");
-}
-
-/** A parsed document collapsed onto one line: the first textblock's inline content verbatim
- * (marks intact) and every later textblock's plain text after it, space-joined, so a list or a
- * multi-paragraph body renders as one run of inline content instead of nesting a `<ul>` or a
- * second `<p>` inside a span. `undefined` for a document with no text at all. */
-function flattenInline(root: ProseMirrorNode): InlineContent | undefined {
-  let head: ProseMirrorNode | undefined;
-  const extra: string[] = [];
-  root.descendants((node) => {
-    if (!node.isTextblock) {
-      return true;
-    }
-    if (head === undefined) {
-      head = node;
-    } else {
-      const text = plainTextExcludingCode(node).trim();
-      if (text !== "") {
-        extra.push(text);
-      }
-    }
-    return false;
-  });
-  return head === undefined ? undefined : { extra: extra.join(" "), head };
-}
-
-const paintInline: PaintMarkdown = (element, parsed, serializer) => {
-  const flattened = flattenInline(parsed);
-  element.replaceChildren();
-  if (flattened !== undefined) {
-    element.appendChild(serializer.serializeFragment(flattened.head.content));
-    if (flattened.extra !== "") {
-      element.appendChild(document.createTextNode(` ${flattened.extra}`));
-    }
-  }
-};
-
-/**
- * The two passes over a whole painted body, after its nodes are in it and before anything reads
- * it: a task item's checkbox drawn, and a tight list item's paragraph unwrapped so the item
- * reads as one line rather than a paragraph of its own. One function, so the sliced painter and
- * the whole-body one cannot drift apart - a pass added to either reaches both.
- */
+/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path. */
 function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
@@ -97,9 +25,18 @@ function finishBlock(element: HTMLElement): void {
   }
 }
 
+// Chromium reports text paint for a layout container, not every ancestor of the text.
+// Use the first rendered Markdown block as well as the root (plain-text fallback).
+function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
+  if (marker !== null) {
+    root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+  }
+}
+
 const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
   element.replaceChildren(serializer.serializeFragment(parsed.content));
   finishBlock(element);
+  markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
 
 /**
@@ -121,7 +58,7 @@ function* appendNode(
   parent: Node,
   node: ProseMirrorNode,
   engine: MarkdownEngine
-): Generator<SliceYield> {
+): Generator<undefined> {
   const { renderSpec, serializer } = engine;
   const toDOM = serializer.nodes[node.type.name];
   if (node.isTextblock || node.childCount <= 1 || toDOM === undefined) {
@@ -151,22 +88,20 @@ function* appendNode(
   }
 }
 
-/** How many nodes `node` holds, itself included, counted no further than `limit`: a subtree
- *  bigger than a batch answers `limit` or a little more, which is all a batch needs to know. */
-function nodeCount(node: Node, limit: number): number {
-  let count = 1;
-  for (let child = node.firstChild; child !== null && count < limit; child = child.nextSibling) {
-    count += nodeCount(child, limit - count);
+/** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
+function* buildBlockInSlices(
+  parsed: ProseMirrorNode,
+  engine: MarkdownEngine
+): Generator<undefined, HTMLElement> {
+  const element = document.createElement("div");
+  for (let block = 0; block < parsed.childCount; block += 1) {
+    yield* appendNode(element, parsed.child(block), engine);
   }
-  return count;
+  finishBlock(element);
+  return element;
 }
 
-/**
- * One built node into the page, batch by batch: a node no bigger than a batch goes in whole,
- * and a bigger one - the `<ul>` of an 8,000-item list - goes in as its own empty shell, its
- * children following it. The batch is shared across the whole attach, so a body of many blocks
- * fills as few tasks as a body of one, and a batch that is full ends its task (`"page"`).
- */
+/** Attach a small subtree whole. Attach a larger subtree's shell first, then its children. */
 function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
   const size = nodeCount(node, ATTACH_BATCH + 1);
   if (size <= ATTACH_BATCH) {
@@ -178,9 +113,6 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
     }
     return;
   }
-  // `appendChild` would carry the children in with it, so they wait off the page in a fragment
-  // and follow one at a time; each one leaves the fragment as it is put in, which is what walks
-  // the loop below.
   const waiting = document.createDocumentFragment();
   while (node.firstChild !== null) {
     waiting.appendChild(node.firstChild);
@@ -196,37 +128,16 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
   }
 }
 
-/**
- * `paintBlock`, a piece at a time (`PaintMarkdownInSlices`), for a body of more nodes than one
- * task puts into the page (`paintsAcrossTasks`): the 16,000 elements of an 8,000-item list are
- * built across several tasks rather than in one, and then put into the page a batch at a time
- * (`ATTACH_BATCH`), so no single task holds the reader's thread while the body lands.
- *
- * The build is off the page, exactly as `paintBlock` serializes a body off the page: a tree
- * built in the page would be styled and laid out again for every piece, and everything watching
- * the document - a `MutationObserver`, the DOM recorder a browser test runs under - would pay
- * for each of the 16,000 changes. What reaches the page is the finished tree, and the body's
- * finishing pass (`finishBlock`, the same one `paintBlock` runs) runs on it before it does, so
- * it costs one off-page walk rather than thousands of live mutations. Only the attach itself is
- * split, and by node count rather than by time: putting a node in is a pointer's work, and what
- * it costs is paid by the engine afterwards, where no clock of this module's can see it.
- */
-function* paintBlockInSlices(
+/** Replace the body in batches. If a newer paint interrupts the attach, restore the whole
+ *  body that was there before it, not the partially attached replacement. */
+function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   engine: MarkdownEngine
 ): Generator<SliceYield> {
-  const built = document.createElement("div");
-  for (let block = 0; block < parsed.childCount; block += 1) {
-    yield* appendNode(built, parsed.child(block), engine);
-  }
-  finishBlock(built);
+  const built = yield* buildBlockInSlices(parsed, engine);
+  markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
-  // The reader's own text goes as the first batch of the body arrives, so the element holds one
-  // or the other at every moment the engine draws, and the batches fill it from there. What it
-  // held waits off the page meanwhile and goes back if this paint is stopped before its last
-  // batch, so a paint the next answer takes over from leaves the whole body the reader was
-  // reading, never the prefix of one that was still arriving (sjawhar/legion#2519).
   const held = document.createDocumentFragment();
   while (element.firstChild !== null) {
     held.appendChild(element.firstChild);
@@ -249,14 +160,16 @@ function* paintBlockInSlices(
  *  surface drawing it says about it. One shape for the public body and for the painted one it
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
+  elementTiming?: string | undefined;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
-   *  element as its literal characters where neither the tree nor the markdown could be drawn -
-   *  no engine, a tree the schema refuses, a parse the parser refuses (`useRenderedMarkdown`).
+   *  element as its literal characters where formatting fails (`useRenderedMarkdown`).
    *  So it is this element's own text and no more of its field than that: a caller drawing one
    *  block of a longer text passes that block's text here, or the fallback writes the whole
    *  field once for every block of it. */
   markdown: string;
   onRendered?: () => void;
+  /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
+  preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
    *  field a caller is drawing one block of. The references belong to the field - a link's
    *  target and the backticks that end a key are in its markdown, and a block of it holds
@@ -291,13 +204,10 @@ interface MarkdownBodyProps {
  * comment, reply, and message formats identically to the document editor. `block` (the
  * default) renders the full parsed document, including lists and headings, inside a `<div>`;
  * there a task item (`- [x] done`) draws a disabled checkbox, ticked as its source is.
- * `inline` renders only inline marks (bold, code, links) inside a `<span>` with no wrapping
- * `<p>` or block spacing, for single-line contexts like an option label or a resolution reason
- * inside a metadata line:
- * it takes the first textblock's inline content verbatim (marks intact) and appends every
- * later textblock's plain text after it, space-joined, so a list or a multi-paragraph body
- * collapses onto one line instead of nesting a `<ul>`/second `<p>` inside the span. Both
- * variants inherit the surrounding text's size and color (`.dispatch-markdown` in styles.css
+ * `inline` uses `paintInlineMarkdown` to keep inline marks in every textblock inside a `<span>`.
+ * It joins blocks and hard breaks with spaces, without wrapping paragraphs or lists.
+ * This keeps multi-paragraph bodies on one line in option labels and metadata.
+ * Both variants inherit the surrounding text's size and color (`.dispatch-markdown` in styles.css
  * overrides Tailwind Typography's fixed palette, heading scale, and font size) so a heading
  * inside, say, an ask question reads as bold text at the card's own size rather than a
  * page-size h1, and a resolution reason inline in a `text-xs` line stays that size.
@@ -309,16 +219,18 @@ interface MarkdownBodyProps {
  * as Proof renders it.
  *
  * Once the schema and Proof's headless engine are loaded (the first body on the page loads
- * them), a body of at most `markdownWorkerThreshold` characters renders synchronously in the
- * layout phase of the commit that mounts it (`useRenderedMarkdown`); only the very first render
- * on a page, or a schema that failed to load, takes the asynchronous path. A longer body is
- * parsed off the page's own thread, so it holds its own text, marked `data-markdown-pending`,
- * until the parse worker answers (`markdown-engine.ts`). A stored text waits for neither: its
- * `tree` is drawn in the commit that mounts it, however long it is. Either way, the `block`
- * variant fills the element a piece at a time (`paintBlockInSlices`) wherever the document holds
- * more nodes than one task puts into the page (`paintsAcrossTasks`), so the 16,000 elements of
- * an 8,000-item list never reach it in one task. A preview that must clamp its rendered line is
- * `MarkdownPreview`, which draws the same trees with the same engine.
+ * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
+ * layout phase of the commit that mounts it (`useRenderedMarkdown`). A longer body is parsed off
+ * the page's own thread, so it holds its own text, marked `data-markdown-pending`, until the
+ * worker answers (`markdown-engine.ts`). A stored text starts painting its `tree` without a parse.
+ * The block variant builds and attaches large bodies in slices so the 16,000 elements of an
+ * 8,000-item list never reach the page in one task. Repaints replace the previous body unless
+ * `preservePaintedNodes` is set. Raw HTML in a body is read as the text it shows (`rawHtml: "text"`):
+ * an HTML comment - the `<!-- legion: … -->`
+ * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
+ * draws as its own literal characters, never as HTML, with the Markdown around it formatted as
+ * ever. A preview that must clamp its rendered line is `MarkdownPreview`, which draws the same
+ * trees with the same engine and the same policy.
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`). A caller names the
@@ -327,10 +239,11 @@ interface MarkdownBodyProps {
  * The text those references are read from is `markdown`, unless the caller names another in
  * `referenceText`.
  *
- * A body that is nothing but references draws a card for each of them under itself
- * (`Unfurl`): one renderer draws the record and everything that hangs off it, so no surface
- * pairs a body with a card of its own. Whether a reference in the body is a live link, and
- * whether those cards are drawn at all, is the host's property (`ReferenceHostIs`): inside a
+ * A body that is one reference and nothing else draws its card under itself (`Unfurl`); a body
+ * of two or more references draws each inline and no card. One renderer draws the record and
+ * everything that hangs off it, so no surface pairs a body with a card of its own. Whether a
+ * reference in the body is a live link, and whether that card is drawn at all, is the host's
+ * property (`ReferenceHostIs`): inside a
  * link or a button nothing is a link of its own, and an element that can hold no markup - or a
  * diff, whose point is the characters it swaps - holds this text as the characters it is.
  *
@@ -338,6 +251,13 @@ interface MarkdownBodyProps {
  * (`.dispatch-markdown`'s `font-size: inherit; line-height: inherit`, styles.css, a rule in no
  * layer that overrides any utility on the renderer's own element), so a caller sizes a wrapper,
  * as it does for `MarkdownPreview`.
+ *
+ * A copy of a selection that holds a reference the body drew puts each reference's address in the
+ * plain text it writes, so a pasted copy still holds a reference that opens, and keeps each link
+ * in its rich text (`copy-references.ts`). The renderer hands what each element drew to one copy
+ * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
+ * a selection that starts outside every body, in a turn's head, or that runs from one body into
+ * the next, keeps the address of each reference in each body it crosses.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
@@ -345,10 +265,12 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
- *  host links them, and the cards under a body that is nothing but references. */
+ *  host links them, and the card under a body that is one reference and nothing else. */
 function PaintedBody({
+  elementTiming,
   markdown,
   onRendered,
+  preservePaintedNodes = false,
   referenceText = markdown,
   softBreaks = "space",
   source,
@@ -360,16 +282,29 @@ function PaintedBody({
   const blockRoot = useRef<HTMLDivElement>(null);
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
+  // Preserving paints build off-page, without the live root's timing attribute. Mark the built
+  // text block before reconciliation attaches it, on both the small and sliced build paths.
+  const markPreservedBlock = useCallback(
+    (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
+    [elementTiming]
+  );
+  const sliceOptions = inline
+    ? {}
+    : preservePaintedNodes
+      ? { buildInSlices: buildBlockInSlices }
+      : { paintInSlices: replaceBlockInSlices };
   const references = useTextReferences(referenceText, source);
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
-    inline ? paintInline : paintBlock,
+    inline ? paintInlineMarkdown : paintBlock,
     {
+      decorate: !inline && preservePaintedNodes ? markPreservedBlock : undefined,
       pictures: variant,
       onRendered,
-      paintInSlices: inline ? undefined : paintBlockInSlices,
+      ...sliceOptions,
+      rawHtml: "text",
       references,
       softBreaks,
     }
@@ -384,6 +319,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
         {links}
@@ -396,6 +332,7 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        {...{ elementtiming: elementTiming }}
         ref={blockRoot}
       >
         {links}

@@ -1,42 +1,63 @@
 package delivery
 
-import "context"
+import (
+	"context"
 
-// UnownedIssue is one open P0 issue with neither a claim nor a route.
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
 type UnownedIssue struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
 }
 
-// The reads of the open P0 issues with no owner. Each carries issues_open_p0's predicate as the
-// migration spells it (20261117100010, `priority = 0 and status <> 'done'`), so the planner proves
-// the index from the statement's own clauses and reads that index, which holds the open P0 issues
-// alone, and no other row of issues, with the rest of the rule (no claim, no route) a filter over
-// what it reads: one project's issues are one range of its key, every project's the whole of a
-// small index. One statement for each case, rather than one whose condition holds for an empty $1
-// or a matching project_key: under a generic plan, which knows no value of $1, that condition keys
-// nothing, and the project read would walk every project's entries.
+// The reads of the open P0 issues: the issues not done whose resolved priority is 0 (J1 of
+// dispatch://INFRA-5793). They descend by refs.IssueInheritingDescent, which holds the stop and the
+// depth cap of the descent, from two seeds, the issues whose own priority is 0: the open ones, and
+// the done ones, which pass P0 to an open child all the same. So they read those few issues and the
+// issues under them, where a climb would start from every issue. Each seed repeats the predicate of
+// the partial index that holds it as its migration spells it, issues_open_p0 (20261117100010) for
+// the open ones and issues_done_p0 (20261127112234) for the done ones, so the planner proves each
+// index from the statement's own clauses and reads it whole, and no other row of issues, for its
+// seeds. Both are read, so neither is left for a later release to drop. The status, the claim, the
+// route and a project are each a filter over what the descent reaches. A read of one project starts
+// from every project's P0 issues too: an issue takes the priority of an issue of another project
+// above it, so one project's open P0 issues are not all under its own, and Postgres computes a
+// recursive term whole, so the project filter never narrows the seeds.
 const (
-	// openP0Predicate is issues_open_p0's predicate (migration 20261117100010), which every read of
-	// the index repeats (here and openP0KeysQuery in store.go).
+	// openP0Predicate is issues_open_p0's predicate (migration 20261117100010), which the
+	// descent's open seeds repeat.
 	openP0Predicate = `priority = 0 and status <> 'done'`
 
-	// unownedP0Rule is the rule every read below holds an issue to: the index's predicate, no claim
-	// and no route.
-	unownedP0Rule = openP0Predicate + ` and claimed_by is null and route is null`
+	// doneP0Predicate is issues_done_p0's predicate (migration 20261127112234), which the
+	// descent's done seeds repeat.
+	doneP0Predicate = `priority = 0 and status = 'done'`
 
-	unownedP0Query             = `select key, title from issues where ` + unownedP0Rule + ` order by project_key, number`
-	projectUnownedP0Query      = `select key, title from issues where project_key = $1 and ` + unownedP0Rule + ` order by number`
-	projectUnownedP0CountQuery = `select count(*) from issues where project_key = $1 and ` + unownedP0Rule
+	openP0Rule = `status <> 'done'`
+
+	unownedP0Rule = openP0Rule + ` and claimed_by is null and route is null`
+)
+
+var openP0Descent = `with recursive ` + refs.IssueInheritingDescent("p0",
+	`c.project_key, c.number, c.title, c.status, c.claimed_by, c.route`,
+	openP0Predicate, doneP0Predicate) + `
+	`
+
+var (
+	unownedP0Query             = openP0Descent + `select key, title from p0 where ` + unownedP0Rule + ` order by project_key, number`
+	projectUnownedP0Query      = openP0Descent + `select key, title from p0 where project_key = $1 and ` + unownedP0Rule + ` order by number`
+	projectUnownedP0CountQuery = openP0Descent + `select count(*) from p0 where project_key = $1 and ` + unownedP0Rule
 )
 
 // ListUnownedP0 is the "P0 issues with no owner" KPI (CONTRACT.md "KPI targets"): every issue of
-// project with priority 0, status other than done, claimed_by null and route null, in number
-// order, or with project empty the same issues of every project, in project then number order
-// (the prototype's collector/src/collector/dispatch.py:157-170 unowned_p0, without its fetch of
-// three named projects). The delivery measures read every project's. It follows neither the
-// measures' window nor their facets; how many there are is the length of the list. It reads in
-// q, the pool or a transaction whose snapshot an answer reads.
+// project not done whose resolved priority is 0, its own or the one it takes from the nearest
+// issue above it that has one, with claimed_by null and route null, in number order, or with
+// project empty the same issues of every project, in project then number order (the prototype's
+// collector/src/collector/dispatch.py:157-170 unowned_p0, without its fetch of three named
+// projects). An issue of project that takes its P0 from an issue of another project is project's.
+// The delivery measures read every project's. It follows neither the measures' window nor their
+// facets; how many there are is the length of the list. It reads in q, the pool or a transaction
+// whose snapshot an answer reads.
 func ListUnownedP0(ctx context.Context, q Querier, project string) ([]UnownedIssue, error) {
 	query, arguments := unownedP0Query, []any{}
 	if project != "" {

@@ -14,7 +14,6 @@ function hold(): RefusedPort {
   return port;
 }
 
-/** Connects to 127.0.0.1:`port` and answers "connected" or the connection's error code. */
 async function dial(port: number): Promise<string> {
   const outcome = Promise.withResolvers<string>();
   const client = connect(port, "127.0.0.1");
@@ -29,7 +28,6 @@ async function dial(port: number): Promise<string> {
   }
 }
 
-/** Listens on 127.0.0.1:`port` and closes again: "listened", or the error code of the refusal. */
 async function listenOutcome(port: number): Promise<string> {
   const server = createServer();
   const outcome = Promise.withResolvers<string>();
@@ -40,7 +38,6 @@ async function listenOutcome(port: number): Promise<string> {
   return await outcome.promise;
 }
 
-/** Runs `code` in another Bun process and answers what it printed. */
 function inChild(code: string): string {
   const child = Bun.spawnSync([process.execPath, "-e", code], { stdout: "pipe", stderr: "pipe" });
   expect(child.stderr.toString()).toBe("");
@@ -100,7 +97,6 @@ s.listen(${refused.port}, "127.0.0.1", () => { console.log("listened"); s.close(
 });
 
 describe("refusingOrigin", () => {
-  /** The held socket, as socketDescriptors names it; empty until the row below runs. */
   let socket = "";
   afterAll(() => {
     // The row has finished, so the fixture has closed its socket: no descriptor of this process

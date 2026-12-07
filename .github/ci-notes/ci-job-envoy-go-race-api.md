@@ -39,8 +39,8 @@ The groups are `.github/go-legs/packages/envoy/internal/dispatch/api.yaml`, one 
 the rules they keep are in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in exactly one group, held by `.github/scripts/go_legs.py` before the leg runs; an anchored
-`-run`; a leg that runs a group runs that package alone; and the old check-run name on a job that
-waits for the legs.
+`-run`; a leg that runs a group runs that package alone; and ci-ok reads the legs through ci.yaml's
+caller ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 
 What is new here, beside the daemon's: the step runs through
 `packages/envoy/scripts/database-skips.sh`, which counts the run's skips. A leg runs a share of the

@@ -166,8 +166,8 @@ func testObjectNames(t *testing.T) {
 		}
 	}
 	for _, name := range []string{
-		"acme/gadgets/objects/pack/pack-" + sha1Hex + ".pack",     // another repository's
-		"Acme/Widgets/objects/pack/pack-" + sha1Hex + ".pack",     // this one's in its configured case
+		"acme/gadgets/objects/pack/pack-" + sha1Hex + ".pack",
+		"Acme/Widgets/objects/pack/pack-" + sha1Hex + ".pack",
 		"acme/widgets-old/objects/pack/pack-" + sha1Hex + ".pack", // one whose name begins with this one's
 		testPrefix + "pack-" + sha1Hex + ".rev",                   // a reverse index, which git builds itself
 		testPrefix + "pack-" + sha1Hex + ".bitmap",

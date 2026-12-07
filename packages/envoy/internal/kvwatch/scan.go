@@ -73,10 +73,11 @@ func ScanExistingKeys(ctx context.Context, kv bus.KeyValue, keys, what string, i
 
 // ScanExistingKeysOn is ScanExistingKeys whose idle bound runs on idleClock, the clock the caller
 // passes: ScanExistingKeys passes clock.Real(), and a caller whose own timers a test drives on a
-// clocktest fake (the role claim scan, scanRoleClaims; and on the registry's timer clock the
-// interest marker collector's pass and the role claim listing, roleClaimsUntil) passes that clock,
-// so the test moves the fake past the idle bound once the scan has armed it, or holds it still,
-// rather than wait it out.
+// clocktest fake (the role claim scan, scanRoleClaims; the Legion agent registry's listing,
+// legionagents.Store.list; and on the registry's timer clock the interest marker collector's pass
+// and the role claim listing, roleClaimsUntil) passes that clock, so the test moves the fake past
+// the idle bound once the scan has armed it, or holds it still, rather than wait it out. A nil
+// idleClock is the real clock.
 func ScanExistingKeysOn(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts ...jetstream.WatchOpt) (KeyScan, error) {
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -106,7 +107,7 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 // drainScan reads watcher to the end of its existing keys, the one place the watcher's two endings
 // above, ctx's end and this scan's own idle bound are told apart, and is what both scans are. ctx
 // is the watch's own, so a scan it ends has its subscription ending with it. The idle bound's
-// timer runs on idleClock, the caller's (ScanExistingKeysOn).
+// timer runs on idleClock, the caller's (ScanExistingKeysOn). A nil idleClock is the real clock.
 func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	done := func() {
 		// nats.go unsubscribes a watch when its context ends, the context the subscription carries,
@@ -115,6 +116,9 @@ func drainScan(ctx context.Context, watcher jetstream.KeyWatcher, what string, i
 			log.Warn("could not stop the "+what+" watch of the bucket", slog.String("error", err.Error()))
 		}
 		go bus.DrainWatcher(watcher)
+	}
+	if idleClock == nil {
+		idleClock = clock.Real()
 	}
 	timer := idleClock.NewTimer(idle)
 	defer timer.Stop()

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
@@ -15,8 +16,8 @@ import (
 // its last second, which reads at alone and shows the seven days ending on it, answers the
 // deploys delivery.ProductionApplies counts over the fixture's rows (with some deploys shipping
 // pull requests and some none) and non-nil lead-time medians on /measures; the Pipeline's exact
-// seven-day merged and shipped pull-request counts (counted by delivery.ContainingRun over the
-// fixture's rows), PR-check cells of every outcome, non-empty failing jobs, and ranked slowest
+// seven-day merged and shipped pull-request counts (counted from the fixture's own attribution,
+// Fixture.Shipped), PR-check cells of every outcome, non-empty failing jobs, and ranked slowest
 // jobs meeting measures.SlowestMinResults; the production card's three kinds of result and every
 // other card's timed results; and each repository's own lead-time spreads under its facet. The
 // fixture is held to holding pull requests still waiting at the end. The test lives in api rather
@@ -24,7 +25,7 @@ import (
 func TestTheDeliveryHistoryAnswersTheDeliveryRoutes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	fixture := deliverytest.Seed(t, database.Pool, deliverytest.Spec{})
+	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{})
 	to := fixture.To
 	from := to.AddDate(0, 0, -28)
 	window := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}
@@ -43,7 +44,7 @@ func TestTheDeliveryHistoryAnswersTheDeliveryRoutes(t *testing.T) {
 	// merged and shipped are the window's pull requests, shownMerged and shownShipped those of the
 	// Pipeline's seven days.
 	merged, shipped, shownMerged, shownShipped := 0, 0, 0, 0
-	for _, pr := range fixture.PullRequests {
+	for i, pr := range fixture.PullRequests {
 		if pr.MergedAt.Before(from) || !pr.MergedAt.Before(to) {
 			continue
 		}
@@ -52,7 +53,7 @@ func TestTheDeliveryHistoryAnswersTheDeliveryRoutes(t *testing.T) {
 		if shown {
 			shownMerged++
 		}
-		if delivery.ContainingRun(pr, fixture.DeployRepo, fixture.Applies) != nil {
+		if _, attributed := fixture.Shipped[i]; attributed {
 			shipped++
 			if shown {
 				shownShipped++

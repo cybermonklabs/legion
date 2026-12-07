@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { hasErrnoCode } from "@legion/envoy-client/errors";
 import {
   type Block,
   type Cleanup,
@@ -19,6 +20,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
@@ -105,6 +107,20 @@ const CardEntrySchema = z.object({
   details: z.object({ handOver: z.string() }),
 });
 
+/** The role claim's transcript entry, which pi-envoy writes once the listener granted the name
+ *  (`ROLE_CLAIM_ENTRY`), with the timestamp the host stamped it with. */
+const RoleClaimEntrySchema = z.object({
+  customType: z.literal("envoy-role-claim"),
+  timestamp: z.string(),
+});
+
+/** The claim boot's own record of its deferred step (`ClaimStep`, written to
+ *  LEGION_CLAIM_RECORD_FILE): the bound armed, and the path that took the name. */
+const ClaimStepSchema = z.union([
+  z.object({ armed: z.number(), boundMs: z.number() }),
+  z.object({ claimedBy: z.enum(["bound", "first-turn"]), at: z.number() }),
+]);
+
 /** A running worker session, the stand-in it runs against, and the message kept for its role. */
 interface Worker {
   /** Every Messages request so far, in arrival order. */
@@ -127,8 +143,12 @@ interface Worker {
   /** Resolves once the session has taken that message: the word it answers the relay frame with
    * (`sendRelayFrame`, which refuses a `nak` by name, so this resolves on a take alone). */
   handedOver(what: string): Promise<void>;
-  /** How long after the stand-in answered `claims/ready` the role claim reached the listener. */
-  claimedAfterReadyMs(): number;
+  /** The boot's two daemon-facing events in the order the stand-in took them: the boot's own
+   * `claims/ready` ("ready") and the role claim reaching the listener ("claim"). */
+  bootOrder(): readonly string[];
+  /** Whether the claim boot's record already held the bound's arming when the stand-in took the
+   * boot's own `claims/ready`, read before it answered; undefined before that ready came. */
+  armedBeforeReady(): boolean | undefined;
   /** How many runs of this session have ended: a message read inside a turn that is already
    * running arrives with none of them over. */
   runsEnded(): number;
@@ -139,6 +159,10 @@ interface Worker {
    * starting (`CardHandOver`, packages/pi-envoy/src/card-wake.ts).
    */
   handOverOf(summary: string): Promise<string>;
+  /** The claim boot's own record of its deferred step, in the order it wrote it. */
+  claimSteps(): Promise<z.infer<typeof ClaimStepSchema>[]>;
+  /** When the host stamped the role claim's transcript entry, in `Date.now()` time. */
+  roleClaimedAt(): Promise<number>;
 }
 
 /**
@@ -156,6 +180,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
   );
   const state = path.join(root, "state");
   await mkdir(state, { recursive: true, mode: 0o700 });
+  const claimRecord = path.join(state, "claim-record.jsonl");
   // The daemon's golden registration answer (packages/daemon/internal/api), so a field the daemon
   // adds to it reaches this stand-in's `claims/register` too.
   const registered: Record<string, unknown> = JSON.parse(
@@ -209,8 +234,17 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
   };
 
   const turns: Turn[] = [];
-  let readyAt = 0;
-  let claimAt = 0;
+  const bootOrder: string[] = [];
+  let armedBeforeReady: boolean | undefined;
+  /** The claim boot's own record of its deferred step as it stands: only its finished lines, since
+   * the pane may still be writing it, and none while the boot has written none. */
+  const readClaimSteps = async (): Promise<z.infer<typeof ClaimStepSchema>[]> => {
+    const text = await readFile(claimRecord, "utf8").catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) return "";
+      throw error;
+    });
+    return completeLines(text).map((line) => ClaimStepSchema.parse(JSON.parse(line)));
+  };
   let roleHolder = "";
   let grants = 0;
   const { base } = serveStandin(cleanup, async (url, body) => {
@@ -240,8 +274,12 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     }
     if (url.pathname === "/legion/v1/claims/ready") {
       // The boot's own, which the deferred claim's bound is armed after; a capability report
-      // later in the session's life is a ready of its own and moves nothing.
-      if (readyAt === 0) readyAt = Date.now();
+      // later in the session's life is a ready of its own and moves nothing. The boot awaits this
+      // answer before it arms the bound, so the record holds no arming yet, by no clock.
+      if (!bootOrder.includes("ready")) {
+        bootOrder.push("ready");
+        armedBeforeReady = (await readClaimSteps()).some((step) => "armed" in step);
+      }
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {
@@ -266,7 +304,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     const sid = typeof body.session_id === "string" ? body.session_id : "";
     if (url.pathname === "/v1/roles/set") {
       if (body.role === CLAIM_TOKEN && roleHolder === "") {
-        claimAt = Date.now();
+        bootOrder.push("claim");
         // The next turn of the stand-in's event loop, so the grant goes out before the lane it
         // hands over, as the listener grants a claim and then forwards what it kept.
         setImmediate(() => handOver(sid));
@@ -313,6 +351,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
         LEGION_STATE_DIR: state,
         LEGION_WORKSPACE: workspace,
         LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(options.boundMs),
+        LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
       },
@@ -375,7 +414,8 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       const sent = await waitFor(what, () => receipt);
       await sent;
     },
-    claimedAfterReadyMs: () => claimAt - readyAt,
+    bootOrder: () => bootOrder,
+    armedBeforeReady: () => armedBeforeReady,
     runsEnded: () => runsEnded,
     async handOverOf(summary) {
       const files = (await readdir(sessions, { recursive: true })).filter((file) =>
@@ -387,6 +427,22 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
         .filter((line) => line.includes('"envoy-message"') && line.includes(summary));
       if (written.length !== 1) throw new Error(`want one card carrying ${summary}: ${written}`);
       return CardEntrySchema.parse(JSON.parse(written[0] ?? "")).details.handOver;
+    },
+    claimSteps: readClaimSteps,
+    async roleClaimedAt() {
+      // pi-envoy writes the entry once the listener granted the claim, which can follow the
+      // relay frame the listener hands over then. The pane is still writing its transcript, so
+      // only its finished lines are read (`completeLines`).
+      const entry = await waitFor("the role claim's transcript entry", async () => {
+        const files = (await readdir(sessions, { recursive: true })).filter((file) =>
+          file.endsWith(".jsonl")
+        );
+        if (files.length !== 1) return undefined;
+        return completeLines(await readFile(path.join(sessions, files[0] ?? ""), "utf8")).find(
+          (line) => line.includes('"envoy-role-claim"')
+        );
+      });
+      return Date.parse(RoleClaimEntrySchema.parse(JSON.parse(entry)).timestamp);
     },
   };
 }
@@ -448,6 +504,12 @@ test.skipIf(skip)(
     // host wrote the card as one taken while a run was active.
     expect(worker.runsEnded()).toBe(0);
     expect(await worker.handOverOf(worker.kept)).toBe("run-active");
+    // The boot's own record: the first turn took the name, not the bound, and the bound was not
+    // armed before the boot's own `claims/ready` reached the stand-in.
+    expect(
+      (await worker.claimSteps()).flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))
+    ).toEqual(["first-turn"]);
+    expect(worker.armedBeforeReady()).toBe(false);
     read.reply("Read the task and the message.");
   },
   COLD_PANE_GUARD_MS
@@ -459,8 +521,9 @@ test.skipIf(skip)(
 // — a worker that is only brought back still hears what waited for it.
 //
 // At the commit before this change the name is taken during the boot, before `claims/ready`, so
-// the first assertion — the claim reached the listener no sooner than the bound after the ready
-// — fails there with a negative measurement (−4 ms at 0c803aaa9 on 2026-11-09).
+// the first assertion — the claim reached the listener after the ready, in the order the
+// stand-in took the two — fails there (the claim came 4 ms before the ready at 0c803aaa9 on
+// 2026-11-09).
 test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
@@ -469,7 +532,24 @@ test.skipIf(skip)(
     const worker = await startWorker({ boundMs });
 
     const woken = await worker.nextTurn("the turn the kept message started");
-    expect(worker.claimedAfterReadyMs()).toBeGreaterThanOrEqual(boundMs);
+    expect(worker.bootOrder()).toEqual(["ready", "claim"]);
+    // The bound counts from the boot's own `claims/ready`: when the stand-in took it, the boot's
+    // record held no arming of the bound yet, so it was armed after that ready, by no clock.
+    expect(worker.armedBeforeReady()).toBe(false);
+    // At the bound, by the program's own records of when it acted, never the test's clock: the
+    // boot recorded the moment it armed the bound and that the bound's timer took the name, and
+    // the host stamped the role claim's transcript entry once the listener granted it. A timer
+    // fires no sooner than its delay, and both moments are the pane's own clock, so no load can
+    // bring the two closer than `boundMs`; load only pushes the claim later.
+    const steps = await worker.claimSteps();
+    const armed = steps.flatMap((step) => ("armed" in step ? [step] : []));
+    expect(armed).toEqual([{ armed: expect.any(Number), boundMs }]);
+    expect(steps.flatMap((step) => ("claimedBy" in step ? [step.claimedBy] : []))).toEqual([
+      "bound",
+    ]);
+    expect((await worker.roleClaimedAt()) - (armed[0]?.armed ?? Number.NaN)).toBeGreaterThanOrEqual(
+      boundMs
+    );
     expect(conversation(woken.request)).toContain(worker.kept);
     // This session was sent nothing, so the turn it ran is the kept message's own.
     expect(worker.turns).toHaveLength(1);

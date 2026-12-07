@@ -10,21 +10,16 @@
  * - Import nothing from `page-words.ts`, not even a type. Import only the type `PartWords` from
  *   `./page-words-parts`, values from `./page-structure`, and the shared words the box at the
  *   foot of the outline draws, from the modules of words that write them for every composer
- *   (`conversation/composer-words.ts`, `conversation/delivery.ts`, `writes/write-words.ts`,
- *   `artifacts/upload-words.ts`). Each of those imports only other modules of words, types and
- *   constants of `@legion/contracts`, so this file still loads where no component can: a browser
- *   spec's Node loader reads `page-words.ts`, and cannot read a module that imports a JSON file
- *   as the components do. A value import from `page-words.ts` or `./page-words-parts` makes an
- *   import cycle.
+ *   (`conversation/composer-words.ts`, `conversation/send-words.ts`, `conversation/delivery.ts`,
+ *   `writes/write-words.ts`, `artifacts/upload-words.ts`). Each of those imports only other
+ *   modules of words, types and constants of `@legion/contracts`, so this file still loads where
+ *   no component can: a browser spec's Node loader reads `page-words.ts`, and cannot read a module
+ *   that imports a JSON file as the components do. A value import from `page-words.ts` or
+ *   `./page-words-parts` makes an import cycle.
  */
-import {
-  ADDRESS_WORDS,
-  COMPOSER_WORDS,
-  DELIVERY_COMMANDS,
-  DISCARD_DRAFT_LABEL,
-  OFFER_LABELS,
-} from "../conversation/composer-words";
+import { COMPOSER_WORDS, DISCARD_DRAFT_LABEL, OFFER_LABELS } from "../conversation/composer-words";
 import { MODE_LABELS, TITLES_JOINER } from "../conversation/delivery";
+import { ADDRESS_WORDS, DELIVERY_COMMANDS } from "../conversation/send-words";
 import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "../writes/write-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
@@ -284,27 +279,27 @@ export const COMPOSER_ANSWER_WORDS = freeze({
 
 /**
  * The names the reference picker in the box at the foot of the outline draws (decision 527):
- * the list's accessible name, the heading over each kind's rows, and the control on a row that
- * holds parts, in the page's own kind words - a question, never an ask, and parts, never the
- * blocks a record is made of (root R1). They are names, as `CONTROL_LABELS` holds the box's
- * controls drawn after an act, so `unasked` lists them; the picker's lines are
+ * the list's accessible name, the kind a screen reader hears each row as, and the control on a
+ * row that holds parts, in the page's own kind words - a question, never an ask, and parts,
+ * never the blocks a record is made of (root R1). They are names, as `CONTROL_LABELS` holds the
+ * box's controls drawn after an act, so `unasked` lists them; the picker's lines are
  * `BOX_PICKER_LINES`. `IssueComposer.tsx` hands both to the box (`OutlineLook.picker`).
  */
 export const BOX_PICKER_NAMES = freeze({
-  headings: {
-    agent: "Agents",
-    ask: "Questions",
-    "ask-part": "Question parts",
-    comment: "Comments",
-    "comment-block": "Comment parts",
-    component: "Components",
-    document: "Documents",
-    "document-block": "Document parts",
-    issue: "Issues",
-    message: "Messages",
-    "message-block": "Message parts",
-    person: "People",
-    role: "Roles",
+  kinds: {
+    agent: "Agent",
+    ask: "Question",
+    "ask-part": "Question part",
+    comment: "Comment",
+    "comment-block": "Comment part",
+    component: "Component",
+    document: "Document",
+    "document-block": "Document part",
+    issue: "Issue",
+    message: "Message",
+    "message-block": "Message part",
+    person: "Person",
+    role: "Role",
   },
   label: "References",
   parts: { blocks: "Parts", documents: "Documents" },
@@ -327,7 +322,7 @@ export const BOX_PICKER_LINES = freeze({
     unreachable: "Could not load the agents.",
   },
   empty: "Nothing matches what you typed.",
-  instruction: "Type two characters to search issues, documents, questions, comments and messages.",
+  instruction: "Type to search.",
   parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
   stopped_role: "not running, so not told",
 } as const);

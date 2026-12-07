@@ -72,7 +72,7 @@ func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {
 		return true
 	}
 	switch item.Source {
-	case "github", "slack", "ghostwispr":
+	case "github", "slack":
 		return item.SourceEventID != "" && item.DedupeKey == item.Source+"."+item.SourceEventID
 	default:
 		return false

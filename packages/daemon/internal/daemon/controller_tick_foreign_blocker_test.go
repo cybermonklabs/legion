@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,7 +21,7 @@ import (
 
 // foreignProject is the Dispatch project of the blocker these tests wait on, which is not the
 // daemon's own ("CAPTURE"): a key names its project (`<PROJECT>-<number>`), as the daemon reads
-// it everywhere (workflowRuntime.ownDispatchKey).
+// it everywhere (blockers.OwnKey).
 const (
 	foreignProject = "OTHER"
 	foreignBlocker = "OTHER-7"
@@ -28,9 +29,10 @@ const (
 )
 
 // The turn is the one way the daemon learns what Dispatch says of a blocker outside its own
-// project: no event of another project reaches it (intake.decodeDispatchFact drops it undecoded)
-// and the listing it reads is of its own project alone. So the turn reads such a key one at a
-// time, in both of its branches, and the mirror row it writes carries the project the key names
+// project: no event of another project writes the mirror (the consumer decodes one to no fact, or
+// to a rank input that names no issue, intake.ForeignIssue), and the listing it reads is of its
+// own project alone. So the turn reads such a key one at a time, in both of its branches, and the
+// mirror row it writes carries the project the key names
 // rather than the daemon's, which is what keeps the row readable by the daemon of that other
 // project on a shared database.
 func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
@@ -44,8 +46,8 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		// The project's own waiting set, far enough above the bound that the turn lists the
 		// project instead of reading each of those keys, and the listing says they are all open
 		// so that nothing of this project competes for the one slot.
-		seedBlockedRoots(t, pool, blockerReadFanout)
-		for i := 1; i <= blockerReadFanout; i++ {
+		seedBlockedRoots(t, pool, blockers.ReadFanout)
+		for i := 1; i <= blockers.ReadFanout; i++ {
 			client.summaries = append(client.summaries,
 				dispatch.IssueSummary{Key: ownBlocker(i), Status: "in_progress", LastSeq: 1})
 		}
@@ -72,13 +74,20 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if row := foreignMirrored(t, pool)[foreignOther]; row.Status != "todo" || row.Seq != 3 {
 			t.Fatalf("the row of %s stands at %q seq %d, want the other project's own (todo, 3) untouched", foreignOther, row.Status, row.Seq)
 		}
+		// Read rank while the blocker is still open, so the closing tick's judgement holds a decision.
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
-		// else, and the issue that waited takes a slot in that same pass.
+		// else: that pass sees the issue start to wait for a slot, which the decision read while
+		// it waited on the blocker does not cover, and the issue takes a slot on the read after it.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
+		if unread := tickRankUnread(t, pool); unread != record.RankReasonWaitingChanged {
+			t.Fatalf("the closing turn's rank state is unread %q, want %q: it saw the foreign blocker done", unread, record.RankReasonWaitingChanged)
+		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)
 		}
@@ -113,10 +122,12 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none while the foreign blocker is open", slotted)
 		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)

@@ -1,3 +1,5 @@
+//go:build unix
+
 package testnats
 
 import (
@@ -32,6 +34,7 @@ const updateReturnBound = jetStreamWait / 2
 // two stopped for twice jetStreamWait, past any helper that waits that wait out, so such a helper
 // returns while the group still has no leader and fails the bound by name.
 func TestAnUpdateSentWhileTheStreamElectsItsLeaderIsFoundByARead(t *testing.T) {
+	t.Parallel()
 	const stream = "ELECTING"
 	cluster := StartCluster(t, 5)
 	cluster.CreateStream(t, natsgo.StreamConfig{Name: stream, Subjects: []string{"electing.>"}, Replicas: 3, Storage: natsgo.FileStorage})
@@ -102,18 +105,38 @@ type deadlineRecorder struct {
 
 func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
-// givingUpIn is a deadlineRecorder of t whose shared waits give up d from now: its deadline is d
-// past now and the margin the shared wait leaves before a deadline, read from testwait.GiveUpAt, so
-// this file keeps no copy of that margin.
-func givingUpIn(t testing.TB, d time.Duration) deadlineRecorder {
-	now := time.Now()
-	end, _ := testwait.GiveUpAt(deadlineRecorder{deadline: now})
-	return deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: now.Add(d + now.Sub(end))}
+// givingUpAt is a deadlineRecorder of t whose shared waits give up at end: its deadline is end and
+// the margin the shared wait leaves before a deadline, read from testwait.GiveUpAt, so this file
+// keeps no copy of that margin.
+func givingUpAt(t testing.TB, end time.Time) deadlineRecorder {
+	lessMargin, _ := testwait.GiveUpAt(deadlineRecorder{deadline: end})
+	return deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: end.Add(end.Sub(lessMargin))}
 }
 
+// againstGiveUp is where failedAt, the moment a recorder's Fatalf was called, falls against
+// giveUp, that recorder's give-up read back from it (testwait.GiveUpAt), as a failure names it:
+// "<span> before its give-up" or "<span> past its give-up".
+func againstGiveUp(failedAt, giveUp time.Time) string {
+	if failedAt.Before(giveUp) {
+		return giveUp.Sub(failedAt).Round(time.Millisecond).String() + " before its give-up"
+	}
+	return failedAt.Sub(giveUp).Round(time.Millisecond).String() + " past its give-up"
+}
+
+// heldUp is how long before its call TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetting
+// counts its recorder's wait from, as a machine that holds the test goroutine between making the
+// recorder and the call does. The row reads the give-up it checks from the recorder
+// (testwait.GiveUpAt), the moment UpdateStream's wait reads, so the hold moves nothing it checks; a
+// row that measured the wait from a clock read of its own at the call would find UpdateStream
+// giving up a second early.
+const heldUp = time.Second
+
 // An update that never lands fails the test once the shared wait gives up (the test's deadline
-// less testwait's margin), and not before, naming the stream and the setting no read held.
+// less testwait's margin), and not before, naming the stream and the setting no read held. The row
+// checks the moment UpdateStream failed its recorder against that give-up as the recorder names
+// it, and the recorder counts the wait from heldUp before the call.
 func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetting(t *testing.T) {
+	t.Parallel()
 	const stream, waited = "NEVER", 2 * time.Second
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
@@ -128,8 +151,8 @@ func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetti
 	config := info.Config
 	config.MaxAge = time.Hour
 	dropped := &droppedUpdates{JetStreamContext: js}
-	recorder := givingUpIn(t, waited)
-	began := time.Now()
+	recorder := givingUpAt(t, time.Now().Add(-heldUp).Add(waited))
+	giveUp, _ := testwait.GiveUpAt(recorder)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -137,17 +160,16 @@ func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetti
 	}()
 	select {
 	case <-done:
-	case <-time.After(time.Minute):
-		t.Fatalf("UpdateStream did not give up on an update that never lands within a minute of its give-up %s away", waited)
-	}
-	took := time.Since(began)
-	if took < waited {
-		t.Fatalf("UpdateStream gave up after %s, before its give-up %s away", took.Round(time.Millisecond), waited)
+	case <-time.After(time.Until(giveUp) + time.Minute):
+		t.Fatalf("UpdateStream did not give up on an update that never lands within a minute of its give-up")
 	}
 	for _, want := range []string{"stream " + stream, "max_age: sent 1h0m0s, the stream holds 0s"} {
 		if !strings.Contains(recorder.message, want) {
 			t.Fatalf("UpdateStream failed with %q, want it to name %q", recorder.message, want)
 		}
+	}
+	if recorder.failedAt.Before(giveUp) {
+		t.Fatalf("UpdateStream gave up on an update that never lands %s", againstGiveUp(recorder.failedAt, giveUp))
 	}
 	if dropped.sends != 1 {
 		t.Fatalf("the update that never lands sent %d updates, want one", dropped.sends)
@@ -163,6 +185,7 @@ const refusalWait = 5 * time.Second
 // longer fails on a refusal gives up on its read-back at that deadline and the row fails by name,
 // not at go test's own timeout.
 func TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -182,16 +205,19 @@ func TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal(t *testing.T) {
 	missing := config
 	missing.Name = "MISSING"
 	missing.Subjects = []string{"missing.>"}
-	began := time.Now()
-	recorder := givingUpIn(t, refusalWait)
+	recorder := givingUpAt(t, time.Now().Add(refusalWait))
+	giveUp, _ := testwait.GiveUpAt(recorder)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		UpdateStream(recorder, js, missing)
 	}()
 	<-done
-	if took := time.Since(began); took > refusalWait || !strings.Contains(recorder.message, "refused the update of stream MISSING") || !strings.Contains(recorder.message, "stream not found") {
-		t.Fatalf("an update of a stream that does not exist failed after %s with %q, want within %s with the server's refusal", took.Round(time.Millisecond), recorder.message, refusalWait)
+	if !strings.Contains(recorder.message, "refused the update of stream MISSING") || !strings.Contains(recorder.message, "stream not found") {
+		t.Fatalf("an update of a stream that does not exist failed with %q, want the server's refusal", recorder.message)
+	}
+	if !recorder.failedAt.Before(giveUp) {
+		t.Fatalf("an update of a stream that does not exist failed with the server's refusal %s, want it before", againstGiveUp(recorder.failedAt, giveUp))
 	}
 }
 
@@ -226,6 +252,7 @@ const resentWait = 10 * time.Second
 // An update answered with a 503, which no member applied, is sent again, one read wait later, and
 // lands; every other refusal still fails at once (TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal).
 func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -240,7 +267,7 @@ func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
 	config.MaxAge = time.Hour
 	answer := leaderlessAnswer
 	leaderless := &firstUpdateAnswered{JetStreamContext: js, first: &answer}
-	recorder := givingUpIn(t, resentWait)
+	recorder := givingUpAt(t, time.Now().Add(resentWait))
 	var got *natsgo.StreamInfo
 	done := make(chan struct{})
 	go func() {
@@ -259,6 +286,7 @@ func TestAnUpdateAnsweredWithA503IsSentAgainAndLands(t *testing.T) {
 // An update answered with a 503 that is not the leaderless one, insufficient resources (10023), is
 // a refusal: it fails the test at once with the server's answer, and is not sent again.
 func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
+	t.Parallel()
 	conn := Connect(t, URL(t))
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream()
@@ -273,16 +301,19 @@ func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 	config.MaxAge = time.Hour
 	answer := insufficientResources
 	refused := &firstUpdateAnswered{JetStreamContext: js, first: &answer}
-	began := time.Now()
-	recorder := givingUpIn(t, refusalWait)
+	recorder := givingUpAt(t, time.Now().Add(refusalWait))
+	giveUp, _ := testwait.GiveUpAt(recorder)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		UpdateStream(recorder, refused, config)
 	}()
 	<-done
-	if took := time.Since(began); took > refusalWait || !strings.Contains(recorder.message, "refused the update of stream INSUFFICIENT") || !strings.Contains(recorder.message, "insufficient resources") {
-		t.Fatalf("an update answered 503 insufficient resources failed after %s with %q, want within %s with the server's refusal", took.Round(time.Millisecond), recorder.message, refusalWait)
+	if !strings.Contains(recorder.message, "refused the update of stream INSUFFICIENT") || !strings.Contains(recorder.message, "insufficient resources") {
+		t.Fatalf("an update answered 503 insufficient resources failed with %q, want the server's refusal", recorder.message)
+	}
+	if !recorder.failedAt.Before(giveUp) {
+		t.Fatalf("an update answered 503 insufficient resources failed with the server's refusal %s, want it before", againstGiveUp(recorder.failedAt, giveUp))
 	}
 	if sends := refused.sends.Load(); sends != 1 {
 		t.Fatalf("the refused update was sent %d times, want once", sends)
@@ -293,6 +324,7 @@ func TestAnUpdateAnsweredWithAnother503IsARefusal(t *testing.T) {
 // jetStreamWait; a read it answers sets the next to three times that read's own time, never under
 // firstUpdateReadWait.
 func TestUpdateStreamsReadWaitDoublesAfterALostReadAndFollowsAnAnsweredOne(t *testing.T) {
+	t.Parallel()
 	limit := &updateReadLimit{limit: firstUpdateReadWait}
 	limit.lost()
 	if limit.limit != 2*firstUpdateReadWait {
@@ -341,7 +373,13 @@ const slowLinkWait = 40 * time.Second
 // update's answer is lost, so only a read-back whose wait grows past 1.2 s after its lost reads
 // (updateReadLimit) finds the update. A read-back that keeps firstUpdateReadWait cuts every read
 // before its answer and gives up at slowLinkWait.
+//
+// The client connects before the link slows (SetLatency): the connect is the row's setup, and
+// through the slow link its CONNECT reaches nats-server 1.2 s and the machine's delays after the
+// server sends its INFO, against the server's 2 s auth timeout, so on a loaded machine the server
+// can end the connect with "Authentication Timeout" before the row reads anything.
 func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T) {
+	t.Parallel()
 	uri := URL(t)
 	direct := Connect(t, uri)
 	t.Cleanup(direct.Close)
@@ -353,19 +391,17 @@ func TestAReadBackOverALinkSlowerThanTheFirstReadWaitFindsTheUpdate(t *testing.T
 	if err != nil {
 		t.Fatalf("add stream: %v", err)
 	}
-	proxy := StartProxy(t, uri, ProxyLatency(1200*time.Millisecond))
-	conn, err := natsgo.Connect(proxy.URL(), natsgo.Timeout(30*time.Second), natsgo.NoReconnect())
-	if err != nil {
-		t.Fatalf("connect through the slow link: %v", err)
-	}
+	proxy := StartProxy(t, uri)
+	conn := Connect(t, proxy.URL())
 	t.Cleanup(conn.Close)
+	proxy.SetLatency(1200 * time.Millisecond)
 	js, err := conn.JetStream(MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := info.Config
 	config.MaxAge = time.Hour
-	recorder := givingUpIn(t, slowLinkWait)
+	recorder := givingUpAt(t, time.Now().Add(slowLinkWait))
 	var got *natsgo.StreamInfo
 	began := time.Now()
 	done := make(chan struct{})

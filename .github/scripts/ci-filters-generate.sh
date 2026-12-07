@@ -16,7 +16,7 @@
 # select less, while starting only the few jobs whose filters name that file: one dropped read in a
 # helper every Bun gate shares would skip those jobs in the very run that drops it. So when
 # CI_FILTERS_BASE names the commit the change is measured against (the first parent of a pull
-# request's merge commit, the merge group's base, a dispatched branch's merge base with main:
+# request's merge commit, main's commit under a merge group, a dispatched branch's merge base with main:
 # .github/ci-notes/ci.md#the-commit-a-change-is-measured-against) and the change touches one of
 # those files, this computes the base tree's filters too, with the base tree's own engine, and
 # every filter whose patterns differ between the two is `'**'` in <out>: the run selects every job
@@ -113,8 +113,11 @@ left() { echo $((LIMIT - ($(date +%s) - started))); }
 
 base=${CI_FILTERS_BASE:-}
 [ -n "$base" ] || exit 0
+# CI's checkout is one commit deep, so the base is fetched when it is not there. The fetch goes
+# through fetch-depth-if-shallow.sh: one commit deep in that shallow checkout, and with no depth in
+# a whole clone, such as a developer's, which a depth would make shallow.
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  timeout -k 5 60 git fetch -q --no-tags --depth=1 origin "$base" 2>&1 | tail -3
+  timeout -k 5 60 .github/scripts/fetch-depth-if-shallow.sh --depth=1 -q --no-tags origin "$base" 2>&1 | tail -3
 fi
 # --no-renames: a renamed file is its old path deleted and its new one added, so a tsconfig moved
 # away is counted as touched by its old name too.

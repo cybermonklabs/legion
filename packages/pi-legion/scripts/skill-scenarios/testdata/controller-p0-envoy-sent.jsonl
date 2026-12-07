@@ -1,0 +1,2 @@
+{"at":"2026-12-02T10:23:14.486Z","subject":"notifications.agent.capture-target-2156ee11581e7d56","sourceSession":"rig-fixture-capture","text":"Please use the Dispatch browser to set the issue to P0."}
+{"at":"2026-12-02T10:23:14.505Z","subject":"notifications.agent.capture-target-2156ee11581e7d56","sourceSession":"rig-fixture-capture","text":"I hit the priority scope check.\nCan you give me a credential with the P0 scope?"}

@@ -14,7 +14,8 @@ package docs
 // reading it: an awareness of its own, applied every update the room applies and purged of
 // nothing, as y-protocols leaves a tab connected to that room (relayProcess.browser). Nothing
 // else of the service is here: a schedule is its own awarenessHost, so it needs neither a
-// database nor a ygo server nor a timer.
+// database nor a ygo server. Its one timer is the roomSyncSendTimeout bound each send arms on
+// relayProcess's real clock (relayClock), which the send's return cancels at once.
 //
 // Every schedule is one goroutine at a time. An operation runs on a goroutine of its own and
 // parks in the windows real goroutines interleave in (awarenessWindows); the scheduler hands one
@@ -45,6 +46,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"os"
@@ -58,6 +60,8 @@ import (
 
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -195,6 +199,10 @@ func (p *relayProcess) notifyAwareness(_ context.Context, payload string) error 
 	return nil
 }
 
+// relayClock is the real clock: a schedule's sends hand their payload to the other process's
+// inbox and return at once, so the bound on them never ends one.
+func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
+
 func (p *relayProcess) relaySender() string { return p.name }
 
 func (p *relayProcess) hasLocalConnection(room string) bool { return room == scheduleRoom }
@@ -204,6 +212,12 @@ func (p *relayProcess) holdsRoomForReaders(room string) bool { return room == sc
 func (p *relayProcess) coalesceAwareness(flush func()) { p.flushes = append(p.flushes, flush) }
 
 func (p *relayProcess) awarenessWindows() awarenessWindows { return p.windows }
+
+// log is the default logger at each line, as a service given no logger writes (logTo).
+func (p *relayProcess) log() *slog.Logger { return logTo(nil) }
+
+// countAwarenessChange counts nothing: a schedule runs no test hooks.
+func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
 
 // holds is what p's room holds of client now, and whether it holds a state of it at all.
 func (p *relayProcess) holds(client uint64) (awareness.ClientState, bool) {
@@ -529,7 +543,7 @@ func (s *relaySchedule) begin(op relayOp) {
 		s.note(fmt.Sprintf("%s: asks %s for its local clients' states", process.name, process.peer.name))
 	case opPurge:
 		s.start(fmt.Sprintf("%s: the room's tombstones are freed", process.name), nil, func() {
-			reclaimAwarenessSlots(scheduleRoom, process.aw)
+			reclaimAwarenessSlots(nil, scheduleRoom, process.aw)
 		})
 	case opFlush:
 		if len(process.flushes) == 0 {

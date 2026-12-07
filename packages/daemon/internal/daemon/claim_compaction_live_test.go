@@ -351,9 +351,8 @@ func (r *claimCompactionLive) overrides() overrides {
 // repair: it has an architect's claim and no phase worker's, and the repair would read the
 // planner a planning issue names, find no claim at all and start one. Accepting is the phase
 // whose role is the architect (phase.RoleFor), where no phase worker runs, so the repair
-// passes over it as it passes over every architect. Its slot is the one a daemon would not hold:
-// accepting keeps none (record.KeepsSlot), so admission's release takes it back (admit's
-// releaseSlots).
+// passes over it as it passes over every architect. The issue has no live binding, so
+// admission takes back its seeded slot (record.KeepsSlot, admit's releaseSlots).
 func (r *claimCompactionLive) seed() {
 	t := r.t
 	t.Helper()
@@ -798,8 +797,8 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 		r.token(r.ladder, r.onClaude), r.ladder, r.onClaude,
 		http.StatusConflict, "CLAIM_NOT_ON_OMP", runtime.Backends[runtime.BackendClaude].Name, compactNamesFreshSession)
 
-	// The project's controller is no role a claim token is built from, so the controller's own
-	// door — the only one that names a role at all — refuses it by name, for both operations.
+	// The controller's own door, the only one that names a role at all, takes only the six
+	// workflow roles, so it refuses the project's controller by name, for both operations.
 	r.refusedByController("compact naming role controller", "/legion/v1/claims/compact",
 		api.ClaimRequest{Issue: r.refusing, Role: string(claim.RoleController)},
 		http.StatusBadRequest, "INVALID_ROLE", "the project's controller is none of them")
@@ -1511,7 +1510,7 @@ func readCompactionEntries(t *testing.T, path string) []compactionEntry {
 		}
 		var entry compactionEntry
 		if err := json.Unmarshal(lines.Bytes(), &entry); err != nil {
-			continue // Not an entry of this shape; every line of the transcript is read here.
+			continue
 		}
 		if entry.Type == "compaction" {
 			entries = append(entries, entry)

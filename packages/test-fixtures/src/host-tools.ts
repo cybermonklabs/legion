@@ -45,15 +45,12 @@ export function hostTool(name: string, outside?: string): string | null {
   return null;
 }
 
-/** Whether `path`'s directory is neither `outside` nor below it; every path is, where no
- *  `outside` is given. */
 function beyond(outside: string | undefined, path: string): boolean {
   if (outside === undefined) return true;
   const fromOutside = relative(outside, dirname(path));
   return fromOutside === ".." || fromOutside.startsWith(`..${sep}`) || isAbsolute(fromOutside);
 }
 
-/** Whether `path` is a file this process may execute. */
 function executableFile(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
@@ -63,8 +60,6 @@ function executableFile(path: string): boolean {
   }
 }
 
-/** `candidate` itself where it is no link to the `mise` binary; for a mise shim, what
- *  `mise which <name>` names, or null where that names nothing or a file at or below `outside`. */
 function programAt(candidate: string, name: string, outside: string | undefined): string | null {
   const target = realpathSync(candidate);
   if (basename(target) !== "mise") return candidate;
@@ -106,17 +101,14 @@ export interface HostGateNeeds {
   readonly never?: readonly string[];
 }
 
-/** A gate's own `test` and `describe`, and whether anything it needs is missing. */
 export interface HostGate {
   /** True when anything the gate needs is missing: a setup hook of the gated tests skips its work. */
   readonly missing: boolean;
-  /** `test` under the gate. */
   readonly test: (
     name: string,
     fn: Parameters<typeof bunTest>[1],
     options?: Parameters<typeof bunTest>[2]
   ) => void;
-  /** `describe` under the gate. */
   readonly describe: (name: string, fn: () => void) => void;
 }
 
