@@ -137,12 +137,13 @@ function positiveWholeNumber(text: string): number | undefined {
   const value = printed === undefined ? Number.NaN : Number(printed);
   return Number.isSafeInteger(value) ? value : undefined;
 }
-/** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here gives up something only a database that outlives
- *  its run can use. What each costs if the database were real is on its own line. Measured in an
- *  issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves the reset's
- *  own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that this
- *  pod's two cores were not short of, and the runner's four are. */
+/** The settings every server of the run starts with, under every shape: the binaries provider's
+ *  template server and each stack's. Their data dies with the run, so each setting here gives up
+ *  something only a database that outlives its run can use. What each costs if the database were
+ *  real is on its own line. Measured in an issue pod over two stacks and 58 rows of `inbox` and
+ *  `search` on no shape, none of these or of `smallStackSettings` moves the reset's own median
+ *  (51.5 ms before, 52.0 ms after): they take work off a stack's server that this pod's two cores
+ *  were not short of, and the runner's four are. */
 const settings = [
   // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
   // reads: a real database would lose committed transactions (`synchronous_commit`) or the
@@ -155,18 +156,15 @@ const settings = [
   "fsync=off",
   "full_page_writes=off",
   "synchronous_commit=off",
-  // The buffer pool, against the image's 128MB. 64MB holds the whole 46 MB stack database, so
-  // nothing this cluster reads can be evicted, and four stacks' pools are 256MB smaller. A real
-  // database would read its working set back from the operating system on every eviction.
-  "shared_buffers=64MB",
-  // Expression JIT. Compiling an expression costs a tenth of a second of pure CPU and earns it
-  // back only over a long scan; no table here is long enough, so a plan whose estimate passes
-  // `jit_above_cost` is an estimate that is wrong. A real database loses that on its analytics.
+  // Expression JIT, off under every shape, as it is wherever Dispatch's work runs: every
+  // connection Dispatch's store opens sets `jit=off` (`sessionSettings`,
+  // packages/envoy/internal/dispatch/store/store.go), `dispatch-seed` sets it on the shape's
+  // template and on each clone (`testdb.WithoutJIT`), and production's Postgres has no JIT; this
+  // sets it for every other session, the harness's psql among them. Compiling an expression costs
+  // a tenth of a second of pure CPU and earns it back only over a long scan, and Dispatch's
+  // statements read a few rows through indexes, so a plan whose estimate passes `jit_above_cost`
+  // is an estimate that is wrong. A real database loses that on its analytics.
   "jit=off",
-  // Parallel query. At this size no plan is expected to take a worker, and this makes that
-  // certain: one gather on one stack is four more processes on a runner whose cores are the
-  // bound. A real database loses parallel scans, joins and aggregates.
-  "max_parallel_workers_per_gather=0",
   // WAL. `minimal` is the least this cluster can write and still recover its own crash, and it
   // writes none at all for a bulk load into a relation the same transaction made or truncated.
   // It rules out replication and point-in-time recovery, which every real deployment is built
@@ -180,10 +178,50 @@ const settings = [
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
 ];
-/** Every setting a stack's server starts with: its connection limit, then `settings`. */
-async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
+/** The settings sized for many small stacks on one runner, each on a 46 MB database that fits in
+ *  the buffer pool and holds no scan long enough to earn a parallel worker: every server of a run
+ *  on no shape, or on a shape that `takesSmallStackSettings` marks, starts with them, and the
+ *  servers of the other shapes start on Postgres's defaults for these two. */
+const smallStackSettings = [
+  // The buffer pool, against Postgres's default of 128MB. 64MB holds the whole 46 MB stack
+  // database, so nothing this cluster reads can be evicted, and four stacks' pools are 256MB
+  // smaller. A real database would read its working set back from the operating system on every
+  // eviction. Under `production` and `production-10x` the server keeps the default: their one
+  // stack's database, of up to 15.7 GB, is no working set 64MB holds (`takesSmallStackSettings`).
+  "shared_buffers=64MB",
+  // Parallel query. At this size no plan is expected to take a worker, and this makes that
+  // certain: one gather on one stack is four more processes on a runner whose cores are the
+  // bound. A real database loses parallel scans, joins and aggregates. Under `production` and
+  // `production-10x` the server keeps the default: their one stack runs one worker wide, so no
+  // other stack wants the cores a gather takes, on a database of up to 15.7 GB, where a scan is
+  // long enough to earn a worker (`takesSmallStackSettings`).
+  "max_parallel_workers_per_gather=0",
+];
+/** Whether a shape's servers, the template server and the stack's, start with
+ *  `smallStackSettings`. A shape larger than `ci` runs one stack, one worker wide, on a database
+ *  of up to 15.7 GB, and under those two settings the `production-10x` seed ran out of its
+ *  60-minute bound on the template server: `texttreefill.FillThrough` took 910.8 s against
+ *  128.4 s on a Postgres with the defaults, and the event counters 337.3 s against 191.7 s
+ *  (dispatch://INFRA-7740/comment/f0e11be4-2ac7-4dda-b632-dd8116214c7b). So `production` and
+ *  `production-10x` start on Postgres's defaults for those two, and the page-speed loads at
+ *  `production-10x` run with them. */
+const takesSmallStackSettings: Readonly<Record<ShapeName, boolean>> = {
+  ci: true,
+  empty: true,
+  production: false,
+  "production-10x": false,
+};
+/** Every setting a server of the run starts with, the binaries provider's template server and
+ *  each stack's under either provider: its connection limit, `settings`, and `smallStackSettings`
+ *  on no shape or on a shape that `takesSmallStackSettings` marks, the run's shape read with
+ *  `namedShape` (e2e/harness-shape.ts). Exported for
+ *  `__tests__/harness-postgres-settings.test.ts`. */
+export async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
+  const shape = namedShape(env);
   maxConnections ??= readMaxConnections(env);
-  return [`max_connections=${await maxConnections}`, ...settings];
+  const small = shape === undefined || takesSmallStackSettings[shape];
+  const sized = small ? smallStackSettings : [];
+  return [`max_connections=${await maxConnections}`, ...settings, ...sized];
 }
 /** How long a stack's server may take to answer `select 1`. */
 const readyMs = 120_000;

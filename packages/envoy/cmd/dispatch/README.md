@@ -1725,6 +1725,7 @@ A template step that seeds prints one line, `shape-seed {json}`, once it made th
 The line's fields are `shape`; `step`, `seed` or `clone`; `database`, the template the step made or the clone; `seconds`; `template_bytes`, the template's `pg_database_size`, `null` where the step ended before it made the template; `bound_seconds` and `bound_bytes`, the step's bounds as it was held to them; and `free_before` and `free_after`, the free bytes of the disk that holds the server's data, before and after the step.
 That disk is the server's data directory, as `SHOW data_directory` names it, where the seed can read it, and otherwise the directory `DISPATCH_E2E_SHAPE_DISK` names; where neither can be read, both counts are `null` and `free_unread` says why.
 A template step that found its template seeded nothing, and prints no such line.
+After its `shape-seed` line a clone step prints `shape-seed-settings {json}`, with its `shape`, its `database`, and the `shared_buffers`, `jit` and `max_parallel_workers_per_gather` that `SHOW` answers on a connection to that database carrying the store's session settings (`store.ConnConfig`), and a read that fails fails the step, naming the setting.
 The bounds are the table `shapeBounds` in `cmd/dispatch-seed/shapeline.go`, on the reference machine, the runner of CI's browser `alone` job:
 
 | Shape | Seed | Clone | Template on disk |

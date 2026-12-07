@@ -191,6 +191,12 @@ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+Either way it also runs with `jit=off` under every shape, and, on no shape and
+under `ci` and `empty`, with `shared_buffers=64MB` and
+`max_parallel_workers_per_gather=0`, which suit many small stacks on one
+runner; under `production` and `production-10x` Postgres's defaults apply to
+those two (`serverSettings`, `e2e/harness-postgres.ts`; "The data shapes",
+below).
 
 ```bash
 cd packages/dispatch
@@ -402,6 +408,7 @@ Every step on the database is `dispatch-seed`'s, which the harness runs as a pro
 The template step finds or makes the shape's template on a Postgres server.
 The clone step then drops each stack's database and makes it a copy of that template, before the stack's server starts.
 The harness copies every line the seed writes onto its own stderr, so a run's log holds each `shape-seed {json}` line.
+Among them is the clone step's `shape-seed-settings {json}` line, which names the `shared_buffers`, `jit` and `max_parallel_workers_per_gather` of the stack's database as `SHOW` answers them there through the store's session settings.
 The harness builds `dispatch-seed` once for the run, with `go build` in `packages/envoy` into its run directory, and every step runs that build.
 `DISPATCH_E2E_SEED_BIN` names a built `dispatch-seed` to run in its place; a value that names no executable file is refused.
 `DISPATCH_E2E_SHAPE_COUNTS` names a counts file the template step reads in place of the shape's own counts, so a run can seed counts that differ from the module's.
@@ -420,6 +427,8 @@ The rows of `e2e/shapes-restore.e2e.ts` check that no row resets the clone, that
 The binaries provider, `DISPATCH_E2E_PG_BIN`, is the way to run a shape.
 It runs the template step on its template cluster, and each stack takes that cluster's data directory: a run's one stack by a rename, each of more by a copy.
 Under a shape the image provider (`DISPATCH_E2E_PG_IMAGE`) is refused, with a message that names `DISPATCH_E2E_PG_BIN`.
+Under `production` and `production-10x` the binaries provider starts its template server and each stack's server without `shared_buffers=64MB` and `max_parallel_workers_per_gather=0`, which suit many small stacks on one runner, so Postgres's defaults apply to those two: such a shape runs one stack, one worker wide, on a database of up to 15.7 GB.
+Its servers start with `jit=off` under every shape, and with all three settings on no shape and under `ci` and `empty` (`serverSettings`, `e2e/harness-postgres.ts`).
 A run of one stack against a `DATABASE_URL` it was given runs the template step on that database's server instead, where a later run finds the template again.
 A run under a shape that has neither is refused.
 
@@ -446,7 +455,7 @@ Three commands in this package read and check the shapes:
 - `DISPATCH_E2E_SHAPE=<started> bun run shapes:verify --shape <expected> [--subjects <file>]` reads a shape back through the server (`e2e/shapes/verify.ts`).
   It starts one stack on the shape `DISPATCH_E2E_SHAPE` names, and reads each kind of the shape `--shape` names through that stack's server, with the census's reader (`dispatchReader`) and the harness's agent token, by the keys of the stack's subjects file.
   `--subjects <file>` is an output: the command copies the stack's subjects file there.
-  It prints the stack's `shape-seed` lines, then one line for each kind, `shapes-verify <kind> want <n> read <n>`.
+  It prints the stack's `shape-seed` lines and its `shape-seed-settings` line, then one line for each kind, `shapes-verify <kind> want <n> read <n>`.
   It exits 0 when every kind is equal, 1 naming each kind that differs with both counts, and 2 with `UNKNOWN` when it read no row of a kind the shape holds, or read nothing at all.
 
 ## Projects

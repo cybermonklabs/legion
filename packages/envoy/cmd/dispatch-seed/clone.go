@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -10,8 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/pgdsn"
 )
+
+// settingsLinePrefix begins the one line each clone prints after its shape-seed line, once it made
+// the database: `shape-seed-settings {json}` (settingsLine).
+const settingsLinePrefix = "shape-seed-settings "
 
 // cloneStep is one run of the clone step, `dispatch-seed --clone-from <template> --database-url
 // <url> [--replace]`: the database the URL names, made a copy of a shape's template, which the
@@ -27,8 +34,9 @@ type cloneStep struct {
 // refused a database that exists or passed a bound, and 2 where the template is no shape's or the
 // URL names no database. It runs under the clone step's bound of the template's shape (shapeBounds,
 // times DISPATCH_SEED_BOUND_SCALE), from its start, and once it made the database prints its
-// shape-seed line, with the bytes of the template; a step past a bound then names it on stderr and
-// exits 1.
+// shape-seed line, with the bytes of the template, and then its shape-seed-settings line
+// (readSettingsLine); a step past a bound then names it on stderr and exits 1, and a step that
+// cannot read those settings prints no settings line, names why on stderr and exits 1.
 func (s cloneStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	shape, ok := shapeOfTemplate(s.template)
 	if !ok {
@@ -76,6 +84,12 @@ func (s cloneStep) run(ctx context.Context, stdout, stderr io.Writer) int {
 	} else {
 		over = step.overTime(stderr, took)
 	}
+	if made && err == nil {
+		var line settingsLine
+		if line, err = readSettingsLine(bounded, s.databaseURL, shape, target); err == nil {
+			line.print(stdout)
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 	}
@@ -112,4 +126,58 @@ func (s cloneStep) clone(ctx context.Context, conn *pgx.Conn, target string) (bo
 		return true, fmt.Errorf("turn JIT off on %s: %w", target, err)
 	}
 	return true, nil
+}
+
+// settingsLine is one shape-seed-settings line: the shape and the database the clone made, and
+// three server settings a measure on that database rests on, each as SHOW answers it on a
+// connection to the database that carries the store's session settings, as each connection a
+// Dispatch server opens there does. The browser harness sets shared_buffers and
+// max_parallel_workers_per_gather by shape (packages/dispatch/e2e/harness-postgres.ts), and jit is
+// off under every shape: the store's session settings and the clone's database
+// (testdb.WithoutJIT) both set it.
+type settingsLine struct {
+	Shape                       string `json:"shape"`
+	Database                    string `json:"database"`
+	SharedBuffers               string `json:"shared_buffers"`
+	JIT                         string `json:"jit"`
+	MaxParallelWorkersPerGather string `json:"max_parallel_workers_per_gather"`
+}
+
+// readSettingsLine reads the settingsLine of target, the database of shape that databaseURL names,
+// through a connection of its own opened from store.ConnConfig, under ctx. A connect or a SHOW that
+// fails is its error, naming the setting.
+func readSettingsLine(ctx context.Context, databaseURL, shape, target string) (settingsLine, error) {
+	config, err := store.ConnConfig(databaseURL)
+	if err != nil {
+		return settingsLine{}, err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return settingsLine{}, pgdsn.ConnectError("--database-url", databaseURL, err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	line := settingsLine{Shape: shape, Database: target}
+	for _, setting := range []struct {
+		name  string
+		value *string
+	}{
+		{"shared_buffers", &line.SharedBuffers},
+		{"jit", &line.JIT},
+		{"max_parallel_workers_per_gather", &line.MaxParallelWorkersPerGather},
+	} {
+		if err := conn.QueryRow(ctx, "show "+setting.name).Scan(setting.value); err != nil {
+			return settingsLine{}, fmt.Errorf("read SHOW %s on %s for its shape-seed-settings line: %w", setting.name, target, err)
+		}
+	}
+	return line, nil
+}
+
+// print prints the line to stdout.
+func (l settingsLine) print(stdout io.Writer) {
+	encoded, err := json.Marshal(l)
+	if err != nil {
+		// A settingsLine holds strings alone, which always encode.
+		panic("dispatch-seed: encode a shape-seed-settings line: " + err.Error())
+	}
+	fmt.Fprintf(stdout, "%s%s\n", settingsLinePrefix, encoded)
 }

@@ -201,9 +201,11 @@ func TestShapeTemplateSweepsTheShapesOlderTemplate(t *testing.T) {
 
 // TestCloneFromMakesTheStacksDatabaseFromTheShapeTemplate: --clone-from makes the database
 // --database-url names as a copy of the shape's template, so every table of the clone holds the
-// template's rows, and prints its shape-seed line; without --replace a database that exists is
-// refused by its name; with --replace a database holding a row of its own is dropped first, and
-// the row is gone.
+// template's rows, and prints its shape-seed line and then its shape-seed-settings line, which
+// reads jit off, as the store's session settings set it, and shared_buffers and
+// max_parallel_workers_per_gather as SHOW answers them on the server; without --replace a database
+// that exists is refused by its name; with --replace a database holding a row of its own is
+// dropped first, and the row is gone.
 func TestCloneFromMakesTheStacksDatabaseFromTheShapeTemplate(t *testing.T) {
 	raw, server := templateServer(t)
 	migrated := migratedTemplate(t, raw)
@@ -228,6 +230,16 @@ func TestCloneFromMakesTheStacksDatabaseFromTheShapeTemplate(t *testing.T) {
 		t.Errorf("the clone printed shape-seed lines %+v; want one, of ci's clone, naming %s and the template's bytes", lines, target)
 	}
 	assertRowCounts(t, "the clone", rowCountsIn(t, targetURL), want)
+	admin := adminOn(t, server)
+	wantSettings := settingsLine{Shape: "ci", Database: target, JIT: "off"}
+	for setting, value := range map[string]*string{"shared_buffers": &wantSettings.SharedBuffers, "max_parallel_workers_per_gather": &wantSettings.MaxParallelWorkersPerGather} {
+		if err := admin.QueryRow(t.Context(), "show "+setting).Scan(value); err != nil {
+			t.Fatalf("SHOW %s on the server: %v", setting, err)
+		}
+	}
+	if settings := settingsLinesOf(t, cloned.stdout); len(settings) != 1 || settings[0] != wantSettings {
+		t.Errorf("the clone printed shape-seed-settings lines %+v; want one, %+v; it wrote:\n%s", settings, wantSettings, cloned)
+	}
 
 	refused := runClone(t, "--clone-from", template, "--database-url", targetURL)
 	if refused.code == 0 || !strings.Contains(refused.stderr, target) {
@@ -420,6 +432,26 @@ func shapeLinesOf(t *testing.T, output string) []shapeLine {
 		var decoded shapeLine
 		if err := json.Unmarshal([]byte(text), &decoded); err != nil {
 			t.Fatalf("a shape-seed line does not decode: %q: %v", line, err)
+		}
+		lines = append(lines, decoded)
+	}
+	return lines
+}
+
+// settingsLinesOf is each shape-seed-settings line of output, decoded strictly.
+func settingsLinesOf(t *testing.T, output string) []settingsLine {
+	t.Helper()
+	var lines []settingsLine
+	for line := range strings.SplitSeq(output, "\n") {
+		text, ok := strings.CutPrefix(line, settingsLinePrefix)
+		if !ok {
+			continue
+		}
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.DisallowUnknownFields()
+		var decoded settingsLine
+		if err := decoder.Decode(&decoded); err != nil {
+			t.Fatalf("a shape-seed-settings line does not decode: %q: %v", line, err)
 		}
 		lines = append(lines, decoded)
 	}
