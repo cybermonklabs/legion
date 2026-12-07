@@ -3314,9 +3314,12 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 		stored.Tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
 			Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
 	}
+	// A pull request is the issue's merge where it is of the task that merges, whatever the plan's
+	// count of tasks: a pull request of a run with no plan rows is of no task ("") and its plan
+	// holds no task that merges (""), so it is the issue's merge, as before tasks.
 	pr.Task, _ = stored.TaskOfBranch(pr.Issue, pr.Branch)
-	merging, ok := stored.MergingTask()
-	pr.merges = len(stored.Tasks) == 0 || ok && pr.Task == merging
+	merging, _ := stored.MergingTask()
+	pr.merges = pr.Task == merging
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
 		return nil, fmt.Errorf("decode failing checks: %w", err)
 	}

@@ -848,7 +848,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 // stands in done. A done task stands in done too, except the done task whose line holds the merge
 // while its issue stands in verifying. It is the one rule of where a task stands: the workflow's
 // copy of an issue read for one task (workflow's scopeStanding) and the completion route's
-// position of a task of a plan of several (api's handoffPosition) each read it.
+// position of the completing task (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason)
 	switch {

@@ -207,3 +207,40 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 	})
 }
+
+// A work-back hook prompts the roles of the line of the task whose return fired it, and no other:
+// task a of a plan of one, `implementer reviewer`, has no tester's step, so a hook that names the
+// implementer, the tester and the reviewer, fired by the review's request for changes, prompts the
+// implementer and the reviewer and not the tester, and its message on the issue names the two it
+// reached. It is the one change of behavior of the step-run row (R21 of
+// dispatch://INFRA-4113/spec): before it, a plan of one task prompted every role the hook names.
+//
+// The fault it catches is a hook that prompts a role with no step on its task's line (its control:
+// hookReaches's `return taskWorks(s.walk, role)` read as `return s.plan == nil ||
+// len(s.plan.Tasks) <= 1 || taskWorks(s.walk, role)`, as before this change, under which the
+// tester is prompted too).
+func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	engine.cfg.Hooks = []Hook{{Name: "work-back", On: HookEventWorkBack, Every: 1,
+		Roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, Prompt: saySoFar}}
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerReviewRejected, record.TaskPlace{}, record.PhaseRow{})
+
+	if got := issueAt(t, pool, root.Key); got != phase.Implementing {
+		t.Fatalf("%s stands in %s after the review's request for changes, want implementing: the return fires the hook", root.Key, got)
+	}
+	prompts := hookPrompts(t, pool)
+	if want := []string{"implementer", "reviewer"}; !sameStrings(promptRoles(prompts), want) {
+		t.Fatalf("the hook prompted %v, want %v: the roles of task a's line, and not the tester, whom the hook names and the line does not",
+			promptRoles(prompts), want)
+	}
+	posted := firingMessages(t, pool)
+	if len(posted) != 1 || !strings.Contains(posted[0], "Prompted: implementer, reviewer.") {
+		t.Fatalf("the hook's messages on the issue = %q, want one naming the implementer and the reviewer as the roles it prompted", posted)
+	}
+}

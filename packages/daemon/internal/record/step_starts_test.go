@@ -1,8 +1,8 @@
 package record
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -157,8 +157,8 @@ func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
 	})
 }
 
-// Every run names the claim that runs it: a start that names none is refused, and so is a row of no
-// claim the table is asked to hold. The start refused writes nothing.
+// Every run names the claim that runs it: a start that names none is refused, and writes nothing.
+// The table's own refusal of a row of no claim is the store's (TestTheStepRunTableRefusesAnEmptyClaim).
 func TestAStartWithNoClaimIsRefused(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -172,11 +172,6 @@ func TestAStartWithNoClaimIsRefused(t *testing.T) {
 			t.Fatalf("the refused start left the runs %q, want none", runs)
 		}
 	})
-	_, err := st.Pool().Exec(context.Background(), `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch)
-		values ('LEGION-1', 1, 'default', 'step', 3, 1, '', 'open', 0, 'legion/LEGION-1')`)
-	if err == nil || !strings.Contains(err.Error(), "step_starts_claim_check") {
-		t.Fatalf("a row of no claim = %v, want the check step_starts_claim_check to refuse it", err)
-	}
 }
 
 // A place holds one open run at a time: a second start of a place whose run is still open is
@@ -675,6 +670,66 @@ func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
 		later, err := store.StartRun(t.Context(), tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 4}, at2)
 		if err != nil || later.PullRequest == nil || later.PullRequest.Number != 7 {
 			t.Fatalf("a start on the branch of a stored pull request = %+v, %v; want #7", later, err)
+		}
+	})
+}
+
+// everyRun is each row of step_starts with every column a write of a run can change, in the key's
+// order.
+func everyRun(t *testing.T, tx pgx.Tx) []string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `select concat_ws(' ', issue, generation, task, kind, place, starts, claim, run,
+		coalesce(start_totals::text, '-'), owner_told_launch, owner_told_session, coalesce(owner_notice_ended_at::text, '-'))
+		from step_starts order by issue, generation, task, kind, place, starts`)
+	if err != nil {
+		t.Fatalf("read every run: %v", err)
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read every run: %v", err)
+	}
+	return runs
+}
+
+// A step reference comes only from a read of the store, so its zero value names no run, and
+// neither does a reference of the zero TaskID: each store write and read that takes a StepRef
+// (EndRun, KeepStartTotals) refuses both, naming no run (errNoRun), and changes no row. An open
+// run of the place stands beside them, so a write that took either as a key would have a row to
+// reach.
+//
+// The fault it catches is a store write that takes a reference no read gave and runs its
+// statement (its control: EndRun's `if ref.zero() {` read as `if false {`, under which the end of
+// the zero reference answers no refusal).
+func TestAZeroStepRefIsRefused(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
+	const tester claim.Token = "legion-legion-legion-1-tester"
+	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		open := start(t, tx, "LEGION-1", testing3, tester, at)
+		before := everyRun(t, tx)
+		noTask := open.Ref
+		noTask.task = TaskID{}
+		for _, tc := range []struct {
+			name string
+			ref  StepRef
+		}{
+			{"the zero StepRef", StepRef{}},
+			{"a StepRef of the zero TaskID", noTask},
+		} {
+			if run, ended, err := store.EndRun(t.Context(), tx, tc.ref); !errors.Is(err, errNoRun) || ended || run.Ref != (StepRef{}) {
+				t.Fatalf("EndRun of %s = %+v, %t, %v; want it refused, naming no run", tc.name, run.Ref, ended, err)
+			}
+			if err := store.KeepStartTotals(t.Context(), tx, tc.ref, StartTotals{}); !errors.Is(err, errNoRun) {
+				t.Fatalf("KeepStartTotals of %s = %v; want it refused, naming no run", tc.name, err)
+			}
+		}
+		if after := everyRun(t, tx); !reflect.DeepEqual(after, before) {
+			t.Fatalf("the runs after the refused writes =\n%s\nwant them as they stood:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
+		}
+		if _, ended, err := store.EndRun(t.Context(), tx, open.Ref); err != nil || !ended {
+			t.Fatalf("EndRun of the open run = %t, %v; want it ended: the refusals are of the references alone", ended, err)
 		}
 	})
 }

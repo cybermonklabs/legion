@@ -694,9 +694,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
 // on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
 // reaches the task whose branch the pull request is on, read on the copy of the issue for that
-// task (settlementReach), and no step of another task:
-// every step of an issue of one task, of a run with no plan rows, and of an issue whose plan holds
-// no one task on that branch, as before tasks held branches of their own. One message goes to each
+// task (settlementReach), and no step of another task, whatever the plan's count of tasks; it
+// reaches every step of a run with no plan rows, and of an issue whose plan holds no one task on
+// that branch, as before tasks held branches of their own. One message goes to each
 // role told - the worker of each running step of that task where its copy stands (ownSteps) and, for
 // a copy held for its stopped task, the worker of the step the stop ended, which is no running step
 // (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the checks ran on, and

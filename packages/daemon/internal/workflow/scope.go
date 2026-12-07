@@ -30,51 +30,24 @@ type TaskScope struct {
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
 
-// textNamesTask says whether arrive's journal line and the held notice's summary (heldSummary)
-// name s's task: they do only where s's plan holds more than one task, and a plan of one task, and
-// a run with no plan rows, write them with no task in them. These two texts alone read it. The
-// texts about a task's returns name the task whatever the plan's count of tasks, for every run
-// with plan rows: the notices and the prompts (taskLabel) and the messages on the issue
-// (taskSentence). Every other reader of the plan's count of tasks decides something only for a
-// plan of several tasks, so a plan of one task, and a run with no plan rows, go where they went
-// before tasks: whom a work-back hook prompts (hookReachesTaskAlone), which steps a CI settlement
-// tells and wakes (settlementReach), where a completion is keyed and judged (api's
-// handoffPosition), which task's
-// branch the start read looks a missing pull request up on (record's
-// HandedOffWithoutOpenOrMergedPullRequest), whether the per-issue read reads the implementer's
-// phases row to judge a task (daemon's implementerDecides), and the refusal of a plan of several
-// tasks at its registration (plan.Supported).
-func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
-
-// hookReachesTaskAlone is the one rule of whom a work-back hook that s's task's returns fired
-// prompts (hookReaches): where s's plan holds a choice of tasks, each role the hook names that
-// works a phase of s's task's line (taskWorks) and no other, since a role's latest step can be
-// another task's; for a plan of one task, and a run with no plan rows, each role the hook names.
-// Each prompt names its role alone (record.HookPrompt), and the outbox publishes it to that role's
-// own claim on the issue (internal/daemon's hookPrompt, roleToken), so a hook prompts each role
-// hookReaches admits at the role's own claim. A plan of one task prompts the same roles at the
-// same claims as a run with no plan rows, and only the words that name its task differ
-// (taskLabel, taskSentence).
-func hookReachesTaskAlone(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
-
-// heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its
-// owner reads which of its tasks is held only where the plan holds a choice of them
-// (textNamesTask), so a plan of one task, and a run with no plan rows, say none.
+// heldSummary is what a held notice of s's task says of the step it holds, so its owner reads which
+// of its tasks is held: `task <id>, step <i>`, or the task's retro or its merge, for every run with
+// plan rows, whatever the plan's count of tasks, and "" for a run with none, which has no task to
+// name, as the texts about a task's returns read it (taskLabel, taskSentence); arrive's journal
+// line names the task by the same rule. No reader of the plan's count of tasks decides anything but
+// the refusal of a plan of several tasks at its registration (plan.Supported): a plan of one task is
+// the general case of a plan of several, so whom a work-back hook prompts (hookReaches), which steps
+// a CI settlement tells and wakes (settlementReach), where a completion is keyed and judged (api's
+// handoffPosition) and which task a retry of a held claim is of (api's heldTaskOfRole) are each
+// read on the task, and a plan of one task reads them as a plan of several does.
 func heldSummary(s TaskScope) string {
-	if !textNamesTask(s) {
+	w := s.walk
+	switch {
+	case !w.Stored:
 		return ""
-	}
-	return heldTaskSummary(s.walk)
-}
-
-// heldTaskSummary is what the held notice of one task of a plan of several says of the step it
-// holds, so its owner reads which of its tasks is held: `task <id>, step <i>`, or the task's retro
-// or its merge.
-func heldTaskSummary(w Walk) string {
-	switch w.Place.Kind {
-	case record.PlaceRetro:
+	case w.Place.Kind == record.PlaceRetro:
 		return fmt.Sprintf("task %s, its retro", w.Task)
-	case record.PlaceMerge:
+	case w.Place.Kind == record.PlaceMerge:
 		return fmt.Sprintf("task %s, its merge", w.Task)
 	}
 	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
@@ -301,19 +274,19 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 
 // settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
 // woken on (tellChecks, settlementWakeRoles), and the task whose steps alone it reaches (ownSteps):
-// where issue's plan holds several tasks, the task whose branch pr is on (pullRequestScopeOn) and
-// the copy read for it, which stands where that task stands, so no step of another task hears of
-// it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a
-// plan of several holds reach issue itself and each of its steps (task ""), as before tasks held
-// branches of their own. A pull request whose branch is no task's (record.PullRequest.Task "",
-// read from the plan at the issue's generation in this transaction), which every pull request of a
-// run with no plan rows is, reaches issue itself with no read of the plan.
+// the task whose branch pr is on (pullRequestScopeOn) and the copy read for it, which stands where
+// that task stands, whatever the plan's count of tasks, so no step of another task hears of it. A
+// run with no plan rows, and a pull request on a branch no one task of the plan holds, reach issue
+// itself and each of its steps (task ""), as before tasks held branches of their own. A pull
+// request whose branch is no task's (record.PullRequest.Task "", read from the plan at the issue's
+// generation in this transaction), which every pull request of a run with no plan rows is, reaches
+// issue itself with no read of the plan.
 func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (record.Issue, string, error) {
 	if pr.Task == "" {
 		return issue, "", nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil || len(stored.Tasks) <= 1 {
+	if err != nil || stored == nil {
 		return issue, "", err
 	}
 	s, ok := pullRequestScopeOn(issue, stored, pr)

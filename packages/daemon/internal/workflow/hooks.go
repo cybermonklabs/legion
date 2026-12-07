@@ -79,9 +79,8 @@ func hookCount(hook Hook, counts map[string]int) int {
 // repeats dropped, its prompt the hook's own after the label that names s's task, whose returns
 // fired it (taskLabel), and then one message on the issue naming what fired and whom it reached,
 // and ending with the task's sentence (taskSentence). Each row is written under the key of s's
-// issue. A firing that reaches none of the roles it names, which only a task of a plan of several
-// with no step of any of them meets, writes nothing: no role was prompted, so there is no firing
-// to record.
+// issue. A firing that reaches none of the roles it names, which a task with no step of any of them
+// meets, writes nothing: no role was prompted, so there is no firing to record.
 //
 // Whether a role has a session is not read here. A role that has run no phase holds no topic, and
 // the outbox's row for it waits an hour for a session to hold the role (internal/daemon's
@@ -126,12 +125,15 @@ func (e *Engine) fireHook(ctx context.Context, tx pgx.Tx, s TaskScope, hook Hook
 		hook.Name, count, from, to, strings.Join(prompted, ", ")) + taskSentence(s.walk)})
 }
 
-// hookReaches says whether a work-back hook that s's task's returns fired prompts role. Where the
-// hook reaches s's task alone (hookReachesTaskAlone: a plan of several tasks), it prompts a role
-// that works a phase of the task's line (taskWorks) and no other, since the role's latest step can
-// be another task's; everywhere else it prompts each role it names.
+// hookReaches says whether a work-back hook that s's task's returns fired prompts role: a role that
+// works a phase of the task's line (taskWorks) and no other, whatever the plan's count of tasks,
+// since a role's latest step can be another task's, and a role with no step on the task's line has
+// no work of that task to go round on. A run with no plan rows walks today's line, which every role
+// a hook may name works. This is the one change of behavior of the step-run row (R21 of
+// dispatch://INFRA-4113/spec): a plan of one task whose line leaves out a role the hook names no
+// longer prompts that role, where before it prompted every role the hook names.
 func hookReaches(s TaskScope, role claim.Role) bool {
-	return !hookReachesTaskAlone(s) || taskWorks(s.walk, role)
+	return taskWorks(s.walk, role)
 }
 
 // taskWorks says whether role works a phase of w's line, its retro and its merge among them where

@@ -4073,10 +4073,10 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 			}
 		}
 	}
-	// The journal names the task, and the phase the issue stands in beside the task's, only where
-	// the plan holds a choice of tasks (textNamesTask): a plan of one task, and a run with no plan
-	// rows, name neither.
-	if !textNamesTask(*s) {
+	// The journal names the task, and the phase the issue stands in beside the task's, for every
+	// run with plan rows, whatever the plan's count of tasks, as the held notice names it
+	// (heldSummary): a run with no plan rows has no task to name.
+	if !w.Stored {
 		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
 	} else {
 		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "to", to, "trigger", trigger,

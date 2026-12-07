@@ -32,13 +32,12 @@ import (
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
 // pull request is that task's own row among the issue's rows (record.Store.TaskPullRequestRows),
 // which for the one task of a plan of one is the issue's merge pull request, and branch its branch
-// (record.PlanTask.BranchOf), and taskState its state. Of a plan of several tasks, issue stands
-// where the issue stands for that task alone (record.StandingOfTask); of a plan of one task, issue
-// is the issue itself, as before tasks. recorded is the issue itself whatever its plan, the record
-// a refusal about the issue reads (the done issue's, CHECK_LOOK_NOT_SERVED). noStep says the
-// completion is of no task of the plan, and of no phase of it. Of an issue with no plan rows, task
-// and taskState are "", branch the issue's own and the pull request the issue's own row, as before
-// tasks.
+// (record.PlanTask.BranchOf), and taskState its state; issue stands where the issue stands for that
+// task alone (record.StandingOfTask), whatever the plan's count of tasks. recorded is the issue
+// itself whatever its plan, the record a refusal about the issue reads (the done issue's,
+// CHECK_LOOK_NOT_SERVED). noStep says the completion is of no task of the plan, and of no phase of
+// it. Of an issue with no plan rows, task and taskState are "", issue is the issue itself, branch
+// the issue's own and the pull request the issue's own row, as before tasks.
 type completionPosition struct {
 	issue          *record.Issue
 	recorded       *record.Issue
@@ -114,21 +113,17 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				merging, merges := stored.MergingTask()
 				pos.task, pos.taskState, pos.branch, counts = task.Task, task.State, task.BranchOf(key), task.Counts
 				pos.at, pos.steps, pos.merges = task.Place, stored.Steps[task.Task], merges && task.Task == merging
-				// A completion of a plan of several tasks is keyed and judged where its task
-				// stands, by the rule the workflow reads its copy of the issue for that task with
-				// (workflow's scopeStanding, over record.StandingOfTask), on the line that task
-				// walks, read from the plan as the workflow reads it (walkOfTask): a task whose
-				// agent runs no step, a late report, a step that waits or a stopped task among
-				// them, stands where its own place puts it. The merger's owed completion in
-				// verifying reaches the workflow rather than being refused as a finished task's,
-				// by the case of record.StandingOfTask that holds it. An issue whose plan holds
-				// one task is keyed and judged where it stands itself, as before tasks, wherever
-				// its task stands.
-				if len(stored.Tasks) > 1 {
-					standing := *issue
-					standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
-					pos.issue = &standing
-				}
+				// A completion is keyed and judged where its task stands, whatever the plan's
+				// count of tasks, by the rule the workflow reads its copy of the issue for that
+				// task with (workflow's scopeStanding, over record.StandingOfTask), on the line
+				// that task walks, read from the plan as the workflow reads it (walkOfTask): a
+				// task whose agent runs no step, a late report, a step that waits or a stopped
+				// task among them, stands where its own place puts it. The merger's owed
+				// completion in verifying reaches the workflow rather than being refused as a
+				// finished task's, by the case of record.StandingOfTask that holds it.
+				standing := *issue
+				standing.Phase, standing.Hold = record.StandingOfTask(*issue, stored, task, record.Line(stored.Steps[task.Task], pos.merges))
+				pos.issue = &standing
 			}
 		}
 		pos.pass = counts.Pass

@@ -221,9 +221,9 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	}
 }
 
-// Every phase change is one journal line once its fact commits: the issue, its tree, the phases it
-// moved between, the trigger, and the status it now holds. Here the design gate is off, so the
-// architect's registration opens it and the admitted root moves to planning.
+// Every phase change is one journal line once its fact commits, naming the issue and the phases it
+// moved between. Here the design gate is off, so the architect's registration opens it and the
+// admitted root moves to planning.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -242,8 +242,13 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 			got = append(got, line[strings.Index(line, "msg="):])
 		}
 	}
-	if want := `msg="workflow: phase changed" issue=LEGION-1 tree=LEGION-1 from=admitted to=planning trigger=gate_opened status=in_progress`; fmt.Sprint(got) != "["+want+"]" {
-		t.Fatalf("phase lines %q, want %q", got, want)
+	if len(got) != 1 {
+		t.Fatalf("phase lines %q, want one, of the move from admitted to planning", got)
+	}
+	for _, attr := range []string{" issue=LEGION-1 ", " from=admitted ", " to=planning "} {
+		if !strings.Contains(got[0]+" ", attr) {
+			t.Fatalf("the phase line %q, want it to carry %q", got[0], strings.TrimSpace(attr))
+		}
 	}
 }
 

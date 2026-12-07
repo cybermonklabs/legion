@@ -250,6 +250,16 @@ func (r StepRef) describe() string {
 	return fmt.Sprintf("run %d of %s %s/%s/%d at generation %d", r.starts, r.issue, r.task.id, r.kind, r.place, r.generation)
 }
 
+// errNoRun is the refusal of a store write or read given the zero StepRef, or a StepRef of the zero
+// TaskID: no read of the store builds either, so neither names a run, and the call reads and writes
+// nothing for it.
+var errNoRun = errors.New("the step reference names no run: only a read of the store gives one")
+
+// zero says whether r names no run: the zero StepRef, or one of no issue, of the zero TaskID or of
+// no kind, none of which a read of the store builds. Every store write and read that takes a
+// StepRef refuses such a one with errNoRun before it reaches the store.
+func (r StepRef) zero() bool { return r.issue == "" || r.task.id == "" || r.kind == "" }
+
 // StartRun inserts the run a start of place on issue begins, at the place's next count of starts
 // (the highest the place holds, plus one, across every generation), open, with every column in one
 // insert: the claim, the generation, the moment and the entry start names, the record start builds
@@ -309,6 +319,9 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe, issue string, place Ste
 // run's row, which the run's end reads (EndRun). It is called in the start's transaction, after
 // StartRun, so a run the store does not hold is refused.
 func (s *Postgres) KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error {
+	if ref.zero() {
+		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), errNoRun)
+	}
 	encoded, err := json.Marshal(totals)
 	if err != nil {
 		return fmt.Errorf("keep the start totals of %s: %w", ref.describe(), err)
@@ -525,6 +538,9 @@ func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepE
 // The update locks the row, so two transactions that end one run at one time end it once: the
 // second finds no open run once the first commits.
 func (s *Postgres) EndRun(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, error) {
+	if ref.zero() {
+		return Run{}, false, fmt.Errorf("end %s: %w", ref.describe(), errNoRun)
+	}
 	run, err := scanRun(tx.QueryRow(ctx, `update step_starts set run = 'ended' where `+runKey+` and run = 'open'
 		returning `+runColumns, ref.keyArgs()...))
 	if errors.Is(err, pgx.ErrNoRows) {

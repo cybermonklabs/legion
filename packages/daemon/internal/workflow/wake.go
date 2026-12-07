@@ -579,9 +579,9 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // step that takes work (OpenStepsOf) of the task whose branch the pull request is on
 // (settlementReach, ownSteps), and, where that task stands at the owner's acceptance in accepting,
 // a step no worker runs, the architect that owns that acceptance, which reads the settlement as the
-// evidence its sign_off or its move back weighs. No step of another task is woken by it. An issue
-// of one task, a run with no plan rows, and a pull request on a branch no one task of a plan of
-// several holds wake the workers of each step of the issue and the owner of any acceptance a task
+// evidence its sign_off or its move back weighs. No step of another task is woken by it, whatever
+// the plan's count of tasks. A run with no plan rows, and a pull request on a branch no one task of
+// the plan holds, wake the workers of each step of the issue and the owner of any acceptance a task
 // stands at, as before tasks held branches of their own. Without that wake an approved issue
 // whose checks settle after its
 // architect's pod was released waits until something else wakes the architect, since the outbox
@@ -685,9 +685,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 // (settlementReach): the worker of each step of that task that takes work (OpenStepsOf, ownSteps),
 // each role once, in the steps' order, and after them, where that task stands at its owner's
 // acceptance (taskAtAcceptance) and issue is in the workflow, the issue's own architect, which
-// never falls back to an ancestor's. An issue of one task, a run with no plan rows and a pull
-// request on a branch no one task holds reach every step of issue (task ""). An issue of one task
-// in accepting has no step that takes work, so it wakes its architect alone.
+// never falls back to an ancestor's. A run with no plan rows and a pull request on a branch no one
+// task holds reach every step of issue (task ""). A task in accepting has no step that takes work,
+// so it wakes its architect alone.
 func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role {
 	var roles []claim.Role
 	for _, step := range ownSteps(OpenStepsOf(reached), task) {
