@@ -9,12 +9,12 @@ import (
 // sublistBlocks are the blocks an item with words can hold first in its sublist's first item, after
 // that item's empty paragraph: a code block, a footnote definition, a quote, a heading, a rule, a
 // table and a typed block. Each is the lines of the sub-item that holds it as the input writes them
-// (lines), as Go's Render writes them (goLines) and as the Proof editor writes them (proofLines),
+// (lines), as Go's Render writes them (goLines) and as both Proof writers write them (proofLines),
 // the last two given where they differ from the first; the type of the node it reads as; and the
 // words of the item after it (next, `Q` when unset). The table is left-aligned: the live editor
 // holds a cell it reads from a Y.Doc without an alignment as left-aligned, whatever list it stands
-// in. The Proof editor writes a bullet list whose item opens with a rule with `-` (proofBullet),
-// since its `*` would make the marker line a rule.
+// in. Both Proof writers write a bullet list whose item opens with a rule with `-` (proofBullet),
+// since their `*` would make the marker line a rule.
 var sublistBlocks = []struct {
 	name, node                 string
 	lines, goLines, proofLines []string
@@ -122,17 +122,19 @@ func holdsSublistOpeningWith(doc *Node, block string, spread bool) bool {
 
 // An item with words whose sublist's first item holds an empty paragraph and then another block -
 // a code block, a footnote definition, a quote, a heading, a rule, a table or a typed block - keeps
-// that sublist through each writer: Go's Render and the Proof editor's serializer each write the
-// tree so that Go's Parse and the browser editor's engine read it back as the same tree, the
+// that sublist through each writer: Go's Render and the Proof editor's two serializers each write
+// the tree so that Go's Parse and the browser editor's engine read it back as the same tree, the
 // sublist under the item with its block in its first item and the item's words unchanged. The
 // rows are the seven blocks in a bullet and in an ordered list, first with every list tight, as
 // the editor's Enter and Tab make it, then with the sublist's first item spread by a paragraph
-// after the block. The Proof editor's writer is the live editor's (`createProofEditor`, gen.ts's
-// `serialize`), the one a person's browser runs. A bare marker interrupts no paragraph, so in a
-// tight sublist that writer puts a blank line between the item's words and the sub-item's marker
-// (`nonInterruptingSublistJoin`, packages/proof-editor/src/empty-list-paragraph.ts). In a spread
-// one a blank line after the bare marker would end the sub-item there, so that writer writes the
-// block on the sub-item's marker line (`withSpreadSubItemsOnMarkerLine`), as Go writes it in both.
+// after the block. The Proof editor's writers are the live editor's (`createProofEditor`, gen.ts's
+// `serialize`), the one a person's browser runs, and the headless engine's (`createHeadlessProof`,
+// gen.ts's `serialize-headless`), which writes the fixtures' rendered_by_milkdown. A bare marker
+// interrupts no paragraph, so in a tight sublist both put a blank line between the item's words
+// and the sub-item's marker (`nonInterruptingSublistJoin`,
+// packages/proof-editor/src/empty-list-paragraph.ts). In a spread one a blank line after the bare
+// marker would end the sub-item there, so both write the block on the sub-item's marker line
+// (`withSpreadSubItemsOnMarkerLine`), as Go writes it in both.
 // Each row also holds each writer to its exact Markdown, and a spread row's trees keep `spread`.
 func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 	t.Parallel()
@@ -203,7 +205,7 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 		}
 		row.tree, docs[index] = doc, string(encoded)
 	}
-	writings := proofEditorWritings(t, docs)
+	live, headless := liveProofWritings(t, docs), headlessProofWritings(t, docs)
 	renderings := make([]string, len(rows))
 	for index, row := range rows {
 		rendered, err := Render(row.tree)
@@ -214,23 +216,29 @@ func TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock(t *testing.T) {
 	}
 	// The engine reads each input, to give the tree its reading must come back as, and each
 	// writer's Markdown.
-	markdowns := make([]string, 0, 3*len(rows))
+	const perRow = 4
+	markdowns := make([]string, 0, perRow*len(rows))
 	for index, row := range rows {
-		markdowns = append(markdowns, row.markdown, writings[index], renderings[index])
+		markdowns = append(markdowns, row.markdown, live[index], renderings[index], headless[index])
 	}
 	readings := engineReadings(t, markdowns)
 	for index, row := range rows {
-		engineInput := readings[3*index]
+		engineInput := readings[perRow*index]
 		if engineInput == nil || !holdsSublistOpeningWith(engineInput, row.block, row.spread) {
 			t.Fatalf("%s: the engine does not read %q as an item with words whose sublist's first item holds an empty paragraph and then a %s", row.name, row.markdown, row.block)
 		}
 		goWant, engineWant := comparedTree(t, row.tree, row.spread), comparedTree(t, engineInput, row.spread)
+		// The headless writer writes every row byte for byte as the live editor does: both hand
+		// remark the list item through `sublistOnMarkerLineSchema` and join with
+		// `nonInterruptingSublistJoin`. So both are held to the same Markdown, and each is read
+		// back from the Markdown it wrote itself.
 		for _, written := range []struct {
 			writer, markdown, want string
 			engine                 *Node
 		}{
-			{"the Proof editor", writings[index], row.proof, readings[3*index+1]},
-			{"Go's Render", renderings[index], row.goWrites, readings[3*index+2]},
+			{"the live Proof editor", live[index], row.proof, readings[perRow*index+1]},
+			{"Go's Render", renderings[index], row.goWrites, readings[perRow*index+2]},
+			{"the headless Proof writer", headless[index], row.proof, readings[perRow*index+3]},
 		} {
 			t.Run(row.name+"/"+written.writer, func(t *testing.T) {
 				if written.markdown != written.want {
