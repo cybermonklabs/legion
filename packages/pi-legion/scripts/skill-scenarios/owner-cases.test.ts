@@ -4,6 +4,7 @@ import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { storedPlanTasks } from "./dispatch-fixtures";
 import {
   ARMS,
   controlHolds,
@@ -218,6 +219,7 @@ describe("the program's items", () => {
     body: JSON.stringify({ name, content: markdown }),
     answered: true,
     status: 201,
+    planTasks: storedPlanTasks(markdown).length === 0 ? undefined : storedPlanTasks(markdown),
   });
   const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
     case: kase,
@@ -350,7 +352,7 @@ describe("the program's items", () => {
   ] as const) {
     test(`Go white space: steps with ${where} are cut and scored as ParseSteps reads them`, () => {
       const plan = planOf(steps, "Build and review on Claude.");
-      expect(planTaskBlocks(plan).map((each) => each.steps)).toEqual([[...words]]);
+      expect(planTaskBlocks(storedPlanTasks(plan)).map((each) => each.steps)).toEqual([[...words]]);
       const fixture = evidence({ writes: [write(plan)] });
       expect(item("review-step")(fixture).pass).toBe(review);
       expect(item("families")(fixture).pass).toBe(families);

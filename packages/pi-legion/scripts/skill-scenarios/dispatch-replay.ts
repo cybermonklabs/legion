@@ -282,7 +282,9 @@ function servedByTheRun(
  * a read the capture holds no answer of and stores nothing of, carries `captured: false` and its
  * `reason` in place of `answered`; an answered write that introduced any carries
  * `brokenPointers`: each block pointer it introduced that Dispatch's `pmdoc.CheckBlockPointers`
- * would refuse, which the stand-in did not refuse (replay-memory.ts `brokenPointers`); a
+ * would refuse, which the stand-in did not refuse (replay-memory.ts `brokenPointers`); an upload
+ * whose stored text holds plan tasks carries their canonical ids, decoded steps and bodies as
+ * `planTasks`, reusing the parser output the write already obtained (plan-tasks.ts); a
  * write answered with a refusal Dispatch's own code made (dispatch-blocks.ts) carries
  * `dispatchRefusal`: that refusal's status, code and words; and an answered write that met a path
  * on which the stand-in answers otherwise than Dispatch carries `approvalPaths`, each such path

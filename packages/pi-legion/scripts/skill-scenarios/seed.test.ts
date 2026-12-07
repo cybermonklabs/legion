@@ -15,6 +15,7 @@ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants"
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { storedText } from "./dispatch-fixtures";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { ControllerP0Captured, ControllerP0Fixture } from "./scored-runs-contracts";
@@ -130,6 +131,7 @@ interface Call {
 /** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. */
 class FakeDispatch {
   calls: Call[] = [];
+  omitBlocks = false;
   project: string | undefined;
   boardOrder: string[] = [];
   issues = new Map<
@@ -449,6 +451,10 @@ class FakeDispatch {
         /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
+          if (url.searchParams.get("blocks") === "true" && !this.omitBlocks) {
+            const parsed = storedText(artifact?.markdown ?? "");
+            return json({ markdown: parsed.markdown, blocks: parsed.blocks });
+          }
           return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
         },
       ],
@@ -1544,6 +1550,9 @@ describe("capture-scored", () => {
   test("capture-scored keeps each plan version with its author", async () => {
     dispatch.issue(worldIssueKey(6), "Finish the CSV importer", worldIssueKey(4));
     const other = { kind: "session", id: "ses-other" } as const;
+    const newest = storedText(
+      'Préface — 😀.\n\n:::plan_task{id="build}one" steps="implementer&#xA;reviewer"}\nBuild on Claude, review on GPT.\n:::\n'
+    ).markdown;
     dispatch.artifacts.push({
       id: "art-plan",
       issue_key: worldIssueKey(6),
@@ -1551,7 +1560,7 @@ describe("capture-scored", () => {
       slug: "plan-md",
       kind: "doc",
       primary: false,
-      markdown: "v2",
+      markdown: newest,
       versions: [
         {
           number: 1,
@@ -1559,7 +1568,12 @@ describe("capture-scored", () => {
           authors: [runSession],
           markdown: "v1",
         },
-        { number: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: "v2" },
+        {
+          number: 2,
+          created_at: "2026-11-24T12:10:05.000001Z",
+          authors: [other],
+          markdown: newest,
+        },
       ],
     });
     dispatch.handoffs.push({
@@ -1627,7 +1641,10 @@ describe("capture-scored", () => {
         authors: [runSession],
         markdown: "v1",
       },
-      { version: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: "v2" },
+      { version: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: newest },
+    ]);
+    expect(plan.tasks).toEqual([
+      { id: "build}one", steps: "implementer\nreviewer", body: "Build on Claude, review on GPT." },
     ]);
     expect(captured.issues[0].handoffs).toEqual([
       {
@@ -1639,6 +1656,8 @@ describe("capture-scored", () => {
         body: '{"phase":"implement"}',
       },
     ]);
+    dispatch.omitBlocks = true;
+    await expect(ownerWalkSeed.captureScored(file, dir)).rejects.toThrow("blocks");
   });
 });
 

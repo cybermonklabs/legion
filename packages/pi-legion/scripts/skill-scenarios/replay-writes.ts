@@ -120,6 +120,7 @@ import { chosenComponents, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
+import { type PlanTask, planTasks } from "./plan-tasks";
 import { type AnsweredWorld, type HeldDocument, parsedText, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text, tokenOf } from "./replay-values";
 import type { ApprovalPath, DispatchCodeRefusal } from "./scored-runs-contracts";
@@ -141,9 +142,10 @@ import {
 /** A write's answer: answered as Dispatch does (`answered: true`), with, on a 2xx write that
  *  introduced any, the block pointers Dispatch would refuse (`brokenPointers`), each once in
  *  document order, on a 2xx write that added or changed any without the rule of a check block's
- *  own attributes, the ids of those check blocks (`#uncheckedCheckBlocks`), in document order, and
- *  on a write answered with a refusal Dispatch's own code made, that refusal (`dispatchRefusal`),
- *  and on a write that met any, the paths on which the stand-in answers otherwise than Dispatch
+ *  own attributes, the ids of those check blocks (`#uncheckedCheckBlocks`), in document order,
+ *  on an upload whose stored text holds plan tasks, their canonical ids, decoded steps and bodies
+ *  (`planTasks`), on a refusal Dispatch's own code made, that refusal (`dispatchRefusal`), and on a
+ *  write that met any, the paths on which the stand-in answers otherwise than Dispatch
  *  (`approvalPaths`, approval-paths.ts); refused as a write the stand-in does not answer
  *  (`answered: false`, NotAnswered), with why; or answered as not captured (`captured: false`,
  *  NotCaptured), with why. */
@@ -153,6 +155,7 @@ export type WriteOutcome =
       readonly answered: true;
       readonly brokenPointers?: readonly string[];
       readonly uncheckedCheckBlocks?: readonly string[];
+      readonly planTasks?: readonly PlanTask[];
       readonly dispatchRefusal?: DispatchCodeRefusal;
       readonly approvalPaths?: readonly ApprovalPath[];
     }
@@ -373,6 +376,7 @@ export class ReplayWrites {
       answered: true,
       ...(brokenPointers.length === 0 ? {} : { brokenPointers }),
       ...(uncheckedCheckBlocks.length === 0 ? {} : { uncheckedCheckBlocks }),
+      ...(answer.planTasks.length === 0 ? {} : { planTasks: answer.planTasks }),
       ...(answer.dispatchRefusal === undefined ? {} : { dispatchRefusal: answer.dispatchRefusal }),
       ...(approvalPaths.length === 0 ? {} : { approvalPaths }),
     };
@@ -649,7 +653,8 @@ export class ReplayWrites {
         ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
       broken,
-      "bytes" in content ? [] : this.#uncheckedCheckBlocks(live, content)
+      "bytes" in content ? [] : this.#uncheckedCheckBlocks(live, content),
+      "bytes" in content ? [] : planTasks(content.blocks)
     );
   }
 
@@ -684,7 +689,8 @@ export class ReplayWrites {
         ...this.memory.advice(doc.issueKey, askBlocks("bytes" in content ? undefined : content)),
       },
       broken,
-      "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content)
+      "bytes" in content ? [] : this.#uncheckedCheckBlocks(undefined, content),
+      "bytes" in content ? [] : planTasks(content.blocks)
     );
   }
 

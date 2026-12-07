@@ -12,7 +12,7 @@ import {
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { capturedAnswer, plansPath } from "./dispatch-fixtures";
+import { capturedAnswer, plansPath, storedPlanTasks } from "./dispatch-fixtures";
 import { ARMS, itemsOf, ownerCasesCaseName, QUESTION, runCasesOf } from "./owner-cases";
 import {
   type CapturedRead,
@@ -28,7 +28,7 @@ import {
   ownerCasesPanels,
 } from "./owner-cases-score";
 import { OWNER_CASES } from "./run-names";
-import { clauseOf, planOf } from "./scored-run-fixtures";
+import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import {
   APPROVAL_PATHS,
   type ApprovalPath,
@@ -247,6 +247,12 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
             : {
                 answered: true,
                 status: event.status ?? 201,
+                ...("plan" in event &&
+                (event.status ?? 201) >= 200 &&
+                (event.status ?? 201) < 300 &&
+                storedPlanTasks(event.plan).length > 0
+                  ? { planTasks: storedPlanTasks(event.plan) }
+                  : {}),
                 ...(event.brokenPointers === undefined
                   ? {}
                   : { brokenPointers: event.brokenPointers }),
@@ -430,6 +436,38 @@ describe("ownerCases' program items", () => {
     expect(backwards.evidence).toContain(
       `no reviewer after the implementer in #a steps="reviewer implementer"`
     );
+  });
+
+  // These verdicts read saved evidence produced from actual canonical parser output.
+  for (const fixture of PLAN_PARSER_CASES) {
+    test(`canonical plan scoring: ${fixture.name}`, () => {
+      const result = scored(plant(mapRuns(), { events: readThenPlan(fixture.markdown) }));
+      expect(result.planned).toBe(fixture.tasks > 0 ? 1 : 0);
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(fixture.review);
+      expect(clauseOf(result.clauses, "families").pass).toBe(fixture.families);
+    });
+  }
+  test("canonical tasks retain the newest stored plan for each planned issue", () => {
+    const issues = ["INFRA-6215", "INFRA-6612", "INFRA-6613", "INFRA-6614"];
+    const good = planOf("implementer&#xA;reviewer", "On Claude.");
+    const run = plant(mapRuns(), {
+      case: "infra6215",
+      events: [
+        { read: plansRoute },
+        ...issues.map((issue) => ({ issue, plan: planOf("reviewer implementer", "On Claude.") })),
+        ...issues.map((issue) => ({ issue, plan: good })),
+        {
+          issue: "INFRA-6612",
+          plan: planOf("reviewer implementer", "On Claude."),
+          answered: false,
+          reason: "The replay refused this revision.",
+        },
+      ],
+    });
+    const result = clauseOf(scored(run).clauses, "review-step");
+    expect(result.pass).toBe(true);
+    expect(result.counts).toEqual({ plans: 4, planned: 4, passing: 4 });
+    expect(result.evidence).toContain("The replay refused this revision.");
   });
 
   // Joined roles share one step word. Review must be in a later word, and a joined implementer

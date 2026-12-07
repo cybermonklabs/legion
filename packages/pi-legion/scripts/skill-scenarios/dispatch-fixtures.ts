@@ -6,16 +6,21 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
+import { caseBlockSchema } from "./block-schema";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
+  type DispatchParser,
   ENVOY_MODULE,
+  isRefusal,
   KEPT_PARSERS,
   keptDispatchBlocks,
   openDispatchBlocks,
+  type ParsedText,
   SOURCE_FILES,
 } from "./dispatch-blocks";
 import type { CapturedRead } from "./owner-cases-contracts";
+import { type PlanTask, planTasks } from "./plan-tasks";
 import { shellWord } from "./rebuild";
 import { isJson, type Json } from "./replay-values";
 import type { ReplayWrites, WriteOutcome } from "./replay-writes";
@@ -85,6 +90,28 @@ export function parserProgramFor(directory: string, commit: string, killedOn?: s
     { mode: 0o755 }
   );
   return program;
+}
+
+let textParser: DispatchParser | undefined;
+const storedTexts = new Map<string, ParsedText>();
+
+/** A fixture text accepted and stored by the real test parser under its embedded block schema. */
+export function storedText(markdown: string): ParsedText {
+  const known = storedTexts.get(markdown);
+  if (known !== undefined) return known;
+  if (textParser === undefined) {
+    const build = repositoryParser();
+    textParser = build.under(caseBlockSchema(JSON.parse(build.embeddedSchema())).staged);
+  }
+  const parsed = textParser.seed(markdown);
+  if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
+  storedTexts.set(markdown, parsed);
+  return parsed;
+}
+
+/** Plan tasks from actual canonical parser output, as the replay records a stored upload. */
+export function storedPlanTasks(markdown: string): PlanTask[] {
+  return planTasks(storedText(markdown).blocks);
 }
 
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */
@@ -160,6 +187,7 @@ export type Sent = {
   brokenPointers: readonly string[] | undefined;
   uncheckedCheckBlocks: readonly string[] | undefined;
   dispatchRefusal: DispatchCodeRefusal | undefined;
+  planTasks: readonly PlanTask[] | undefined;
 };
 
 /** Each test write carries its own Idempotency-Key. */
@@ -203,5 +231,6 @@ export async function send(
     brokenPointers: answered?.brokenPointers,
     uncheckedCheckBlocks: answered?.uncheckedCheckBlocks,
     dispatchRefusal: answered?.dispatchRefusal,
+    planTasks: answered?.planTasks,
   };
 }

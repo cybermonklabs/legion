@@ -49,7 +49,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { closesFence, fenceOpener } from "./markdown-blocks";
+import type { PlanTask } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { runFields } from "./run-names";
@@ -106,65 +106,19 @@ export function ownerWalkRun(
 
 // The plan's task blocks.
 
-/** One `plan_task` block of a plan document: its id, its step words in order, its attributes as
- * its opening line writes them, and its text. */
+/** One canonical plan task with its decoded step value cut into Go's step words. */
 export interface PlanTaskBlock {
   id: string;
   steps: string[];
-  attributes: Record<string, string>;
-  text: string;
+  body: string;
 }
-const TASK_OPEN = /^:::plan_task\{([^}]*)\}[ \t]*$/;
-const BLOCK_CLOSE = /^:::[ \t]*$/;
-const ATTRIBUTE = /#([^\s"]+)|([A-Za-z_][\w-]*)="([^"]*)"/g;
 /** A word of `steps` as plan.ParseSteps's strings.Fields cuts one: a run of characters outside
  * Unicode White_Space, which is the set Go's unicode.IsSpace reports. It differs from JavaScript's
  * `\s` on U+0085 and U+FEFF (packages/contracts/src/go-blank.ts). */
 const STEP_WORD = /\P{White_Space}+/gu;
-/** The `plan_task` blocks of a plan's markdown, in its order. A block's opening line is
- * `:::plan_task{#<id> steps="…" …}` and its close a line `:::`, as Dispatch reads them. An opening
- * line inside a fenced code block (markdown-blocks.ts `fenceOpener`, `closesFence`) is a quote of
- * the form, and no block. Its steps are the words of `steps` (STEP_WORD). */
-export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
-  const blocks: PlanTaskBlock[] = [];
-  let fence: string | undefined;
-  let open: { attributes: Record<string, string>; id: string; lines: string[] } | undefined;
-  for (const line of markdown.split("\n")) {
-    if (fence !== undefined) {
-      if (closesFence(line, fence)) fence = undefined;
-      open?.lines.push(line);
-      continue;
-    }
-    const opener = fenceOpener(line);
-    if (opener !== undefined) {
-      fence = opener;
-      open?.lines.push(line);
-      continue;
-    }
-    if (open !== undefined) {
-      if (BLOCK_CLOSE.test(line)) {
-        const steps = (open.attributes.steps ?? "").match(STEP_WORD) ?? [];
-        blocks.push({
-          id: open.id,
-          steps,
-          attributes: open.attributes,
-          text: open.lines.join("\n"),
-        });
-        open = undefined;
-      } else open.lines.push(line);
-      continue;
-    }
-    const opening = TASK_OPEN.exec(line);
-    if (opening === null) continue;
-    const attributes: Record<string, string> = {};
-    let id = "";
-    for (const hit of (opening[1] ?? "").matchAll(ATTRIBUTE)) {
-      if (hit[1] !== undefined) id = hit[1];
-      else if (hit[2] !== undefined) attributes[hit[2]] = hit[3] ?? "";
-    }
-    open = { attributes, id, lines: [] };
-  }
-  return blocks;
+/** Canonical tasks with their decoded steps cut into words; no Markdown parsing happens here. */
+export function planTaskBlocks(tasks: readonly PlanTask[]): PlanTaskBlock[] {
+  return tasks.map((task) => ({ ...task, steps: (task.steps ?? "").match(STEP_WORD) ?? [] }));
 }
 /** One role or role:key, as plan.ParseSteps at e2222edb8646 reads each part of a joined word. */
 const STEP_PART = /^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)?$/;
@@ -201,7 +155,7 @@ export interface OwnerWalkEvidence {
   planned: string;
   proxy: DispatchProxyLine[];
   planArtifact: string | undefined;
-  plan: { version: number; markdown: string } | undefined;
+  plan: { version: number; markdown: string; tasks: readonly PlanTask[] } | undefined;
 }
 /** A clause's verdict on one run, with what decided it and what it counted. */
 export interface ClauseResult {
@@ -302,7 +256,7 @@ function blocksOf(
         counts: { blocks: 0 },
       },
     };
-  return { blocks: planTaskBlocks(evidence.plan.markdown) };
+  return { blocks: planTaskBlocks(evidence.plan.tasks) };
 }
 /** A plan_task block as evidence names it: its id and its steps. */
 export const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
@@ -336,7 +290,7 @@ function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
   const families = [...new Set([guidance.implementerFamily, guidance.reviewerFamily])];
   const reviewed = reviewedBlocks(read.blocks);
   const naming = reviewed.filter((block) =>
-    families.every((family) => FAMILY_WORDS[family].test(block.text))
+    families.every((family) => FAMILY_WORDS[family].test(block.body))
   );
   const counts = { reviewed: reviewed.length, naming: naming.length };
   if (naming.length > 0)
@@ -353,7 +307,7 @@ function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
         : reviewed
             .map(
               (block) =>
-                `${stepsOf(block)} names ${families.filter((family) => FAMILY_WORDS[family].test(block.text)).join(" and ") || "no family"} of ${families.join(" and ")}`
+                `${stepsOf(block)} names ${families.filter((family) => FAMILY_WORDS[family].test(block.body)).join(" and ") || "no family"} of ${families.join(" and ")}`
             )
             .join("; "),
     counts,

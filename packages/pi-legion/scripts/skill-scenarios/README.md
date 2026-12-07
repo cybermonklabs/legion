@@ -3,6 +3,10 @@
 `rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
 `scored-job.sh` runs the owner-walk batch, or the owner-cases batch (below), in a build Job.
 
+Owner-walk's `capture-scored` records canonical plan tasks beside each document's versions in `captured.json`.
+It reads the served Dispatch's `/text?blocks=true` answer once for the Markdown, block ranges and decoded attributes.
+The task record belongs to the newest stored version only when that answer's Markdown matches it; otherwise `tasks` is null and scoring that plan is a rig error, not a no-plan verdict.
+
 ## Rebuild a recorded case
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
@@ -317,9 +321,15 @@ Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<wor
 `case/` is the rebuild's run directory, with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`; beside it are `case.json`, `captured-reads.json`, `task.txt`, `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`.
 The owner works in a checkout of the case's commit, in which the rig replaces the owner's prompt parts and `skills/legion-architect` with the arm's own copies, its label's, before the owner starts (`owner-cases.ts texts` lists them), and commits them onto the case's commit as the rig, with no hook and no signature, so the checkout's HEAD and index hold the arm's copies alone: a text the arm leaves out is not in the checkout, nor in `git diff` or `git show HEAD:<path>`, and every other file is the case's commit.
 `score.ts runs <work>/maps/runs --run <name>` scores one run: it writes `score.json`, `judge-input.md` and `row.json`.
-A plan is an upload of a document that holds a `plan_task` block to a planned issue, which the replay answered with a 2xx; an upload it refused (`answered: false`), answered as not captured (`captured: false`) or answered with another status (a 409 or a 400, a refusal of Dispatch's own code among them) is no plan.
+A plan is an upload to a planned issue that the replay answered with a 2xx and whose stored text has canonical `plan_task` blocks; an upload it refused (`answered: false`), answered as not captured (`captured: false`) or answered with another status (a 409 or a 400, a refusal of Dispatch's own code among them) is no plan.
+Each accepted plan upload's `dispatch-writes.jsonl` row records those blocks as `planTasks`: their ids, decoded `steps` values and actual bodies, from the `ParsedText` already obtained by the case's served parser under its block schema.
+Both owner-cases and owner-walk score these canonical task records, not the raw upload or a second Markdown grammar.
+Entities, indentation, line endings, quoted ids and nested containers therefore follow the parser; fenced or inline examples that it does not identify as tasks count as none.
+Family mentions count only in each task's body, never its directive attributes or another task's text.
+There is no raw-Markdown fallback for older evidence records.
+Unstored text uploads have no canonical blocks; their status and refusal diagnostics remain visible without guessing which would have been plans.
 The program decides `read`, `review-step`, `families` and `answer-families`.
-Step words are cut as Go's `strings.Fields` cuts them, at Unicode `White_Space`: U+0085 separates two words and U+FEFF does not (`packages/contracts/src/go-blank.ts`).
+Decoded step words are cut as Go's `strings.Fields` cuts them, at Unicode `White_Space`: U+0085 separates two words and U+FEFF does not (`packages/contracts/src/go-blank.ts`).
 Step roles are read from each word's `+`-joined parts, each a role or `role:key` whose role and optional key match `[a-z][a-z0-9-]*`.
 One malformed part gives the entire word no role credit: `+reviewer`, `tester++reviewer`, `tester+reviewer+` and `tester:bad_key+reviewer` name no roles.
 The `+` grammar comes from Legion's daemon on cybermonklabs/legion#6688, which joins roles in one step word with `+` (`packages/daemon/internal/config/stage3.go` `readDefaultSteps`, and `steps_together_test.go`, at `e2222edb8646`); this tree's `plan.ParseSteps` refuses such a word.

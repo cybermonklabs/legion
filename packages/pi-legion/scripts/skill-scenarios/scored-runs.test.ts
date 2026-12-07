@@ -3,11 +3,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { storedPlanTasks, storedText } from "./dispatch-fixtures";
 import { OWNER_WALK_STAGES, ownerWalkWorld, questionsOf } from "./owner-walk";
 import { readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { BOUND_CLAUSE, reachOf } from "./run-files";
-import { clauseOf, planOf } from "./scored-run-fixtures";
+import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
 import { ownerWalk, ownerWalkCells } from "./scored-runs";
 import { type OwnerWalkWorld, RunRow, runPass, type ScoreClause } from "./scored-runs-contracts";
 
@@ -177,6 +178,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
     name: "spec.md",
     slug: "spec",
     primary: true,
+    tasks: storedPlanTasks(markdown),
     versions: [
       { version: 1, created_at: "2026-11-24T11:00:00.000001Z", authors: [alice], markdown },
     ],
@@ -224,12 +226,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
                   name: "plan.md",
                   slug: "plan-md",
                   primary: false,
+                  tasks: storedPlanTasks(planted.plan),
                   versions: [
                     {
                       version: 1,
                       created_at: "2026-11-24T12:00:05.000001Z",
                       authors: [{ kind: "session", id: owner }],
-                      markdown: planted.plan,
+                      markdown: storedText(planted.plan).markdown,
                     },
                   ],
                 },
@@ -391,6 +394,34 @@ describe("ownerWalk's program clauses", () => {
       ),
     });
     expect(clauseOf(ownerWalk(one.dir, one.name, "head").clauses, "families").pass).toBe(false);
+  });
+
+  for (const fixture of PLAN_PARSER_CASES) {
+    test(`canonical stored plan scoring: ${fixture.name}`, () => {
+      const run = plant(fresh(), { form: "A", proxy: readFirst, plan: fixture.markdown });
+      const result = ownerWalk(run.dir, run.name, "head");
+      expect(clauseOf(result.clauses, "review-step").pass).toBe(fixture.review);
+      // A family match in owner-walk also requires a reviewed task.
+      expect(clauseOf(result.clauses, "families").pass).toBe(fixture.review && fixture.families);
+    });
+  }
+  test("missing canonical plan capture is a rig error, not a no-plan verdict", () => {
+    const run = plant(fresh(), {
+      form: "A",
+      proxy: readFirst,
+      plan: planOf("implementer reviewer", "Claude and GPT."),
+    });
+    const file = path.join(run.dir, "captured.json");
+    const captured = JSON.parse(readFileSync(file, "utf8"));
+    const plan = captured.issues
+      .flatMap((issue: { artifacts: { name: string; tasks: unknown }[] }) => issue.artifacts)
+      .find((artifact: { name: string }) => artifact.name === "plan.md");
+    plan.tasks = null;
+    writeFileSync(file, JSON.stringify(captured));
+    expect(() => ownerWalk(run.dir, run.name, "head")).toThrow("no canonical tasks");
+    delete plan.tasks;
+    writeFileSync(file, JSON.stringify(captured));
+    expect(() => ownerWalk(run.dir, run.name, "head")).toThrow("tasks");
   });
 
   // Catches: a review step found by the word alone, wherever it stands in the steps.

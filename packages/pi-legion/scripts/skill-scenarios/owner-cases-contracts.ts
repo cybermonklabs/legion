@@ -6,6 +6,7 @@
  * far as the rig needs it is a document's text (`DocumentText`).
  */
 import { z } from "zod";
+import { PlanTask } from "./plan-tasks";
 import {
   absolutePath,
   approvalPath,
@@ -170,14 +171,16 @@ const writeLine = {
 /** A write of a case whose writes are answered that the stand-in answered (ReplayWriteLine), with
  * the block pointers it introduced that Dispatch would refuse where it introduced any, the
  * `:::check` blocks it added or changed without the rule of a check block's own attributes where
- * it stored any, the refusal Dispatch's own code made of it where the stand-in answered it with
- * one, and each path of APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
+ * it stored any, the `plan_task` blocks of the text an upload stored where that text holds any, the
+ * refusal Dispatch's own code made of it where the stand-in answered it with one, and each path of
+ * APPROVAL_PATHS it met (approval-paths.ts) where it met any. */
 export const AnsweredReplayWrite = z.strictObject({
   ...writeLine,
   answered: z.literal(true),
   status: httpStatus,
   brokenPointers: z.array(nonEmpty).min(1).optional(),
   uncheckedCheckBlocks: z.array(nonEmpty).min(1).optional(),
+  planTasks: z.array(PlanTask).min(1).optional(),
   dispatchRefusal: DispatchCodeRefusal.optional(),
   approvalPaths: z.array(approvalPath).min(1).optional(),
 });
@@ -213,9 +216,12 @@ export const UncapturedReplayWrite = z.strictObject({
  * brokenPointers). An answered write the stand-in stored with a parser whose docs glue leaves out
  * the rule of a check block's own attributes (scored-runs-contracts.ts parserDocsGlue) names, in
  * `uncheckedCheckBlocks`, the id of each `:::check` block it added or changed, each once in
- * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered write the stand-in answered
- * with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal in
- * `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write that met
+ * document order (replay-writes.ts `#uncheckedCheckBlocks`). An answered 2xx upload whose stored
+ * text holds a `plan_task` block names, in `planTasks`, each such block as the case's parser read
+ * that text (plan-tasks.ts PlanTask: its id, its `steps` decoded, its body), in document order,
+ * which the scorer reads a plan's tasks from (owner-cases.ts planWrites). An answered write the
+ * stand-in answered with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal
+ * in `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write that met
  * one of the paths on which the stand-in answers otherwise than Dispatch and does not fix names
  * each in `approvalPaths` (APPROVAL_PATHS, approval-paths.ts); a line written before the stand-in
  * marked any names none. Any other case's rows carry none of these, each write answered 403. A

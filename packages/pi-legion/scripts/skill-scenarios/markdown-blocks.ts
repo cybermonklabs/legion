@@ -1,8 +1,7 @@
 /**
- * The one fence rule every reader of this directory that reads markdown itself uses (`fenceOpener`,
- * `closesFence`): the stage's rule bet-992 (bet-992.ts) and the scorer's task blocks
- * (owner-walk.ts). How Dispatch reads a document's blocks, and refuses or edits its text, is
- * Dispatch's own parser's (dispatch-blocks.ts).
+ * The fence rule the stage's rule bet-992 (bet-992.ts) uses when it reads Markdown itself
+ * (`fenceOpener`, `closesFence`). Document blocks, including the scorer's plan tasks, are read by
+ * Dispatch's own parser (dispatch-blocks.ts).
  */
 
 /** The fence that opens a fenced code block, as CommonMark reads one: at most 3 spaces of

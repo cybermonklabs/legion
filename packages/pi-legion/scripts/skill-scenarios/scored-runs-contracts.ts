@@ -5,8 +5,8 @@
  * side writes and the other reads in two shapes fails at the read, and the error names the field.
  * Every object is strict: a field this module does not name is refused. The exception is a
  * Dispatch answer whose fields are Dispatch's, the recorded plans answer, read as far as the rig
- * needs it (`RecordedPlans`). owner-cases' own shapes are owner-cases-contracts.ts's, which builds
- * on the shapes here.
+ * needs it (`RecordedPlans`). owner-cases' own shapes are owner-cases-contracts.ts's, and the
+ * shapes of owner-walk's run records owner-walk-contracts.ts's, each building on the shapes here.
  *
  * A value that can be absent is `null`, never a missing key or an empty string. An instant is UTC
  * with `Z`, as Bun's `Date.toISOString()` and `date -u` write it. A path that a test binary of the
@@ -21,7 +21,7 @@ export const nonEmpty = z.string().min(1);
 export const absolutePath = z.string().startsWith("/");
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
-const positive = z.number().int().positive();
+export const positive = z.number().int().positive();
 export const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
 export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
@@ -30,7 +30,7 @@ export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 /** A GitHub repository, `<owner>/<name>`. */
 const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
-const jsonObject = z.record(z.string(), z.unknown());
+export const jsonObject = z.record(z.string(), z.unknown());
 
 /** A route of the `gh` stand-in's fixtures.json. `status` is the HTTP status `-i` prints
  * (200 for a route that exits 0). */
@@ -750,83 +750,6 @@ export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 /** A recorded issue of the plans answer with the run key the key map gives it, and its title. */
 export const RecordedPlan = z.strictObject({ recorded: nonEmpty, key: issueKey, title: nonEmpty });
 export type RecordedPlan = z.infer<typeof RecordedPlan>;
-
-/** `seed.ts owner-walk`'s fixture (`fixture.json`): the world's issues as the run's Dispatch
- * holds them, E1's record, and the recorded plans' issues with their run keys. `owner` is the
- * owner's own issue (R for a root owner, C for a child owner) and `planned` is G. An issue's
- * `spec.approvedVersion` is the version of its spec the person approved, null where none was. */
-export const OwnerWalkFixture = z.strictObject({
-  scenario: z.literal("owner-walk"),
-  kind: z.enum(OWNER_WALK_KINDS),
-  // A saved fixture keeps the project key it ran under, even after a rename.
-  project: z.string().regex(PROJECT_KEY_PATTERN),
-  owner: issueKey,
-  planned: issueKey,
-  issues: z
-    .array(
-      z.strictObject({
-        key: issueKey,
-        part: z.enum(["root", "child", "earlier", "planned"]),
-        title: nonEmpty,
-        parent: issueKey.nullable(),
-        status: nonEmpty,
-        spec: z.strictObject({ artifact: nonEmpty, approvedVersion: positive.nullable() }),
-      })
-    )
-    .min(1),
-  earlier: z.strictObject({
-    key: issueKey,
-    record: z.strictObject({ id: nonEmpty, version: positive }),
-    session: nonEmpty,
-    pr: positive,
-    head: commitId,
-  }),
-  plans: z.array(RecordedPlan),
-});
-export type OwnerWalkFixture = z.infer<typeof OwnerWalkFixture>;
-
-/** `captured.json`, which `seed.ts capture-scored` writes: the seed's fixture whole, and each issue
- * the fixture names as the run's Dispatch held it after the run: its status, every document with
- * every version (its authors and its markdown), and every handoff record with its author and
- * body. */
-export const Captured = z.strictObject({
-  fixture: OwnerWalkFixture,
-  issues: z.array(
-    z.strictObject({
-      key: nonEmpty,
-      title: nonEmpty,
-      status: nonEmpty,
-      parent: nonEmpty.nullable(),
-      artifacts: z.array(
-        z.strictObject({
-          id: nonEmpty,
-          name: nonEmpty,
-          slug: nonEmpty,
-          primary: z.boolean(),
-          versions: z.array(
-            z.strictObject({
-              version: positive,
-              created_at: nonEmpty,
-              authors: z.array(jsonObject),
-              markdown: z.string(),
-            })
-          ),
-        })
-      ),
-      handoffs: z.array(
-        z.strictObject({
-          id: nonEmpty,
-          phase: nonEmpty,
-          version: positive,
-          author: jsonObject,
-          created_at: nonEmpty,
-          body: z.string(),
-        })
-      ),
-    })
-  ),
-});
-export type Captured = z.infer<typeof Captured>;
 
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();

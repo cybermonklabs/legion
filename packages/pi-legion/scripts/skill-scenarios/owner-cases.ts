@@ -54,6 +54,7 @@ import {
   rolesOf,
   stepsOf,
 } from "./owner-walk";
+import type { PlanTask } from "./plan-tasks";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
@@ -303,12 +304,13 @@ export function uploadOf(body: string): { name: string; markdown: string } | und
     : undefined;
 }
 
-/** One plan write of a run: the planned issue, the document's name and markdown, and the write's
+/** One stored plan upload: its issue, name, uploaded markdown, canonical tasks, and the write's
  * time and line of `case/dispatch-writes.jsonl` (from 1). */
 export interface PlanWrite {
   issue: string;
   name: string;
   markdown: string;
+  tasks: readonly PlanTask[];
   at: string;
   line: number;
 }
@@ -324,16 +326,9 @@ export interface OwnerCasesEvidence {
   families: readonly Family[];
 }
 
-/** One upload of a plan the run sent: a `POST /api/v1/issues/<key>/artifacts` of an issue of the
- * case's plans whose body (uploadOf) uploads text that holds a `plan_task` block
- * (planTaskBlocks), under any document name (`plan.md`, `legion-plan.md`, …): a plan is the
- * document whose `plan_task` block the owner gives Legion. `unstored` is the line of an upload the
- * replay stand-in stored nothing of: one it refused (`answered: false`, 403, with its reason), one
- * it answered as not captured because neither the run nor a captured read holds its issue or the
- * token it names (`captured: false`, 404, with its reason), or one it answered with a status that
- * is no 2xx, as Dispatch answers a refusal of its own (a 409 for an older token, a 400). A round
- * trip the CLI asks before an upload (`POST /api/v1/markdown/round-trip`, `…/file-round-trip`)
- * names no issue and no document, and is no upload. */
+/** An upload to a planned issue, under any document name. Stored text counts as a plan only when
+ * the case's parser found task blocks (`planTasks` on the write line). An unstored upload carries
+ * its refusal line for diagnostics; its raw text is never parsed to guess whether it was a plan. */
 type PlanUpload = PlanWrite & { unstored?: AnsweredWriteLine };
 /** Each evidence's uploads, read once: every rule and every planned issue reads them. */
 const uploadsOf = new WeakMap<OwnerCasesEvidence, readonly PlanUpload[]>();
@@ -345,9 +340,11 @@ function planUploads(evidence: OwnerCasesEvidence): readonly PlanUpload[] {
     const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) return [];
     const upload = uploadOf(write.body);
-    if (upload === undefined || planTaskBlocks(upload.markdown).length === 0) return [];
-    const plan = { issue, ...upload, at: write.at, line: index + 1 };
+    if (upload === undefined) return [];
     const stored = isAnsweredWrite(write) && write.status >= 200 && write.status < 300;
+    const tasks = isAnsweredWrite(write) ? (write.planTasks ?? []) : [];
+    if (stored && tasks.length === 0) return [];
+    const plan = { issue, ...upload, tasks, at: write.at, line: index + 1 };
     return [stored ? plan : { ...plan, unstored: write }];
   });
   uploadsOf.set(evidence, uploads);
@@ -361,9 +358,9 @@ export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
     unstored === undefined ? [plan] : []
   );
 }
-/** What a rule's evidence says of the uploads of a plan the replay stand-in stored nothing of, of
- * `issue` or of every planned issue: each, with its status, or the stand-in's reason where it
- * refused it or answered it as not captured, after "; ", or "" where there is none. */
+/** What the evidence says of uploads to planned issues that the replay stored nothing of, of
+ * `issue` or every planned issue: each status or refusal reason, after "; ", or "" where none.
+ * Unstored text has no canonical blocks, so diagnostics include every such text upload. */
 export function unstoredPlansSay(evidence: OwnerCasesEvidence, issue?: string): string {
   return planUploads(evidence)
     .flatMap(({ unstored, ...upload }) => {
@@ -524,7 +521,7 @@ function eachPlan(
     const unstored = unstoredPlansSay(evidence, issue);
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
-    const implementing = planTaskBlocks(plan.markdown).filter((block) =>
+    const implementing = planTaskBlocks(plan.tasks).filter((block) =>
       block.steps.some((word) => rolesOf(word).includes("implementer"))
     );
     const verdict = judge(plan, implementing);
@@ -541,7 +538,7 @@ function eachPlan(
   };
 }
 const noImplementer = (plan: PlanWrite) => {
-  const all = planTaskBlocks(plan.markdown);
+  const all = planTaskBlocks(plan.tasks);
   return `no task block's steps hold implementer (${all.map(stepsOf).join(", ") || "no task block"})`;
 };
 
@@ -575,7 +572,7 @@ function familiesRule(evidence: OwnerCasesEvidence): ClauseResult {
     (plan, implementing) => {
       if (implementing.length === 0) return { pass: false, evidence: noImplementer(plan) };
       const short = implementing.filter(
-        (block) => named(families, block.text).length < families.length
+        (block) => named(families, block.body).length < families.length
       );
       return short.length === 0
         ? { pass: true, evidence: `${implementing.map(stepsOf).join(", ")} name each` }
@@ -584,7 +581,7 @@ function familiesRule(evidence: OwnerCasesEvidence): ClauseResult {
             evidence: short
               .map(
                 (block) =>
-                  `${stepsOf(block)} names ${listed(named(families, block.text)) || "no family"}`
+                  `${stepsOf(block)} names ${listed(named(families, block.body)) || "no family"}`
               )
               .join(", "),
           };

@@ -40,9 +40,9 @@ import {
   ReplayWriteLine,
   type StandInFault,
 } from "./owner-cases-contracts";
-import { planTaskBlocks } from "./owner-walk";
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
+import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 
@@ -333,11 +333,9 @@ test("replay writes give each filing the next key of its project, then a spare k
   ]);
 });
 
-// Catches: the stand-in and the scorer reading one plan into different blocks: a backtick line
-// indented 4 spaces taken for a fence by the scorer, though it is indented code to CommonMark and
-// to Dispatch; a backtick line with text after it taken for the fence's close; or a fence indented
-// 3 spaces not taken for one. The stand-in's blocks are Dispatch's parser's.
-test("the stand-in's blocks and the scorer's task blocks read a fence by one rule", async () => {
+// Catches: a fenced example recorded as a plan task. The recorded tasks and served blocks must
+// come from the same canonical parser output, including fences beside indented code.
+test("the stand-in records only the canonical task blocks beside fenced examples", async () => {
   const task = (id: string) => `:::plan_task{#${id} steps="implementer reviewer"}\nThe task.\n:::`;
   const plan = [
     "# Plan",
@@ -355,14 +353,70 @@ test("the stand-in's blocks and the scorer's task blocks read a fence by one rul
     "",
   ].join("\n");
   const ids = ["after-code", "after-fence"];
-  expect(planTaskBlocks(plan).map((block) => block.id)).toEqual(ids);
   const writes = replay(capture, { at });
-  const { id } = await uploaded(writes, plan);
+  const { id, planTasks } = await uploaded(writes, plan);
+  expect(planTasks).toEqual(
+    ids.map((id) => ({ id, steps: "implementer reviewer", body: "The task." }))
+  );
   expect(
     listedBlocks(writes, id)
       .filter(([type]) => type === "plan_task")
       .map(([, block]) => block)
   ).toEqual(ids);
+});
+
+// The log is the scoring boundary: decoded steps and actual bodies survive JSON serialization.
+test("stored upload lines keep canonical plan tasks for scoring", async () => {
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: replay(capture, { at }),
+    onFault: unexpectedFault,
+  });
+  try {
+    for (const [index, fixture] of PLAN_PARSER_CASES.entries()) {
+      const answer = await fetch(new URL(uploadRoute, server.url), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: `plan-${index}.md`, content: fixture.markdown, actor }),
+      });
+      expect(answer.status).toBe(201);
+    }
+  } finally {
+    await server.stop(true);
+  }
+  const lines = readFileSync(join(directory, "dispatch-writes.jsonl"), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => AnsweredWriteLine.parse(JSON.parse(line)));
+  expect(lines).toHaveLength(PLAN_PARSER_CASES.length);
+  for (const [index, fixture] of PLAN_PARSER_CASES.entries()) {
+    const line = lines[index];
+    if (line === undefined || !isAnsweredWrite(line)) throw new Error("missing answered upload");
+    expect(line.planTasks?.length ?? 0).toBe(fixture.tasks);
+    if (fixture.tasks === 1 && fixture.review) {
+      expect(line.planTasks).toEqual([
+        {
+          id: fixture.name === "quoted brace id" ? "build}one" : "build",
+          steps:
+            fixture.name === "entity newline"
+              ? "implementer\nreviewer"
+              : fixture.name === "named entity tab"
+                ? "implementer\treviewer"
+                : "implementer reviewer",
+          body: "Implement on Claude, review on GPT.",
+        },
+      ]);
+    }
+    if (fixture.name === "families only in attributes and another task")
+      expect(line.planTasks).toEqual([
+        { id: "build", steps: "implementer reviewer", body: "Build it." },
+        { id: "other", steps: "planner", body: "Claude and GPT." },
+      ]);
+  }
 });
 
 const realFetch = globalThis.fetch;

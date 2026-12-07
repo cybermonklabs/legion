@@ -16,7 +16,7 @@
  * What ownerWalk(dir, run, label) reads in the run's directory `dir`:
  *   world.json            the world (OwnerWalkWorld, owner-walk.ts world)
  *   captured.json         the world's Dispatch records after the run (Captured of
- *                         scored-runs-contracts.ts, seed.ts capture-scored), with the seed's fixture
+ *                         owner-walk-contracts.ts, seed.ts capture-scored), with the seed's fixture
  *   dispatch-proxy.jsonl  each request of the run's agents to its Dispatch (dispatch-proxy.ts)
  *   plans-answer.json, plans-answer.source
  *                         the recorded plans answer the proxy served, and its source; rig.sh puts
@@ -64,6 +64,7 @@ import {
   planWrites,
   stageOf,
 } from "./owner-walk";
+import { Captured, type OwnerWalkFixture } from "./owner-walk-contracts";
 import { parseInstant } from "./production-dispatch";
 import { mapRecordedKeys, readRecordedPlans, wholeKeys } from "./recorded-plans";
 import {
@@ -86,7 +87,6 @@ import {
 } from "./run-files";
 import { runFields } from "./run-names";
 import {
-  Captured,
   CellLine,
   ControllerP0Captured,
   ControllerP0Fixture,
@@ -96,7 +96,6 @@ import {
   FAMILIES,
   Judgment,
   OWNER_WALK_KINDS,
-  type OwnerWalkFixture,
   OwnerWalkWorld,
   PodCallLine,
   type Reported,
@@ -335,12 +334,20 @@ export function ownerWalk(dir: string, run: string, label: string): Score {
   const planDocument = planned.artifacts.find((artifact) => artifact.name === "plan.md");
   const versions = [...(planDocument?.versions ?? [])].sort((a, b) => a.version - b.version);
   const newest = versions.at(-1);
+  const tasks = planDocument?.tasks;
+  if (newest !== undefined && tasks == null)
+    throw new Error(
+      "captured.json holds no canonical tasks of the newest plan.md version; its captured text did not match that version"
+    );
   const evidence: OwnerWalkEvidence = {
     world,
     planned: fixture.planned,
     proxy: jsonLines(dir, "dispatch-proxy.jsonl", DispatchProxyLine),
     planArtifact: planDocument?.id,
-    plan: newest === undefined ? undefined : { version: newest.version, markdown: newest.markdown },
+    plan:
+      newest === undefined || tasks == null
+        ? undefined
+        : { version: newest.version, markdown: newest.markdown, tasks },
   };
   if (newest !== undefined && planWrites(evidence).length === 0)
     throw new Error(

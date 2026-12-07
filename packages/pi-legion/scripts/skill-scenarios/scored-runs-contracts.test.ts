@@ -812,6 +812,7 @@ test("the replay's read and write rows parse with and without the answered case'
     error:
       'markdown is not a Proof document: outside Proof schema: typed block "check" is unclosed at document level',
   };
+  const planTasks = [{ id: "build}one", steps: "implementer\nreviewer", body: "Build on Claude." }];
   expect(
     parsing({
       "a read of a case whose writes are not answered": [DispatchReadLine, read],
@@ -831,6 +832,10 @@ test("the replay's read and write rows parse with and without the answered case'
       "an answered write with its broken pointers": [
         ReplayWriteLine,
         { ...write, answered: true, status: 201, brokenPointers: [pointer] },
+      ],
+      "an answered upload with canonical plan tasks": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, planTasks },
       ],
       "a write Dispatch refuses, answered": [
         ReplayWriteLine,
@@ -853,6 +858,7 @@ test("the replay's read and write rows parse with and without the answered case'
     "a write of a case whose writes are not answered",
     "an answered write",
     "an answered write with its broken pointers",
+    "an answered upload with canonical plan tasks",
     "a write Dispatch refuses, answered",
     "a write Dispatch's own code refuses, answered",
     "a refused write",
@@ -911,6 +917,28 @@ test("the replay's read and write rows parse with and without the answered case'
       "an answered write with no broken pointer in its list": [
         ReplayWriteLine,
         { ...write, answered: true, status: 201, brokenPointers: [] },
+      ],
+      "plan tasks on an uncaptured write": [ReplayWriteLine, { ...uncaptured, planTasks }],
+      "plan tasks on a refused write": [
+        ReplayWriteLine,
+        { ...write, answered: false, status: 403, reason, planTasks },
+      ],
+      "an empty plan task record": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, planTasks: [] },
+      ],
+      "a task without its actual body": [
+        ReplayWriteLine,
+        { ...write, answered: true, status: 201, planTasks: [{ id: "a", steps: "implementer" }] },
+      ],
+      "a task with an unknown field": [
+        ReplayWriteLine,
+        {
+          ...write,
+          answered: true,
+          status: 201,
+          planTasks: [{ ...planTasks[0], markdown: "wrong" }],
+        },
       ],
       "a parser's refusal on a refused write": [
         ReplayWriteLine,
