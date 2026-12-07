@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -19,7 +19,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
+import { settled, span, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
 import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
 import { z } from "zod";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
@@ -81,11 +81,23 @@ const CONTEXT_INTERVAL_MS = 2_000;
  *  (`ENVOY_SHELL_COMMAND_LIMIT_MS`), the limit the check names. */
 const SHELL_LIMIT_MS = 2_000;
 
+/** The limit a session stops a `!command` at when nothing sets `ENVOY_SHELL_COMMAND_LIMIT_MS`:
+ *  two minutes (`SHELL_COMMAND_LIMIT_MS` in extensions/envoy.ts). */
+const DEFAULT_SHELL_LIMIT_MS = 120_000;
+
 /** The sessions these cases share are torn down once, at the end: each boot costs the real
  *  binary's startup, and every case of a session leaves it settled for the next one. */
 const cleanup: Cleanup = [];
 afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+/** A session of one case's own is torn down as that case ends (`startSession`'s `teardown`): each
+ *  is a whole Oh My Pi, 630 to 800 MiB resident in an issue pod, and the cases that start one of
+ *  their own would otherwise hold every one of them to the file's end. */
+const caseCleanup: Cleanup = [];
+afterEach(async () => {
+  for (const step of caseCleanup.splice(0).reverse()) await step();
 });
 
 function text(reply: string): Block {
@@ -214,9 +226,10 @@ async function until<T>(
  * handed the two directories before the binary starts, for a case whose point is a file the
  * binary must read at its launch. `noWindowModel` loads test/no-window-provider.ts beside
  * envoy.ts and enables its provider, so `set_model` can switch the session to `NO_WINDOW_MODEL`,
- * whose context window is zero. Resolves once the session has registered its id with the
- * listener, the test holds a NATS connection, and this test's subscription to the session's
- * stream is live.
+ * whose context window is zero. `teardown` is the list the session's teardown goes on: the file's
+ * shared one, unless a case tears its own session down as it ends (`caseCleanup`). Resolves once
+ * the session has registered its id with the listener, the test holds a NATS connection, and this
+ * test's subscription to the session's stream is live.
  */
 async function startSession(
   options: {
@@ -227,14 +240,15 @@ async function startSession(
       readonly home: string;
       readonly workspace: string;
     }) => Promise<void>;
+    readonly teardown?: Cleanup;
   } = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare } = options;
+  const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
     "session-surface-omp-",
-    cleanup
+    teardown
   );
   const shellRecordFile = path.join(root, "shell-record.jsonl");
   await prepare?.({ home, workspace });
@@ -242,7 +256,7 @@ async function startSession(
   const turns: Turn[] = [];
   /** The body and mode each published message id carries, which the accept answers with. */
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
+  const { requests, base } = serveStandin(teardown, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
@@ -296,7 +310,7 @@ async function startSession(
   });
   // A request still held at the end (an aborted one, a command's own turn) is answered, so the
   // server stops at once.
-  cleanup.push(async () => {
+  teardown.push(async () => {
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config, {
@@ -337,7 +351,7 @@ async function startSession(
           }
         },
       },
-      cleanup
+      teardown
     );
     life.closed.catch((error: unknown) => {
       if (rpc === life) closed.error = error;
@@ -356,7 +370,7 @@ async function startSession(
     closed
   );
   const connection: NatsConnection = await connect({ servers: nats });
-  cleanup.push(() => connection.close());
+  teardown.push(() => connection.close());
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
@@ -514,7 +528,7 @@ async function startSession(
       const ping = setInterval(() => {
         connection.publish(control, codec.encode(JSON.stringify({ type: "watch", v: 1 })));
       }, 5_000);
-      cleanup.push(async () => clearInterval(ping));
+      teardown.push(async () => clearInterval(ping));
     },
     async replay() {
       const answer = await until(
@@ -1073,7 +1087,9 @@ test.skipIf(skip)(
 );
 
 /** The shell session, booted once: the `ENVOY_SHELL_COMMAND_LIMIT_MS` the check names, and a
- *  viewer attached, since a `!command`'s own frame is the live view's copy of it. */
+ *  viewer attached, since a `!command`'s own frame is the live view's copy of it. The row about
+ *  that limit runs its command here, and so do the rows that run none; a row whose command must
+ *  answer runs it in a session of its own (`rowShellSession`). */
 let shellSessionPromise: Promise<SurfaceSession> | undefined;
 async function shellSession(): Promise<SurfaceSession> {
   shellSessionPromise ??= (async () => {
@@ -1084,6 +1100,26 @@ async function shellSession(): Promise<SurfaceSession> {
     return session;
   })();
   return shellSessionPromise;
+}
+
+/**
+ * A shell session of the calling row's own, with a viewer attached as the shell session has one,
+ * whose `!command` limit is the time the row has left as the session starts. Counted from the
+ * command's own later start, that limit runs past the row's deadline, so the session stops no
+ * command while the row waits on it: a machine that starts the shell late answers the command
+ * late rather than stopped, and a row that runs long fails at the wait it ran out on. The shell
+ * session's 2 s limit stopped such a command before it printed anything once the shell started
+ * later than that. The plugin reads one limit for all of a session's commands as it loads, so a
+ * row that needs this limit cannot share the shell session, whose 2 s limit its own row reads.
+ * The session ends with its row (`caseCleanup`).
+ */
+async function rowShellSession(): Promise<SurfaceSession> {
+  const session = await startSession({
+    env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+    teardown: caseCleanup,
+  });
+  await session.arm();
+  return session;
 }
 
 /** What the agent is told above a command and its output (`src/typed-shell.ts`). */
@@ -1143,7 +1179,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `!printf hi` is run by the session, and all three answers carry it",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const turnsBefore = session.turns.length;
 
     const sent = await session.send("!printf hi");
@@ -1190,7 +1226,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `! printf hi` keeps the space after the mark in the reply and in the frame",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const sent = await session.send("! printf hi");
     const reply = await session.reply(sent, "the reply to `! printf hi`");
     expect(reply).toStartWith("! printf hi\n\n");
@@ -1203,7 +1239,7 @@ test.skipIf(skip)(
 
 // The command runs where the session runs: `SessionContext.cwd`, not the test's directory.
 test.skipIf(skip)("a Send of `!pwd` answers the session's own directory", async () => {
-  const session = await shellSession();
+  const session = await rowShellSession();
   const sent = await session.send("!pwd -P");
   expect(await session.reply(sent, "the reply to `!pwd -P`")).toBe(
     `!pwd -P\n\n\`\`\`\n${realpathSync(session.workspace)}\n\`\`\``
@@ -1215,7 +1251,7 @@ test.skipIf(skip)("a Send of `!pwd` answers the session's own directory", async 
 test.skipIf(skip)(
   "a Send of a command reading the host's own variables answers with them set",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const command = `!printf '%s|%s|%s|%s' "$OMPCODE" "$CLAUDECODE" "$GIT_EDITOR" "$GPG_TTY"`;
     const sent = await session.send(command);
     expect(await session.reply(sent, "the reply to the command reading the host's variables")).toBe(
@@ -1227,19 +1263,29 @@ test.skipIf(skip)(
 // That environment is the host's own for a child shell, not the binary's whole process
 // environment. The host drops the git location variables from it, because forwarding `GIT_DIR`
 // makes a `git` the command runs ignore its `cwd` and write to the worktree or index that names,
-// and it drops the values the launch directory's `.env` files loaded. This session is launched
-// under a `GIT_DIR` and over a workspace holding an `.env`, and neither value reaches the
+// and it drops the values the launch directory's `.env` files loaded. The first session is
+// launched under a `GIT_DIR` and over a workspace holding an `.env`, and neither value reaches the
 // command. That the binary did load that `.env` is read off the other name in it: the command
-// limit this session stops a command at, where the default is two minutes.
+// limit, which the session's own record says it armed the command with, where the default is two
+// minutes. That limit is the time the row has left as the session starts (one millisecond more
+// where the two are equal), so a machine that starts the shell late answers the command late
+// rather than stopped. The second session's `.env` holds the shell session's 2 s limit alone, and
+// the session stops a `!sleep 600` at it, which its stop message names: a limit a `.env` sets
+// holds for a command that does not end. One limit holds for every command of a session, so the
+// two commands run in two sessions.
 test.skipIf(skip)(
   "a Send reading `GIT_DIR` and a launch `.env` value answers with neither set",
   async () => {
+    let limitMs = 0;
     const session = await startSession({
       env: { GIT_DIR: "/elsewhere/.git" },
+      teardown: caseCleanup,
       prepare: async ({ workspace }) => {
+        const left = Math.ceil(timeLeft());
+        limitMs = left === DEFAULT_SHELL_LIMIT_MS ? left + 1 : left;
         await Bun.write(
           path.join(workspace, ".env"),
-          `LEGION_SURFACE_DOTENV=from the launch directory\nENVOY_SHELL_COMMAND_LIMIT_MS=${SHELL_LIMIT_MS}\n`
+          `LEGION_SURFACE_DOTENV=from the launch directory\nENVOY_SHELL_COMMAND_LIMIT_MS=${limitMs}\n`
         );
       },
     });
@@ -1248,8 +1294,20 @@ test.skipIf(skip)(
     expect(await session.reply(sent, "the reply to the command reading the two")).toBe(
       `${command}\n\n\`\`\`\nunset|unset\n\`\`\``
     );
-    const slept = await session.send("!sleep 600");
-    expect(await session.reply(slept, "the reply to `!sleep 600` under the `.env` limit")).toBe(
+    // The session's one command, armed with the `.env`'s limit, and ended by its own end.
+    expect(await session.shellRecord()).toEqual([{ index: 0, armedMs: limitMs, endedBy: "exit" }]);
+
+    const limited = await startSession({
+      teardown: caseCleanup,
+      prepare: async ({ workspace }) => {
+        await Bun.write(
+          path.join(workspace, ".env"),
+          `ENVOY_SHELL_COMMAND_LIMIT_MS=${SHELL_LIMIT_MS}\n`
+        );
+      },
+    });
+    const slept = await limited.send("!sleep 600");
+    expect(await limited.reply(slept, "the reply to `!sleep 600` under the `.env` limit")).toBe(
       `!sleep 600\n\nThe command printed nothing.\n\nThe command was stopped after ${SHELL_LIMIT_MS} ms.`
     );
   }
@@ -1279,7 +1337,7 @@ test.skipIf(skip)(
 
 // An Aside is the person's turn too, so it takes the same path and is answered the same way.
 test.skipIf(skip)("an Aside of `!printf hi` behaves as the Send does", async () => {
-  const session = await shellSession();
+  const session = await rowShellSession();
   const turnsBefore = session.turns.length;
 
   const sent = await session.send("!printf aside", { mode: "aside" });
@@ -1295,7 +1353,7 @@ test.skipIf(skip)("an Aside of `!printf hi` behaves as the Send does", async () 
 // Every `!` message is answered, one whose command printed nothing included: silence is an answer
 // a person must be given, or the message looks lost.
 test.skipIf(skip)("a Send of `!true` is answered, saying there was no output", async () => {
-  const session = await shellSession();
+  const session = await rowShellSession();
   const sent = await session.send("!true");
   expect(await session.reply(sent, "the reply to `!true`")).toBe(
     "!true\n\nThe command printed nothing."
@@ -1308,7 +1366,7 @@ test.skipIf(skip)("a Send of `!true` is answered, saying there was no output", a
 test.skipIf(skip)(
   "a Send of a command printing a NUL is answered with the NUL dropped",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const sent = await session.send("!printf 'a\\0b'");
     expect(await session.reply(sent, "the reply to the command printing a NUL")).toBe(
       "!printf 'a\\0b'\n\n```\nab\n```"
@@ -1322,7 +1380,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `!exit 3` names the status in the frame and in the reply",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const sent = await session.send("!exit 3");
     const answer =
       "!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.";
@@ -1392,7 +1450,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send whose command prints 20000 characters is cut at 8000 in the frame and the model's copy",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const command = "!printf 'a%.0s' $(seq 1 20000)";
     const sent = await session.send(command);
     const cut = `${command}\n\n\`\`\`\n${"a".repeat(SHELL_OUTPUT_MAX)}\n\`\`\`\n\nThe output was cut at ${SHELL_OUTPUT_MAX} characters.`;
@@ -1411,7 +1469,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `!!printf hi` runs `!printf hi` and answers with that shell's failure",
   async () => {
-    const session = await shellSession();
+    const session = await rowShellSession();
     const sent = await session.send("!!printf hi");
     const reply = await session.reply(sent, "the reply to `!!printf hi`");
     expect(reply).toStartWith("!!printf hi\n\n```\n");
@@ -1466,12 +1524,17 @@ test.skipIf(skip)("a broadcast runs no command", async () => {
 
 // A `!command` runs on its own promise, never inside the queued delivery task (D11): a command
 // that runs for minutes must not hold the session's other Dispatch messages behind it. This
-// session's limit is the default two minutes, and the command ends when the case says so, so the
-// second message is answered with the first command demonstrably still running. The case
-// releases it in a `finally`, and its loop also ends once the workspace is gone with the
-// `holding` it wrote, so a case that fails leaves no shell spinning after the binary is stopped.
+// session's limit on a `!command` is the time the row has left as the session starts, so from the
+// command's own start it runs past the row's deadline: the session never stops the command while
+// the row waits on it, and a row that runs long fails at the wait it ran out on. The command ends
+// when the case says so, so the second message is answered with the first command demonstrably
+// still running. The case releases it in a `finally`, and its loop also ends once the workspace
+// is gone with the `holding` it wrote, so a case that fails leaves no shell spinning after the
+// binary is stopped.
 test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch messages", async () => {
-  const session = await startSession();
+  const session = await startSession({
+    env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+  });
   const release = path.join(session.workspace, "release");
   try {
     const waiting = await session.send(
