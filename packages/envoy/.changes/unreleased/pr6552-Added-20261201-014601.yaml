@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch keeps each issue's count of what references it in the background, so the two issue
   pages read it rather than count it. Each statement that writes a relation the count reads leaves
-  a mark in its own transaction (statement triggers of migration `20261203182500_backlink_counts`),
+  a mark in its own transaction (statement triggers of migration `20261207084500_backlink_counts`),
   and a worker in each process counts each marked issue again with the same statement, in one
   snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a
@@ -23,7 +23,7 @@ body: |-
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
   the sweep's lease and one for the socket's relay, 126 in all. This release follows
   `legion-envoy-v35.108.0`, because the pre-deploy census exempts the migration
-  `20261203182500_backlink_counts` only over a store where `20261202010918_pull_request_link_reads`
+  `20261207084500_backlink_counts` only over a store where `20261202010918_pull_request_link_reads`
   is applied.
 time: 2026-12-01T01:46:01Z
 custom:

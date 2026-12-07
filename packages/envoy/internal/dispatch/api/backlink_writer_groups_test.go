@@ -21,12 +21,12 @@ var (
 	backlinkWriterReaders = []model.Actor{backlinkWriterAlice, {Kind: "user", ID: "bob"}, {Kind: "user", ID: "carol"}, backlinkWriterNobody}
 )
 
-// backlinkWriterRig is one writer group's check: a server with the test hooks mounted over a
-// database of its own, project ACME's issues written through it, and a worker of the count kept in
-// the background over that database, which the check passes itself, as no test server runs the
-// mark loop. hub has a child, child, whose issue node is reserved for alice, its author, through
-// POST /api/v1/_test/node-visibility, so hub's count has a part of alice's own; other is an issue
-// nothing links into, and host the issue the groups write their comments, messages and asks on.
+// backlinkWriterRig is one writer group's check: a server over a database of its own, project
+// ACME's issues written through it, and a worker of the count kept in the background over that
+// database, which the check passes itself, as no test server runs the mark loop. hub has a child,
+// child, whose issue node is reserved for alice, its author, straight in the store
+// (reserveForItsAuthor), so hub's count has a part of alice's own; other is an issue nothing links
+// into, and host the issue the groups write their comments, messages and asks on.
 type backlinkWriterRig struct {
 	handler                 http.Handler
 	database                *store.Store
@@ -36,7 +36,7 @@ type backlinkWriterRig struct {
 
 func newBacklinkWriterRig(t *testing.T) *backlinkWriterRig {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "ACME")
 	// Each title shares no word with another, so no create is refused as a possible duplicate.
 	issue := func(title, parent string) string {
@@ -56,11 +56,7 @@ func newBacklinkWriterRig(t *testing.T) *backlinkWriterRig {
 	rig.child = issue("Private child", rig.hub)
 	rig.other = issue("Elsewhere", "")
 	rig.host = issue("Discussion", "")
-	if reserved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/_test/node-visibility", map[string]string{
-		"kind": "issue", "id": rig.child, "visibility": "author",
-	}, "alice"); reserved.Code != http.StatusNoContent {
-		t.Fatalf("reserve %s's node for its author: status=%d body=%s", rig.child, reserved.Code, reserved.Body.String())
-	}
+	reserveForItsAuthor(t, database, "issue", rig.child)
 	if public, alice := rig.q(t, rig.hub, backlinkWriterNobody), rig.q(t, rig.hub, backlinkWriterAlice); alice == public {
 		t.Fatalf("%s's Q is %d for alice and for every reader alike: the seed holds no node reserved for its author that counts", rig.hub, public)
 	}

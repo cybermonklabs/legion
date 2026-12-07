@@ -74,13 +74,14 @@ func TestTheOwedTextHookFindsTextPastNonTextPages(t *testing.T) {
 }
 
 // A writer commits new state and attributes while the visibility hook waits behind its node lock.
+// The node is the rig's constraint, a kind the store takes at either visibility (nodeVisibility).
 func TestTheNodeVisibilityHookKeepsAConcurrentWritersStateAndAttributes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newStoreWriterRig(t)
-	node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, "comment", rig.mentioned)
+	node, held, err := graphstore.ReadNode(ctx, rig.database.Pool, graphstore.KindConstraint, rig.constraint)
 	if err != nil || !held {
-		t.Fatalf("read the comment's node before the concurrent write: held %t, %v", held, err)
+		t.Fatalf("read the constraint's node before the concurrent write: held %t, %v", held, err)
 	}
 	run := rig.nodeVisibility().ready(t, ctx)
 	visibility := graphstore.VisibilityAuthor

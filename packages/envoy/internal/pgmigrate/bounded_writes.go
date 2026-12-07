@@ -213,7 +213,7 @@ type reviewedTrigger struct {
 // supertag, attribute or any other node runs none of them.
 //
 // The four of graph_nodes and of graph_tuples that mark their writes for the backlink count kept
-// in the background are 20261203182500_backlink_counts's (backlinkMarkReviewed).
+// in the background are 20261207084500_backlink_counts's (backlinkMarkReviewed).
 var reviewedTriggers = slices.Concat([]reviewedTrigger{
 	{table: "graph_nodes", trigger: "graph_nodes_block_schema_written",
 		bounded: "it runs, after an insert or update of a supertag or attribute node alone (its when clause), block_schema_changed, which reads no table and calls pg_notify('dispatch_block_schema', ''); Postgres folds the notifications of one channel and payload into one per transaction"},
@@ -227,7 +227,7 @@ var reviewedTriggers = slices.Concat([]reviewedTrigger{
 		bounded: "it runs, after a delete of a node reserved for its author whose kind is artifact, ask, comment or message alone (its when clause), graph_nodes_question_revisions, which reads at most one row of the node's own thing by a unique key (artifacts_ref_key_key, asks_id_text, comments_id_text or messages_id_text) and bumps at most four keys of it by question_document_bump and question_owner_bump; each bump reads at most 17 rows of its key through the key's (key, xid) index, deletes at most 16, inserts one, ends at once where this transaction has bumped the key already, waits on no lock, and writes no other table"},
 }, backlinkMarkReviewed("graph_nodes"), backlinkMarkReviewed("graph_tuples"))
 
-// backlinkMarkReviewed is the four triggers 20261203182500_backlink_counts creates on table,
+// backlinkMarkReviewed is the four triggers 20261207084500_backlink_counts creates on table,
 // backlink_mark_<table>_insert, _update, _delete and _truncate, as reviewed there: the first three
 // run backlink_mark_<table>() once for each statement, never for each row, over the statement's
 // own transition rows, and the fourth runs backlink_mark_truncate() before a truncate alone.

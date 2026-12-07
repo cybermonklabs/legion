@@ -284,15 +284,11 @@ func (r *backlinkRelayRig) makePrivate(t *testing.T, project, owner string) {
 	}
 }
 
-// reserve reserves issue's node for its author, alice, through the test hook a rig made with
-// testHooks serves, so a count of an issue it references holds a part of alice's own.
+// reserve reserves issue's node for its author, alice, straight in the store (reserveForItsAuthor),
+// so a count of an issue it references holds a part of alice's own.
 func (r *backlinkRelayRig) reserve(t *testing.T, issue string) {
 	t.Helper()
-	if reserved := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/_test/node-visibility", map[string]string{
-		"kind": "issue", "id": issue, "visibility": "author",
-	}, "alice"); reserved.Code != http.StatusNoContent {
-		t.Fatalf("reserve %s for its author: status=%d body=%s", issue, reserved.Code, reserved.Body.String())
-	}
+	reserveForItsAuthor(t, r.database, "issue", issue)
 }
 
 // storedCount is reader's referenced_by_count of issue as GET /api/v1/issues/{key} answers it
@@ -602,7 +598,7 @@ func TestTheFirstFrameCarriesTheReadersCount(t *testing.T) {
 	// Alice's count holds her own part, a child issue reserved for her, and bob's does not.
 	t.Run("each-readers-own-part", func(t *testing.T) {
 		t.Parallel()
-		rig := newBacklinkRelayRig(t, testServerOptions{testHooks: true})
+		rig := newBacklinkRelayRig(t, testServerOptions{})
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		host := rig.issue(t, "ACME", "Discussion host", nil)
@@ -894,7 +890,7 @@ func TestBacklinkCountRecovery(t *testing.T) {
 	// A count that changed only an author's part moves the generation, and is sent.
 	t.Run("author-only-part-changed", func(t *testing.T) {
 		t.Parallel()
-		rig := newBacklinkRelayRig(t, testServerOptions{testHooks: true})
+		rig := newBacklinkRelayRig(t, testServerOptions{})
 		createReferenceAPIProject(t, rig.handler, "ACME")
 		target := rig.issue(t, "ACME", "Counted target", nil)
 		rig.reserve(t, rig.issue(t, "ACME", "First private child", map[string]any{"parent": target}))

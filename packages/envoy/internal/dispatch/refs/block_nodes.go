@@ -936,8 +936,10 @@ func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor,
 // version drops, and each copied_from as planBlockNodes retracts that of a block the version
 // drops. Each block's membership of the document and its placement stay as such a version
 // leaves them. Every statement is dated at and made by record's writer, the person who removes
-// the document, in record's project or between its parties, which are the document's own; a
-// document the store holds no block of answers nothing.
+// the document, in record's project or between its parties, which are the document's own. No
+// block it states gone is marked changed by a run (blockNode's changed is false): the removal is
+// a person's write for no run, and names no run as having changed what it removes. A document the
+// store holds no block of answers nothing.
 //
 // The reads run through q inside the removal's transaction, before the document's row goes, and
 // under the document's owner lock, which every writer of a document's blocks takes before it
@@ -967,7 +969,7 @@ func RemovedDocumentBlocks(ctx context.Context, q Queryer, record IndexedVersion
 		if !known {
 			supertag = BlockSupertag
 		}
-		nodes = append(nodes, blockNode(blockNodeAddress(record.RefKey, id), record, at, graphstore.StateGone, supertag))
+		nodes = append(nodes, blockNode(blockNodeAddress(record.RefKey, id), record, at, graphstore.StateGone, supertag, false))
 	}
 	retracted := unheldLinks(held, record.RefKey, nil, nil, at, record.Writer)
 	for _, id := range gone {

@@ -13,7 +13,7 @@
  * 3. Before each later run it requires the baseline plus the deltas earlier runs recorded via
  *    `corpus.recordDelta(...)`. Any drift fails the run before timing begins.
  * 4. Each run's expected backlink count is Q(NULL), read after the write through `e2e/psql.ts`
- *    with the pinned base statement (`base-760ef63c-backlink-count/issue-one.sql`).
+ *    with the pinned base statement (`base-5bab0fb4-backlink-count/issue-one.sql`).
  */
 
 import { readFileSync } from "node:fs";
@@ -60,11 +60,17 @@ export const BACKLINK_KINDS = [
   "comment",
   "comment_block",
   "component",
+  "constraint",
+  "interaction",
   "issue",
+  "lens",
+  "lens_block",
+  "lens_kind",
   "message",
   "message_block",
   "page",
   "person",
+  "risk",
   "role",
   "session",
 ] as const;
@@ -73,7 +79,7 @@ const ISSUE_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
 
 const ORACLE_SQL_PATH = fileURLToPath(
   new URL(
-    "../../envoy/internal/dispatch/refs/refstest/base-760ef63c-backlink-count/issue-one.sql",
+    "../../envoy/internal/dispatch/refs/refstest/base-5bab0fb4-backlink-count/issue-one.sql",
     import.meta.url
   )
 );
@@ -88,7 +94,7 @@ function baseOracleSql(): string {
 }
 
 /** Binds the pinned base oracle (`issue-one.sql`) for Q(NULL) of `issueKey` with no `PREPARE`
- *  or backslash commands, matching `refstest.Base760ef63cBacklinkCountSQL()` with `$1 = issueKey`,
+ *  or backslash commands, matching `refstest.Base5bab0fb4BacklinkCountSQL()` with `$1 = issueKey`,
  *  `$2 = BacklinkKinds`, `$3 = NULL`. */
 export function buildQNullSQL(issueKey: string): string {
   if (!ISSUE_KEY_PATTERN.test(issueKey)) {

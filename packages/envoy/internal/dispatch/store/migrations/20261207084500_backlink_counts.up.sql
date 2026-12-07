@@ -1,4 +1,4 @@
--- 20261203182500_backlink_counts.up.sql — the tables of the issue's backlink count kept in the
+-- 20261207084500_backlink_counts.up.sql — the tables of the issue's backlink count kept in the
 -- background, and the triggers that mark, in the same transaction, every write of what it counts.
 --
 -- Why it exists. The issue read counts what references the issue with refs.backlinkCountSQL
@@ -48,7 +48,7 @@
 -- 10,000 dead rows, whatever its size. Its analyze and insert settings are its own (the comment
 -- on the table).
 --
--- The marks. The count reads 14 relations through its nine arms and the three SQL functions it
+-- The marks. The count reads 14 relations through its arms and the three SQL functions it
 -- calls (block_ref_listed, block_pointer_targets, user_threads_login, which reads none), and no
 -- view; none of them is partitioned. Each carries four triggers, named
 -- backlink_mark_<relation>_<event>:

@@ -100,7 +100,7 @@ var reviewedMarkSettings = []string{"plan_cache_mode=force_generic_plan"}
 const reviewedBlockSchemaChanged = "\nbegin\n  perform pg_notify('dispatch_block_schema', '');\n  return null;\nend "
 
 // reviewedBacklinkMarkGraphNodes and reviewedBacklinkMarkGraphTuples are the functions
-// 20261203182500_backlink_counts's insert, update and delete triggers run on each table, as
+// 20261207084500_backlink_counts's insert, update and delete triggers run on each table, as
 // refs.backlinkMarkFunction writes them: once for each statement, they read that statement's own
 // transition rows and no table, one pass for each of the mark's two lists (the issues and the node
 // pairs), and insert at most one row into backlink_marks, a table no foreign key reaches from
@@ -202,7 +202,7 @@ begin
   return null;
 end `
 
-// reviewedBacklinkMarkTruncate is backlink_mark_truncate's source as 20261203182500_backlink_counts
+// reviewedBacklinkMarkTruncate is backlink_mark_truncate's source as 20261207084500_backlink_counts
 // created it, which each table's truncate trigger runs: before a truncate alone, which no bounded
 // write is, it reads every key of issues and inserts one row into backlink_marks.
 const reviewedBacklinkMarkTruncate = `

@@ -8,7 +8,7 @@ import (
 // The issue's backlink count is kept in the background: each statement that writes a relation the
 // count reads (backlinkCountSQL for an issue) leaves a mark in its own transaction, and a worker
 // counts again each issue a mark names, after the write has committed. Migration
-// 20261203182500_backlink_counts makes the marks: on each relation of backlinkMarkedRelations, one
+// 20261207084500_backlink_counts makes the marks: on each relation of backlinkMarkedRelations, one
 // statement trigger after each of insert, update and delete, which reads the statement's own
 // transition rows alone and inserts at most one backlink_marks row naming what those rows name,
 // and one before truncate, which names every issue. A write so takes no lock a worker takes and
@@ -46,7 +46,7 @@ type backlinkMarkedName struct {
 }
 
 // backlinkMarkedRelations is every relation the issue's count reads, by name: the tables of its
-// nine arms and of the three SQL functions it calls (block_ref_listed, block_pointer_targets and
+// arms and of the three SQL functions it calls (block_ref_listed, block_pointer_targets and
 // user_threads_login, which reads none). TestTriggerInventoryFromIssueStatement holds it to what
 // the statement reads, as Postgres's own pg_depend rows of the statement name it, and holds each
 // relation's installed trigger function to the text backlinkMarkFunction renders from it.

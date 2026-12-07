@@ -77,7 +77,8 @@ const storeStepWait = 20 * time.Second
 //     it, and so before the version whose insert writes the fence row, which names that row;
 //   - the test hook that restates a node's visibility (setNodeVisibility), which writes that one
 //     node, stored already, through graphstore.Write with no event, and then appends the
-//     visibility it states, in the same batch: no owner lock, no projection row and no event.
+//     visibility it states, in the same batch: no owner lock, no projection row and no event. It is
+//     driven on a constraint, a kind the store takes at either visibility.
 //
 // The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
 // graphstore's TestEveryStoreWriteTakesOneLockOrder reads: the owner's lock comes first; a node's
@@ -1352,12 +1353,14 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 	}
 }
 
-// nodeVisibility is the test hook that restates the visibility of the rig's mentioned comment's
-// node (setNodeVisibility), each run to the visibility the node does not have. Its node step first
-// reads the row for no key update, then writes it again through graphstore.Write, and its tuple
-// step appends the visibility it states. The locking read takes row share mode, and the ensuing
-// node write also takes row exclusive mode before the tuple append. It takes no owner lock and
-// appends no event. The node is held as its existing row; the tuple is new, so its table is held.
+// nodeVisibility is the test hook that restates the visibility of the rig's constraint's node
+// (setNodeVisibility), each run to the visibility the node does not have: a constraint, since the
+// store takes a node of that kind at either visibility (graphstore.AdmitAuthorOnly). Its node step
+// first reads the row for no key update, then writes it again through graphstore.Write, and its
+// tuple step appends the visibility it states. The locking read takes row share mode, and the
+// ensuing node write also takes row exclusive mode before the tuple append. It takes no owner lock
+// and appends no event. The node is held as its existing row; the tuple is new, so its table is
+// held.
 func (r *storeWriterRig) nodeVisibility() storeWriter {
 	return storeWriter{
 		name: "setNodeVisibility",
@@ -1365,7 +1368,7 @@ func (r *storeWriterRig) nodeVisibility() storeWriter {
 			{
 				name: "the node's row", order: nodeStep,
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
-					holdRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'comment' and id = $1 for update`, r.mentioned)
+					holdRow(t, ctx, holder, `select 1 from graph_nodes where kind = 'constraint' and id = $1 for update`, r.constraint)
 				},
 				at:    "select supertag, state, attributes, made_at, made_by, project_key, parties from graph_nodes",
 				takes: []tableLock{{"graph_nodes", rowShareMode}, {"graph_nodes", rowExclusiveMode}},
@@ -1378,8 +1381,8 @@ func (r *storeWriterRig) nodeVisibility() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			var visibility string
-			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'comment' and id = $1`, r.mentioned).Scan(&visibility); err != nil {
-				t.Fatalf("read the visibility of the mentioned comment's node: %v", err)
+			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'constraint' and id = $1`, r.constraint).Scan(&visibility); err != nil {
+				t.Fatalf("read the visibility of the constraint's node: %v", err)
 			}
 			next := graphstore.VisibilityAuthor
 			if visibility == graphstore.VisibilityAuthor {
@@ -1387,7 +1390,7 @@ func (r *storeWriterRig) nodeVisibility() storeWriter {
 			}
 			return storeWriterRun{write: func() error {
 				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/_test/node-visibility", map[string]any{
-					"kind": "comment", "id": r.mentioned, "visibility": next,
+					"kind": graphstore.KindConstraint, "id": r.constraint, "visibility": next,
 				}, "alice"), http.StatusNoContent)
 			}}
 		},
@@ -1752,6 +1755,9 @@ type storeWriterRig struct {
 	message   model.Message
 	// ask is the ask the follower route follows.
 	ask string
+	// constraint is the constraint under the issue whose visibility the test hook restates
+	// (nodeVisibility).
+	constraint string
 	// named counts the fresh names the rig has handed out.
 	named int
 }
@@ -1806,6 +1812,8 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	}, "alice")
 	rig.ask = decodeBody[model.Ask](t, created(t, "open the ask the follows follow", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Who follows the lock steps?"}, "alice"))).ID
+	rig.constraint = decodeBody[constraintRead](t, created(t, "write the constraint whose visibility the hook restates", dispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/issues/"+rig.issue+"/constraints", map[string]any{"standard": "Every writer takes the store's lock order", "reference": "markInboxReadThreads"}, "alice"))).ID
 	created(t, "request the approval of the spec the renewals renew", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": sessionActor()}))
 	return rig

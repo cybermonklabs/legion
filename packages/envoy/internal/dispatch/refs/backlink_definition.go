@@ -36,7 +36,7 @@ import (
 //     whatever outputs it gives: each stored part is keyed by the author the SQL renders, and the
 //     read finds its reader's part through the same rule, so a changed rule is counted again rather
 //     than trusted.
-//   - The catalog's part: backlink_count_fingerprint_of (migration 20261203182500_backlink_counts)
+//   - The catalog's part: backlink_count_fingerprint_of (migration 20261207084500_backlink_counts)
 //     over the build's own three lists, as the catalog reads it: each listed relation's kind and
 //     listed columns, each listed view's columns and query, each listed function's definition, and
 //     the text of every backlink_mark_* trigger and of the function it runs.
@@ -99,7 +99,7 @@ var backlinkCountFunctions = []string{
 // changes its md5 here in the same change, and a build whose md5 is not the installed one's knows
 // it cannot check what that body now reads.
 var backlinkCountDefinitions = map[string]string{
-	"block_pointer_targets(text, text)": "9b3cc2738822148a2a72af4fc4ae2071",
+	"block_pointer_targets(text, text)": "c4f2723d236d91554f8fafa26e0aa93a",
 	"block_ref_listed(text[], text)":    "a9ae5f8101f7b3214a9213aa916f37cb",
 	"user_threads_login(text)":          "4c5d30481dbc9daee86690e92e2171e8",
 }
@@ -162,12 +162,13 @@ func backlinkCredentials() map[string]any {
 }
 
 // backlinkVisibility is the visibility predicate the arms of the statement render (visibility.go):
-// over a node an arm reads by its kind and id, over a node's row an arm holds, and the kinds the
-// registry holds one for, each bound to the credential at $3.
+// over a node an arm reads by its kind and id, over a node's row an arm holds, each with the
+// comparison of the row's own kind (authorIsOfRow) bound to the credential at $3, and the kinds
+// the registry holds one for.
 func backlinkVisibility() map[string]any {
 	return map[string]any{
-		"node":  visibleWhere("node.kind", "node.id", backlinkSeen),
-		"row":   visibleHeldRow("node", backlinkSeen),
+		"node":  visibleWhere("node.kind", "node.id", authorIsOfRow("visible_node", backlinkSeen)),
+		"row":   visibleHeldRow("node", authorIsOfRow("node", backlinkSeen)),
 		"kinds": VisibilityKinds(),
 	}
 }

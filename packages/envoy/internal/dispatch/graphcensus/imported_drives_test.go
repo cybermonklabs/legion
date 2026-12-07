@@ -352,8 +352,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	// the run the sweep states gone, the run a write is made for, the ask and the comment the run
 	// rewords, the message the run edits, the comment and the message it deletes, the trade-off
 	// lens on the spec, the pre-mortem a risk stands under, the issue whose spec holds a
-	// requirement, and the constraint under that issue.
-	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint string
+	// requirement, and the constraint under that issue; and what the visibility hook's drive readies
+	// for itself, the constraint under the rig's issue whose visibility it restates.
+	var swept, run, reworded, edited, correctedMessage, deletedComment, deletedMessage, lens, premortem, requiring, constraint, restated string
 	nodeRoute := func(issue, address, route string) string {
 		return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(address) + "/" + route
 	}
@@ -673,24 +674,31 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: newBlockCounted,
 	}, {
-		// The test hook that restates a node's visibility, here the mentioned comment's, to the
+		// The test hook that restates a node's visibility, here that of a constraint the drive
+		// writes under the issue first (a kind the store takes at either visibility), to the
 		// visibility it does not have: it writes the node again and appends that one attribute.
 		Name: "api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility", Database: r.database,
 		Sites: []string{"api/route_api_v1_~test_node-visibility+post.go#setNodeVisibility"},
+		Ready: func(t *testing.T) {
+			restated = decoded[struct {
+				ID string `json:"id"`
+			}](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/constraints",
+				map[string]any{"standard": "RFC 9111", "reference": "section 4"}, "alice", http.StatusCreated)).ID
+		},
 		Drive: func(t *testing.T) {
 			var visibility string
-			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'comment' and id = $1`, r.mentioned).Scan(&visibility); err != nil {
-				t.Fatalf("read the visibility of the mentioned comment's node: %v", err)
+			if err := r.database.Pool.QueryRow(ctx, `select visibility from graph_nodes where kind = 'constraint' and id = $1`, restated).Scan(&visibility); err != nil {
+				t.Fatalf("read the visibility of the constraint's node: %v", err)
 			}
 			next := graphstore.VisibilityAuthor
 			if visibility == graphstore.VisibilityAuthor {
 				next = graphstore.VisibilityProject
 			}
 			r.requestTo(t, r.hooks, "", http.MethodPost, "/api/v1/_test/node-visibility", map[string]any{
-				"kind": graphstore.KindComment, "id": r.mentioned, "visibility": next,
+				"kind": graphstore.KindConstraint, "id": restated, "visibility": next,
 			}, "alice", http.StatusNoContent)
 		},
-		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"}},
+		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindConstraint, graphstore.AttributeVisibility}: {graphstore.KindConstraint}},
 	}, {
 		// A run of the command bar alice asks under the issue's project: its interaction node,
 		// written before its going_requests row, and its one frame, the no-model error the answer

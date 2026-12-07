@@ -97,9 +97,13 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 // of its own for them: it is the person's already (its route's `OAuthScopes`), and the cascade is
 // part of the delete. It reads, with the rest of what it reads before its first write, whether any
 // lens stands on the document's node, and reads the stale lenses only where one does, so a
-// document nothing stands on holds its transaction id no longer than before. No lens stands on a
-// block of the document, since a document the removal takes holds no block, and the removal reads
-// what it takes under the issue's owner lock. Writers of a lens, a finding or a risk under the
+// document nothing stands on holds its transaction id no longer than before. A document DELETE
+// takes is untouched and holds no block, so no lens stands on a block of it. A written document
+// the test hook removes may hold one: such a lens records the document's row as a lens on the
+// document does, so the delete leaves it stale too and every read answers it gone from then on,
+// and the block-index tick's sweep states it gone (graphcensus's StateStaleLensesGone), since the
+// removal reads only the lenses on the document's node. The removal reads what it takes under the
+// issue's owner lock. Writers of a lens, a finding or a risk under the
 // issue take the same lock first (lockIssueOwner, or lockReasoningOwners for a write that asserts
 // a prevented_by and for the pre-mortem conversion). The removal already holds it, so it takes no
 // lock for the stale lenses.

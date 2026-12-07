@@ -501,7 +501,7 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // 20261202010918_pull_request_link_reads opens with a `create sequence` too, a statement off the
 // census's keep-on list (pgmigrate's listedKind), so it takes the size exemptions from every
 // pending migration after it, and a deployment applies it before any later migration that needs
-// them: the release that holds 20261203182500_backlink_counts follows legion-envoy-v35.108.0 (the
+// them: the release that holds 20261207084500_backlink_counts follows legion-envoy-v35.108.0 (the
 // change entry pr6552-Added-20261201-014601 of packages/envoy says so). A deployment meets each
 // migration numbered above one of these over a store where it is applied already, and the census
 // judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).

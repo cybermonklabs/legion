@@ -819,15 +819,17 @@ var backlinkExpansionSQL = func() string {
 // backlinkAuthorsSQL is the candidate authors of issue $1's count, the node kinds this build
 // reads bound as $2: the key of the author (graphstore.AuthorSQL, the stored side of the rule
 // the visibility predicate applies to a node) of each source node reserved for its author that
-// a link row into the issue names, over all nine arms of the count. It reads every such link
-// row, held by a block or not, so it names every author whose count can differ from the first
-// part, and maybe more, whose part then counts 0 and is not kept.
+// a link row into the issue names, over every arm of the count. It reads every such link row,
+// held by a block or not, and every tuple into the issue whatever kind of node states it - a
+// block's link, and the part_of that places a constraint or a lens under the issue - each joined
+// to its node at the kind and the id the tuple stores, so it names every author whose count can
+// differ from the first part, and maybe more, whose part then counts 0 and is not kept.
 var backlinkAuthorsSQL = func() string {
 	sources := []string{
 		`select r.from_kind, case r.from_kind when 'artifact' then ` + artifactStoreAddress("r.from_id") + ` else r.from_id end
 			from public.refs r where r.to_kind = 'issue' and r.to_id = $1 and r.from_kind = any($2)`,
 		`select 'block', r.from_node from public.block_refs r where r.to_kind = 'issue' and r.to_id = $1`,
-		`select 'block', t.from_id from public.graph_tuples t where t.to_kind = 'issue' and t.to_id = $1 and t.from_kind = 'block'`,
+		`select t.from_kind, t.from_id from public.graph_tuples t where t.to_kind = 'issue' and t.to_id = $1`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
