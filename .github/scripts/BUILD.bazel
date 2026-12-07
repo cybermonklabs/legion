@@ -761,6 +761,48 @@ harness_test(
     ],
 )
 
+# Job test: the admission of a workflow_dispatch, ci-request.sh, which the changes job runs after
+# the checkout and before the base step: the mode table and the identity rules of a source request,
+# over this repository's configuration file and the copies the harness derives from it, against the
+# stand-in gh of testdata/ci-request and the captured answers it serves. The replacement selector
+# a replacement intent goes to is the harness's own stand-in.
+harness_test(
+    name = "ci_request_test",
+    src = "ci-request.test.sh",
+    data = [
+        "ci-request.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+        "testdata/ci-request/commit-pulls-closed-head.json",
+        "testdata/ci-request/commit-pulls-fork-head.json",
+        "testdata/ci-request/commit-pulls-head.json",
+        "testdata/ci-request/commit-pulls-inside.json",
+        "testdata/ci-request/commit-pulls-main.json",
+        "testdata/ci-request/commit-pulls-page-two.json",
+        "testdata/ci-request/gh",
+        "testdata/ci-request/pull-404.json",
+        "testdata/ci-request/pull-404.stderr",
+        "testdata/ci-request/pull-closed.json",
+        "testdata/ci-request/pull-one.json",
+        "testdata/ci-request/pull-one-closed.json",
+        "testdata/ci-request/pull-one-fork.json",
+        "testdata/ci-request/pull-one-moved.json",
+        "testdata/ci-request/pull-one-other-branch.json",
+        "testdata/ci-request/pull-one-symbols.json",
+        "testdata/ci-request/pulls-fork.json",
+        "testdata/ci-request/pulls-none.json",
+        "testdata/ci-request/pulls-one.json",
+        "testdata/ci-request/pulls-one-symbols.json",
+        "testdata/ci-request/pulls-open-fork-head.json",
+        "testdata/ci-request/pulls-open-main-head.json",
+        "testdata/ci-request/pulls-open-none-at-head.json",
+        "testdata/ci-request/pulls-page-one.json",
+        "testdata/ci-request/pulls-page-two.json",
+        "testdata/ci-request/pulls-two.json",
+        "//:.github/ci/configurations.json",
+    ],
+)
+
 # Job test: the main bypass check's decision. A case reads the workflow that runs the check.
 harness_test(
     name = "main_bypass_check_test",

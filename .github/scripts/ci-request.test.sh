@@ -613,6 +613,8 @@ row "head-sha other than GITHUB_SHA: refused [control: GITHUB_SHA and the checko
   refused_for "$other" -- JOB=text-checks HEAD_SHA=$other
 row "a checkout other than GITHUB_SHA: refused [control: the checkout at GITHUB_SHA]" checkout-agrees \
   refused_for "$other" -- JOB=text-checks HEAD_SHA=$head CHECKOUT=$other
+row "head-sha and the checkout at another commit than GITHUB_SHA, no pull request named: refused, naming head-sha and the run's commit [control: GITHUB_SHA and the checkout at head-sha]" \
+  sha-agrees refused_for "$other" "$head" -- JOB=text-checks HEAD_SHA=$other CHECKOUT=$other
 row "the named pull request's head moved on: refused [control: the pull request read at this head]" pull-read-answered \
   refused_for "$other" -- "${on_pr[@]}" JOB=text-checks "${four[@]}" CI_SCOPE_GH_PULL="$fixtures/pull-one-moved.json"
 
