@@ -50,6 +50,7 @@ func wordRecordsCursor(t *testing.T, store *Store) *int64 {
 // a verdict the selection prompt does not give is refused, and a record whose verdict is about
 // words says so.
 func TestMigrationCreatesTheWordRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.migrate(ctx, migrationsThrough(t, wordQuestionsVersion-1)); err != nil {

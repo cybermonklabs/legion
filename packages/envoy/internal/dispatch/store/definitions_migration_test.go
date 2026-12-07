@@ -12,6 +12,7 @@ const rewritesAndDefinitionsVersion = 20261119050006
 // definitions by, ask_id and artifact_id, for the rows that name one: the cascade's lookup of the
 // definitions to delete reads the index, not the whole table.
 func TestMigrationIndexesTheDefinitionsCascadingColumns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.migrate(ctx, migrationsThrough(t, rewritesAndDefinitionsVersion)); err != nil {

@@ -16,6 +16,7 @@ const (
 // outcome the check does not name, the refused and forced outcomes of a check that refused writes
 // and a model reader's fail-open outcomes, which nothing writes, among them, is still refused.
 func TestMigrationGivesTheWritingCheckEventsAReaderAndTheNoReaderOutcome(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.migrate(ctx, migrationsThrough(t, writingCheckEventsReaderVersion-1)); err != nil {
