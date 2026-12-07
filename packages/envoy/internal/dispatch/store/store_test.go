@@ -1087,7 +1087,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			// The first attempt's wait for the holder's lock, which the runner's pause after it, or
 			// prepareVersionTable's return, says is over.
 			pause := fake.Now().Add(retryPause(1))
-			began := lockWaitBegan(t, store, "relation", func() bool { return len(prepared) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
+			began := lockWaitBegan(t, store, theRunner, "relation", func() bool { return len(prepared) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 			if tc.release {
 				// The first attempt gave up on the holder's lock, and the runner holds nothing while
 				// it pauses: the holder ends there, as a pg_dump that finishes does, and the runner

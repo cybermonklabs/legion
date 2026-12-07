@@ -78,17 +78,44 @@ func AwaitOwnerLockWaiter[T any](t testing.TB, database *store.Store, what strin
 	return got.answer, got.early, got.holdingXid
 }
 
-// waitingBehindHolder is the recursive CTE naming, as waiting(pid), every backend queued behind a
-// lock the current transaction owns, directly or behind an earlier waiter.
-const waitingBehindHolder = `
+// HoldsTransactionID reports whether the backend pid holds a transaction id: the lock a
+// transaction takes on its own id once it writes (a granted ExclusiveLock of pg_locks' locktype
+// transactionid). Every writer takes its owner's lock in its read phase, before its first write,
+// so a call under test that waits on an owner lock holding one wrote before it locked, and holds
+// that transaction id open behind the lock. It names the one backend, the connection the call runs
+// on, so a waiter of any other pool never answers for the call, as one does for OwnerLockWaiters,
+// which counts every waiter. It reads pg_locks through database's pool, a fresh read each time.
+func HoldsTransactionID(ctx context.Context, database *store.Store, pid uint32) (bool, error) {
+	var holds bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and locktype = 'transactionid' and mode = 'ExclusiveLock' and granted
+		)`, pid).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether backend %d holds a transaction id: %w", pid, err)
+	}
+	return holds, nil
+}
+
+// waitingBehind is the recursive CTE naming, as waiting(pid), every backend queued behind a lock
+// the backend holder owns, directly or behind an earlier waiter. holder is an SQL expression for
+// that backend's pid: pg_backend_pid() for the transaction that reads it (waitingBehindHolder), or
+// a parameter for a backend the test names (QueuedBehindBackend).
+func waitingBehind(holder string) string {
+	return `
 	with recursive waiting(pid) as (
 		select pid from pg_locks
-		where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+		where not granted and ` + holder + ` = any(pg_blocking_pids(pid))
 		union
 		select blocked.pid from pg_locks blocked, waiting
 		where not blocked.granted and waiting.pid = any(pg_blocking_pids(blocked.pid))
 	)
 `
+}
+
+// waitingBehindHolder is waitingBehind for the current transaction: every backend queued behind a
+// lock it owns.
+var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 
 // WaitForLockWaiters waits for want backends to queue behind a lock holder's transaction owns,
 // directly or behind an earlier waiter (a second row-lock waiter is blocked by the first, which
@@ -98,7 +125,8 @@ const waitingBehindHolder = `
 // exhausted. It reads pg_locks, not pg_stat_activity, whose view is frozen for the rest of a
 // transaction once read. It counts every backend behind the holder, a background document
 // settlement's among them; a test that must know the call under test is the one waiting watches
-// that call's backend instead (QueuedBehind).
+// that call's backend instead (QueuedBehind, WaitForEachQueuedBehind), or counts the backends of
+// the pools it named alone (LockWaitersFrom).
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
@@ -121,6 +149,29 @@ func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
 	return count, nil
 }
 
+// LockWaitersFrom counts the backends queued behind a lock holder's transaction owns, as
+// LockWaiters counts them, whose application_name is one of applications: the backends of the
+// pools or connections a test opened for its calls under test and named, through the
+// configuration's RuntimeParams["application_name"] as Planned names its pools
+// (PlannedApplication). A backend of any other pool queued behind the same lock - a document
+// settlement of the server's own, which takes an issue's owner lock exclusively and so queues
+// among calls that hold it shared - is never counted, so what else the server runs cannot change
+// the count. It reads through holder's own connection, as LockWaiters does, and first clears that
+// transaction's snapshot of pg_stat_activity (pg_stat_clear_snapshot), which a transaction
+// otherwise takes at its first read and keeps. It fails no test.
+func LockWaitersFrom(ctx context.Context, holder pgx.Tx, applications ...string) (int, error) {
+	if _, err := holder.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return 0, fmt.Errorf("clear the transaction's snapshot of pg_stat_activity: %w", err)
+	}
+	var count int
+	if err := holder.QueryRow(ctx, waitingBehindHolder+`
+		select count(*) from waiting join pg_stat_activity activity using (pid)
+		where activity.application_name = any($1)`, applications).Scan(&count); err != nil {
+		return 0, fmt.Errorf("inspect database locks: %w", err)
+	}
+	return count, nil
+}
+
 // QueuedBehind reports whether the backend pid waits on a lock holder's transaction owns,
 // directly or behind an earlier waiter, as WaitForLockWaiters counts them, and reads through
 // holder's own connection for the same reason. Watching one backend rather than counting them is
@@ -130,6 +181,20 @@ func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
 func QueuedBehind(ctx context.Context, holder pgx.Tx, pid uint32) (bool, error) {
 	var queued bool
 	if err := holder.QueryRow(ctx, waitingBehindHolder+`select exists (select 1 from waiting where pid = $1)`, pid).Scan(&queued); err != nil {
+		return false, fmt.Errorf("inspect database locks: %w", err)
+	}
+	return queued, nil
+}
+
+// QueuedBehindBackend reports whether the backend pid waits on a lock the backend holderPID owns,
+// directly or behind an earlier waiter, as QueuedBehind does for a transaction of the test's own.
+// It is for a lock held by a call under test rather than by the test - a request held inside its
+// read phase on a connection of its own (SingleConnection) - whose transaction the test cannot
+// read through. It reads pg_locks through database's pool: pg_blocking_pids reads the lock table
+// live, so no transaction's snapshot freezes it.
+func QueuedBehindBackend(ctx context.Context, database *store.Store, holderPID, pid uint32) (bool, error) {
+	var queued bool
+	if err := database.Pool.QueryRow(ctx, waitingBehind("$1::integer")+`select exists (select 1 from waiting where pid = $2)`, holderPID, pid).Scan(&queued); err != nil {
 		return false, fmt.Errorf("inspect database locks: %w", err)
 	}
 	return queued, nil
@@ -169,15 +234,81 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 	return answer, early
 }
 
+// WaitForEachQueuedBehind waits until every backend of pids queues behind a lock holder's
+// transaction owns, directly or behind an earlier waiter (QueuedBehind), polling through holder's
+// own connection: the backends of the calls under test, each the one connection its call runs on
+// (SingleConnection), so no other backend queued behind the same lock ends the wait. It fails the
+// test if they have not all queued by the wait's bound, naming each that had not at the last try
+// and the locks it waited for (LockWaitsOf).
+func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pids ...uint32) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, fmt.Sprintf("backends %v to queue behind the held lock (each not yet queued, and the locks it waits for)", pids), func() ([]string, bool) {
+		var unqueued []string
+		for _, pid := range pids {
+			queued, err := QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				continue
+			}
+			waits, err := LockWaitsOf(ctx, holder, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unqueued = append(unqueued, fmt.Sprintf("backend %d waits for: %s", pid, waits))
+		}
+		return unqueued, len(unqueued) == 0
+	})
+}
+
+// WaitForQueuedBehindBackend waits until the backend pid, the one connection a call under test
+// runs on, queues behind a lock the backend holderPID owns (QueuedBehindBackend), reading through
+// database's pool. It returns the call's answer and true if the call answers on answered before
+// its backend has queued: such a call never waited on the lock, and the caller fails with what it
+// answered. It fails the test if neither ever happens, naming the locks the call's backend waited
+// for at the last try and the backends that blocked each, as WaitForQueuedBehind does.
+func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, holderPID, pid uint32, answered <-chan T) (T, bool) {
+	t.Helper()
+	var answer T
+	var early bool
+	ctx := context.Background()
+	testwait.Until(t, fmt.Sprintf("backend %d to queue behind backend %d, or its call to answer", pid, holderPID), func() (string, bool) {
+		select {
+		case answer = <-answered:
+			early = true
+			return "answered", true
+		default:
+		}
+		queued, err := QueuedBehindBackend(ctx, database, holderPID, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued {
+			return "queued", true
+		}
+		var waits string
+		if err := database.Pool.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
+			t.Fatalf("inspect database locks: %v", err)
+		}
+		return fmt.Sprintf("not queued behind backend %d and not answered; backend %d waits for: %s", holderPID, pid, waits), false
+	})
+	return answer, early
+}
+
+// lockWaitsOf is the read LockWaitsOf makes, with the backend's pid as $1.
+const lockWaitsOf = `
+	select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')
+	from pg_locks where pid = $1 and not granted
+`
+
 // LockWaitsOf names each lock the backend pid waits for, by its type and mode, and the backends
 // that block it (pg_blocking_pids), or answers "no lock". It reads pg_locks through holder's own
 // connection, as WaitForLockWaiters does and for the reason it gives.
 func LockWaitsOf(ctx context.Context, holder pgx.Tx, pid uint32) (string, error) {
 	var waits string
-	if err := holder.QueryRow(ctx, `
-		select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')
-		from pg_locks where pid = $1 and not granted
-	`, pid).Scan(&waits); err != nil {
+	if err := holder.QueryRow(ctx, lockWaitsOf, pid).Scan(&waits); err != nil {
 		return "", fmt.Errorf("inspect database locks: %w", err)
 	}
 	return waits, nil

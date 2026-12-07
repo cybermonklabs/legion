@@ -1875,7 +1875,7 @@ func TestCensusReadsTheAgeOfAHolderOfItsOwnRoleWhoseTransactionBeganDuringTheCen
 	// rather than from its queueing, failed this row when it ran first in its test binary, as the
 	// first serial test of a group of the package's tests does: "the census never queued on
 	// blocker" after 4.32 s.
-	waitForQueuedLock(t, store, "blocker", "AccessShareLock")
+	waitForQueuedLock(t, store, theCensus, "blocker", "AccessShareLock")
 	held, err := holder.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -2399,9 +2399,10 @@ func TestCensusFollowsAForeignKeyAnEarlierPendingMigrationAdds(t *testing.T) {
 }
 
 // censusWaitingOnALock takes the census of set on url, under the zero Locking (census), on a
-// goroutine of its own, while the test holds the one table lock it waits for. It reads when that
-// wait began, on the database's clock (lockWaitBegan), and answers the census's report and how long
-// that wait lasted at least: from its start to the census's return (waitedSince).
+// goroutine of its own, while the test holds the one table lock it waits for. It reads when the
+// census's wait began, on the database's clock (lockWaitBegan, theCensus), and answers the
+// census's report and how long that wait lasted at least: from its start to the census's return
+// (waitedSince).
 func censusWaitingOnALock(t *testing.T, store *Store, url string, set fs.FS) (*pgmigrate.Report, time.Duration) {
 	t.Helper()
 	type taken struct {
@@ -2413,7 +2414,7 @@ func censusWaitingOnALock(t *testing.T, store *Store, url string, set fs.FS) (*p
 		report, err := census(context.Background(), url, set, pgmigrate.CensusOptions{})
 		done <- taken{report, err}
 	}()
-	began := lockWaitBegan(t, store, "relation", func() bool { return len(done) > 0 })
+	began := lockWaitBegan(t, store, theCensus, "relation", func() bool { return len(done) > 0 })
 	got := testwait.Receive(t, "the census waiting on the lock the test holds to return", done)
 	waited := waitedSince(t, store, began)
 	if got.err != nil {

@@ -219,9 +219,9 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $1::int[])
+			select exists (select 1 from pg_stat_activity where pid in (`+theRunner.pids+`) and `+lockwaittest.Waiting+` and pg_blocking_pids(pid) && $1::int[])
 		`, writers).Scan(&waits); err != nil {
-			t.Fatalf("read whether a migration waits behind the writes: %v", err)
+			t.Fatalf("read whether the runner's migration waits behind the writes: %v", err)
 		}
 		if waits {
 			return "a migration waits behind the writes of issues", true
@@ -357,8 +357,9 @@ var aboveShareUpdateExclusive = map[string]bool{
 // uncommitted write of issues, as a request's transaction does. A concurrent build waits for every
 // transaction that holds a lock on its table when it begins, so the build waits for that one.
 //
-// Once pg_blocking_pids says a backend of the test's database waits behind the second session, which
-// is the build's, the test reads that backend's locks on issues in pg_locks, granted or not. It fails
+// Once pg_blocking_pids says the runner's backend, the session that holds the migration key
+// (theRunner), which is the build's, waits behind the second session, the test reads that
+// backend's locks on issues in pg_locks, granted or not. It fails
 // on each mode above SHARE UPDATE EXCLUSIVE (aboveShareUpdateExclusive), and unless the backend holds
 // SHARE UPDATE EXCLUSIVE on issues, which a concurrent build holds while it waits. Then a third
 // session writes another issue, outside any transaction, and the test holds that the write commits
@@ -408,9 +409,9 @@ func TestTheInFlightIndexBuildHoldsOffNoWriteOfIssues(t *testing.T) {
 		var pid int
 		if err := db.Pool.QueryRow(ctx, `
 			select coalesce((select pid from pg_stat_activity
-			                 where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
+			                 where pid in (`+theRunner.pids+`) and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
 			                 limit 1), 0)`, olderPID).Scan(&pid); err != nil {
-			t.Fatalf("read which backend waits behind the older write: %v", err)
+			t.Fatalf("read whether the runner's build waits behind the older write: %v", err)
 		}
 		return pid, pid != 0
 	})

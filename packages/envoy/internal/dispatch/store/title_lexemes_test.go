@@ -141,7 +141,7 @@ func TestMigrate0089WaitsForAReparentWithoutDeadlockingIt(t *testing.T) {
 
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.Migrate(ctx) }()
-	waitForQueuedLock(t, store, "issues", "ExclusiveLock")
+	waitForQueuedLock(t, store, theRunner, "issues", "ExclusiveLock")
 	if err := lock("CORE-9"); err != nil {
 		t.Fatalf("lock CORE-9 while 0089 waited for the reparent: %v", err)
 	}

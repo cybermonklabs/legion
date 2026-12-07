@@ -229,12 +229,15 @@ const dedicatedApplication = "storetest dedicated"
 
 // cancelStatementBehindALock is the Fill of the row whose statement is cancelled: in a transaction
 // of database it takes the advisory lock cancelledLock, asks for the same lock on another
-// connection of database, on a context it cancels once that statement has queued behind the lock
-// (LockWaiters, read through the holder's own connection), receives the statement's error, which
-// must be its cancellation, rolls the holder back and returns, keeping nothing. Its waits are
-// testwait's, in their form for a helper that has no t (InHelper, ReceiveInHelper): the Fill runs
-// on fatalOf's goroutine, where a wait that failed the row would not end it, so each answers an
-// error, which the template's error then carries.
+// connection of database, one it takes out of the pool first so that it knows that connection's
+// backend, on a context it cancels once that backend has queued behind the lock (QueuedBehind,
+// read through the holder's own connection; a session of any other connection queued behind the
+// lock is never taken for the statement), receives the statement's error, which must be its
+// cancellation, rolls the holder back and returns, keeping nothing: the statement's goroutine gives
+// its connection back before it answers. Its waits are testwait's, in their form for a helper that
+// has no t (InHelper, ReceiveInHelper): the Fill runs on fatalOf's goroutine, where a wait that
+// failed the row would not end it, so each answers an error, which the template's error then
+// carries.
 func cancelStatementBehindALock(ctx context.Context, database *store.Store) (func(), error) {
 	const helper = "the cancelled statement's Fill"
 	holder, err := database.Pool.Begin(ctx)
@@ -247,11 +250,17 @@ func cancelStatementBehindALock(ctx context.Context, database *store.Store) (fun
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", cancelledLock); err != nil {
 		return nil, fmt.Errorf("take the advisory lock: %w", err)
 	}
+	second, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	secondPID := second.Conn().PgConn().PID()
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() {
-		_, err := database.Pool.Exec(waiting, "select pg_advisory_xact_lock($1)", cancelledLock)
+		_, err := second.Exec(waiting, "select pg_advisory_xact_lock($1)", cancelledLock)
+		second.Release()
 		answered <- err
 	}()
 	var early, readErr error
@@ -263,9 +272,9 @@ func cancelStatementBehindALock(ctx context.Context, database *store.Store) (fun
 			return true
 		default:
 		}
-		var queued int
-		queued, readErr = LockWaiters(ctx, holder)
-		return readErr != nil || queued > 0
+		var queued bool
+		queued, readErr = QueuedBehind(ctx, holder, secondPID)
+		return readErr != nil || queued
 	}); err != nil {
 		return nil, err
 	}

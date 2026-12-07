@@ -629,6 +629,9 @@ func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
 func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T) {
 	t.Parallel()
 	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
+	// The pass runs on a connection of its own, so the wait below reads its backend alone; opened
+	// first, its pool closes after the cleanups below have ended the pass.
+	passing, passPID := singleConnection(t, store)
 	// Every statement below runs on a context cancelled when the test ends, and the pass has
 	// returned before the cleanups end.
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -651,14 +654,13 @@ func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T
 	// The channel has one slot and the goroutine sends once, so len shows the pass's end until the
 	// test takes it.
 	passed := make(chan RepoRenamePass, 1)
-	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) })
+	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, passing.Pool, pairs) })
 	testwait.Until(t, "the pass to wait behind the window's answer, or to end", func() (string, bool) {
 		if len(passed) == 1 {
 			return "", true
 		}
 		var behind bool
-		if err := answer.QueryRow(ctx, `
-			select exists (select from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&behind); err != nil {
+		if err := answer.QueryRow(ctx, `select pg_backend_pid() = any(pg_blocking_pids($1))`, int32(passPID)).Scan(&behind); err != nil {
 			t.Fatalf("read whether the pass waits behind the window's answer: %v", err)
 		}
 		return "the pass has not ended and waits behind nothing the answer holds", behind

@@ -120,13 +120,14 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	pausing := func(now time.Time, pending []time.Time) bool {
 		return slices.ContainsFunc(pending, now.Add(retryPause(1)).Equal)
 	}
-	// dropWait reads the drop's wait for block_refs from pg_locks, and reports false when pg_locks
-	// holds none.
+	// dropWait reads the drop's wait for block_refs from pg_locks, the runner's backend's alone
+	// (theRunner), and reports false when pg_locks holds none.
 	dropWait := func() (blockRefsDropWait, bool) {
 		var wait blockRefsDropWait
 		err := store.Pool.QueryRow(ctx, `select pid, waitstart, coalesce(clock_timestamp() - waitstart, interval '0') from pg_locks
 			where relation = 'block_refs'::regclass and mode = 'AccessExclusiveLock' and not granted
-				and database = (select oid from pg_database where datname = current_database())`).Scan(&wait.PID, &wait.Since, &wait.Waited)
+				and database = (select oid from pg_database where datname = current_database())
+				and pid in (`+theRunner.pids+`)`).Scan(&wait.PID, &wait.Since, &wait.Waited)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return wait, false

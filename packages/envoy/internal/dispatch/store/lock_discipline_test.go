@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // shortLockTimeout is the Timeout a test gives the one store it runs (underLocking) where no
@@ -88,15 +87,15 @@ func movePastEveryPause(t *testing.T, fake *clocktest.Fake) {
 // watchReadsTheWait has the runner's lock watch, which runs on the store's fake clock, take a
 // reading while the runner waits for mode on relation. The watch reads only at a tick the test
 // moves the fake to, and arms its first tick as the attempt starts (pgmigrate.Locking), so this
-// waits through testwait until pg_locks shows the statement queued (waitForQueuedLock), then moves
-// the fake to that tick. The reading must land before Postgres ends the wait at the Locking's
-// Timeout, so a row that calls this runs under production's Timeout (zero): a row whose verdict
-// needs a step to finish inside a shortened server bound keeps production's value, which no slowed
-// step outlasts. The steps inside it are the test's read of pg_locks, this move and the watch's one
-// dial and query.
+// waits through testwait until pg_locks shows the runner's statement queued (waitForQueuedLock,
+// theRunner), then moves the fake to that tick. The reading must land before Postgres ends the
+// wait at the Locking's Timeout, so a row that calls this runs under production's Timeout (zero):
+// a row whose verdict needs a step to finish inside a shortened server bound keeps production's
+// value, which no slowed step outlasts. The steps inside it are the test's read of pg_locks, this
+// move and the watch's one dial and query.
 func watchReadsTheWait(t *testing.T, store *Store, fake *clocktest.Fake, relation, mode string) {
 	t.Helper()
-	waitForQueuedLock(t, store, relation, mode)
+	waitForQueuedLock(t, store, theRunner, relation, mode)
 	armed := fake.AwaitArmed(t, "the lock watch's first tick", 1)
 	fake.Set(armed[0])
 }
@@ -116,27 +115,28 @@ func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, rela
 	}
 }
 
-// lockWaitBegan waits through testwait until a backend of store's database waits for a lock of
-// locktype, a value of pg_locks' locktype column, and returns the moment that wait began, on the
-// database's clock (pg_locks' waitstart). A test that holds the one lock of that type the code
-// under test waits for sees that one wait. ended reports whether the wait the test expects is
-// already over, as the runner's pause or the census's return says, and a wait that ended before a
-// reading of pg_locks saw it fails the test at once: it lasted far less than the lock_timeout the
-// test holds it to.
-func lockWaitBegan(t *testing.T, store *Store, locktype string, ended func() bool) time.Time {
+// lockWaitBegan waits through testwait until waiter's backend waits for a lock of locktype, a value
+// of pg_locks' locktype column, and returns the moment that wait began, on the database's clock
+// (pg_locks' waitstart): the runner's (theRunner) or the census's (theCensus), so a wait of any
+// other session of the database is never taken for it. A test that holds the one lock of that type
+// the code under test waits for sees that one wait. ended reports whether the wait the test
+// expects is already over, as the runner's pause or the census's return says, and a wait that
+// ended before a reading of pg_locks saw it fails the test at once: it lasted far less than the
+// lock_timeout the test holds it to.
+func lockWaitBegan(t *testing.T, store *Store, waiter lockWaiter, locktype string, ended func() bool) time.Time {
 	t.Helper()
 	ctx := context.Background()
-	return testwait.Until(t, fmt.Sprintf("a backend of this database to wait for a %s lock, with the moment its wait began", locktype), func() (time.Time, bool) {
+	return testwait.Until(t, fmt.Sprintf("%s to wait for a %s lock, with the moment its wait began", waiter.name, locktype), func() (time.Time, bool) {
 		var began *time.Time
-		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where a.datname = current_database() and l.locktype = $1 and not l.granted`, locktype).Scan(&began); err != nil {
-			t.Fatalf("read when a wait for a %s lock began: %v", locktype, err)
+		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l
+			where l.locktype = $1 and not l.granted and l.pid in (`+waiter.pids+`)`, locktype).Scan(&began); err != nil {
+			t.Fatalf("read when %s began to wait for a %s lock: %v", waiter.name, locktype, err)
 		}
 		if began != nil {
 			return *began, true
 		}
 		if ended() {
-			t.Fatalf("the wait for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", locktype)
+			t.Fatalf("the wait of %s for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", waiter.name, locktype)
 		}
 		return time.Time{}, false
 	})
@@ -405,11 +405,7 @@ func TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(cut, set) }()
 
-	waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
-	var runner uint32
-	if err := store.Pool.QueryRow(ctx, "select pid from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&runner); err != nil {
-		t.Fatalf("read the runner's backend, which waits on the holder's lock: %v", err)
-	}
+	runner := waitForQueuedLock(t, store, theRunner, "things", "AccessExclusiveLock")
 	t.Cleanup(func() {
 		// The sleep does not notice its client has gone; end it, and the lock and key it holds.
 		_, _ = store.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", runner)

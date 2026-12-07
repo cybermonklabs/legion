@@ -564,7 +564,7 @@ func requireMigrationsApplyBesideWritesInBothLockOrders(t *testing.T, race migra
 		}
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `
-			select exists (select 1 from pg_stat_activity where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))
+			select exists (select 1 from pg_stat_activity where pid in (`+theRunner.pids+`) and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)))
 		`, otherPID).Scan(&waits); err != nil {
 			t.Fatalf("read whether a migration waits behind the %s: %v", race.other.name, err)
 		}

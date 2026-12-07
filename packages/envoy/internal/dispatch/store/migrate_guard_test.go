@@ -190,7 +190,7 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	// The first attempt's wait for the table, which the runner's pause after it, or migrate's
 	// return, says is over.
 	pause := fake.Now().Add(retryPause(1))
-	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
+	began := lockWaitBegan(t, store, theRunner, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	everyAttemptTimesOut(t, store, fake, "guard_held", "AccessExclusiveLock")
 	err = testwait.Receive(t, "migrate to give up after its last attempt", migrated)
 	waited := waitedSince(t, store, began)

@@ -651,7 +651,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	// The build waits for the writer's virtualxid, which it must see out. The runner's pause after
 	// the attempt says the wait is over.
 	pause := fake.Now().Add(retryPause(1))
-	began := lockWaitBegan(t, store, "virtualxid", func() bool { return slices.ContainsFunc(fake.Armed(), pause.Equal) })
+	began := lockWaitBegan(t, store, theRunner, "virtualxid", func() bool { return slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
 	if waited := waitedSince(t, store, began); waited < pgmigrate.LockTimeout {

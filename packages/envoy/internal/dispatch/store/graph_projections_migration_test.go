@@ -69,7 +69,7 @@ func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlo
 	through := migrationsThrough(t, graphProjectionsVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through) }()
-	waitForQueuedLock(t, store, "comments", "AccessExclusiveLock")
+	waitForQueuedLock(t, store, theRunner, "comments", "AccessExclusiveLock")
 	// The suggestion's version, which writes the document's blocks while the migration holds
 	// document_blocks and waits for this transaction's comment row.
 	if _, err := writer.Exec(ctx, `

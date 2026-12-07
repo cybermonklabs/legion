@@ -76,7 +76,7 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	// The trigger's wait for the writer, which the runner's pause after the first attempt, or
 	// migrate's return, says is over.
 	pause := fake.Now().Add(retryPause(1))
-	began := lockWaitBegan(t, store, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
+	began := lockWaitBegan(t, store, theRunner, "relation", func() bool { return len(migrated) > 0 || slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	watchReadsTheWait(t, store, fake, "things", "ShareRowExclusiveLock")
 	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
