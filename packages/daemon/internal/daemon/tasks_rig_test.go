@@ -12,8 +12,8 @@
 // (reviewerRestart): that agent goes on in its session in the new launch's pane, and every other
 // launch again of an agent the rig plays fails the walk (attach). The rig of an issue the release
 // before left mid-walk (tasks_release_rig_test.go) is this rig over a store that release wrote. A
-// restart (restart) stops the daemon and boots it again on the same store, the pod and each pane
-// outliving it, as a deployment's restart leaves them.
+// restart (restartAttestation, tasks_attestation_test.go) stops the daemon and boots it again on the
+// same store, the pod and each pane outliving it, as a deployment's restart leaves them.
 //
 // tasksPod is the fake runtime grown the issue's pod: every launch of an issue goes into the pod
 // of that issue's Sandbox, which the first launch creates, as the Sandbox runtime finds an issue's
@@ -103,10 +103,10 @@ type tasksRig struct {
 	pod *tasksPod
 	// conflicting has tasks a and c each change the one line of x.txt main holds.
 	conflicting bool
-	// dropsMerge, where a test sets it before the boot, names each merge of head into base that
-	// the fake GitHub answers as GitHub answers a base that holds its head already (204, nothing
-	// merged), merging nothing (serveGitHub): a join that leaves one need out.
-	dropsMerge func(base, head string) bool
+	// omits, where a test sets it before the boot, is a need the fake GitHub leaves out of a join
+	// while it answers as though the need were in it (joinOmission): the stand-in of a GitHub that
+	// lies, which no positive walk sets.
+	omits *joinOmission
 
 	// githubMu guards what serveGitHub writes: merged and unserved.
 	githubMu sync.Mutex
@@ -260,8 +260,8 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // pod's start gate (supervise.PodStarts, which a Kubernetes daemon runs) ends a role's session load
 // on a timer of that clock, and the next role of the pod starts only then. The outbox sweeps its
 // lanes every second, as the idle rig's does. The first boot makes the pod; a boot after a restart
-// (reboot) keeps it, so each issue's pod, its disk and the runtime's record of each launch outlive
-// the daemon, as a deployment's restart leaves them.
+// (restartAttestation) keeps it, so each issue's pod, its disk and the runtime's record of each
+// launch outlive the daemon, as a deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -281,29 +281,6 @@ func (r *tasksRig) boot() {
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
-}
-
-// restart is the step records rig's restart (stepRecordsRig.restart) on the tasks rig: the daemon
-// stops and boots again on the same store, the same Dispatch and the same broker, its durable
-// consumers and outbox rows replayed by that boot (reboot). Its reboot is the step records rig's
-// with the tasks rig's boot, which Go's embedding cannot hand that rig's own restart.
-func (r *tasksRig) restart() {
-	r.t.Helper()
-	r.d.stop()
-	r.reboot()
-}
-
-// reboot boots the stopped daemon again (boot, which keeps the pod), on ports held anew, and has
-// each pane the rig plays connect to it with the boot token it has held since its launch, in its
-// turn and its session as they were, as stepRecordsRig.reboot does: each pane outlives the daemon,
-// and the new daemon re-observes each live claim rather than launching it again.
-func (r *tasksRig) reboot() {
-	r.t.Helper()
-	rebindHeldPorts(r.t, &r.cfg)
-	r.boot()
-	for _, c := range r.claims {
-		c.reconnect()
-	}
 }
 
 // planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
@@ -586,9 +563,10 @@ func (r *tasksRig) podLaunches() ([]podLaunch, []string) {
 // serveGitHub is GitHub's API as the daemon and the rig's agents call it: the repository's own
 // routes (githubtest.GitRepo), a pull request answered with its merge state (pullAnswers), the
 // person of the reviews with write access, no review of the reviewer's own, and a GraphQL root
-// that knows no pull request, as the step records' GitHub answers them, and a merge a test drops
-// (dropsMerge) answered 204 with nothing merged (mergeDropped). Every other request is a 404,
-// noted for diagnose.
+// that knows no pull request, as the step records' GitHub answers them; and the need a test leaves
+// out of a join (omits), whose merge is answered 204 with nothing merged (mergeDropped) and whose
+// compare with any head is answered ahead (compareFaked). Every other request is a 404, noted for
+// diagnose.
 func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	r.githubMu.Lock()
 	oldPassControl := r.attestationCompareControl != "" && req.URL.Path == r.attestationCompareControl
@@ -611,6 +589,8 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
 		w.WriteHeader(http.StatusNoContent)
+	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
+		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 	case r.repo.Handler(w, req):
 	default:
 		r.githubMu.Lock()
@@ -668,11 +648,21 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// mergeDropped says whether req, a merge of one branch into another, is one the test drops
-// (dropsMerge), by the base and the head its body names, and gives req its body back for the
-// repository to read where it is not.
+// joinOmission is a need a join leaves out while the fake GitHub answers as though it were in: a
+// merge into the join branch into of a ref need answers true of, the need's branch or commit, is
+// answered as GitHub answers a base that holds its head already, 204 with nothing merged
+// (mergeDropped), and a compare from such a ref to any head is answered ahead, as of a head that
+// holds it (compareFaked), so the join's own check of its inputs at the head it made finds each in.
+type joinOmission struct {
+	into string
+	need func(ref string) bool
+}
+
+// mergeDropped says whether req, a merge of one branch into another, is a merge of the need a
+// test leaves out of a join into that join branch (omits), by the base and the head its body
+// names, and gives req its body back for the repository to read where it is not.
 func (r *tasksRig) mergeDropped(req *http.Request) bool {
-	if r.dropsMerge == nil {
+	if r.omits == nil {
 		return false
 	}
 	body, err := io.ReadAll(req.Body)
@@ -688,7 +678,15 @@ func (r *tasksRig) mergeDropped(req *http.Request) bool {
 	if err := json.Unmarshal(body, &merge); err != nil {
 		return false
 	}
-	return r.dropsMerge(merge.Base, merge.Head)
+	return merge.Base == r.omits.into && r.omits.need(merge.Head)
+}
+
+// compareFaked says whether rest, a path under the repository, is a compare from the head of the
+// need a test leaves out of a join (omits), `/compare/<base>...<head>`.
+func (r *tasksRig) compareFaked(rest string) bool {
+	compared, ok := strings.CutPrefix(rest, "/compare/")
+	base, _, ranged := strings.Cut(compared, "...")
+	return r.omits != nil && ok && ranged && r.omits.need(base)
 }
 
 // hub sends one request to the fake GitHub as the agent of task, its bearer naming it, requires

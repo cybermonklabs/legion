@@ -90,27 +90,40 @@ var tasksControls = map[string]string{
 	"cycle-cut": "cycle-refused",
 	// the joined plan gives a and b the one key k, so b's step waits for k while a's runs.
 	"joined-shared-agent": "joined-concurrent",
-	// tasks.sh: a need counts as done for the task that needs it only once a step of its own of
-	// the type testing or review attests it (workflow's needsDone), so c, whose needs have none,
-	// never starts.
+	// tasks.sh: a need counts for the task that needs it only once it is done (workflow's
+	// needsDone), which under the rules of task attestations is once it is attested, not at the
+	// pass of its own steps; c, the one task that attests a and b, then never starts.
 	"joined-needs-attested": "joined-start-after-own-pass",
-	// the fake GitHub answers the merge of b's branch into c's join branch as one the branch holds
-	// already, merging nothing, so c's first joined head lacks b's work.
+	// the fake GitHub answers the merge of b's branch, or of its head, into c's join branch as one
+	// the branch holds already, merging nothing, and a compare from it as ahead, so c's first
+	// joined head lacks b's work.
 	"joined-first-need-only": "joined-initial-ancestry",
-	// tasks.sh: c's failed test returns b beside a. tasks.sh refuses it before it builds at a
-	// commit whose code returns no need of a failed joined test (the script's table says why).
+	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
+	// (workflow's returnAttested), so b returns beside a.
 	"joined-return-both": "joined-only-a-returned",
-	// c's tester tests its second run at the first joined head, which lacks a's fix.
+	// c's tester's working copy stands at the first joined head for its second run, which lacks
+	// a's fix.
 	"joined-old-rejoin": "joined-fix-ancestry",
 	// tasks.sh: a tester's later start in a plan of several tasks asks for a fresh session
 	// (workflow's startRequest).
 	"joined-tester-new-session": "joined-tester-session",
-	// tasks.sh: a failed test that no earlier step of its task can take back moves its task on to
-	// its next step (workflow's Walk.returnOf), so c's reviewer starts before a corrected test passes.
+	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them moves
+	// on to its next step as a pass would, with no test again (workflow's settleAttestations), so
+	// c's reviewer starts before a corrected test passed.
 	"joined-review-early": "joined-review-sequence",
 	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends
 	// that delivery, as a daemon that took it would hold it.
 	"joined-stale-evidence": "joined-stale-rejected",
+	// tasks.sh: the attestation-validity predicate (workflow's attesterCovered, under taskAttested)
+	// takes an input's own-step pass, at its recorded implementation commit, for a missing
+	// certificate, every other rule of a certificate kept.
+	"joined-own-pass-is-attested": "joined-merge-gated",
+	// tasks.sh: the same predicate no longer asks that a certificate be of the input's recorded
+	// implementation commit, the commit its read head was proved to hold, every other rule kept.
+	"joined-old-pass-attests": "joined-post-fix-unattested",
+	// tasks.sh: the merge gate (workflow's mergeAttested) asks every task of the plan to be done,
+	// the task that merges too, which is done only once it merged, so the gate stays closed.
+	"joined-merge-never": "joined-merge-ready",
 	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
 	// (workflow's handRetroTask), the move into merging written as before.
 	"joined-retro-start-lost": "joined-retro-start",
