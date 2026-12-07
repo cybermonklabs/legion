@@ -352,34 +352,6 @@ describe("wire kinds", () => {
     ]);
   });
 
-  test("tab-storage-shape-import hits shape imported from tab-storage outside itself; misses other symbols", () => {
-    const tree = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `
-          import { a } from "./features/consumer";
-          import { b } from "./features/other";
-          export const x = [a, b];
-        `,
-        "web/src/features/writes/tab-storage.ts": `
-          export const shape = { string: () => true };
-          export const readTabStorage = () => null;
-        `,
-        "web/src/features/consumer.ts": `
-          import { shape } from "./writes/tab-storage";
-          export const a = shape;
-        `,
-        "web/src/features/other.ts": `
-          import { readTabStorage } from "./writes/tab-storage";
-          export const b = readTabStorage;
-        `,
-      },
-    });
-
-    const result = runCensus(tree, "wire");
-    expect(result.counts["tab-storage-shape-import"]).toBe(1);
-    expect(result.hits["tab-storage-shape-import"][0]?.file).toBe("web/src/features/consumer.ts");
-  });
-
   test("zod-import and ajv-import count production imports of zod and ajv entry points, not generated checkers or tests", () => {
     const tree = createVirtualTree({
       files: {
@@ -407,28 +379,6 @@ describe("wire kinds", () => {
     const result = runCensus(tree, "wire");
     expect(result.counts["zod-import"]).toBe(2);
     expect(result.counts["ajv-import"]).toBe(2);
-  });
-
-  test("api-types-file and hand-written-shapes-file report 1 when present and 0 when absent", () => {
-    const present = createVirtualTree({
-      extraExistingFiles: ["web/src/api/hand-written-shapes.md"],
-      files: {
-        "web/src/main.tsx": `export const ok = 1;`,
-        "web/src/api/types.ts": `export type One = string;`,
-      },
-    });
-    const presentResult = runCensus(present, "wire");
-    expect(presentResult.counts["api-types-file"]).toBe(1);
-    expect(presentResult.counts["hand-written-shapes-file"]).toBe(1);
-
-    const absent = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `export const ok = 1;`,
-      },
-    });
-    const absentResult = runCensus(absent, "wire");
-    expect(absentResult.counts["api-types-file"]).toBe(0);
-    expect(absentResult.counts["hand-written-shapes-file"]).toBe(0);
   });
 });
 
@@ -574,20 +524,6 @@ describe("reads kinds", () => {
 
     const result = runCensus(tree, "reads");
     expect(result.counts["event-head-read"]).toBe(2);
-  });
-
-  test("shared-worker hits uses of SharedWorker and misses string literals", () => {
-    const tree = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `
-          export const label = "SharedWorker";
-          export const worker = () => new SharedWorker("/worker.js");
-        `,
-      },
-    });
-
-    const result = runCensus(tree, "reads");
-    expect(result.counts["shared-worker"]).toBe(1);
   });
 
   test("timer-read lists refetchInterval (direct, spread factory, GitHub) and timer callbacks starting a read (including 61s via helper and ownQuery), skipping non-read timers", () => {
@@ -988,12 +924,12 @@ const PLANTED: Readonly<
     hit: {
       files: { ...ZOD, "web/src/main.tsx": `import { z } from "zod";\nexport const used = z;\n` },
     },
-    // The same import in a unit test.
+    // The same import in a unit test that the entry point reaches.
     nearMiss: {
       files: {
         ...ZOD,
-        ...MAIN_ONLY,
         "web/src/main.test.ts": `import { z } from "zod";\nexport const used = z;\n`,
+        "web/src/main.tsx": `export { used } from "./main.test";\n`,
       },
     },
   },

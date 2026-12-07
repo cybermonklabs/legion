@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, type Mock, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -14,6 +14,11 @@ const scratch = temporaryDirectories("data-census-cli");
 const BREACH_LINE =
   "breach: a place where the web app reads server data in a way that INFRA-7103 removes";
 
+/** What `spy` printed: each call's arguments joined by spaces, one line per call. */
+function printedText(spy: Mock<typeof console.log>): string {
+  return spy.mock.calls.map((call) => call.join(" ")).join("\n");
+}
+
 /** Runs the command and returns its exit code with what it printed to stdout. */
 function runPrinting(
   argv: readonly string[],
@@ -22,7 +27,7 @@ function runPrinting(
   const printed = spyOn(console, "log").mockImplementation(() => {});
   try {
     const code = runCli(argv, packageDir);
-    return { code, out: printed.mock.calls.map((call) => call.join(" ")).join("\n") };
+    return { code, out: printedText(printed) };
   } finally {
     printed.mockRestore();
   }
@@ -65,16 +70,13 @@ describe("data census CLI arguments and formatting", () => {
 
     const errors = quietConsoleError();
     expect(runCli(["--group", "other"])).toBe(2);
-    const printed = errors.mock.calls.map((call) => call.join(" ")).join("\n");
+    const printed = printedText(errors);
     expect(printed).toContain('error: invalid --group "other"');
     expect(printed).toContain(USAGE);
   });
 
   test("--baseline and --against, with a value or without and in their = forms, are usage errors: runCli says the flag is gone and why, prints the usage and no report, and exits 2", () => {
-    const packageDir = writePackage(scratch(), {
-      "dispatch-openapi-v2.json": "{}",
-      "dispatch-openapi.json": "{}",
-    });
+    const packageDir = scratch();
     const errors = quietConsoleError();
     for (const [flag, ...rest] of [
       ["--baseline"],
@@ -85,7 +87,7 @@ describe("data census CLI arguments and formatting", () => {
     ]) {
       errors.mockClear();
       const { code, out } = runPrinting(["--group", "wire", flag, ...rest], packageDir);
-      const printed = errors.mock.calls.map((call) => call.join(" ")).join("\n");
+      const printed = printedText(errors);
 
       expect({ code, flag, out }).toEqual({ code: 2, flag, out: "" });
       expect(printed).toStartWith(`error: ${flag.split("=")[0]} is gone: no file keeps the counts`);

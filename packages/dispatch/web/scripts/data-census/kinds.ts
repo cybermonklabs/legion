@@ -157,7 +157,7 @@ export const CENSUS_KINDS: readonly CensusKindSpec[] = [
   },
   {
     description:
-      "A read that refetches on a timer (a refetchInterval, or a timer whose callback calls a client method whose every request is a GET), listed with its route; it is an inventory, not a breach.",
+      "A read that refetches on a timer (a refetchInterval, or a timer whose callback calls fetchQuery, prefetchQuery, ensureQueryData, refetchQueries, an ownQuery owner's read or a client method whose every request is a GET), listed with its route where the census finds one; it is an inventory, not a breach.",
     group: "reads",
     id: "timer-read",
     role: "inventory",
