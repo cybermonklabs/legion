@@ -76,9 +76,11 @@ for (const [n, args] of reads.entries()) {
 // Catches: an owner-walk API route that matches arbitrary argv text (`pulls/41` in a write body or
 // another repo's path) instead of the parsed endpoint and method, or that breaks the genuine PR 41
 // read (including absolute API URL and repo case variations), user read or viewer GraphQL query;
-// or a world that answers a call it does not model with a made-up 404, pull request or viewer: a
-// read under `pulls/41/`, a PR 41 read with another `Accept`, or a viewer query with another
-// parameter.
+// or a world that answers a `gh api` call it does not model with a made-up 404, pull request or
+// viewer: a read under `pulls/41/`, a PR 41 read with another `Accept`, or a viewer query with
+// another parameter. `gh pr diff 41`, which reads PR 41's diff through porcelain, is no `gh api`
+// call: the world's porcelain 404 route answers it (owner-walk.ts's header), and the rows of
+// `reads` above require that route.
 test("the owner-walk world answers genuine API reads and refuses spoofed endpoints or writes", () => {
   setup(prRun);
   for (const argv of [
