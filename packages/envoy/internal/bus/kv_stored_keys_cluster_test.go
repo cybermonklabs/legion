@@ -19,12 +19,15 @@ import (
 // list the stream's leader answers, whichever member the request reaches, and refuses one a member
 // answers while the stream has no leader. The bucket is opened through a member that is not the
 // stream's leader, so the list is asked through that member. With the leader running, the leader
-// answers, naming itself, and the list holds every key. Once the two other members stop, the
-// member left has no leader, and nats-server lets it answer from its own copy
-// (jetstream_api.go:2100-2104), naming no leader: that list is refused (ErrKeyListBehind), however
-// whole the member's copy is. Until the member sees that it has lost its leader it does not answer
-// at all, or answers that the cluster is not available, and no answer before or after is taken as
-// a list.
+// answers, naming itself, and the list holds every key. The third member stops first and the
+// leader stops second: stopping the leader first lets the two left elect the member as the
+// stream's leader, so it answers as leader and its list is rightly taken. With the third stopped
+// first, the leader keeps quorum with the member until the leader stops too; once both have
+// stopped, the member left is alone, cannot win an election and has no leader, and nats-server
+// lets it answer from its own copy (jetstream_api.go:2100-2104), naming no leader: that list is
+// refused (ErrKeyListBehind), however whole the member's copy is. Until the member sees that it
+// has lost its leader it does not answer at all, or answers that the cluster is not available, and
+// no answer before or after is taken as a list.
 func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -73,11 +76,9 @@ func TestStoredKeysOnAClusterTakesTheLeadersListAndRefusesAMemberWithNoLeader(t 
 		t.Fatalf("StoredKeys through member %s with %s leading = %v, %v; want [a b], the leader's list", cluster.Name(member), cluster.Name(leader), keys, err)
 	}
 
-	for i := range cluster.Servers {
-		if i != member {
-			cluster.Servers[i].Stop(t)
-		}
-	}
+	third := (leader + 2) % len(cluster.Servers)
+	cluster.Servers[third].Stop(t)
+	cluster.Servers[leader].Stop(t)
 	// Until the member sees that it has lost its leader it leaves a list's STREAM.INFO unanswered
 	// (jetstream_api.go:2104-2133), and nothing answers that request later. So each ask waits for
 	// its own answer until the test ends, and one still unanswered after askAgain is joined by the
