@@ -578,6 +578,9 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		}
 		switch value.Op {
 		case token.MUL:
+			if reason := r.program.unorderedRead(value); reason != "" {
+				return unknown(reason)
+			}
 			if operand.address == nil {
 				return unknown("a load through an unread address")
 			}

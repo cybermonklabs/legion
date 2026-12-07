@@ -17,6 +17,8 @@
 // says otherwise. Known SQL parameters, including Prepare's sql, are read;
 // other string-taking driver calls refuse at their source location. A driver
 // call with no string parameter cannot carry SQL text and is not refused.
+// A call in a go or defer statement is a send as a plain call is: its
+// argument is read where the statement evaluates it, before the call runs.
 //
 // Function values resolve through input functions, closures, fields, globals,
 // parameters and static returns. An unresolved function call refuses when its
@@ -48,6 +50,28 @@
 // load; the refusal names the variable and the write or use. A //go: directive
 // refuses its variable; //go:linkname in any input comment refuses package
 // variables named by either operand.
+//
+// Go leaves unspecified when an operand reads a variable relative to a call
+// in the same expression: gc may make the call first, while go/ssa, which the
+// walk follows, reads in source order. So where the operands of one
+// statement, one condition, tag, range or case expression of a statement
+// header, or one package-level variable's initializer read memory that a
+// call among them can write, the walk takes neither order: the read is
+// unread, and a text that reads it refuses at its send, naming the read, the
+// call and what can write the memory. A call whose arguments or receiver hold
+// the read runs after it and does not count, nor do a conversion and a call
+// of len, cap, min, max, new, make, complex, real, imag, panic, print,
+// println, recover or an unsafe function. A call can write a local variable
+// that a writing closure captures or whose address escapes, a package
+// variable that code outside its initializer stores or whose address is used
+// other than by a load, a field or element of either, an element of a slice
+// loaded from either, and any other memory behind a pointer, which the walk
+// does not trace to a variable. Reads that go/ssa makes outside any
+// expression keep their order: a range element, a per-iteration copy of a
+// loop variable, the named results a return reloads after its deferred
+// calls, and a synthetic wrapper's body. An implicit dereference counts at
+// the call or selection that uses it; any other read of such memory with no
+// source position is unread.
 //
 // Collection memory is read only under a proof over every value that may hold
 // it. The proof starts at the memory's root: a local allocation, make or append
@@ -133,6 +157,108 @@
 // calls. UnreadUses returns the whole Result beside its error; other errors
 // return an empty Result. A listed call's alternatives share one order, but
 // distinct calls on the same source line retain distinct orders.
+//
+// Each type go/ssa defines that implements ssa.Value or ssa.Instruction is
+// handled as listed. "Read" is the value reader's rule; "execution" is finite
+// execution's. An unread value refuses a text that reads it at its send and
+// takes both choices of a condition; an instruction execution refuses makes
+// the execution, and so the send that needs it, refuse. The reader and
+// execution leave a value outside these cases unread, and execution refuses
+// any other instruction outside them.
+//   - Alloc: read as the value its one store gives, field by field and
+//     element by element, or the zero value; several stores, a variable
+//     element address or a closure that writes it need execution, and a
+//     stored or escaping address is unread. Execution allocates the zero
+//     value. Collections are read under the proof above.
+//   - BinOp: read and executed for comparisons and +, -, *, / and % of read
+//     constants, string concatenation included; any other operator, or an
+//     unread operand, gives an unread value.
+//   - Builtin: a callee, never a send and never a text. len and cap of a read
+//     value and append of read sequences are read and executed; other
+//     builtins give unread results.
+//   - Call: a send where its callee takes SQL, as above. Its result is read
+//     from an input callee's returns (executed where they need it), from the
+//     closed outside readers above, or is unread.
+//   - ChangeInterface: unread: a conversion between interface types is not
+//     followed.
+//   - ChangeType: read and executed as its operand.
+//   - Const: read as its constant; a nil constant as its type's zero value.
+//   - Convert: read and executed between string types; execution also
+//     converts a read integer to an integer type. Any other conversion is
+//     unread.
+//   - DebugRef: computes nothing: it names the source expression of an unread
+//     part and ties constants to their source uses.
+//   - Defer: a send as its call is, read at the statement. Execution records
+//     the call with its arguments and runs it at RunDefers; a deferred call
+//     whose function it does not read refuses.
+//   - Extract: read as the chosen result of a read call, map lookup, map
+//     iteration or type assertion; a receive's results are unread. Execution
+//     takes the result from its tuple.
+//   - Field: read and executed as the field of a read aggregate.
+//   - FieldAddr: an address: a load through it reads that field of the read
+//     memory. Execution takes the field's address.
+//   - FreeVar: read through the binding of each closure that makes its
+//     function; a value with no such closure is unread. Execution takes the
+//     closure's capture.
+//   - Function: a callee or function value, which calls resolve as above, and
+//     which execution keeps as a callee. It is no string, so it cannot be a
+//     text; the reader leaves it unread as a value.
+//   - Global: a package variable, read under the rules above. Execution takes
+//     its one readable value and refuses a variable with several.
+//   - Go: a send as its call is, read at the statement. Execution refuses any
+//     other go statement, whose call runs on another goroutine.
+//   - If: the reader takes the branch a read condition selects, and each
+//     branch, tied to the condition, for an unread one; execution branches
+//     the same way.
+//   - Index: read as an element of a read array, the one a read index selects
+//     or each one; execution leaves it unread. A string's byte is no text,
+//     and converting it to a string is unread.
+//   - IndexAddr: an address: a load through it reads that element of the read
+//     memory. Execution takes the element's address for a read index.
+//   - Jump: the reader follows the control flow it makes; execution follows
+//     it.
+//   - Lookup: read as the element, or comma-ok result, of a read map for a
+//     read key; execution leaves it unread.
+//   - MakeChan: unread; a value sent on a channel reaches a text only through
+//     a receive, which is unread.
+//   - MakeClosure: a function value whose calls resolve to its function, with
+//     its bindings as that function's free variables; execution keeps the
+//     captures.
+//   - MakeInterface: read and executed as the value it holds, with that
+//     value's dynamic type.
+//   - MakeMap: read as the entries its literal's map updates give, under the
+//     collection proof; execution leaves it unread.
+//   - MakeSlice: executed for a read length and capacity, under the
+//     collection proof; the reader reads it only by executing its function.
+//   - MapUpdate: read only as an entry of a map literal (MakeMap); execution
+//     refuses it.
+//   - MultiConvert: unread: a conversion over a type parameter's type set.
+//   - Next: read as the entries of a read map's range; a string's range is
+//     unread, and execution leaves it unread.
+//   - Panic: ends its path, which gives no value and sends nothing.
+//   - Parameter: read from its binding at a call or from its complete static
+//     caller set, as above; execution takes the value given for it.
+//   - Phi: read as each incoming value, tied to the branch that chooses it;
+//     execution takes the value of the edge it came by.
+//   - Range: read only through Next; as a value it is unread.
+//   - Return: gives an input callee's results to its call, read under the
+//     conditions that reach it or executed; execution ends the function there.
+//   - RunDefers: execution runs the recorded deferred calls, last first.
+//   - Select: unread: which case runs is not in the source.
+//   - Send: cannot carry a send's text: what it sends reaches a text only
+//     through a receive, which is unread. Execution refuses it.
+//   - Slice: read and executed as the part of a read sequence that read
+//     bounds select; unread bounds give an unread value.
+//   - SliceToArrayPointer: unread.
+//   - Store: read as the value of the memory it writes; execution writes it
+//     and refuses a store through an unread address.
+//   - TypeAssert: read and executed by the dynamic type of its read operand:
+//     a comma-ok assertion that fails gives the zero value and false, another
+//     failing one no value (execution: an unread one); an unread dynamic type
+//     gives an unread value.
+//   - UnOp: a load (*) reads the memory of its address unless the order rule
+//     above leaves it unread; ! and - compute a read constant; a receive (<-)
+//     and ^ are unread.
 package claimwalk
 
 import (

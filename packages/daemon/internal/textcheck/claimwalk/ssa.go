@@ -18,16 +18,23 @@ import (
 // sourceProgram holds SSA bodies only for packages of root's module that a main
 // package reaches. Imported packages outside that input have export types alone.
 type sourceProgram struct {
-	root            string
-	module          string
-	packages        []*packages.Package
-	program         *ssa.Program
-	functions       []*ssa.Function
+	root     string
+	module   string
+	packages []*packages.Package
+	program  *ssa.Program
+	// files holds each input file's syntax and type information.
+	files     map[*token.File]sourceFile
+	functions []*ssa.Function
+	// calls maps the position of each call instruction to its call syntax:
+	// a call's left parenthesis, and the go or defer keyword of a go or
+	// defer statement, whose call the instruction makes.
 	calls           map[token.Pos]*ast.CallExpr
 	entrySignatures []*types.Signature
 	entryOrigins    []string
 	flow            functionFlow
 	instances       map[*ssa.Function][]*ssa.Function
+	// unordered caches unorderedRead.
+	unordered map[*ssa.UnOp]string
 }
 
 func loadSourceProgram(root, target string) (*sourceProgram, error) {
@@ -97,8 +104,9 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 		body.Build()
 	}
 	out := &sourceProgram{
-		root: root, module: mains[0].Module.Path, packages: loaded,
-		program: program, calls: map[token.Pos]*ast.CallExpr{}, instances: map[*ssa.Function][]*ssa.Function{},
+		root: root, module: mains[0].Module.Path, packages: loaded, program: program,
+		files: map[*token.File]sourceFile{}, calls: map[token.Pos]*ast.CallExpr{},
+		instances: map[*ssa.Function][]*ssa.Function{}, unordered: map[*ssa.UnOp]string{},
 	}
 	seen := map[*ssa.Function]bool{}
 	var add func(*ssa.Function)
@@ -150,9 +158,15 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 			}
 		}
 		for _, file := range pkg.Syntax {
+			out.files[program.Fset.File(file.FileStart)] = sourceFile{file, pkg.TypesInfo}
 			ast.Inspect(file, func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok {
-					out.calls[call.Lparen] = call
+				switch node := node.(type) {
+				case *ast.CallExpr:
+					out.calls[node.Lparen] = node
+				case *ast.GoStmt:
+					out.calls[node.Go] = node.Call
+				case *ast.DeferStmt:
+					out.calls[node.Defer] = node.Call
 				}
 				return true
 			})

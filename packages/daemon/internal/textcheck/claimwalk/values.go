@@ -324,6 +324,9 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 		return alternatives, nil
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
+			if reason := r.program.unorderedRead(value); reason != "" {
+				return oneSSAData(unknownSSAData(value, reason)), nil
+			}
 			alternatives, err := r.load(value.X, frame)
 			relabelUnreadSSA(alternatives, value)
 			return alternatives, err
@@ -1520,36 +1523,45 @@ func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlte
 }
 
 func (r *ssaValueReader) readOnlyAddress(address ssa.Value, seen map[ssa.Value]bool) bool {
+	return r.program.writingUse(address, seen) == nil
+}
+
+// writingUse is a use of the memory at address other than a load, a debug
+// reference, a field or element address whose uses only read, and a closure
+// binding whose closure only reads it: the first use that can write the
+// memory, or nil where every use reads it.
+func (p *sourceProgram) writingUse(address ssa.Value, seen map[ssa.Value]bool) ssa.Instruction {
 	if seen[address] {
-		return true
+		return nil
 	}
 	seen[address] = true
-	for _, reference := range r.program.references(address) {
+	for _, reference := range p.references(address) {
 		switch reference := reference.(type) {
 		case *ssa.UnOp:
-			if reference.Op != token.MUL {
-				return false
+			if reference.Op == token.MUL {
+				continue
 			}
 		case *ssa.DebugRef:
-		case *ssa.FieldAddr:
-			if !r.readOnlyAddress(reference, seen) {
-				return false
+			continue
+		case *ssa.FieldAddr, *ssa.IndexAddr:
+			if use := p.writingUse(reference.(ssa.Value), seen); use != nil {
+				return use
 			}
-		case *ssa.IndexAddr:
-			if !r.readOnlyAddress(reference, seen) {
-				return false
-			}
+			continue
 		case *ssa.MakeClosure:
 			for i, binding := range reference.Bindings {
-				if binding == address && !r.readOnlyAddress(reference.Fn.(*ssa.Function).FreeVars[i], seen) {
-					return false
+				if binding != address {
+					continue
+				}
+				if use := p.writingUse(reference.Fn.(*ssa.Function).FreeVars[i], seen); use != nil {
+					return use
 				}
 			}
-		default:
-			return false
+			continue
 		}
+		return reference
 	}
-	return true
+	return nil
 }
 
 func (r *ssaValueReader) observeText(value ssa.Value, alternatives []ssaAlternative) {

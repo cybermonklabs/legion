@@ -150,8 +150,7 @@ func (p *sourceProgram) at(instruction ssa.Instruction) string {
 	if !position.IsValid() {
 		position = instruction.Parent().Pos()
 	}
-	at := p.program.Fset.Position(position)
-	return fmt.Sprintf("%s:%d", at.Filename, at.Line)
+	return p.line(position)
 }
 
 func (p *sourceProgram) resolveFunctionValue(value ssa.Value, open map[ssa.Value]bool) ([]*ssa.Function, string) {
