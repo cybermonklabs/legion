@@ -7,11 +7,9 @@ import (
 )
 
 func TestSignInPersistsAndKeepsProviderName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	const email = "sam@example.com"
 	check := func(want *string) {
@@ -47,11 +45,9 @@ func TestSignInPersistsAndKeepsProviderName(t *testing.T) {
 }
 
 func TestSignInSanitizesProviderName(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := openTestStore(t)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	people := NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	const email = "long-name@example.com"
 	input := "A\x00\x07\u202e\u2066\u200d" + strings.Repeat("界", 256)
