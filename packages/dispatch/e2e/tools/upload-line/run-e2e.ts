@@ -24,9 +24,9 @@
  *  It prints `uname -r` first, since a run is a result only on the kernel the check names, then one
  *  JSON line per upload (`E2eUpload`): the round and the client, the kit's and the tree's commits,
  *  the client's silence bound, how the upload ended and how long it took, each attempt with the
- *  proxy's connection that carried it (the connections that carried at least 1 MiB of their
- *  client's bytes, paired in order with the attempts) and, for an attempt the client cut, how long
- *  after that connection's last forwarded byte it was cut (`cutAfterLastForwardMs`), and the
+ *  proxy's connection that carried it (`carried`) and, for an attempt the client cut, either how
+ *  long after that connection's last forwarded byte it was cut (`cutAfterLastForwardMs`) or, where
+ *  the proxy went on forwarding it after the cut, for how long (`forwardedAfterCutMs`), and the
  *  versions Dispatch stores under the upload's name, read back through its API
  *  (`GET /api/v1/issues/{key}/artifacts`). It exits 0 once every upload printed its line, 1 where
  *  the stack or an upload could not run, and 2 for a bad command line or a missing input.
@@ -43,7 +43,15 @@ import { parseArgs } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 
 import type { PageUpload } from "./drive-page";
-import { boundMs, commitOf, type DriverAsks, type DriverAttempt, errorText, KIT_TREE } from "./kit";
+import {
+  boundMs,
+  commitOf,
+  cutAgainst,
+  type DriverAsks,
+  type DriverAttempt,
+  errorText,
+  KIT_TREE,
+} from "./kit";
 import { type ConnectionRecord, type LineProxy, startProxy } from "./proxy";
 import { patienceMs } from "./run-matrix";
 
@@ -90,39 +98,60 @@ export const UPLOADS: readonly PlannedUpload[] = (["line", "stopped"] as const).
   },
 ]);
 
-/** An attempt with the proxy's connection that carried it: its client bytes forwarded, when the
- *  last of them went, when the line stopped it, and, for an attempt the client cut (ended
- *  `failed: ...`), how long after that last byte the client cut it. */
+/** An attempt with the proxy's connection that carried it: its client bytes forwarded, when its
+ *  `MEGABYTE`th byte went and when its last, when the line stopped it, and, for an attempt the
+ *  client cut (ended `failed: ...`), how long after that last byte the client cut it, or how long
+ *  the proxy went on forwarding it after the cut (`cutAgainst`). */
 export interface CarriedAttempt extends DriverAttempt {
   readonly forwarded: number | null;
+  readonly megabyteAt: number | null;
   readonly lastForwardAt: number | null;
   readonly stoppedAt: number | null;
   readonly cutAfterLastForwardMs: number | null;
+  readonly forwardedAfterCutMs: number | null;
 }
 
-/** Each of `attempts` with the connection of `connections` that carried it. An upload's attempt is
- *  the one request of its connection that carries at least 1 MiB of client bytes, and every other
- *  request an upload's client makes (the page's reads, the asks of how much Dispatch has read) is
- *  far smaller, so the connections past that size, in the order they opened, pair one to one with
- *  the attempts in the order they began. */
+/**
+ * Each of `attempts`, in the order they began, with the connection of `connections` that carried
+ * it: the one, of those its attempt has not taken, whose forwarded client bytes reached `MEGABYTE`
+ * first between the attempt's start and its end (no end for an attempt still out). No other
+ * request an upload's client makes (the page's reads, the asks of how much Dispatch has read)
+ * carries a megabyte, so the connection reached it on the attempt's own body, while that attempt
+ * was out, whatever the order the connections opened in: a browser opens connections ahead of its
+ * requests and sends an attempt on one it opened before an earlier attempt's (k-e2e at 7afa68ec's
+ * kit, Job ke2e: Chromium's first attempt on the stopped line went out on the third connection to
+ * reach a megabyte). The moment of the last forwarded byte is no witness either: a connection the
+ * client cut on a line that does not stop forwards what its client had sent ahead after the cut
+ * (`cutAgainst`).
+ * The request's `Idempotency-Key` is none at all, since every attempt of a write carries one key.
+ */
 export function carried(
   attempts: readonly DriverAttempt[],
   connections: readonly ConnectionRecord[]
 ): CarriedAttempt[] {
-  const uploads = connections.filter((connection) => connection.forwarded >= MiB);
-  return attempts.map((attempt, index) => {
-    const connection = uploads[index];
-    const lastForwardAt = connection?.lastForwardAt ?? null;
-    const cut = attempt.ended?.startsWith("failed") === true;
+  const taken = new Set<ConnectionRecord>();
+  return attempts.map((attempt) => {
+    const [connection] = connections
+      .filter((candidate) => {
+        const at = candidate.megabyteAt;
+        return (
+          at !== null &&
+          !taken.has(candidate) &&
+          at >= attempt.startedAt &&
+          (attempt.endedAt === null || at <= attempt.endedAt)
+        );
+      })
+      .sort((one, other) => (one.megabyteAt ?? 0) - (other.megabyteAt ?? 0));
+    if (connection !== undefined) taken.add(connection);
+    const { before, after } = cutAgainst(attempt, connection?.lastForwardAt ?? null);
     return {
       ...attempt,
       forwarded: connection?.forwarded ?? null,
-      lastForwardAt,
+      megabyteAt: connection?.megabyteAt ?? null,
+      lastForwardAt: connection?.lastForwardAt ?? null,
       stoppedAt: connection?.stoppedAt ?? null,
-      cutAfterLastForwardMs:
-        cut && attempt.endedAt !== null && lastForwardAt !== null
-          ? attempt.endedAt - lastForwardAt
-          : null,
+      cutAfterLastForwardMs: before,
+      forwardedAfterCutMs: after,
     };
   });
 }

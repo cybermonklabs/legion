@@ -32,13 +32,19 @@ export interface ProxyOptions {
   readonly onRecord?: ((connection: ConnectionRecord) => void) | undefined;
 }
 
+/** The count of a connection's forwarded client bytes at which `megabyteAt` is taken: no request
+ *  but an upload's carries as much (`run-e2e.ts` reads a connection past it as an upload's). */
+export const MEGABYTE = 1 << 20;
+
 /** One connection the proxy took: its number, when it opened, how many of its client's bytes it
- *  forwarded and when the last of them went, when it stopped forwarding at `stopAfter`, how many
- *  bytes went back, and when it closed. Times are epoch milliseconds. */
+ *  forwarded, when the `MEGABYTE`th of them went and when the last of them went, when it stopped
+ *  forwarding at `stopAfter`, how many bytes went back, and when it closed. Times are epoch
+ *  milliseconds. */
 export interface ConnectionRecord {
   readonly connection: number;
   readonly openedAt: number;
   readonly forwarded: number;
+  readonly megabyteAt: number | null;
   readonly lastForwardAt: number | null;
   readonly stoppedAt: number | null;
   readonly returned: number;
@@ -79,6 +85,7 @@ export async function startProxy(options: ProxyOptions): Promise<LineProxy> {
       connection: connections.length + 1,
       openedAt: Date.now(),
       forwarded: 0,
+      megabyteAt: null,
       lastForwardAt: null,
       stoppedAt: null,
       returned: 0,
@@ -126,6 +133,9 @@ export async function startProxy(options: ProxyOptions): Promise<LineProxy> {
         const wrote = upstream.write(chunk.subarray(at, at + bytes));
         record.forwarded += bytes;
         record.lastForwardAt = Date.now();
+        if (record.megabyteAt === null && record.forwarded >= MEGABYTE) {
+          record.megabyteAt = record.lastForwardAt;
+        }
         at += bytes;
         await drained(upstream, wrote);
       }
