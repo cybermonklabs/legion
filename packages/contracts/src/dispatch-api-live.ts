@@ -319,7 +319,8 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
 /** Dispatch ended this one subscription: it fell behind (`behind`), or the relay dropped the
- *  viewer (`dropped`). The page subscribes it again at once. */
+ *  viewer, or a list view's reader's viewer could not be read again (`dropped`). The page
+ *  subscribes it again at once. */
 export interface LiveEnded {
   readonly type: "ended";
   readonly sub: string;

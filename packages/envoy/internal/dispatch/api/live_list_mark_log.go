@@ -67,8 +67,9 @@ type listMarkLogQuery struct {
 	Kind   string `query:"kind"`
 }
 
-// getListMarkLog is GET /api/v1/live/_test/list-settings: this process's actual per-view mark
-// handoffs for reader and kind since the last reset. It is mounted only under TestHooksEnabled.
+// getListMarkLog is GET /api/v1/live/_test/list-marks: this process's actual per-view mark
+// handoffs for reader and kind since the last reset (DELETE /api/v1/live/_test/list-settings). It
+// is mounted only under TestHooksEnabled.
 func (s *server) getListMarkLog(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

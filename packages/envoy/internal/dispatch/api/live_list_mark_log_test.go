@@ -15,7 +15,7 @@ import (
 func listMarkEventIDs(t *testing.T, handler http.Handler, reader, kind string) []string {
 	t.Helper()
 	query := url.Values{"reader": {reader}, "kind": {kind}}
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/live/_test/list-settings?"+query.Encode(), nil, "alice")
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/live/_test/list-marks?"+query.Encode(), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the mark log for %s's %s: status=%d body=%s", reader, kind, response.Code, response.Body.String())
 	}

@@ -17,11 +17,13 @@ body: |-
   (`envoy_dispatch_list_view_frames_total{kind,frame}`,
   `envoy_dispatch_list_view_frame_bytes_total{kind,frame}`) and the relay's read ahead
   (`envoy_dispatch_list_marks_ahead_total`, `envoy_dispatch_list_rows_read_ahead_total`,
-  `envoy_dispatch_list_gaps_dropped_total`). Under `DISPATCH_TEST_HOOKS=1` it also counts the
-  reads by reader and the roster refresher's reads by the age of the answer they found, and
-  `/api/v1/live/_test/list-settings`, `/api/v1/live/_test/event-holds/{name}` and
-  `POST /api/v1/live/_test/access` set the list views' settings on every process, hold an event
-  write open in its transaction, and write a project's access with its event (dispatch://INFRA-7334).
+  `envoy_dispatch_list_gaps_dropped_total`, `envoy_dispatch_list_marked_dropped_total`). Under
+  `DISPATCH_TEST_HOOKS=1` it also counts the reads by reader and the roster refresher's reads by
+  the age of the answer they found, and `/api/v1/live/_test/list-settings`,
+  `GET /api/v1/live/_test/list-marks`, `/api/v1/live/_test/event-holds/{name}` and
+  `POST /api/v1/live/_test/access` set the list views' settings on every process, answer the event
+  marks handed to one reader's list views, hold an event write open in its transaction, and write a
+  project's access with its event (dispatch://INFRA-7334).
   A third list view, `agents`, needs no person scope: `{kind: "agents", query}` holds the state rows
   `GET /api/v1/agents/states` answers for that query, refused as that read refuses it, and
   `{kind: "agents", all: true}` every session's, at most 5,000, each row passing

@@ -1423,10 +1423,10 @@ export function setListSettings(
 
 /** Every event handed to the named reader's logical list views, in delivery order, test hooks only. */
 export function getListEventMarks(
-  query: Query<"/api/v1/live/_test/list-settings", "get">,
+  query: Query<"/api/v1/live/_test/list-marks", "get">,
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/live/_test/list-settings", { query }, { as: "agent", ...options });
+  return get("/api/v1/live/_test/list-marks", { query }, { as: "agent", ...options });
 }
 
 /** `DELETE /api/v1/live/_test/list-settings`: sets every list view setting back to its default on

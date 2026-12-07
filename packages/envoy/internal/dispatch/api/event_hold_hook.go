@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The event-hold test hook (INFRA-7334), mounted only under Deps.TestHooksEnabled. PUT
+// The event-hold test hook, mounted only under Deps.TestHooksEnabled. PUT
 // /api/v1/live/_test/event-holds/{name} arms the hold name with {type, issue}: the first event
 // write on this process whose appended event has that type and names that issue parks in its
 // transaction just after its event row is inserted (events.Broker.AfterAppend, which every append

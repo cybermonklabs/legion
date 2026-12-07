@@ -18,12 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The list hub's side of GET /ws/live (INFRA-7334): the list views, each a list one reader holds
-// (listKinds: the reader's credential requests, the Inbox), sent in the delivery views' frames (a
-// DeliveryLiveSnapshot, then DeliveryLiveDeltas) and resumed with a DeliveryLiveResume. The socket
-// hands the hub each subscribe frame for a list view and each unsubscribe of one (Subscribe,
-// Unsubscribe), and calls Close however it ends; the hub sends every frame through the socket's
-// queue, as the delivery hub does.
+// The list hub's side of GET /ws/live: the list views, each a list one reader holds (listKinds:
+// the agents states, the reader's credential requests, the Inbox), sent in the delivery views'
+// frames (a DeliveryLiveSnapshot, then DeliveryLiveDeltas) and resumed with a DeliveryLiveResume.
+// The socket hands the hub each subscribe frame for a list view and each unsubscribe of one
+// (Subscribe, Unsubscribe), and calls Close however it ends; the hub sends every frame through the
+// socket's queue, as the delivery hub does.
 //
 // It is a hub of its own beside the delivery hub, since a list view differs from a delivery view
 // in the two things that hub is built on. A delivery view is shared by every reader (its spec's
@@ -48,10 +48,9 @@ import (
 // (live_list_hub_marks.go).
 
 // listViewReaders is how many list view reads run at once on a process: a read costs about half a
-// second by the spec's own figures, and one ask event marks every reader who sees its project, so
-// ten readers read one after another would take five seconds, the whole of an Inbox change's
-// delay; four at once take about a second and a half. Each takes a connection of the request
-// pool while it reads.
+// second, and one ask event marks every reader who sees its project, so ten readers read one after
+// another would take five seconds, the whole of an Inbox change's delay; four at once take about a
+// second and a half. Each takes a connection of the request pool while it reads.
 const listViewReaders = 4
 
 // listViewRetry is how long a view whose read failed waits before it reads again.
@@ -106,9 +105,10 @@ type listKind struct {
 	marks func(view *listView, mark listMark) bool
 	// reresolve, when set, answers true for a mark that can move what a reader may see (an access
 	// change): the hub then resolves again what the caller of each subscription of the kind's
-	// views may see, and moves each subscription whose viewer's fingerprint moved to the view of
-	// its new key, which reads at once where it is new (moveViewers). Nil is a kind whose views
-	// keep the viewer they were made with.
+	// views may see, moves each subscription whose viewer's fingerprint moved to the view of its
+	// new key, which reads at once where it is new, and ends each subscription whose viewer it
+	// cannot read again (moveViewers). Nil is a kind whose views keep the viewer they were made
+	// with.
 	reresolve func(mark listMark) bool
 	// missed, when set, is told of each view of the kind, under the hub's lock and before the
 	// intake marks it, each time the mark intake takes the relay's feed, the first time and again
@@ -337,47 +337,58 @@ func (h *listHub) Subscribe(ctx context.Context, conn deliveryLiveConn, actor mo
 		subs = map[string]*listSub{}
 		h.conns[conn] = subs
 	}
-	view := h.views[key]
-	made := view == nil
-	if made {
-		view = h.makeViewLocked(key, scope, actor, viewer, frame.View, h.clock.Now())
-	}
-	sub := &listSub{id: frame.Sub, conn: conn, actor: actor, view: view}
+	sub := &listSub{id: frame.Sub, conn: conn, actor: actor}
 	if resume != nil {
 		sub.seq, sub.revs, sub.resumed = resume.seq, resume.revs, true
 	}
-	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	if view.body != nil && !view.marked && !view.reading {
-		h.answerLocked(sub)
-	}
+	made := h.attachLocked(sub, key, viewer, frame.View, h.clock.Now(), nil)
 	h.mu.Unlock()
 	for _, stop := range stops {
 		stop()
 	}
-	if made {
-		signal(h.wake)
-		h.startSource(kind, view)
-	}
+	h.startMade(made)
 	return true
 }
 
-// makeViewLocked makes the view of key, with the hub's lock held, for actor, whose viewer is
-// viewer, as liveView names it, and holds it under key: marked at now for its first read, which
-// no quiet delays. Its caller signals the worker and starts the kind's source (startSource) once
-// it has let go of the lock.
-func (h *listHub) makeViewLocked(key listViewKey, scope string, actor model.Actor, viewer model.Viewer, liveView LiveView, now time.Time) *listView {
-	viewCtx, cancel := context.WithCancel(h.lifetime)
-	view := &listView{
-		key: key, kind: key.kind, scope: scope, reader: key.reader, actor: actor, viewer: viewer, view: liveView,
-		ctx: viewCtx, cancel: cancel, subs: map[*listSub]struct{}{},
-		marked: true, immediate: true, firstMark: now, lastMark: now,
+// attachLocked makes sub follow the view of key, with the hub's lock held: the view held under
+// key, which answers sub at once where it has an answer and nothing marked and with its next read
+// otherwise, or else a view it makes for sub's caller, whose viewer is viewer, as liveView names
+// it, marked at now for its first read, which no quiet delays, and appends to made. Its caller
+// starts each view made (startMade) once it has let go of the lock.
+func (h *listHub) attachLocked(sub *listSub, key listViewKey, viewer model.Viewer, liveView LiveView, now time.Time, made []*listView) []*listView {
+	view := h.views[key]
+	if view == nil {
+		viewCtx, cancel := context.WithCancel(h.lifetime)
+		view = &listView{
+			key: key, kind: key.kind, scope: key.scope, reader: key.reader, actor: sub.actor, viewer: viewer, view: liveView,
+			ctx: viewCtx, cancel: cancel, subs: map[*listSub]struct{}{},
+			marked: true, immediate: true, firstMark: now, lastMark: now,
+		}
+		h.views[key] = view
+		if h.kinds[key.kind].marks != nil {
+			h.takeMarksLocked()
+		}
+		made = append(made, view)
 	}
-	h.views[key] = view
-	if h.kinds[key.kind].marks != nil {
-		h.takeMarksLocked()
+	sub.view = view
+	view.subs[sub] = struct{}{}
+	if view.body != nil && !view.marked && !view.reading {
+		h.answerLocked(sub)
 	}
-	return view
+	return made
+}
+
+// startMade wakes the worker for the views attachLocked made, once the hub's lock is let go, and
+// starts the source of each (startSource).
+func (h *listHub) startMade(made []*listView) {
+	if len(made) == 0 {
+		return
+	}
+	signal(h.wake)
+	for _, view := range made {
+		h.startSource(h.kinds[view.kind], view)
+	}
 }
 
 // startSource starts kind's source for view, which the hub has just made, outside the hub's lock,
@@ -462,17 +473,17 @@ func (h *listHub) releaseViewLocked(view *listView, stops []func()) []func() {
 	return stops
 }
 
-// mark marks every view of kind that which answers true for, and answers how many it marked: a
-// source's word that something its views show may have moved. Each marked view reads as its due
-// time comes (listView.dueAt). which runs under the hub's lock, so it reads the view's own fields
-// (its reader, actor, viewer and scope, or what the kind keeps of it) and calls nothing of the
-// hub.
-func (h *listHub) mark(kind string, which func(view *listView) bool) int {
+// markWhere marks every view for which which answers true, given the view and its kind, and
+// answers how many it marked, waking the worker when it marked any. Each marked view reads as its
+// due time comes (listView.dueAt). which runs under the hub's lock, so it reads the view's own
+// fields (its reader, actor, viewer and scope, or what the kind keeps of it) and calls nothing of
+// the hub.
+func (h *listHub) markWhere(which func(view *listView, kind listKind) bool) int {
 	now := h.clock.Now()
 	h.mu.Lock()
 	marked := 0
 	for _, view := range h.views {
-		if view.kind == kind && which(view) {
+		if which(view, h.kinds[view.kind]) {
 			view.markLocked(now)
 			marked++
 		}
@@ -482,6 +493,12 @@ func (h *listHub) mark(kind string, which func(view *listView) bool) int {
 		signal(h.wake)
 	}
 	return marked
+}
+
+// mark marks every view of kind that which answers true for (markWhere): a source's word that
+// something its views show may have moved.
+func (h *listHub) mark(kind string, which func(view *listView) bool) int {
+	return h.markWhere(func(view *listView, _ listKind) bool { return view.kind == kind && which(view) })
 }
 
 // markLocked marks the view at now: the first mark since its last read began starts its wait.

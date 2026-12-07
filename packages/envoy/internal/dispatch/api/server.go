@@ -819,8 +819,8 @@ type server struct {
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
-	// listHub keeps the open list views current (INFRA-7334, live_list_hub.go); every server
-	// register mounts has one, and only a server a test builds directly (directServer) has none.
+	// listHub keeps the open list views current (live_list_hub.go); every server register mounts
+	// has one, and only a server a test builds directly (directServer) has none.
 	listHub *listHub
 	// brokerReaders reads each credential_requests view's list from the secrets broker, one reader
 	// for each login that holds a view on this process (live_list_credentials.go); every server

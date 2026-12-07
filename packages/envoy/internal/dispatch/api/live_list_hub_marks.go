@@ -9,11 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// The list hub's intake of the event stream relay's marks (INFRA-7334). A list view whose kind an
-// event can move (listKind.marks) reads again once an event that can move it commits: the relay
-// hands the hub each committed event's mark once, as it commits, whatever older event write is
-// still open (subscribeMarks, relayReadAhead), and the hub marks each view whose kind answers true
-// for it, which then reads as its due time comes (listView.dueAt).
+// The list hub's intake of the event stream relay's marks. A list view whose kind an event can
+// move (listKind.marks) reads again once an event that can move it commits: the relay hands the
+// hub each committed event's mark once, as it commits, whatever older event write is still open
+// (subscribeMarks, relayReadAhead), and the hub marks each view whose kind answers true for it,
+// which then reads as its due time comes (listView.dueAt).
 //
 // The intake runs while a view whose kind takes marks stands, so a process whose list views take
 // none starts no relay generation for them. It takes the mark feed on a goroutine of its own, as
@@ -37,6 +37,9 @@ import (
 // Its first answer to a moved subscription is the delta against the rows the page holds, which
 // drops each row the reader may no longer read. Each subscription is resolved by its own caller,
 // since two credentials of one reader that saw alike before the change may see otherwise after it.
+// A subscription whose caller's viewer the intake cannot read again ends with an ended frame
+// (liveEndedDropped), rather than keep the viewer it had, which may see more than its caller does
+// now: its page subscribes it again at once, and that Subscribe resolves the viewer afresh.
 
 // listMarkBuffer is the hub's slots on the relay's mark feed: a read ahead's page and an ordered
 // page, maxEventReplay each, which one read of the relay can publish at once, so neither
@@ -99,6 +102,9 @@ func (h *listHub) intakeMarks(ctx context.Context) {
 		feed, held = next, true
 		attempt = 1
 		h.markWhere(func(view *listView, kind listKind) bool {
+			if kind.marks == nil {
+				return false
+			}
 			if kind.missed != nil {
 				kind.missed(view)
 			}
@@ -129,7 +135,7 @@ func (h *listHub) applyMarks(ctx context.Context, marks <-chan listMark) bool {
 				// The last old view can end and a new view stand while this intake waits for
 				// the hub's lock. Its cancellation must be checked under that lock, before
 				// handing a buffered mark to any view the old intake does not own.
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || kind.marks == nil {
 					return false
 				}
 				h.recordMarkLocked(view, mark.ID)
@@ -144,25 +150,6 @@ func (h *listHub) applyMarks(ctx context.Context, marks <-chan listMark) bool {
 	}
 }
 
-// markWhere marks every mark-taking view for which the predicate answers true, under the hub's
-// lock, wakes the worker when it marked any, and answers how many it marked.
-func (h *listHub) markWhere(which func(view *listView, kind listKind) bool) int {
-	now := h.clock.Now()
-	h.mu.Lock()
-	marked := 0
-	for _, view := range h.views {
-		if kind := h.kinds[view.kind]; kind.marks != nil && which(view, kind) {
-			view.markLocked(now)
-			marked++
-		}
-	}
-	h.mu.Unlock()
-	if marked > 0 {
-		signal(h.wake)
-	}
-	return marked
-}
-
 // listViewerMove is one subscription moveViewers resolved again: the viewer its caller may see
 // now, and that viewer's fingerprint.
 type listViewerMove struct {
@@ -172,14 +159,11 @@ type listViewerMove struct {
 }
 
 // moveViewers resolves again what the caller of each subscription of the views whose kind which
-// answers true for may see (listViewer, outside the hub's lock), and moves each subscription whose
-// viewer's fingerprint moved to the view of its new key: the one held under that key, which
-// answers it at once where it has an answer and nothing marked, else a view made for it, which
-// reads at once with the new viewer, and whose source starts before the source of a view the move
-// left with no subscription stops. A subscription whose caller does not resolve keeps its view:
-// its socket's own resolution of that caller ends it. It answers how many subscriptions it moved.
-// It counts each pass (listHub.resolved) when any kind answers true, whether any view stands or
-// not, so a Subscribe whose resolution the pass began after resolves again.
+// answers true for may see (listViewer, outside the hub's lock), and hands moveSubs each viewer it
+// read and each subscription whose viewer it could not read, which moveSubs ends. It answers how
+// many subscriptions moved. It counts each pass (listHub.resolved) when any kind answers true,
+// whether any view stands or not, so a Subscribe whose resolution the pass began after resolves
+// again.
 func (h *listHub) moveViewers(ctx context.Context, which func(kind listKind) bool) int {
 	h.mu.Lock()
 	counted := false
@@ -194,34 +178,38 @@ func (h *listHub) moveViewers(ctx context.Context, which func(kind listKind) boo
 		return 0
 	}
 	h.resolved++
-	var subs []*listSub
+	kinds := map[*listSub]string{}
 	for _, view := range h.views {
 		if which(h.kinds[view.kind]) {
 			for sub := range view.subs {
-				subs = append(subs, sub)
+				kinds[sub] = view.kind
 			}
 		}
 	}
 	h.mu.Unlock()
 	var moves []listViewerMove
-	for _, sub := range subs {
+	var unresolved []*listSub
+	for sub, kind := range kinds {
 		viewer, err := h.server.listViewer(ctx, sub.actor)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0
 			}
-			slog.Warn("dispatch: a list view could not resolve again what its reader may see; it keeps the viewer it had", "kind", sub.view.kind, "error", err)
+			slog.Warn("dispatch: a list view could not resolve again what its reader may see; its subscription ends", "kind", kind, "error", err)
+			unresolved = append(unresolved, sub)
 			continue
 		}
 		moves = append(moves, listViewerMove{sub: sub, viewer: viewer, fingerprint: listViewerFingerprint(viewer)})
 	}
-	return h.moveSubs(moves, h.clock.Now())
+	return h.moveSubs(moves, unresolved, h.clock.Now())
 }
 
 // moveSubs moves each subscription of moves whose view is held under another fingerprint than its
-// move's, and which still follows that view, to the view of its new key, at now (moveViewers), and
-// answers how many it moved.
-func (h *listHub) moveSubs(moves []listViewerMove, now time.Time) int {
+// move's, and which still follows that view, to the view of its new key (attachLocked), made at now
+// where none is held, and answers how many it moved. It ends each subscription of unresolved that
+// its conn still holds: it drops it (dropLocked) and sends it an ended frame (liveEndedDropped).
+// Each view it made starts before the source of a view it left with no subscription stops.
+func (h *listHub) moveSubs(moves []listViewerMove, unresolved []*listSub, now time.Time) int {
 	var made []*listView
 	var stops []func()
 	moved := 0
@@ -233,29 +221,22 @@ func (h *listHub) moveSubs(moves []listViewerMove, now time.Time) int {
 		}
 		key := from.key
 		key.viewer = move.fingerprint
-		to := h.views[key]
-		if to == nil {
-			to = h.makeViewLocked(key, from.scope, sub.actor, move.viewer, from.view, now)
-			made = append(made, to)
-		}
 		delete(from.subs, sub)
-		sub.view = to
-		to.subs[sub] = struct{}{}
-		if to.body != nil && !to.marked && !to.reading {
-			h.answerLocked(sub)
-		}
+		made = h.attachLocked(sub, key, move.viewer, from.view, now, made)
 		// The view it moved to counts in marking already, so a view this leaves empty never
 		// stops the intake this runs on.
 		stops = h.releaseViewLocked(from, stops)
 		moved++
 	}
+	for _, sub := range unresolved {
+		if h.conns[sub.conn][sub.id] != sub {
+			continue
+		}
+		stops = h.dropLocked(sub.conn, sub.id, stops)
+		sub.conn.Send(liveEnded(sub.id, liveEndedDropped))
+	}
 	h.mu.Unlock()
-	if len(made) > 0 {
-		signal(h.wake)
-	}
-	for _, view := range made {
-		h.startSource(h.kinds[view.kind], view)
-	}
+	h.startMade(made)
 	for _, stop := range stops {
 		stop()
 	}

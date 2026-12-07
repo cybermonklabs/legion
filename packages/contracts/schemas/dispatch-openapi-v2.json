@@ -948,10 +948,10 @@
         "x-write-scope": "deployment"
       }
     },
-    "/api/v2/_test/live/list-settings": {
+    "/api/v2/_test/live/list-marks": {
       "get": {
         "description": "Test hook: {events: string[]} of decimal event IDs actually handed to reader's logical list views of kind on this process since the last list-settings DELETE, in delivery order, before matching row sets. Shared tabs add no copy; duplicate handoffs remain visible. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
-        "operationId": "getApiV2TestLiveListSettings",
+        "operationId": "getApiV2TestLiveListMarks",
         "parameters": [
           {
             "name": "reader",
@@ -1003,7 +1003,9 @@
         },
         "x-auth": "any",
         "x-test-hook": true
-      },
+      }
+    },
+    "/api/v2/_test/live/list-settings": {
       "put": {
         "description": "Test hook: set the list views' settings on every process: {inbox_bound, open_gap_limit, roster_stored}, each optional; the values left out stay as they are.",
         "operationId": "putApiV2TestLiveListSettings",

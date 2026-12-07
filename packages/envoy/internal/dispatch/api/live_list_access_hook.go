@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The access test hook (INFRA-7334), mounted only under Deps.TestHooksEnabled. POST
+// The access test hook, mounted only under Deps.TestHooksEnabled. POST
 // /api/v1/live/_test/access runs one write of who may see what, the access package's own (no
 // route of the API writes these yet), in one transaction with the process's event broker, and
 // publishes the event it appended once it commits: a project's visibility (op visibility), a

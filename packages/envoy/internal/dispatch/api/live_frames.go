@@ -216,7 +216,8 @@ type LiveAgentFrame struct {
 }
 
 // LiveEnded says Dispatch ended the subscription Sub: it fell behind ("behind"), or the relay
-// dropped its viewer ("dropped"). The page subscribes it again at once.
+// dropped its viewer, or a list view's reader's viewer could not be read again ("dropped"). The
+// page subscribes it again at once.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
@@ -229,7 +230,8 @@ type LiveEnded struct {
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost
-// connection does, or whose relay call failed.
+// connection does, or whose relay call failed, and for a list view whose reader's viewer an access
+// change's pass could not read again (moveViewers).
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.

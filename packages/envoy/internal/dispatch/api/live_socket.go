@@ -29,9 +29,9 @@ import (
 // GET /ws/live is a page's one live socket. The page sends subscribe and unsubscribe frames
 // (LiveSubscribe, LiveUnsubscribe), each naming a subscription by a sub id of the page's own, and
 // the socket starts each by its view's kind (live_subscriptions.go): a delivery view's goes to the
-// delivery hub (LEGION-690), a list view's to the list hub (INFRA-7334, live_list_hub.go), and an
-// events or agent view's runs on a goroutine of its own. The socket writes every frame they send;
-// it keeps no view state of its own.
+// delivery hub (LEGION-690), a list view's to the list hub (live_list_hub.go), and an events or
+// agent view's runs on a goroutine of its own. The socket writes every frame they send; it keeps
+// no view state of its own.
 //
 // It holds two queues. queue takes the hubs' frames and the socket's own refusals, which never
 // wait (Send); stream takes the frames an events or agent subscription waits for room to queue
@@ -146,7 +146,7 @@ type liveSocket struct {
 	relayLatency *metrics.Histogram
 	// subs is every subscription the socket holds, by sub. Only the handler's goroutine touches it:
 	// the read loop, then the cleanup once the loop has ended.
-	subs map[string]*liveSub
+	subs map[string]liveSub
 	// ending counts the subscriptions stopping beside the read loop, which the socket waits for
 	// once it ends.
 	ending sync.WaitGroup
@@ -169,7 +169,7 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, actor model.Actor, deadl
 		full:   make(chan struct{}),
 		shut:   make(chan struct{}),
 		closed: make(chan struct{}),
-		subs:   map[string]*liveSub{},
+		subs:   map[string]liveSub{},
 		clock:  cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
 }
