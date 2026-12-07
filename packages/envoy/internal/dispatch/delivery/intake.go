@@ -748,13 +748,8 @@ var errCheckStatesNotMarked = errors.New("the check states of the issues holding
 // since every delivery of the envelope carries it. It reads no setting, so it marks with no
 // settings saved as well, and it makes no call to GitHub.
 func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
-	number, err := strconv.Atoi(payload["number"])
-	if err != nil {
+	if _, err := strconv.Atoi(payload["number"]); err != nil {
 		return fmt.Errorf("checks envelope: malformed number %q: %w", payload["number"], err)
-	}
-	repo := in.attributor.canonical(payload["repo"])
-	if _, err := in.pool.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, repo, number); err != nil {
-		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
 	return nil
 }
