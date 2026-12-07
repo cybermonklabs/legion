@@ -639,7 +639,9 @@ edited-migrations-base.sh is the only base policy:
 - on a dispatch of main without the input, no base: the script keeps its existing exit 2.
 
 A configuration whose tests read the base passes it with `--test_env=CI_BASE_SHA`, so only those
-targets' keys follow the base. No target reads an event file or chooses another base.
+targets' keys follow the base. No target reads an event file or chooses another base; browser
+recipe admission compares with that commit's merge base with main, which the commit and main's
+history decide (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 The same flag makes the entry's job fetch the base, one commit deep and with no blob, before
 Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` for a
@@ -1279,8 +1281,8 @@ It runs on a pull request, a merge group and a dispatch, which is every event th
 
 `check_ci_images_package` runs from the checkout in `arm64-base`, which passes `--test_env=CI_BASE_SHA` only to that check.
 The immutable commit is part of this target's native key, not a global environment input for unrelated targets.
-The script invokes `edited-migrations-base.sh` in keyed mode at that same working path.
-It fetches the declared object when absent and exports it as `RECIPE_BASE`, without reading the event or choosing another base.
+The script invokes `edited-migrations-base.sh` in keyed mode with `--main-merge-base` at that same working path.
+It fetches the declared commit and main as deep as their merge base needs and exports that merge base as `RECIPE_BASE`, without reading the event: the commit of main under a stacked pull request's branch, and the declared commit itself wherever that is a commit of main.
 The [browser publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines rule 10's recipe comparison and retained-base-pin exception.
 It also defines independent pinning and the stale-pin interval for requested package checks.
 

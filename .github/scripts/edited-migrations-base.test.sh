@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `edited-migrations-base.sh`: the base ci.yaml's changes job writes into the shard plan
 # for every base-reading check, for each event a run starts on, and the keyed mode in which a
-# Bazel target reads that base back as CI_BASE_SHA.
+# Bazel target reads that base back as CI_BASE_SHA, or with --main-merge-base that base's merge
+# base with main.
 #
 # Each case but the last three clones a fixture origin the way actions/checkout leaves a run's
 # tree, one commit deep at the commit the run tests (over file://, so git honours --depth), and
@@ -504,7 +505,8 @@ dir=$(checkout main)
 KEYED_ENV=(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main "GITHUB_SHA=$main_tip" MIGRATION_BASE=)
 keyed "$dir" "$main_parent"
 KEYED_ENV=()
-check "it answers the commit CI_BASE_SHA names" "$(is "$status" 0)" "$(is "$out" "$main_parent")"
+check "it exits 0" "$(is "$status" 0)"
+check "it answers the commit CI_BASE_SHA names" "$(is "$out" "$main_parent")"
 check "it raises no error" "$(is "$(contains "$err" '::error::')" false)"
 
 echo "case: an explicitly empty CI_BASE_SHA is malformed"
@@ -531,6 +533,44 @@ keyed "$dir" "$main_tip" --require-ancestor
 check "it exits 2" "$(is "$status" 2)"
 check "it names the base and HEAD" "$(contains "$err" "^::error::the base $main_tip is not an ancestor of $unrelated\$")"
 check "it prints no base" "$(is "$out" "")"
+
+# A pull request stacked on another's branch has that branch's head as its base, and rule 10 of
+# check-ci-images.sh judges the browser image's recipe against the commit of main under it.
+echo "case: with --main-merge-base the keyed mode prints the merge base with main of a base on a branch off main"
+dir=$(checkout main)
+keyed "$dir" "$feature" --main-merge-base
+check "it answers" "$(is "$status" 0)"
+check "the base is the fork point, the newest commit of main the branch holds" "$(is "$out" "$fork")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $fork, the merge base of CI_BASE_SHA $feature with main $main_tip: the newest commit of main that base holds, which --main-merge-base asks for\$")"
+check "it raises no error" "$(is "$(contains "$err" '::error::')" false)"
+check "the merge base is in the checkout" "$(holds "$dir" "$fork")"
+
+echo "case: with --main-merge-base a keyed base on main is its own merge base"
+dir=$(checkout main)
+keyed "$dir" "$main_parent" --main-merge-base
+check "it answers" "$(is "$status" 0)"
+check "the base is the commit CI_BASE_SHA names" "$(is "$out" "$main_parent")"
+check "it names that commit as the merge base" \
+  "$(contains "$err" "^edited-migrations base: $main_parent, the merge base of CI_BASE_SHA $main_parent with main $main_tip: ")"
+
+echo "case: with --main-merge-base a keyed base whose whole history shares no commit with main is refused"
+dir=$(checkout main)
+keyed "$dir" "$unrelated" --main-merge-base
+check "it exits 2, a check that could not be taken" "$(is "$status" 2)"
+check "it names both commits" \
+  "$(contains "$err" "^::error::CI_BASE_SHA $unrelated and main $main_tip share no commit, so no commit of main is under that base\$")"
+check "it prints no base" "$(is "$out" "")"
+
+echo "case: --main-merge-base without CI_BASE_SHA is refused"
+dir=$(checkout main)
+pick "$dir" pull_request refs/pull/7/merge "$main_tip" '' --main-merge-base
+check "it exits 2" "$(is "$status" 2)"
+check "it names the missing CI_BASE_SHA" \
+  "$(contains "$err" '^::error::--main-merge-base prints the merge base of CI_BASE_SHA with main, and this run sets no CI_BASE_SHA$')"
+check "it prints no base" "$(is "$out" "")"
+check "it fetches nothing: the checkout is still one commit deep" \
+  "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
 
 # whole_clone <branch>: a whole clone of <branch>, its every commit with its parents, as a
 # developer's clone, and each worktree that shares it, holds the history; prints the directory.

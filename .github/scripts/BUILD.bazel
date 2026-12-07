@@ -1657,9 +1657,10 @@ harness_test(
     tools = ["changie"],
 )
 
-# The package read runs in the checkout so Git can read the immutable declared base.
-# arm64-base alone forwards CI_BASE_SHA into the test key. The script's keyed fetch keeps
-# that base's recipe and inventory available here; it chooses no event-local base.
+# The package read runs in the checkout so Git can read the commit rule 10 compares with.
+# arm64-base alone forwards CI_BASE_SHA into the test key. The script's keyed fetch of that
+# base's merge base with main keeps that commit's recipe and inventory available here; it
+# chooses no event-local base.
 # All current reads remain declared rather than widening unrelated targets to //:tree.
 step_test(
     name = "check_ci_images_package",
