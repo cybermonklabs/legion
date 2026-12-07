@@ -17,6 +17,7 @@ import {
   focusLost,
   focusOwnStop,
   landFirstInSight,
+  type WritePress,
 } from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { takesText } from "../shell/keymap";
@@ -48,6 +49,9 @@ interface InboxOwnSend {
   readonly onAskSendStart: (press: AskPress) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
+  /** The press the reader's own composer Send on `thread` went out under (`HeldSend.focus`) while
+   *  the Inbox keeps it live (`useInboxComposerHold`), else undefined. */
+  readonly composerHold: (thread: string) => WritePress | undefined;
   /** The page's own focus stop as the page draws it now, which a form that the reader's own Send
    *  took away with no row around it reads (`landAfterOwnSend`): below 1280 px the reading view's
    *  scroller, beside the list null while the reading column is drawn, and the list wherever the
@@ -67,6 +71,20 @@ export function useInboxAskForm() {
     onAttach: (form: HTMLFormElement) =>
       setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
   };
+}
+
+/**
+ * The press the reader's own composer Send on `thread` went out under, from its write's answer
+ * until the Inbox's list draws the read that answer brought: undefined outside an Inbox, for no
+ * thread, and from then on. The composer holds it through that time (`useHeldThroughAnswer`),
+ * because a read can settle while a pointer's travel or press over the list still draws the older
+ * one (`useMotionHold`), with the thread's row in it: so the box goes in the commit that takes
+ * the row away while the press is still live, and its hand-off finds the row gone
+ * (`landAfterOwnSend`), as an Answer's or a Reply's form does (`InboxOwnSend.settling`).
+ */
+export function useInboxComposerHold(thread: string | undefined): WritePress | undefined {
+  const host = useContext(InboxOwnSendContext);
+  return thread === undefined ? undefined : host?.composerHold(thread);
 }
 
 /** Answer and Reply both refresh the Inbox. Only the control that started a read shows its hold. */
@@ -126,6 +144,10 @@ interface AskSendMark {
 
 interface SendMark {
   readonly ask: AskSendMark | undefined;
+  /** The press a composer Send went out under (`HeldSend.focus`), null where none was armed;
+   *  undefined for an ask's Answer or Reply, whose form keeps its own press
+   *  (`AskSendMark.press`). */
+  readonly press?: WritePress;
   settledAt: number | undefined;
 }
 
@@ -200,8 +222,8 @@ export function useInboxOwnSend({
       );
     });
 
-  const markSent = (id: string, readBack: Promise<void>, ask?: AskSendMark) => {
-    const mark: SendMark = { ask, settledAt: undefined };
+  const markSent = (id: string, readBack: Promise<void>, ask?: AskSendMark, press?: WritePress) => {
+    const mark: SendMark = { ask, press, settledAt: undefined };
     sentHere.current.set(id, mark);
     const settled = () => {
       if (sentHere.current.get(id) !== mark) return;
@@ -289,7 +311,7 @@ export function useInboxOwnSend({
       ? subject
       : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
-    markSent(rowId(row), readBack);
+    markSent(rowId(row), readBack, undefined, outcome.send.focus ?? null);
     release();
   });
 
@@ -364,6 +386,22 @@ export function useInboxOwnSend({
         onAskSendStart,
         onAskSendRefused,
         onAskSendLanded,
+        // The composer's press stays live from its write's answer, while its read is still out,
+        // until the list draws that read (`useInboxComposerHold`): a hold begun only once the read
+        // settles would begin in that commit's passive effects, which can run after the read's own
+        // hold has let the press end (`focus-place.ts`'s `afterComponents`).
+        composerHold: (thread) => {
+          for (const id of composerRows(thread)) {
+            const mark = sentHere.current.get(id);
+            if (
+              mark?.press !== undefined &&
+              (mark.settledAt === undefined || (inInbox(id) && !readsAdopted))
+            ) {
+              return mark.press;
+            }
+          }
+          return undefined;
+        },
         viewStop,
       };
     },

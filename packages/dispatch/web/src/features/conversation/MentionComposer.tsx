@@ -64,7 +64,7 @@ import {
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
-import { useSendFormRef } from "../inbox/own-send-landing";
+import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
@@ -1014,11 +1014,20 @@ export function MentionComposer({
   const { refusal } = outgoing;
   const inboxReadHeld = inInbox && outgoing.readHeld;
   const sending = outgoing.sending || inboxReadHeld;
-  // Inbox replies keep the captured press through their read. Compose's focus hold ends when
-  // its send becomes late, without releasing its draft or adding an Inbox read.
+  // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
+  // that answer brought (`useInboxComposerHold`); undefined anywhere else.
+  const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
+  // Inbox replies keep the captured press through their read, and on until the Inbox's list draws
+  // it. Compose's focus hold ends when its send becomes late, without releasing its draft or
+  // adding an Inbox read.
   useHeldThroughAnswer(
-    (inInbox && sending) || heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
-    inInbox ? (outgoing.held?.focus ?? null) : undefined
+    (inInbox && (sending || inboxListHold !== undefined)) ||
+      heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
+    inInbox
+      ? outgoing.held === undefined
+        ? (inboxListHold ?? null)
+        : (outgoing.held.focus ?? null)
+      : undefined
   );
   const refusedKind = isRefusedKind(closed, kind);
   const { cancels, cancelReply, endTarget, closeOrAsk } = useComposerMoves({
