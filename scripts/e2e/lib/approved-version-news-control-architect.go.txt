@@ -2,12 +2,12 @@
 
 // This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
 // scratch copy of the base commit alone, whose workflow.Engine has no StartArchitect, the start of
-// a root's architect the head's seed takes (#3711, 858e96459dc), and points the copied seed's call
-// at versionNewsStartArchitect. It starts the architect as the base's admission does when it
-// admits a root (internal/admit's admission at that commit): the architect's task is the
-// decisions parked for the root's tree (ParkedDecisionTask), and its start is a supervise request
-// of the root's architect at the root's generation, enqueued with the decisions that task names
-// (EnqueueNaming). Before #3711 a fresh root's architect was told nothing and raised no entry,
+// a root's architect the head's seed takes, and points the copied seed's call at
+// versionNewsStartArchitect. It starts the architect as the base's admission does when it admits
+// a root (internal/admit's admission at that commit): the architect's task is the decisions parked
+// for the root's tree (ParkedDecisionTask), and its start is a supervise request of the root's
+// architect at the root's generation, enqueued with the decisions that task names
+// (EnqueueNaming). At that base a fresh root's architect was told nothing and raised no entry,
 // and the seed waits for each start's task to be taken at an entry of 1 or more. So, as the head's
 // StartArchitect does, the task is a fresh tree's first act where nothing is parked
 // (workflow's ArchitectStartTask), and the start raises the architect's entry on that task

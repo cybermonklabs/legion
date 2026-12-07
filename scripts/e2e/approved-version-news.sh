@@ -455,23 +455,23 @@ news_base() {
 # type of the base's own tests (the shim), which no file of package daemon can add to, so where
 # TREE lacks one, control_adapt writes a function of the control's own for it and points the
 # copied files' calls at that function. Each is read from TREE's own source:
-#   - phase.Verifying (#5975): approved-version-news-control-verifying.go.txt names the phase
+#   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
 #     versionNewsVerifying, which no issue of the base's daemon ever stands in;
-#   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker (#6933, #7361):
+#   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
 #     approved-version-news-control-promoted.go.txt takes the issue as its own scope and starts
 #     the worker through the base's StartPromotedWorker of the issue and the role;
-#   - workflow.Engine's OpenFact and SettleFact (#4400): approved-version-news-control-fact.go.txt
+#   - workflow.Engine's OpenFact and SettleFact: approved-version-news-control-fact.go.txt
 #     opens no fact and settles nothing, since the base applies each start as it runs;
-#   - workflow.Engine's StartArchitect (#3711): approved-version-news-control-architect.go.txt
+#   - workflow.Engine's StartArchitect: approved-version-news-control-architect.go.txt
 #     starts a root's architect as the base's admission does, with the decisions parked for its
 #     tree as its task, but, as the head does, tells a fresh root's architect its first act and
 #     raises its entry on it, since the seed waits for each start's task at an entry of 1 or more;
-#   - the shim's serve and serving (#4480): approved-version-news-control-serve.go.txt runs and
+#   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and
 #     counts a claim's reader as the head's serve does;
-#   - api.HandoffCompleteRequest's PlanRating and PlanReason (#4488): no file; the retro's
+#   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
 #     completion carries no rating, as every completion did before the plan was rated.
-# One more is a refusal of the base's Dispatch rather than a seam it lacks: until #3730 Dispatch
-# refused an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
+# One more is a refusal of the base's Dispatch rather than a seam it lacks: an older Dispatch
+# refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
 # so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
 # boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {

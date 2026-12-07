@@ -2,10 +2,10 @@
 
 // This file is scripts/e2e/approved-version-news.sh's: its negative control writes it into a
 // scratch copy of the base commit alone, whose workflow.Engine has no OpenFact and no SettleFact,
-// the fact the head's seed runs its starts in and settles once they are applied (#4400,
-// 53980e0e32c), and points the copied seed's calls of the two at these. The base applies each start
-// in the seed's transaction as it runs, with no fact to open or settle, so the fact is the context
-// as it stands and its settle does nothing.
+// the fact the head's seed runs its starts in and settles once they are applied, and points the
+// copied seed's calls of the two at these. The base applies each start in the seed's transaction
+// as it runs, with no fact to open or settle, so the fact is the context as it stands and its
+// settle does nothing.
 package daemon
 
 import (
