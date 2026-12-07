@@ -12,10 +12,11 @@ import (
 	"github.com/sjawhar/envoy/testdbcost"
 )
 
-// beforeRefsDecisionsForms is the schema the seed's test stores its text at: the last migration
-// before 20261126040000_refs_decisions_forms_owed, which the queue's table, its relay, its four
-// insert triggers and its seed follow. lastRefsDecisionsFormsTrigger is the last of the triggers
-// (20261126040500) that the seed runs after.
+// beforeRefsDecisionsForms is the schema the seed's test stores its text at: a migration before
+// 20261126040000_refs_decisions_forms_owed, which the queue's table, its relay, its four insert
+// triggers and its seed follow. It was the last one before it when the test was written; 18 shipped
+// migrations now come between them, and the test's Migrate applies them with the queue's own.
+// lastRefsDecisionsFormsTrigger is the last of the triggers (20261126040500) that the seed runs after.
 const (
 	beforeRefsDecisionsForms      = 20261125005337
 	lastRefsDecisionsFormsTrigger = 20261126040500
@@ -71,8 +72,7 @@ func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) 
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, beforeRefsDecisionsForms)
+	store := openMigratedTestStore(t, beforeRefsDecisionsForms)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 
@@ -95,8 +95,7 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, lastRefsDecisionsFormsTrigger)
+	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	if _, err := store.Pool.Exec(ctx, `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, fixture.comment); err != nil {
@@ -131,8 +130,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, lastRefsDecisionsFormsTrigger)
+	store := openMigratedTestStore(t, lastRefsDecisionsFormsTrigger)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	seedSQL, err := migrationFiles.ReadFile("migrations/20261126040600_refs_decisions_forms_seed.up.sql")
@@ -223,10 +221,7 @@ func TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue(t *testing.T) 
 func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	write := func(what, query string, args ...any) {
@@ -292,10 +287,7 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	comment := owedSource{"comment", fixture.comment}
@@ -331,10 +323,7 @@ func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	fixture := writeRefsGrammarFixture(t, store)
 	const queue = "refs_decisions_forms_owed"
@@ -426,11 +415,7 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 // a cursor bounds that index scan with the cursor.
 func TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openMigratedTestStore(t, latestVersion)
 	for _, queue := range []string{"refs_decisions_forms_owed", "refs_decisions_forms_seed_owed"} {
 		index := queue + "_enqueued"
 		read := `select o.kind, o.id::text, o.enqueued_at from ` + queue + ` o order by o.enqueued_at, o.kind, o.id limit 200`

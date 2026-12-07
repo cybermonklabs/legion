@@ -6,10 +6,7 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	t.Parallel()
 	const version = 20261201141645
 	ctx := t.Context()
-	database := openEmptyTestStore(t)
-	if err := database.migrate(ctx, migrationsThrough(t, version-1)); err != nil {
-		t.Fatalf("migrate to the schema before %d: %v", version, err)
-	}
+	database := openMigratedTestStore(t, version-1)
 	// Name only the columns the previous release inserts on project creation.
 	var before string
 	if err := database.Pool.QueryRow(ctx, `
