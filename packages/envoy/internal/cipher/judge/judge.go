@@ -12,13 +12,17 @@
 // seconds, the tag policy re-read now (a key it decides must still need approval, and a key the
 // session got at once must still need none), whether a key has become an administrator's, what
 // the session has had withheld from it, and whether the request belongs to a private project —
-// and stops at the first that fails. Two of them refuse the request outright, since no grant could
-// follow: the policy now denies a key, or a key is withheld from the session. Every other failure
-// hands the request over. The judge never grants a private project's request, since its own token
-// names no person and may see no private project: the project check hands such a request to its
-// person, and the grant asks again (requests.Machine.decisionFacts). The refusal's own write asks
-// Dispatch nothing, so it stands whatever project the request belongs to; the checks that lead to
-// a refusal read Dispatch as every check does. A run whose checks pass reads what the reason
+// and stops at the first that fails. Two of them end the run with a refusal rather than a
+// hand-over: the policy now denies a key, or a key is withheld from the session. The machine makes
+// the judge's checks again as it writes that refusal (requests.DeniedByCheck): it commits only
+// where the policy it fences the decision under denies the request too, and never for a withheld
+// key, which the judge settles none of, so such a request goes to its person, who may approve it.
+// Every other failure hands the request over. The judge never grants a private project's request,
+// since its own token names no person and may see no private project: the project check hands
+// such a request to its person, and the grant asks again (requests.Machine.decisionFacts). The
+// refusal's own write reads no project rule, so it stands whatever project the request belongs
+// to; it asks Dispatch only what the policy's checks of it need, and the checks that lead to a
+// refusal read Dispatch as every check does. A run whose checks pass reads what the reason
 // points at in Dispatch — the issue it names and the ask it cites — as data, and, if the machine
 // still shows the request pending (Runner.stillPending), puts each key it decides to one model
 // through packages/envoy/agentloop, in a call of its own (Runner.askEachKey): the call holds that
@@ -102,11 +106,13 @@ const notFound = "not found"
 // itself asks for, what the policy answers for each key now, what each key is, what this session has had
 // taken back, and the project each key belongs to. checkAdmin sits directly after checkPolicy
 // because the two are one read of the machine per key (Requests.JudgePolicy): the policy's
-// outcome and the key's admin tag come back together. Two of them refuse the request for good when
-// they fail — the policy denying a key, and a key withheld from the session — since no decision of
-// anyone's could grant it; the rest hand the request to its person, who may. checkProject comes
-// last, before the reads of what the reason points at, so that a private project's request costs
-// no Dispatch read of its issue or its ask: the judge leaves every such request to a person.
+// outcome and the key's admin tag come back together. Two of them end the run with a refusal when
+// they fail — the policy denying a key, and a key withheld from the session — which the machine
+// commits only where the policy it fences the decision under denies the request too, and never for
+// a withheld key, whose request goes to its person; the rest hand the request to its person.
+// checkProject comes last, before the reads of what the reason points at, so that a private
+// project's request costs no Dispatch read of its issue or its ask: the judge leaves every such
+// request to a person.
 const (
 	checkJudgeTag = "judge-tag"
 	checkLifetime = "lifetime"
@@ -122,7 +128,9 @@ const (
 
 // check is one check and what it found. Detail says what the check read, and is written for a
 // check that failed; a check that passed is its name and its result. Final is set on a failed
-// check that refuses the request for good, rather than handing it to its person.
+// check that ends the run with a refusal (Requests.DenyJudged) rather than a hand-over; the
+// machine may decline that refusal (requests.DeniedByCheck), and the request then goes to its
+// person all the same.
 type check struct {
 	Check  string `json:"check"`
 	Passed bool   `json:"passed"`
@@ -185,7 +193,8 @@ type Requests interface {
 	// LogJudged writes the request.judged row of a run that decided nothing and hands the
 	// request to its person: it ends the judge's hold in the same transaction. That is a
 	// check that failed other than finally, a read of Dispatch that failed, a model that gave
-	// no verdict, and an approval the state machine then refused or could not make. It answers
+	// no verdict, and an approval or a refusal the state machine then refused or could not make
+	// (a final check's refusal of a key withheld from the session among them). It answers
 	// what it did: for a row saying an approval was not applied, nothing at all when that
 	// approval's own row is there (its COMMIT applied and only the answer was lost), and applied
 	// requests.AppliedUnknown when that could not be read. That last row ends no hold: the
@@ -465,7 +474,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	var checks []check
 	// add records one check and answers whether the run goes on: it stops at the first
 	// failure, unless the checks have been turned off as a bar. final marks a failure that
-	// refuses the request for good.
+	// ends the run with a refusal rather than a hand-over.
 	add := func(name string, ok bool, detail string, final bool) bool {
 		c := check{Check: name, Passed: ok}
 		if !ok {
@@ -503,8 +512,10 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	// granted at once too, since the grant releases them all: a key the judge decides must
 	// still need approval, and a key the session got at once must still need none.
 	//
-	// A key the policy now denies, and a key withheld from the session, refuse the request for
-	// good whatever else the snapshot shows (R2: a refusal is final). So a deny outranks another
+	// A key the policy now denies, and a key withheld from the session, end the run with a
+	// refusal whatever else the snapshot shows; the machine commits it only where the policy it
+	// fences the decision under denies the request too, and never for a withheld key
+	// (requests.DeniedByCheck), whose request then goes to its person. So a deny outranks another
 	// key's failure of the policy check, a withheld key is judged by the withheld check alone —
 	// the policy folds a withheld name into an approval, which would otherwise read as a key
 	// that needs a decision now — and a failure of the policy or admin check that would hand the
@@ -947,7 +958,8 @@ func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Cont
 // whether it did; denial is what the refusal rests on, the model's verdict or a final check of
 // the run (requests.JudgeDenial). A refusal the machine declines — the request was decided,
 // expired or handed over in the meantime, its scope changed, the policy the decision is fenced
-// under no longer lets the judge decide it, or no longer denies it as the run's check did —
+// under does not let the judge decide it (a key withheld from the session, which the judge
+// settles none of, among them), or no longer denies it as the run's check did —
 // leaves the verdict to be written alone, and so does one a broker whose policy is behind the
 // committed revision could not write (policy.ErrPolicyStale, a WARN line), or that could not ask
 // Dispatch what its policy check needs (a WARN line); one that failed for another reason is

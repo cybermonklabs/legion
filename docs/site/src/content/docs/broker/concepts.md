@@ -1160,8 +1160,10 @@ it. The model judge grants no private project's request
 approval asks Dispatch again, afresh and not from the 30 seconds of answers the broker keeps,
 before it is written, so a project that turned private while the judge was reading, or a session
 that took the request over and names a private project, leaves the request to a person. Its
-refusal's write asks Dispatch nothing, so a refusal is final whatever project the request belongs
-to; the checks that lead to it read Dispatch as every check does. A signed-out sign-in names no
+refusal reads no project rule, so a refusal stands whatever project the request belongs to; it
+asks Dispatch only the states of the projects its keys are tagged with and, for a refusal a check
+of the run made, what kind of member the session's person is, and the checks that lead to it read
+Dispatch as every check does. A signed-out sign-in names no
 approver to the provider for any record, since the page reads no record before a person signs in,
 and a record the person may not see answers as an id no record has before any sign-in starts,
 **Sign in as someone else** (`?switch=1`) included.
@@ -2609,17 +2611,28 @@ each request it creates.
 Every run ends the request one of three ways:
 
 - **Grant**: the judge's approval, below.
-- **Refusal**, which is final: a `deny` verdict, a policy that now denies a key, or a key withheld
-  from the session. The request is denied under the judge's actor, and the agent reads
-  `the model judge refused this request: <reason>. This request will not be granted. Tell whoever
-  gave you this work.`; `agent-secrets` exits 77. Nothing tells the agent to try again. A refusal
-  grants nothing, so its write asks Dispatch nothing, and a refusal the checks reached stands
-  while Dispatch cannot answer.
+- **Refusal**, which is final: a `deny` verdict, or a policy that now denies a key. The broker
+  makes the judge's checks again under the policy in force when it writes the refusal, as it does
+  for an approval. A `deny` verdict on a request they still let the judge decide is denied under
+  the judge's actor, and the agent reads `the model judge refused this request: <reason>. This
+  request will not be granted. Tell whoever gave you this work.`; `agent-secrets` exits 77.
+  Nothing tells the agent to try again. Where that policy itself denies a key — its `requesters`
+  tag does not list the session, it belongs to a private project the session does not name, or
+  Dispatch calls the session's person a restricted member — the request is denied under
+  `broker:policy`, with that reason. A refusal reads no project rule, so it stands whatever
+  project the request belongs to; it asks Dispatch only the states of the projects its keys are
+  tagged with and, for a refusal a check of the run made, what kind of member the session's
+  person is.
 - **Hand-over**, when the judge cannot decide: any other check fails, the model cannot be reached,
-  gives no verdict or does not answer within the 20 seconds, or a Dispatch read fails. The request
-  goes to its person once, as an ordinary card on the broker page. A run the broker lost, when it
-  stopped serving mid-run, writes nothing, and the request reaches its person when the two minutes
-  end. On a broker that runs no judge, a judge key's request is its person's from the start.
+  gives no verdict or does not answer within the 20 seconds, or a Dispatch read fails. So does a
+  refusal the broker writes nothing for: one for a key withheld from the session, since the judge
+  settles no withheld key and the key's approver may still approve it ([Approvals](#approvals));
+  one for a key the run's policy check found denied that the policy in force denies in none of the
+  three ways above; one for a request the judge's checks, made again, no longer let it decide; and
+  one whose reads of Dispatch fail. The request goes to its person once, as an ordinary card on the
+  broker page. A run the broker lost, when it stopped serving mid-run, writes nothing, and the
+  request reaches its person when the two minutes end. On a broker that runs no judge, a judge
+  key's request is its person's from the start.
 
 For a request the judge decides, a lifetime longer than a judge key's seconds, or than 15 minutes,
 is refused when the request is written, naming the `--ttl` that would do, and the judge is never
