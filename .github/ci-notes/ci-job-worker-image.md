@@ -181,4 +181,4 @@ Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan 
 
 ## The shard, browser and lint jobs run the plan's entries
 
-The one exception is x86-64-worker-image, whose image build has no passing time on record in this layout: it takes `--test_timeout=60,300,900,1200`, 2.1 times the longest "Build and push" step of the 20 newest successful runs of worker-image.yaml on main, 566 s in run 41058486970 (then 491 s in run 41783484645 and 460 s in run 42082057976), and 2.0 times the longest of release.yaml's 20 newest successful calls of it, 589 s in run 47712476578.
+An entry that holds `x86-64-worker-image` then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).

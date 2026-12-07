@@ -398,6 +398,7 @@ The step it was: the names census and the editor import rule of the Dispatch web
 
 Target: `//packages/dispatch:census_guidance_scripts`
 The step it was: the census groups `guidance` and `scripts` of the Dispatch web package (`bun run census:structure --group guidance --group scripts`), the dispatch-ui job's "Check the web package's guides and scripts" before
+
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 
 `//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.

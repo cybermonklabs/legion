@@ -8,6 +8,7 @@ A value's own arithmetic stays beside the value.
 [Source context for “The commit a change is measured against” copied from ci.md](ci.md#the-commit-a-change-is-measured-against)
 [Source context for “The quality report in the lint job” copied from ci.md](ci.md#the-quality-report-in-the-lint-job)
 [Source context for “The checks whose subject is text: each module's internal/textcheck package, the Dispatch” copied from ci.md](ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch)
+[Source context for “The shard, browser and lint jobs run the plan's entries” copied from ci.md](ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries)
 
 ## What the changes job does: the image copy and the shard plan
 
@@ -17,6 +18,10 @@ The capture workspaces under tools/bazelci/testdata stay fixtures, excluded from
 traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 
 ## text-checks/registry
+
+### The shard, browser and lint jobs run the plan's entries
+
+The move registry's test (`arm64-registry`) also fetches the commits from the base to the checked-out commit itself, with `.github/scripts/edited-migrations-base.sh --require-ancestor`, so a base that is no ancestor of that commit fails that test alone.
 
 ### The commit a change is measured against
 
