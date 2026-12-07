@@ -525,7 +525,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	if scan.frontMatterHolds(parent) {
 		return nil, false
 	}
-	if name == "ask" {
+	if TypeWaitsOnPerson(name) {
 		scan.record(attrs)
 	}
 	line.takeAll()
@@ -537,7 +537,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 // record adds the question block an ask block's opening line names by attrs, the first of each
 // id: the block's id and, where the line carries one, the uuid of the ask its `copied_from`
 // names. An ask block with no id names no question.
-func (scan *blockScan) record(attrs Attrs) {
+func (scan *blockScan) record(attrs BlockValues) {
 	id, _ := attrs[BlockIDAttr].(string)
 	if id == "" {
 		return
@@ -549,7 +549,7 @@ func (scan *blockScan) record(attrs Attrs) {
 	block := QuestionBlock{ID: id}
 	// Only the one attribute carries an ask: every other value on the line - the state, the
 	// asker, the question's own wording - is left unread.
-	if copied, ok := attrs["copied_from"].(string); ok {
+	if copied, ok := AskOfValues(&attrs).CopiedFrom(); ok {
 		if parsed, err := uuid.Parse(copied); err == nil {
 			block.CopiedFrom = parsed.String()
 		}
