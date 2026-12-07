@@ -30,15 +30,26 @@ import (
 // held before the claim's request is then in the record, whichever listener or webhook lost it:
 // Dispatch read the request's revision before it read GitHub, so an answer at or past it read
 // GitHub after a request written after the claim was taken, and anything that read brought that
-// changed the record took the claim away.
+// changed the record, but a run of the merge window's own, took the claim away.
+//
+// The merge window's own run (Check.MergeWindow, applyCheckRun) is the one change that leaves a
+// waiting claim in place: the window posts it about the head's CI, never as part of it, and posts
+// a new one each time its verdict on the head changes, faster than Dispatch may answer, so a run
+// that took the claim away would hold such a head unsettled. The snapshot leaves it out, so it
+// moves no Generation and the claim's request stands, and the settlement the answer publishes is
+// built from the record as it then stands, which names the window's newest run. On a head already
+// settled, a new run of the window settles the head again with no request (resettles): the CI runs
+// the earlier answer verified have not changed, and that is the one settlement published with no
+// answer of its own.
 //
 // A claim has that one request, however long Dispatch takes to answer it: the loop never writes it
 // again, so no answer is left below a newer request of the same claim. The listener adds no GitHub
 // reads by rewriting a waiting request; Dispatch keeps its own retries after failures and while
 // check suites run. Generation, never the snapshot, says the claim still stands: rearm moves it at
-// the first change of the record while a claim of that generation is held, and it never returns to
-// an earlier value, so a record whose runs or statuses change and come back, even within one
-// millisecond, carries the claim no more, though its snapshot and LastEventAt are what they were.
+// the first change of the record but a merge window run while a claim of that generation is held,
+// and it never returns to an earlier value, so a record whose runs or statuses change and come
+// back, even within one millisecond, carries the claim no more, though its snapshot and
+// LastEventAt are what they were.
 //
 // Revisions order everything, never clocks: within one stream of the bucket a KV revision only
 // grows, an expired or deleted key never gets an old one back, and a revision read before the
@@ -52,21 +63,22 @@ import (
 // A wait ends in one of the ways below, and until one comes the loop holds its claim: at each
 // verifyTimeout it refreshes the claim and logs a WARN, and at each verifyTimeoutsPerError of them,
 // ten minutes, an ERROR naming the head and how long it has waited. An answer that authorizes
-// publishes. An observation that changes the record takes the claim away, and the record's next
-// claim asks again. A record that overflowed under the claim never settles, since the overflow
-// moves no snapshot: the wait is dropped and the claim let go (ReleaseClaim). A wait whose record
-// is gone from the cache, expired or deleted, is dropped and publishes nothing. A wait whose claim
-// has run out its life, or is within claimMargin of it (claimLive), as after a failed refresh, is
-// dropped whether or not a replica has reclaimed the claim yet, and the record's next claim asks
-// again. A request the bucket no longer holds, which no answer reached, is one Dispatch deleted
-// when it gave its read up: the loop gives the episode up (giveUp), logs one ERROR naming the head,
-// lets the claim go and marks the record (VerifyStopped, VerifyStops, VerifyRetryAt). No listener
-// claims the head again until the give-up's backoff runs out (verifyBackoffAfter: 5 minutes,
-// doubled at each give-up of the same snapshot up to 30) or a new observation moves its snapshot,
-// and then a new episode asks again (verifyStopped). And a head whose last observation is the
-// bucket's TTL old is given up for good, so its record expires. Dispatch backs off its own reads
-// of a head it fails to read, doubling, and gives an episode up only for a failure no later read
-// mends (cireconcile's verifyRetryAfter and permanentVerifyFailure).
+// publishes. An observation that changes the record, but a run of the merge window's own, takes
+// the claim away, and the record's next claim asks again. A record that overflowed under the claim
+// never settles, since the overflow moves no snapshot: the wait is dropped and the claim let go
+// (ReleaseClaim). A wait whose record is gone from the cache, expired or deleted, is dropped and
+// publishes nothing. A wait whose claim has run out its life, or is within claimMargin of it
+// (claimLive), as after a failed refresh, is dropped whether or not a replica has reclaimed the
+// claim yet, and the record's next claim asks again. A request the bucket no longer holds, which no
+// answer reached, is one Dispatch deleted when it gave its read up: the loop gives the episode up
+// (giveUp), logs one ERROR naming the head, lets the claim go and marks the record (VerifyStopped,
+// VerifyStops, VerifyRetryAt). No listener claims the head again until the give-up's backoff runs
+// out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the same snapshot up to 30) or a
+// new observation moves its snapshot, and then a new episode asks again (verifyStopped). And a head
+// whose last observation is the bucket's TTL old is given up for good, so its record expires.
+// Dispatch backs off its own reads of a head it fails to read, doubling, and gives an episode up
+// only for a failure no later read mends (cireconcile's verifyRetryAfter and
+// permanentVerifyFailure).
 const (
 	// verifyKeyPrefix begins every verify request's key: verifyKeyPrefix, then the head's record
 	// key. A record key always has four tokens (Key), so a request key has five, and no record of

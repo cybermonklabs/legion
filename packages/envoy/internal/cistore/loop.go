@@ -699,7 +699,11 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // settle tries to settle the record cached under key at now, whose row is cached: it reclaims a
 // stale claim, claims the record, and publishes and marks its settlement (publish). With verify on
 // it publishes nothing yet: it writes the claim's verify request and leaves the claim waiting for
-// Dispatch's answer (ask, checkVerify), which publishes it.
+// Dispatch's answer (ask, checkVerify), which publishes it. The one claim it publishes at once
+// with verify on is one that settles the head again whose only change since its last published
+// settlement is a merge window run (resettles): that settlement has no answer of its own, since
+// the CI runs the earlier answer verified have not changed, and it names the window's new run, so
+// a merger the window held wakes on it.
 func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	if cached.Claim != nil {
@@ -723,7 +727,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 	if !claimed {
 		return
 	}
-	if store.verify {
+	if store.verify && !resettles(state) {
 		z.ask(logger, key, state.head(), now, verifyWait{generation: state.Generation, hash: state.Hash(), since: now})
 		return
 	}
@@ -746,10 +750,11 @@ const (
 // and the snapshot hash, and marks it, releasing the claim when the publication fails, and answers
 // how it ended. requested is the revision of the claim's one verify request
 // (verifyWait.requested), which an answer must reach however late it comes, and zero where verify
-// is off. The settlement is built from the record the authorization point (ClaimStillHeld) read
-// fresh from the stream's leader and authorized, which refuses unless that record still holds the
-// claim and, for a request, an answer at or past it; sha names the head in the line a failed read
-// logs. A publication that succeeded logs `checks settlement published`, one INFO line naming the
+// is off or the claim settles the head again with no request (resettles). The settlement is built
+// from the record the authorization point (ClaimStillHeld) read fresh from the stream's leader and
+// authorized, which refuses unless that record still holds the claim and, for a request, an answer
+// at or past it; sha names the head in the line a failed read logs. A publication that succeeded
+// logs `checks settlement published`, one INFO line naming the
 // head, the generation and snapshot it settled, whether it superseded an earlier settlement of the
 // record, and requested as `verify_request`, the revision of the claim's verify request,
 // so a settlement that never became a role message is shown to have left the listener; a
@@ -812,7 +817,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
 	)
-	marked, err := store.MarkSettled(key, state.Generation)
+	marked, err := store.MarkSettled(key, state)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 		return publishEnded
