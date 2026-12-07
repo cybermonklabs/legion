@@ -12,8 +12,10 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice`; label-texts.test.ts runs this line with a planted go",
                DAEMON, ["./internal/workflow", "./internal/daemon", "./internal/api"], mode="test"),
     # The kept-notice row runs a child owner's whole run through rig.sh: its one batch builds the
-    # Envoy listener and runs the connections program, and each of its two runs starts its own
-    # Dispatch server through run-server.sh, all three of the envoy module.
+    # Envoy listener, builds loopbackhost through packages/envoy/scripts/lib/nats-host.sh, which
+    # rig.sh sources, to claim the address its NATS container listens on, and runs the connections
+    # program, and each of its two runs starts its own Dispatch server through run-server.sh, all
+    # four of the envoy module. controller-p0-run.test.ts's T37 row runs the same services_up.
     script_run("packages/pi-legion/scripts/skill-scenarios/rig.sh",
                '(cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener)',
                "rig.sh's listener_up, which each batch's services_up runs: "
@@ -24,6 +26,13 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "rig.sh's connections_needed, which each batch's services_up runs: "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs one batch in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./internal/dispatch/store/cmd/connections"], mode="build"),
+    script_run("packages/envoy/scripts/lib/nats-host.sh",
+               'go -C "$_nats_host_envoy" build -o "$nats_host_bin" ./internal/testnats/cmd/loopbackhost || {',
+               "`packages/envoy/scripts/lib/nats-host.sh#claim_nats_host`, which rig.sh's services_up runs for each batch given no servers: "
+               "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` runs one batch, and "
+               "`packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts#controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends` "
+               f"runs services_up, in {at('pi-legion', 'Test pi-legion')}",
+               ENVOY, ["./internal/testnats/cmd/loopbackhost"], mode="build"),
     script_run(RUN_SERVER, DISPATCH_SERVER_BUILD,
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
@@ -75,6 +84,10 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                              "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#refuses a URL the runs cannot use before psql runs or the URL is written` source it, "
                                              "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies it beside rig.sh, and "
                                              "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#pgUrl` copies it into its scratch checkout beside rig.sh"),
+    ("packages/envoy/scripts/lib/nats-host.sh", "`packages/pi-legion/scripts/skill-scenarios/rig.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it for claim_nats_host and release_nats_host; "
+                                                "`packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts#$root/packages/envoy/scripts/lib/nats-host.sh` sources it as rig.sh does, "
+                                                "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies it beside rig.sh, and "
+                                                "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/envoy/scripts/lib/nats-host.sh` copies it into its scratch checkout"),
     (".omp-pin", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#fails, naming the rig's root, when the root is no checkout` copies .omp-pin"),
     ("packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts", "`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts#runDaemonPane` writes the overlay and runs go run"),
     ("packages/pi-legion/scripts/skill-scenarios/label-texts.sh", "`packages/pi-legion/scripts/skill-scenarios/label-texts.sh#compile` runs go test -c of three daemon packages"),

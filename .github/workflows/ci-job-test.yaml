@@ -626,8 +626,10 @@ jobs:
         run: .github/scripts/check-go-work-sum.sh
 
       # After setup-go, since held-port.test.ts builds the real envoy-listener and hands it a held
-      # socket; and after the harnesses above are queued, so they run beside it rather than
-      # after it (check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
+      # socket, and envoy-session-states-restart.test.ts builds the real natsd and restarts it while
+      # a listener of the test's own holds 127.0.0.1 at natsd's port; and after the harnesses above
+      # are queued, so they run beside it rather than after it (check-ci-filters.test.sh alone took
+      # 100 s in run 45107561644's test job).
       # nats-image.test.ts and worker-tar.test.ts are left out: lint runs both on every run,
       # whether or not the test job runs.
       # The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use

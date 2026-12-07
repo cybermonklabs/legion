@@ -5,9 +5,14 @@
 # the job must be selected for the step to run in it (ci_filter_coverage.gate_read_sets adds
 # them) - and the Bun suites of scripts/, all but three harnesses queued through the harness pool.
 # Two go commands are left, the builds Bun tests start: the listener's (held-port.test.ts) and
-# natsd's (envoy-session-states-restart.test.ts). This job's bun test of scripts/e2e/lib leaves
-# out nats-image.test.ts and worker-tar.test.ts (E2E_LIB_TESTS): lint runs both on every run, so
-# the natsfloor build that nats-image.test.ts starts is lint's.
+# natsd's (envoy-session-states-restart.test.ts). packages/envoy/scripts/lib/nats-host.sh's build
+# of loopbackhost is no third: this job reads that library (below), and the scripts it runs that
+# call its claim_nats_host, lib/live-daemon-proof.sh in live-daemon-proof.test.ts and
+# approved-version-news.sh through it in approved-version-news-runs.test.ts, run with
+# live-daemon-proof-fixture.ts's stand-in go first on PATH, which writes a stand-in loopbackhost,
+# while claude-backend-choices.test.ts stands in claim_nats_host itself. This job's bun test of
+# scripts/e2e/lib leaves out nats-image.test.ts and worker-tar.test.ts (E2E_LIB_TESTS): lint runs
+# both on every run, so the natsfloor build that nats-image.test.ts starts is lint's.
 GATE = gate("test", "test", runs=[
     script_run("scripts/e2e/lib/held-port.test.ts", 'const build = Bun.spawnSync(["go", "build", "-o", listener, "./cmd/listener"], {',
                at("test", E2E_LIB_TESTS), ENVOY, ["./cmd/listener"], mode="build"),
@@ -30,6 +35,13 @@ GATE = gate("test", "test", runs=[
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)}; "
                        f"{at('test', 'Test the e2e proof selector')}: the selector reads scripts/e2e/*.sh"),
+    (f"{ENVOY}/scripts/lib/nats-host.sh",
+     f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/live-daemon-proof.sh#$root/packages/envoy/scripts/lib/nats-host.sh` sources it, "
+     "and live-daemon-proof.test.ts and approved-version-news-runs.test.ts run that library over "
+     "`scripts/e2e/lib/live-daemon-proof-fixture.ts#liveDaemonStandIns`, whose go writes a stand-in loopbackhost; "
+     "`scripts/e2e/lib/script-functions.ts#sourcedLibraries` reads it as a library of each script that sources it, for the guard of "
+     "`scripts/e2e/lib/script-functions.ts#nameMissingHelpers`, which claude-backend-choices.test.ts puts over claude-backend-tmux.sh and "
+     "`scripts/e2e/lib/script-functions.test.ts#names a helper a package's own scripts library defines` over a script that sources it"),
     (CONTRACTS_SRC, "`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject`; "
                     "`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload`, "
                     f"which {at('test', 'Test the Dispatch census script')} loads"),
