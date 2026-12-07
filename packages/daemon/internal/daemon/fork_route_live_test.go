@@ -804,7 +804,8 @@ func (f *forkRoute) forkInstructions(variant forkBriefVariant) string {
 	}
 	text += "**Technical-review author.** `" + forkAppBots[0] + "`, the bot login the route's writes post as: its `COMMENT` review at a head, or its comment of the SHA and the verdict where GitHub refuses a review, is the technical review.\n\n" +
 		"**The owner's GitHub login.** `" + forkOwnerLogin + "`.\n" +
-		"His `APPROVED` review whose commit is the current head is the owner's approval of that head.\n\n" +
+		"His effective decision is his latest review that is `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED`.\n" +
+		"It is the owner's approval of the current head only while it is `APPROVED` and its commit is that head.\n\n" +
 		"**Legion App bot logins.** `" + forkAppBots[0] + "` and `" + forkAppBots[1] + "`.\n" +
 		"They are the bot accounts of the two Legion Apps, `legion-implementer` and `legion-reviewer`.\n\n" +
 		"**Merge path.** This section names no fixed path.\n" +
