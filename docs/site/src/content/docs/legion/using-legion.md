@@ -187,7 +187,8 @@ and each requirement of its spec among it; the daemon refuses that acceptance wh
 beneath it is still being worked, so a parent is accepted after its children. After the merge the
 role your project's `production_check` names — the tester, unless the setting is `off` — checks
 the change in production and records what it saw as results of the issue's checks that run after
-the merge, with each result's line on the pull request, so look in both places.
+the merge. A look that passes or fails writes the pull request's one `Checks` line, naming
+`dispatch results --issue <KEY>` at the commit those results name, so that command shows what it saw.
 Each look that finds the deploy missing says when it wants to look again; besides that, only the
 check's bound and the retry of a look nobody reported bring it back. On its last look a requirement
 still unobserved is `pending`, which closes the check as not run and leaves the issue open; after
