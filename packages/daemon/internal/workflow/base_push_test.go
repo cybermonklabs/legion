@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -124,4 +126,50 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 
 	assertBasesMoved(t, pool, map[string]string{"LEGION-208": "", "LEGION-209": "", "LEGION-210": "", "LEGION-211": ""})
 	assertPhasesLeftAsThey(t, pool)
+}
+
+// A pull request an issue links can have its head on a branch other pull requests sit on:
+// LEGION-208 links sjawhar/legion#7000, from main onto release/1.0, and its own #42 is open onto
+// main. A push to main is then the head push of #7000 and a move of #42's base at once: it records
+// the push on #7000, records the commit it left main at on #42 and asks for #42's merge state in
+// main's batch (basePush), and leaves #7000's own base, release/1.0, as it was.
+//
+// The fault it catches is the push of a linked head applied as that head's push alone (workflow's
+// push with no base push), which left #42's base unmoved and its recorded merge state standing
+// after main moved under it.
+func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), stepEngine(nil)
+	var reads []string
+	engine.cfg.ReadBaseMergeStates = func(_, base string, owed []BaseRead) {
+		for _, read := range owed {
+			reads = append(reads, base+": "+prName(read.Repo, read.Number))
+		}
+	}
+	root := stepRoot(t, pool, phase.Implementing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), Base: "main", HeadSHA: "head", Failing: []string{}})
+	release := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 7000}
+	apply := applyFacts(t, pool, engine)
+	mustSpend(t, "the link of sjawhar/legion#7000", apply("linked", linkEvent(t, pool, root.Key, "", 2, release)))
+	read := linkRead(root.Key, release.Repo, release.Number, record.PullRequestOpen, "main")
+	read.Base = "release/1.0"
+	mustSpend(t, "the read of sjawhar/legion#7000", apply("read", read))
+	if linked := storedPullRequest(t, pool, release.Repo, release.Number); linked == nil || !linked.Linked || linked.Branch != "main" {
+		t.Fatalf("premise: sjawhar/legion#7000 is %+v, want it recorded as linked with its head on main", linked)
+	}
+
+	mustSpend(t, "the push onto main", apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "main", Before: read.HeadSHA, After: "main-2",
+		Pusher: "someone", Sender: "someone"}))
+
+	if linked := storedPullRequest(t, pool, release.Repo, release.Number); !holdsPush(*linked, read.HeadSHA, "main-2") || linked.BaseMoved != "" {
+		t.Fatalf("after the push onto main sjawhar/legion#7000 holds the pushes %+v and its base moved to %q, want the push %s..main-2 held and its base, release/1.0, unmoved",
+			linked.Pushes, linked.BaseMoved, read.HeadSHA)
+	}
+	if own := storedPullRequest(t, pool, "sjawhar/legion", 42); own.BaseMoved != "main-2" {
+		t.Fatalf("after the push onto main #42 records its base moved to %q, want main-2: main is #42's base as well as #7000's head", own.BaseMoved)
+	}
+	if want := []string{"main: sjawhar/legion#42"}; !slices.Equal(reads, want) {
+		t.Fatalf("the push onto main asked for the base reads %q, want %q", reads, want)
+	}
 }

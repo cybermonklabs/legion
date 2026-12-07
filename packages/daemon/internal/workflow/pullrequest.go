@@ -498,6 +498,12 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // and daemon's mergeQueueRead both name it): a push made before such a merge but delivered after
 // it is not recorded, so it does not take back an approval of the head the record holds, although
 // it may be the code that merged.
+//
+// A push to a branch that is no issue's (claim.BranchIssue) is the push of a linked pull request's
+// head (intake's decodePush), and that branch can be the base of other pull requests as well: a
+// linked pull request from main onto a release branch has main as its head. GitHub sends no other
+// notice that their base moved, so the push is applied as the base push of that branch too
+// (basePush), as it would be with no linked pull request on it.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	if fact.After == record.NoCommit {
 		return intake.Result{}, nil
@@ -510,6 +516,9 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 		if err := e.pushedTo(ctx, tx, fact, &prs[at]); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if _, isIssueBranch := claim.BranchIssue(fact.Branch); !isIssueBranch {
+		return e.basePush(ctx, tx, intake.BasePush{Repo: fact.Repo, Branch: fact.Branch, After: fact.After})
 	}
 	return intake.Result{}, nil
 }

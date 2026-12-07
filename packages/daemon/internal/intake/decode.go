@@ -1261,9 +1261,11 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 // into it when the base moves and sends no event for the pull request itself, so a head the record
 // holds as clean goes behind or dirty unheard. A push names its branch and no pull request, so the
 // head branch of a linked pull request is one the index holds once a read of it told it
-// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link. A push
-// of the head branch of a pull request the index holds under another name, which a read answered
-// as the event's repository (Consumers.SetLinkRepository), names it by that name.
+// (Consumers.SetLinkHead); until then a push of it is a BasePush, as it was before the link. That
+// branch can be the base of other pull requests too, so the workflow applies the Push of it as the
+// base push of that branch as well (workflow's push). A push of the head branch of a pull request
+// the index holds under another name, which a read answered as the event's repository
+// (Consumers.SetLinkRepository), names it by that name.
 //
 // A base push costs the daemon one transaction under the fact lock (ApplyFact), which a heard
 // repository that other automation pushes to many times a minute pays per push; the cost is paid
