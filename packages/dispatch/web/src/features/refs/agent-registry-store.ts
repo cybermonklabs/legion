@@ -108,9 +108,10 @@ class RegistryPage extends Subscribed {
     return this.#poll;
   };
 
-  /** A text reader restarted at a route change: the page cuts no new set until it has named what
-   *  it draws at the new route or let its names go, so the first set read after the change holds
-   *  each name still drawn and no name drawn only at the route before. */
+  /** A wait before the page's next cut: the poller's, from a route change's commit to its
+   *  restart, and a text reader's, restarted there, until it has named what it draws at the new
+   *  route or let its names go. So the first set read after the change holds each name still
+   *  drawn and no name drawn only at the route before. */
   awaitHold(): () => void {
     this.#awaiting += 1;
     let done = false;
@@ -564,6 +565,9 @@ export async function readAgentStates(
 // Restart generations only for changed sources or routes, so memoized text recollects names once.
 class TextNames extends Subscribed {
   readonly #page: RegistryPage;
+  // Outside a draft, its names stay in the page's set past the reader until the route changes
+  // (`DraftNaming`).
+  readonly #keep: boolean;
   readonly #pending = new Set<string>();
   readonly #held = new Set<string>();
   #releases: (() => void)[] = [];
@@ -572,14 +576,15 @@ class TextNames extends Subscribed {
   #retired: (() => void)[] = [];
   #awaited: (() => void) | undefined;
   #uncount: (() => void) | undefined;
-  // How the host's hold of this generation held its names, once it has run (`#holdLater`).
-  #holding: { readonly counted: boolean; readonly keep: boolean } | undefined;
+  // How the host's hold of this generation counted its names, once it has run (`#holdLater`).
+  #counted: boolean | undefined;
   #holdQueued = false;
   #name = this.#makeName();
 
-  constructor(page: RegistryPage) {
+  constructor(page: RegistryPage, keep: boolean) {
     super();
     this.#page = page;
+    this.#keep = keep;
   }
 
   readonly snapshot = (): ((sessionId: string) => void) => this.#name;
@@ -596,30 +601,24 @@ class TextNames extends Subscribed {
   /** A component under the host can render without it, as a list that folds by its own state
    *  does, and no effect of the host follows: what a render of this generation names after the
    *  host's hold of it is held on a microtask, kept and counted as that hold was. Before that
-   *  hold, and from a render of a generation before, the host's next hold takes the names. This
-   *  hold ends no restart's wait, which is the host's hold's, and never uncounts. */
+   *  hold, and from a render of a generation before, the host's next hold takes the names. */
   #holdLater(): void {
-    if (this.#holding === undefined || this.#holdQueued) return;
+    if (this.#counted === undefined || this.#holdQueued) return;
     this.#holdQueued = true;
     queueMicrotask(() => {
       this.#holdQueued = false;
-      const holding = this.#holding;
-      if (holding === undefined) return;
-      this.#take(holding.keep);
-      if (holding.counted && this.#releases.length > 0) {
-        this.#uncount ??= this.#page.count("states");
-      }
+      if (this.#counted !== undefined) this.hold(this.#name, this.#counted);
     });
   }
 
   /** Holds the names collected since the last hold in the page's set. */
-  #take(keep: boolean): void {
+  #take(): void {
     if (this.#pending.size === 0) return;
     const sessions = [...this.#pending];
     this.#pending.clear();
     for (const session of sessions) this.#held.add(session);
     const values = namesValues({ sessions });
-    if (values.length > 0) this.#releases.push(this.#page.name(values, keep));
+    if (values.length > 0) this.#releases.push(this.#page.name(values, this.#keep));
   }
 
   /** A route change: the names held so far stay in the page's set, no longer kept, and the page
@@ -634,7 +633,7 @@ class TextNames extends Subscribed {
     this.#releases = [];
     this.#held.clear();
     this.#pending.clear();
-    this.#holding = undefined;
+    this.#counted = undefined;
     this.#name = this.#makeName();
     this.notify();
   };
@@ -643,10 +642,10 @@ class TextNames extends Subscribed {
    *  name of the generation before: its hold leaves the count and that restart's wait as they are,
    *  for the render with the new name to settle. The hold of this generation says how a name
    *  collected after it is held (`#holdLater`). */
-  hold(name: (sessionId: string) => void, keep: boolean, counted: boolean): void {
-    this.#take(keep);
+  hold(name: (sessionId: string) => void, counted: boolean): void {
+    this.#take();
     if (name !== this.#name) return;
-    this.#holding = { counted, keep };
+    this.#counted = counted;
     if (counted && this.#releases.length > 0) this.#uncount ??= this.#page.count("states");
     else {
       this.#uncount?.();
@@ -670,7 +669,7 @@ class TextNames extends Subscribed {
     this.#uncount = undefined;
     for (const release of this.#releases) release();
     this.#releases = [];
-    this.#holding = undefined;
+    this.#counted = undefined;
     this.#settle();
     for (const session of this.#held) this.#pending.add(session);
     this.#held.clear();

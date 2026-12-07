@@ -1,5 +1,13 @@
 import { type RefetchOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import type { Agent } from "../../api/types";
@@ -318,12 +326,11 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   const client = useQueryClient();
   const { page } = registryOf(client);
   const draft = useContext(DraftNaming);
-  const names = useMemo(() => new TextNames(page), [draft, page, ...sources]);
+  const names = useMemo(() => new TextNames(page, draft === undefined), [draft, page, ...sources]);
   const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
-  const keep = draft === undefined;
   const counted = !useContext(CachedNaming);
   useEffect(() => {
-    names.hold(name, keep, counted);
+    names.hold(name, counted);
   });
   useEffect(() => {
     const unsubscribe = page.onRestart(names.restart);
@@ -345,8 +352,20 @@ export function AgentRegistryPoller(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
   const { pathname } = useLocation();
+  // The restart waits for the passive effects, where the route before's readers let their names
+  // go. A render at the new route names with the generation before it, and where the route
+  // changed at default priority those effects run a task after the commit, behind the hold that
+  // render queued (`TextNames`): so the page cuts no set from the commit to the restart, and no
+  // read names the route before's set beside the new route's names.
+  const restarting = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    const release = page.awaitHold();
+    restarting.current = release;
+    return release;
+  }, [page, pathname]);
   useEffect(() => {
     page.restart();
+    restarting.current?.();
   }, [page, pathname]);
   const { chunks, full, states } = useSyncExternalStore(
     page.subscribe,

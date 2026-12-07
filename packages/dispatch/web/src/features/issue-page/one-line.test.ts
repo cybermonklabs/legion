@@ -1,15 +1,31 @@
-import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, screen } from "@testing-library/react";
+import { expect, spyOn, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
+import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import { createElement, type ReactNode, StrictMode, useEffect, useMemo, useState } from "react";
-import { Route, Routes } from "react-router-dom";
+import { flushSync } from "react-dom";
+import {
+  MemoryRouter,
+  Navigate,
+  type NavigateFunction,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
-import { seedChunk } from "../../__tests__/registry-states";
+import { seedChunk, statesOf } from "../../__tests__/registry-states";
+import { api } from "../../api/client";
 import type { Actor, Agent } from "../../api/types";
-import { useAgentText } from "../refs/AgentName";
-import { AGENT_REGISTRY_POLL_MS, DraftNaming, namesValues } from "../refs/agent-registry";
+import { type AgentText, useAgentText } from "../refs/AgentName";
+import {
+  AGENT_REGISTRY_POLL_MS,
+  AgentRegistryPoller,
+  DraftNaming,
+  namesValues,
+} from "../refs/agent-registry";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -868,3 +884,144 @@ test.each(
     }
   }
 );
+
+/** React's switch for its warning about an update outside `act`, which Testing Library's own
+ *  waits turn off while they let the page's tasks run. */
+const reactGlobals = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+/** A line that names, by the route it reads itself, `s-1` at the issue's page and `s-3` at the
+ *  agents page, on the text of a host that reads no route and so stays as it is across a move:
+ *  the line's render at the new route names its session in the host's naming generation of the
+ *  route before, which the poller restarts only in its passive effect. */
+function RoutedLine({ text }: { readonly text: AgentText }): ReactNode {
+  const { pathname } = useLocation();
+  const drawn = pathname === "/agents" ? "s-3" : "s-1";
+  return createElement("p", { "data-testid": "routed" }, text.sessionText(drawn, undefined));
+}
+
+function RoutedHost(): ReactNode {
+  const text = useAgentText("routed line");
+  return createElement(RoutedLine, { text });
+}
+
+/** Navigates to `to` in its own passive effect, as `address-target.ts` moves the issue page. */
+function NavigateInEffect({ to }: { readonly to: string }): ReactNode {
+  const navigate = useNavigate();
+  useEffect(() => {
+    navigate(to);
+  }, [navigate, to]);
+  return null;
+}
+
+/** What a row's move takes: the router's `navigate`, and the start of the move the issue's page
+ *  draws. */
+interface MoveControl {
+  navigate?: NavigateFunction;
+  start?: () => void;
+}
+
+/** The issue's page, which draws `mover` once the move starts. */
+function MoveStage({
+  control,
+  mover,
+}: {
+  readonly control: MoveControl;
+  readonly mover: ReactNode;
+}): ReactNode {
+  const [moving, setMoving] = useState(false);
+  const navigate = useNavigate();
+  useEffect(() => {
+    control.navigate = navigate;
+    control.start = () => setMoving(true);
+  }, [control, navigate]);
+  return createElement(
+    Routes,
+    null,
+    createElement(Route, { element: moving ? mover : null, path: "/issues/CORE-1" }),
+    createElement(Route, { element: null, path: "*" })
+  );
+}
+
+/**
+ * Each states read the shell's poller sent from a move on, from the issue's page, where the page
+ * drew `s-1` alone, to the agents page, where it draws `s-3` alone, once the read of the agents
+ * page's set has answered. The issue's page draws `mover` to move, a navigation at default
+ * priority from a passive effect, as the issue page's own moves and redirects are; with no
+ * `mover`, the row navigates in `flushSync`, at the priority of a press. The page runs on the
+ * real clock and the move outside `act`: `act` runs a commit's passive effects before the
+ * microtasks its render queued, where a browser runs those of a commit at default priority in a
+ * later task of React's scheduler, after those microtasks, as here.
+ */
+async function readsAfterMove(
+  mover: ReactNode | undefined
+): Promise<readonly (readonly string[])[]> {
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  const acting = reactGlobals.IS_REACT_ACT_ENVIRONMENT;
+  reactGlobals.IS_REACT_ACT_ENVIRONMENT = false;
+  const reads: (readonly string[])[] = [];
+  const answer = statesOf([session("s-1"), session("s-3")]);
+  const states = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    reads.push([...sessions]);
+    return answer(sessions, roles);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const control: MoveControl = {};
+  try {
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/issues/CORE-1"] },
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(AgentRegistryPoller),
+          createElement(RoutedHost),
+          createElement(MoveStage, { control, mover })
+        )
+      )
+    );
+    await until(
+      "the issue's page draws the title its states read answered for s-1",
+      () => screen.queryByTestId("routed")?.textContent === "Title of s-1"
+    );
+    const before = reads.length;
+    if (mover === undefined) flushSync(() => control.navigate?.("/agents"));
+    else control.start?.();
+    await until(
+      "the agents page draws the title its read of s-3 alone answered",
+      () =>
+        reads.at(-1)?.join() === "s-3" &&
+        screen.queryByTestId("routed")?.textContent === "Title of s-3"
+    );
+    return reads.slice(before);
+  } finally {
+    cleanup();
+    reactGlobals.IS_REACT_ACT_ENVIRONMENT = acting;
+    states.mockRestore();
+    client.clear();
+    environmentManager.setIsServer(() => wasServer);
+  }
+}
+
+/** Those of `reads` that name `s-1`, which only the issue's page drew. */
+const namingRouteBefore = (reads: readonly (readonly string[])[]) =>
+  reads.filter((sessions) => sessions.includes("s-1"));
+
+// The page's set starts again at a route change, so no states read at the new route names a
+// session that only the route before drew, however the move was made. A move at default priority
+// commits the new route a task before the poller's passive effect restarts the set, and the
+// line's render at the new route named its session in the naming generation of the route before.
+test("a navigation at default priority from an effect names no session of the route before in any states read", async () => {
+  const mover = createElement(NavigateInEffect, { to: "/agents" });
+  expect(namingRouteBefore(await readsAfterMove(mover))).toEqual([]);
+});
+
+test("a navigation through Navigate with replace names no session of the route before in any states read", async () => {
+  const mover = createElement(Navigate, { replace: true, to: "/agents" });
+  expect(namingRouteBefore(await readsAfterMove(mover))).toEqual([]);
+});
+
+test("a synchronous navigation names no session of the route before in any states read", async () => {
+  expect(namingRouteBefore(await readsAfterMove(undefined))).toEqual([]);
+});
