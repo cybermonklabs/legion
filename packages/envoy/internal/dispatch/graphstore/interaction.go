@@ -119,7 +119,7 @@ var FrameWriter = model.Actor{Kind: "system", ID: "going"}
 // such writes of one node queue at its row and the second reads what the first appended. The
 // frame path, the sweep and the backfill's passes over frames and runs whose rows are gone try
 // to take the interaction row first (LockInteraction). Retarget takes the row of the node
-// whose pointer it moves. Each takes it through takeNodeRow.
+// whose pointer it moves.
 const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 for no key update`
 
 // LockInteraction takes the interaction node row of the run whose id is run (takeNodeRow), and

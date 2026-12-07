@@ -85,8 +85,8 @@ type appending struct {
 // The statements run under appendStatementTimeout, set by a statement queued before the first of
 // them and given back by one queued after the last (store.WriteBatch.QueueStatementTimeout), so
 // an append of several statements costs the two settings once and the write's other statements
-// keep the bound they had. Every writer of the store appends here (QueueWrite, QueueCaused), and
-// none queues an append between another bound's setting and its giving back.
+// keep the bound they had. QueueWrite's and QueueCaused's appends come here, and neither queues an
+// append between another bound's setting and its giving back.
 func queueAppend(b *store.WriteBatch, write appending) {
 	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
 		return

@@ -3281,7 +3281,7 @@ Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67
 | The backlink counts, `refs/backlink_counts.go` `BacklinkCounts` and `QueueBacklinkCounts` | `backlinkCountStatementTimeout` | 170 s |
 | The block windows' write, `refs/blocks.go` `writeWindows` | `windowsStatementTimeout` | 150 s |
 | A document version's insert, `docs/mutation.go` `versionInsert` | `versionInsertStatementTimeout` | 150 s |
-| The graph tuple append, each of its statements, `graphstore/write.go` `queueAppend` | `appendStatementTimeout` | 140 s |
+| The graph tuple append, each of its statements, `graphstore/append.go` `queueAppend` | `appendStatementTimeout` | 140 s |
 | The suggestion outcomes sweep's page, `api/suggestion_outcomes.go` | `suggestionPageStatementTimeout` | 140 s |
 | The search terms refresh, `api/related_terms.go` | `searchTermRefreshStatementTimeout` | 140 s |
 | An issue's read at a cut (`?as_of=`), `api/issue_queries.go` `readIssueParts` | `issueReadAtCutStatementTimeout` | 140 s |
@@ -3314,7 +3314,7 @@ Each helper waits so for every caller, a request writer, a background pass and a
 
 - The repository rename pass's lock and its rows' locks, under the pass's own 5 s `lock_timeout` (`lockRepoRenamePass`, `lockRepoRenameRows`), the search items lock of the worker and the fill (`lockSearchItems`), and the lock the `priority_members` and `issue_resolved` boot fills' batches take (`lockPriorityMembers`), in `store`.
 
-- An item's block state row (`ItemIndexing.queueStateLock`) and a document's mention rows that an owe of its excerpts takes (`ClearExcerpts`), in `refs`; the nodes a scope fill fills (`lockScopeNodes`), in `graphstore`; and the backfill's document block index rows and owed asks (`lockBlockIndexRow`, `lockOwedAsks`), in `graphcensus`.
+- An item's block state row (`ItemIndexing.queueStateLock`) and a document's mention rows that an owe of its excerpts takes (`ClearExcerpts`), in `refs`; the nodes a scope fill fills (`lockScopeNodes`), a node's row a writer of that node takes (`takeNodeRow`: a run's interaction node through `LockInteraction`, and a retarget's node through `planRetarget`), the lock of a lens kind an add of it takes (`lockLensKind`) and the rows of the lenses whose kind a write states (`queueLensLock`), in `graphstore`; and the backfill's document block index rows and owed asks (`lockBlockIndexRow`, `lockOwedAsks`), in `graphcensus`.
 
 - The boot's dashboard publish and prune (`lockAssetsShared`, `lockAssets`), in `dashboard`; a process's registration and renewal (`lockRegistry`), in `processes`; the coverage counts' lock, under the counts transaction's own bound (`lockCounts`), in `embedqueue`; the observations' lock (`QueueLockObservations`), in `legion`; the cursors' table lock (`lockCursors`), in `legionfacts`; and the release before's term statistics row lock (`lockSearchTermTotalsBeforeSnapshots`), in `cmd/dispatch-seed`.
 
@@ -4466,7 +4466,7 @@ Its lease, `refs-forms-store`, is one no earlier build takes.
 A build that drains `refs_forms_owed` under `refs-forms` drains neither queue of the Decisions page.
 A build that drains it under `refs-forms-decisions` drains no store forms queue (below).
 Under a shared name, a period one of their processes served would skip this build's pass, which drains the debt the relays write.
-Its one caller of the lease pool is `refs forms`, the caller of the row `jobRefsFormsReconciliation` of the job table (`cmd/dispatch/roles.go`), which `reserveBootLeases` reserves in a process with `worker`; the drain of `refs-forms` had that caller, so the pool is no larger.
+Its one caller of the lease pool is `refs forms`, the caller of the row `jobRefsFormsReconciliation` of the job table (`cmd/dispatch/roles.go`), which `reserveBootLeases` reserves in a process with `worker`; the forms drain of the release before had that caller, so the pool is no larger.
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
 

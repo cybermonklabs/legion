@@ -49,12 +49,36 @@ func sweepStopped(ctx context.Context) bool {
 var errSweepCutoff = errors.New("the sweep pass reached its cutoff")
 
 // sweepPassError drops only the pass's own stop, not a statement failure that happened to be
-// reported at the same time.
+// reported at the same time. The stop is errSweepCutoff, or the context's error once the context
+// has ended. An error that holds no stop is answered as it is. A joined error (one whose Unwrap
+// answers []error, as errors.Join's does) is judged member by member, and so is each join inside
+// it, since eachGoingRun joins its runs' failures with the context's error and sweepGoingRequests
+// joins its two steps' errors: it answers the join of the members that are no stop, or nil where
+// none is left. A wrap of one error whose chain reaches a join that leaves a failure is answered
+// whole, the stop's text in it, since the wrap's own text cannot be put around that failure alone
+// and the failure must not be dropped. Any other error that holds a stop answers nil.
 func sweepPassError(ctx context.Context, err error) error {
-	if errors.Is(err, errSweepCutoff) || (ctx.Err() != nil && errors.Is(err, ctx.Err())) {
-		return nil
+	if !errors.Is(err, errSweepCutoff) && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
+		return err
 	}
-	return err
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var failed []error
+		for _, member := range joined.Unwrap() {
+			if failure := sweepPassError(ctx, member); failure != nil {
+				failed = append(failed, failure)
+			}
+		}
+		return errors.Join(failed...)
+	}
+	for wrapped := errors.Unwrap(err); wrapped != nil; wrapped = errors.Unwrap(wrapped) {
+		if _, ok := wrapped.(interface{ Unwrap() []error }); ok {
+			if sweepPassError(ctx, wrapped) != nil {
+				return err
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // deleteSweepBatches executes a bounded delete until it finds a short batch or the pass ends.
