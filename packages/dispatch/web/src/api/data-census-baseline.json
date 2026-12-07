@@ -3,8 +3,8 @@
   "wire": {
     "assertion-of-any-or-unknown": 171,
     "hand-written-wire-type": 261,
-    "api-path-literal": 221,
-    "e2e-api-route-literal": 159,
+    "api-path-literal": 222,
+    "e2e-api-route-literal": 160,
     "fetch-to-dispatch": 58,
     "client-route-method": 143,
     "api-types-export": 295,
