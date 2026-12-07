@@ -1,4 +1,5 @@
 import type { ArchitectureSource } from "@legion/contracts";
+import { commandLine } from "../dispatch-command";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
@@ -63,7 +64,7 @@ export async function architectureSourceCommand(
       text:
         `${project} takes ${source.repo}@${source.branch} as an architecture source. ` +
         "Dispatch imports it on its five-minute schedule; " +
-        `dispatch architecture-sync --project ${project} --repo ${source.repo} imports it now.`,
+        `${commandLine("dispatch_architecture_sync", { project, repo: source.repo })} imports it now.`,
       details: { project, repo: source.repo, branch: source.branch, enabled: source.enabled },
     };
   } catch (error) {

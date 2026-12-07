@@ -498,65 +498,38 @@ describe("dispatchToolSpecs", () => {
 
   // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
   // message, a field its mode does not take or a repository that is not owner/name.
-  test("dispatch_architecture_source takes add, list and remove each with its own fields, refusing anything else by name", () => {
-    const schema = schemaFor("dispatch_architecture_source");
+  test.each(["dispatch_architecture_source", "dispatch_spec_source"] as const)(
+    "%s takes add, list and remove each with its own fields, refusing anything else by name",
+    (name) => {
+      const schema = schemaFor(name);
 
-    for (const call of [
-      { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
-      { action: "list", project: "CORE" },
-      { action: "remove", project: "CORE", repo: "acme/infra" },
-    ]) {
-      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+      for (const call of [
+        { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+        { action: "list", project: "CORE" },
+        { action: "remove", project: "CORE", repo: "acme/infra" },
+      ]) {
+        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
+      }
+      for (const call of [
+        { action: "list", project: "CORE", repo: "acme/infra" },
+        { action: "list", project: "CORE", branch: "main" },
+        { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
+        { action: "add", project: "CORE", repo: "acme/infra" },
+        { action: "add", project: "CORE", repo: "acme/infra", branch: " " },
+        { action: "add", project: "CORE", repo: "acme", branch: "main" },
+        { action: "remove", project: "CORE", repo: "acme" },
+        { action: "add", project: "CORE", repo: "acme/infra/extra", branch: "main" },
+      ]) {
+        const refused = schema.safeParse(call);
+        expect(
+          refused.error?.issues.map((issue) => issue.message),
+          JSON.stringify(call)
+        ).toEqual([
+          "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
+        ]);
+      }
     }
-    for (const call of [
-      { action: "list", project: "CORE", repo: "acme/infra" },
-      { action: "list", project: "CORE", branch: "main" },
-      { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
-      { action: "add", project: "CORE", repo: "acme/infra" },
-      { action: "add", project: "CORE", repo: "acme/infra", branch: " " },
-      { action: "add", project: "CORE", repo: "acme", branch: "main" },
-      { action: "remove", project: "CORE", repo: "acme" },
-      { action: "add", project: "CORE", repo: "acme/infra/extra", branch: "main" },
-    ]) {
-      const refused = schema.safeParse(call);
-      expect(
-        refused.error?.issues.map((issue) => issue.message),
-        JSON.stringify(call)
-      ).toEqual([
-        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-      ]);
-    }
-  });
-
-  // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
-  // message, a field its mode does not take or a repository that is not owner/name.
-  test("dispatch_spec_source takes add, list and remove each with its own fields, refusing anything else by name", () => {
-    const schema = schemaFor("dispatch_spec_source");
-
-    for (const call of [
-      { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
-      { action: "list", project: "CORE" },
-      { action: "remove", project: "CORE", repo: "acme/app" },
-    ]) {
-      expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
-    }
-    for (const call of [
-      { action: "list", project: "CORE", repo: "acme/app" },
-      { action: "remove", project: "CORE", repo: "acme/app", branch: "main" },
-      { action: "add", project: "CORE", repo: "acme/app" },
-      { action: "add", project: "CORE", repo: "acme/app", branch: " " },
-      { action: "add", project: "CORE", repo: "acme", branch: "main" },
-      { action: "remove", project: "CORE", repo: "acme" },
-    ]) {
-      const refused = schema.safeParse(call);
-      expect(
-        refused.error?.issues.map((issue) => issue.message),
-        JSON.stringify(call)
-      ).toEqual([
-        "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-      ]);
-    }
-  });
+  );
 
   test("dispatch_architecture_sync names the command and the route that save a source, and 409 SOURCE_ACCESS", () => {
     const { description } = specFor("dispatch_architecture_sync");

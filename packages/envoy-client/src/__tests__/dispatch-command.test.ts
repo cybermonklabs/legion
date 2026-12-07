@@ -1294,37 +1294,37 @@ describe("a file flag whose bytes are not UTF-8", () => {
   });
 });
 
+const config = {
+  enabled: true,
+  url: "http://dispatch.test",
+  credential: bearerCredential("secret"),
+  error: null,
+};
+
+/** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
+function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
+  const dispatch = fakeDispatchFetch({ handler: answer });
+  const result = executeDispatchTool({
+    tool,
+    args,
+    cwd: "/workspace",
+    host: "omp",
+    sessionId: "session-1",
+    config,
+    env: {},
+    exec: async (file, argv) => {
+      throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
+    },
+    fetchImpl: dispatch.fetchImpl,
+  });
+  return { result, requests: dispatch.calls };
+}
+
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
 // it; `dispatch projects` marks each project that has it on. Each case drives `executeDispatchTool`
 // over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
 describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
-  const config = {
-    enabled: true,
-    url: "http://dispatch.test",
-    credential: bearerCredential("secret"),
-    error: null,
-  };
-
-  /** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
-  function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
-    const dispatch = fakeDispatchFetch({ handler: answer });
-    const result = executeDispatchTool({
-      tool,
-      args,
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: async (file, argv) => {
-        throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
-      },
-      fetchImpl: dispatch.fetchImpl,
-    });
-    return { result, requests: dispatch.calls };
-  }
-
   test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
     const { result, requests } = run(
       "dispatch_project_update",
@@ -1397,35 +1397,12 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
 // body, since that route acts as the person the credential names. Each case drives
 // `executeDispatchTool` over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
 describe("dispatch spec-source list and remove", () => {
-  const config = {
-    enabled: true,
-    url: "http://dispatch.test",
-    credential: bearerCredential("secret"),
-    error: null,
-  };
-
-  /** `dispatch_spec_source` with `args` over a fake Dispatch that answers every request with
-   *  `answer()`. */
-  function run(args: Record<string, unknown>, answer: () => Response) {
-    const dispatch = fakeDispatchFetch({ handler: answer });
-    const result = executeDispatchTool({
-      tool: "dispatch_spec_source",
-      args,
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: async (file, argv) => {
-        throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
-      },
-      fetchImpl: dispatch.fetchImpl,
-    });
-    return { result, requests: dispatch.calls };
-  }
-
   test("list of a project that names none sends GET and says so", async () => {
-    const { result, requests } = run({ action: "list", project: "CORE" }, () => Response.json([]));
+    const { result, requests } = run(
+      "dispatch_spec_source",
+      { action: "list", project: "CORE" },
+      () => Response.json([])
+    );
 
     const answered = await result;
 
@@ -1437,7 +1414,7 @@ describe("dispatch spec-source list and remove", () => {
   });
 
   test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
-    const { result } = run({ action: "list", project: "CORE" }, () =>
+    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, () =>
       Response.json([
         specSourceBody("CORE", "acme/app", "release"),
         specSourceBody("CORE", "acme/lib", "main"),
@@ -1458,6 +1435,7 @@ describe("dispatch spec-source list and remove", () => {
 
   test("remove sends DELETE of the source's path with no body, and says what it removed", async () => {
     const { result, requests } = run(
+      "dispatch_spec_source",
       { action: "remove", project: "CORE", repo: "acme/app" },
       () => new Response(null, { status: 204 })
     );
@@ -1479,40 +1457,14 @@ describe("dispatch spec-source list and remove", () => {
 // with the actor alone, which that route requires. Each case drives `executeDispatchTool` over the
 // shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
 describe("dispatch architecture-source add, list and remove", () => {
-  const config = {
-    enabled: true,
-    url: "http://dispatch.test",
-    credential: bearerCredential("secret"),
-    error: null,
-  };
-
-  /** The one refusal of a call whose fields do not fit its action, worded as
-   *  `dispatch_spec_source`'s. */
+  /** The one refusal of a call whose fields do not fit its action: the message of the
+   *  contract's shared `sourceActionValidation`. */
   const MISFIT =
     "add names repo as owner/name and a branch; remove names repo alone; list names neither.";
 
-  /** `dispatch_architecture_source` with `args` over a fake Dispatch that answers every request
-   *  with `answer()`. */
-  function run(args: Record<string, unknown>, answer: () => Response) {
-    const dispatch = fakeDispatchFetch({ handler: answer });
-    const result = executeDispatchTool({
-      tool: "dispatch_architecture_source",
-      args,
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: async (file, argv) => {
-        throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
-      },
-      fetchImpl: dispatch.fetchImpl,
-    });
-    return { result, requests: dispatch.calls };
-  }
-
   test("add sends PUT of the source's path with the branch as the session, and prints the saved source with how it is imported", async () => {
     const { result, requests } = run(
+      "dispatch_architecture_source",
       { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
       () =>
         Response.json(architectureSource({ last_sync_at: null, last_commit: null, components: 0 }))
@@ -1539,7 +1491,11 @@ describe("dispatch architecture-source add, list and remove", () => {
   });
 
   test("list of a project that has none sends GET and says so", async () => {
-    const { result, requests } = run({ action: "list", project: "CORE" }, () => Response.json([]));
+    const { result, requests } = run(
+      "dispatch_architecture_source",
+      { action: "list", project: "CORE" },
+      () => Response.json([])
+    );
 
     const answered = await result;
 
@@ -1553,23 +1509,26 @@ describe("dispatch architecture-source add, list and remove", () => {
   // An imported source, one whose last import failed after an earlier one, and one never
   // imported: each line names the commit or its absence, the components and the error alone.
   test("list prints each source's commit, components and last error, in the order Dispatch answered", async () => {
-    const { result } = run({ action: "list", project: "CORE" }, () =>
-      Response.json([
-        architectureSource(),
-        architectureSource({
-          repo: "acme/app",
-          branch: "release",
-          last_commit: "c0ffee",
-          last_error: "api.md: duplicate component id",
-          components: 1,
-        }),
-        architectureSource({
-          repo: "acme/new",
-          last_sync_at: null,
-          last_commit: null,
-          components: 0,
-        }),
-      ])
+    const { result } = run(
+      "dispatch_architecture_source",
+      { action: "list", project: "CORE" },
+      () =>
+        Response.json([
+          architectureSource(),
+          architectureSource({
+            repo: "acme/app",
+            branch: "release",
+            last_commit: "c0ffee",
+            last_error: "api.md: duplicate component id",
+            components: 1,
+          }),
+          architectureSource({
+            repo: "acme/new",
+            last_sync_at: null,
+            last_commit: null,
+            components: 0,
+          }),
+        ])
     );
 
     const answered = await result;
@@ -1600,6 +1559,7 @@ describe("dispatch architecture-source add, list and remove", () => {
 
   test("remove sends DELETE of the source's path with the actor alone, and says what it removed", async () => {
     const { result, requests } = run(
+      "dispatch_architecture_source",
       { action: "remove", project: "CORE", repo: "acme/infra" },
       () => new Response(null, { status: 204 })
     );
@@ -1626,7 +1586,9 @@ describe("dispatch architecture-source add, list and remove", () => {
       { action: "add", project: "CORE", repo: "acme", branch: "main" },
       { action: "remove", project: "CORE", repo: "acme" },
     ]) {
-      const { result, requests } = run(args, () => Response.json(architectureSource()));
+      const { result, requests } = run("dispatch_architecture_source", args, () =>
+        Response.json(architectureSource())
+      );
 
       await expect(result, JSON.stringify(args)).rejects.toThrow(MISFIT);
       expect(requests, JSON.stringify(args)).toEqual([]);
@@ -1648,7 +1610,9 @@ describe("dispatch architecture-source add, list and remove", () => {
         "no architecture source acme/infra configured for CORE",
       ],
     ] as const) {
-      const { result } = run(args, () => Response.json({ code, error }, { status }));
+      const { result } = run("dispatch_architecture_source", args, () =>
+        Response.json({ code, error }, { status })
+      );
 
       await expect(result, code).rejects.toMatchObject({
         code,
