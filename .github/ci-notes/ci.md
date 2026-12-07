@@ -5151,12 +5151,20 @@ ci-caches.yaml fills the elan home for and the runner
 checks on, where each model's limit was measured. Its select step asks the models command for
 the legs of those models before step checks, since rule 27 (j) puts no step between checks,
 tests and upload, and the job installs what a leg needs from that answer: the elan home for a
-Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
-models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
-Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
-saves Bun to the Actions cache on a run of main, while rule 27 (c) admits one save in the file,
-the fuzz corpus. It refuses too a check that names it with a runner other than models, naming the
-check and its runner, since such a check gives it no model to run. The job restores the newest
+Lean model, restored and then installed by .github/actions/install-elan; Java, which the
+models command installs with Apalache when MODELS_JAVA is 1; and Bun, which
+.github/actions/setup-bun installs with `cache: 'false'`, so it neither restores Bun from the
+Actions cache nor saves it there. That action saves Bun on a run of main, the schedule's among
+them, while rule 27 (c) admits one save in the file, the fuzz corpus, and refuses a setup-bun
+step that does not pass that input. The job holds a Postgres service, the same as go-checks',
+reads its settings back before step select, and names it to the models command in
+LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL. The service starts on every run, whether or
+not a leg needs it: GitHub starts a job's services before its first step, and the job learns its
+legs only in step select, from a `models select` built at the pushed commit. A job before it that
+chose would spend a second runner, a Go setup, a cache restore and a second build of the models
+command on every run, to save one container start. The job refuses a check that names it with a
+runner other than models, naming the check and its runner, since such a check gives it no model
+to run. The job restores the newest
 Go fuzz corpus of the family models-fuzz-corpus- at both depths, where a model fuzzes, and saves
 it once, at the depth deep, after the report is uploaded: the schedule's save is main's, and a
 branch's deep call saves to that branch's cache scope, which no run of main reads. No job deletes

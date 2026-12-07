@@ -1034,6 +1034,9 @@ CORPUS_SAVE = "corpus-save"
 CORPUS_SAVE_USES = re.compile(r"actions/cache/save@[0-9a-f]{40}")
 CORPUS_FAMILY = "models-fuzz-corpus-"
 CORPUS_SAVE_IF = "${{ !cancelled() && " + DEPTH + " == 'deep' }}"
+# The local action every job installs Bun through, whose oven-sh/setup-bun saves Bun on a run of
+# main unless its caller passes `cache: 'false'` (rule (c)).
+SETUP_BUN_ACTION = ".github/actions/setup-bun"
 UPLOAD_ACTION = "actions/upload-artifact"
 UPLOAD_USES = re.compile(r"actions/upload-artifact@[0-9a-f]{40}")
 REPORT_ATTEMPT = "${{ github.run_attempt }}"
@@ -1082,7 +1085,9 @@ RESULTS_WHY = {
           f"upload, so it saves at the depth deep alone, once the report is uploaded: on the schedule, which runs "
           f"main's commit and saves the entry every branch restores, or on a push run of a branch whose caller asks "
           f"for the depth deep, whose entry GitHub keeps in that branch's own scope, where no other branch or main "
-          f"restores it"),
+          f"restores it. A step of ./{SETUP_BUN_ACTION} saves Bun on a run of main, the schedule's among them, "
+          f"unless it passes `cache: 'false'`, which turns that action's cache off, and an oven-sh/setup-bun saves "
+          f"unless it passes `no-cache: true`"),
     "d": ("GitHub prints a configuration variable's value in the log unmasked, and a variable is an input no file of "
           "this public repository shows: no job of these files holds a private input, and a public one is written "
           "in the file"),
@@ -1201,16 +1206,24 @@ def results_place(file: str, document: dict, path: tuple) -> str:
 def cache_save(step: dict, seen: frozenset = frozenset()) -> str | None:
     """How a step saves a cache, or None where it saves none: actions/cache, whose post step
     saves; actions/cache/save; actions/setup-go with any cache input but false, whose post step
-    saves the Go caches; and a local action whose steps save one, at any depth. A local action
-    this rule cannot read may save one, so it is named as one."""
+    saves the Go caches; oven-sh/setup-bun with any no-cache input but true, which saves the Bun
+    it installs; ./.github/actions/setup-bun (SETUP_BUN_ACTION) with any cache input but false,
+    read by that input and not through its steps: its oven-sh/setup-bun's no-cache is an
+    expression that `cache: 'false'` makes true, so that step alone reads as a save; and a local
+    action whose steps save one, at any depth. A local action this rule cannot read may save one,
+    so it is named as one."""
     action = clean_dir(str(step.get("uses", "")).split("@")[0]) if step.get("uses") else ""
     given = step.get("with") if isinstance(step.get("with"), dict) else {}
     if action in ("actions/cache", "actions/cache/save"):
         return action if action.endswith("/save") else f"{action}, whose post step saves"
     if action == "actions/setup-go":
         return None if spelt(given.get("cache", True)) == "false" else "actions/setup-go, whose cache input is not false"
+    if action == "oven-sh/setup-bun":
+        return None if spelt(given.get("no-cache", False)) == "true" else "oven-sh/setup-bun, whose no-cache input is not true"
     if not str(step.get("uses", "")).startswith("./") or action in seen:
         return None
+    if action == SETUP_BUN_ACTION:
+        return None if spelt(given.get("cache", "true")) == "false" else f"./{action}, whose cache input is not false"
     document = next((load_repository_yaml(REPO / action / name) for name in ("action.yml", "action.yaml")
                      if (REPO / action / name).is_file()), None)
     if document is None:
@@ -1489,7 +1502,9 @@ def check_ci_results_workflow(problems: list) -> None:
     (a) ci-results.yaml runs on workflow_call and on the schedule, and ci-results-push.yaml on a
         push, and neither on any other trigger;
     (c) no step of any job saves a cache (cache_save), but job formal-models' step corpus-save in
-        the one shape RESULTS_WHY gives, which saves at the depth deep alone (CORPUS_SAVE_IF);
+        the one shape RESULTS_WHY gives, which saves at the depth deep alone (CORPUS_SAVE_IF); so
+        a step of ./.github/actions/setup-bun (SETUP_BUN_ACTION) is refused unless it passes
+        `cache: 'false'`, and an oven-sh/setup-bun unless it passes `no-cache: true`;
     (d) no expression of either file, an `if:` read whole, reads the vars context;
     (i) job formal-models of ci-results.yaml runs on ubuntu-24.04-arm (MODELS_RUNNER), and each
         other job on ubuntu-24.04 (RESULTS_RUNNER);

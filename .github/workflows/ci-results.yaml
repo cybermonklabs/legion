@@ -5,7 +5,9 @@ name: CI results
 # Dispatch reads the run and the attempt's artifact with its own GitHub App and writes each result
 # itself. A check names its job in its test part, and Dispatch takes a result of a check only from
 # the report of that job, so each job here reports the checks that name it. go-checks runs the Go
-# tests those checks name, and formal-models the properties of the models they name.
+# tests those checks name, and formal-models the properties of the models they name. Each job
+# holds a Postgres service, which its database tests read, and formal-models installs what a leg
+# of a model needs, Bun among it.
 #
 # This file is a reusable workflow, and main's copy of it is the one Dispatch takes a run of: it
 # records a push run only where the run's referenced workflows name this file at refs/heads/main,
@@ -21,9 +23,10 @@ name: CI results
 # schedule runs once a day on main's newest commit, at the depth deep: go-checks runs at the depth
 # ci alone, and formal-models, the checks of model properties, at both depths, so the schedule runs
 # formal-models at deep. The one step of the file that saves a cache is formal-models'
-# corpus-save, which saves the fuzz corpus of the models at the depth deep alone. The file has no
-# concurrency group: a called run runs under its caller's, and a scheduled run's results are those
-# of its commit, which no other run gives, so no run cancels it.
+# corpus-save, which saves the fuzz corpus of the models at the depth deep alone; formal-models'
+# setup-bun step passes `cache: 'false'`, so Bun is neither restored nor saved. The file has no
+# concurrency group: a called run runs under its caller's, and a scheduled run's results are
+# those of its commit, which no other run gives, so no run cancels it.
 #
 # No job of this file or of its caller holds a private input: no stored secret, no ID token and no
 # join of the tailnet. Rule 27 of .github/scripts/check-ci-filters.sh holds this file and its
@@ -174,6 +177,30 @@ jobs:
     timeout-minutes: ${{ (inputs.depth || 'deep') == 'deep' && 70 || 10 }}
     permissions:
       contents: read
+    # The Postgres of a leg whose Go checks need one, the same service as go-checks': its image,
+    # its settings and its health check. It starts on every run, whatever the legs need: GitHub
+    # starts a job's services before its first step, and this job learns its legs only in step
+    # select, from a `models select` built at the pushed commit. A job before this one that chose
+    # would spend a second runner, a Go setup, a cache restore and a second build of the models
+    # command on every run, to save one container start.
+    # why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1015 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: ${{ (inputs.depth || 'deep') == 'deep' && 70 || 10 }}
       MODELS_DEPTH: ${{ inputs.depth || 'deep' }}
@@ -203,15 +230,23 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header. It runs on every run, as the
+      # service starts on every run.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       # The program checks that name this job, as one JSON array, and the model of each, the first
       # word of its selector (`<model id> <property>`), one per line. With a model, it builds the
       # models command and asks `models select` for the legs of those models at the run's depth,
-      # and gives as outputs whether a leg needs Lean, Java or a fuzz corpus. It stands here, before
-      # the steps that install those tools, since rule 27 (j) puts no step between checks, tests and
-      # upload. A leg that needs Postgres or Bun is refused, naming its model: this job holds no
-      # Postgres service, and setup-bun saves Bun to the Actions cache on main, while rule 27 (c)
-      # admits one save in this file, the fuzz corpus. A check that names this job with a runner
-      # other than models is refused too, naming its id and its runner: the job runs only checks
+      # and gives as outputs whether a leg needs Lean, Java, a fuzz corpus or Bun. It stands here,
+      # before the steps that install those tools, since rule 27 (j) puts no step between checks,
+      # tests and upload. Postgres needs no step: it is the job's service, up on every run before
+      # this step (the comment above services: says why). A check that names this job with a
+      # runner other than models is refused, naming its id and its runner: the job runs only checks
       # whose runner is models, and such a check gives it no model to run, while `models run` with
       # no model refuses to run.
       - id: select
@@ -227,13 +262,10 @@ jobs:
             legs=$("$RUNNER_TEMP/models" select --depth "$MODELS_DEPTH" "${args[@]}")
           fi
           printf '%s\n' "$legs"
-          for tool in lean java fuzz; do
+          for tool in lean java fuzz bun; do
             printf '%s=%s\n' "$tool" "$(jq --arg tool "$tool" 'any(.[]; .[$tool])' <<< "$legs")" >> "$GITHUB_OUTPUT"
           done
-          refused=$({
-            jq -r '.[] | select(.runner != "models") | "::error::check \(.id) names job formal-models with runner \(.runner), and job formal-models of ci-results.yaml runs only checks whose runner is models: the check names no model for it to run"' "$RUNNER_TEMP/checks.json"
-            jq -r '[.[] | select(.postgres or .bun) | "::error::model \(.model) needs \([if .postgres then "Postgres" else empty end, if .bun then "Bun" else empty end] | join(" and ")), which job formal-models of ci-results.yaml does not install: \([if .postgres then "the job holds no Postgres service" else empty end, if .bun then "setup-bun saves Bun to the Actions cache on main, while rule 27 (c) of check-ci-filters.sh admits one save in that file, the fuzz corpus" else empty end] | join("; "))"] | unique | .[]' <<< "$legs"
-          })
+          refused=$(jq -r '.[] | select(.runner != "models") | "::error::check \(.id) names job formal-models with runner \(.runner), and job formal-models of ci-results.yaml runs only checks whose runner is models: the check names no model for it to run"' "$RUNNER_TEMP/checks.json")
           if [ -n "$refused" ]; then
             printf '%s\n' "$refused"
             exit 1
@@ -251,6 +283,14 @@ jobs:
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - if: steps.select.outputs.lean == 'true'
         uses: ./.github/actions/install-elan
+      # Bun for a leg that needs it, with the Actions cache off: rule 27 (c) admits no cache save
+      # in this file but the fuzz corpus, and the action saves Bun on a run of main, the
+      # schedule's among them. So a run that needs Bun downloads it (about 34 MB), and the action
+      # holds it to its sha256 as on every other call.
+      - if: steps.select.outputs.bun == 'true'
+        uses: ./.github/actions/setup-bun
+        with:
+          cache: 'false'
       # The Go fuzz cache, where a model's fuzz run keeps its corpus. At both depths and whether or
       # not a model fuzzes, so step corpus-save has a path at the depth deep: actions/cache/save at
       # its pin only warns for a path that does not exist.
@@ -283,12 +323,16 @@ jobs:
       # and witness, to the step summary. `--` ends its flags, so a model id a spec file names is
       # never read as one; the line is one of rule 27 (j)'s list. A failed property fails the step,
       # so the job and the run fail. The last line of the summary names the job's time so far, its
-      # timeout and the depth.
+      # timeout and the depth. The two database URLs name the job's Postgres service, which the
+      # command hands a Go check that needs Postgres; with neither set, it reports such a check
+      # NORESULT without running it.
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
         env:
           MODELS_TOOLS_DIR: ${{ runner.temp }}/model-tools
           MODELS_JAVA: ${{ steps.select.outputs.java == 'true' && '1' || '0' }}
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+          DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         run: |
           mkdir -p "$RUNNER_TEMP/spec-report"
           mapfile -t models < "$RUNNER_TEMP/models.txt"

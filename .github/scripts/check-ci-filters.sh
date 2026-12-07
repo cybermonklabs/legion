@@ -527,9 +527,11 @@
 #      (ci-job-formal-models.yaml) runs the same checks on, and each other job on ubuntu-24.04,
 #      each a GitHub-hosted runner, which ends with its job, so nothing a branch's code wrote
 #      outlives it, the refusal naming the job and the runner it runs on; (c) no step saves a
-#      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, or a local
-#      action whose steps save one), since a save carries what a step wrote, a branch's test code
-#      among them, into an entry later runs restore, but job formal-models' step corpus-save,
+#      cache (actions/cache, actions/cache/save, a setup-go whose cache is not false, an
+#      oven-sh/setup-bun whose no-cache is not true, a ./.github/actions/setup-bun whose cache is
+#      not 'false', or a local action whose steps save one), since a save carries what a step
+#      wrote, a branch's test code among them, into an entry later runs restore, but job
+#      formal-models' step corpus-save,
 #      an actions/cache/save pinned by SHA under a key that starts with models-fuzz-corpus-, with
 #      `if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}`, after step upload, so it
 #      saves at the depth deep alone: on the schedule, which runs main's commit, or on a push run

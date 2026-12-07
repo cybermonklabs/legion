@@ -7036,10 +7036,14 @@ for trigger in schedule workflow_dispatch; do
     $'\non:\n' $'\non:\n  '"$trigger"$':\n'
 done
 # (c) A save in go-checks in each form cache_save reads: actions/cache/save, actions/cache, a
-# setup-go whose cache input is not false, a local action one of whose steps saves one, and a local
-# action the rule cannot read; a setup-go with `cache: false`, which saves none and passes; each
-# part of formal-models' corpus-save the rule holds; and an `if:` of corpus-save on
-# github.event_name in place of the depth.
+# setup-go whose cache input is not false, a local action one of whose steps saves one, a local
+# action the rule cannot read, and a local action whose oven-sh/setup-bun has a no-cache that is
+# not true; a setup-go with `cache: false` and that oven-sh/setup-bun with `no-cache: true`, which
+# save none and pass; a setup-bun in formal-models with no with: and with `cache: 'true'`, each
+# refused naming that shape, and with `cache: 'false'`, which saves none and passes, though the
+# no-cache of the action's own oven-sh/setup-bun is an expression that is not true; each part of
+# formal-models' corpus-save the rule holds; and an `if:` of corpus-save on github.event_name in
+# place of the depth.
 results_refused "a cache save in go-checks" "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 27 (c)" \
   "$(results_step checks)" \
   $'      - id: save\n        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
@@ -7076,6 +7080,62 @@ rm -r "$root/.github/actions/saver"
 results_refused "a local action in go-checks the rule cannot read" \
   "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, which this rule cannot read, so it may save one): rule 27 (c)" \
   "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
+mkdir -p "$root/.github/actions/bun-installer"
+cat > "$root/.github/actions/bun-installer/action.yml" <<'YAML'
+name: Bun installer
+description: A local action whose one step is oven-sh/setup-bun.
+runs:
+  using: composite
+  steps:
+    - name: Install Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: .bun-version
+        no-cache: ${{ github.ref != 'refs/heads/main' }}
+YAML
+results_bun_installer=$'      - id: installer\n        uses: ./.github/actions/bun-installer\n'
+results_refused "a local action in go-checks whose oven-sh/setup-bun has a no-cache that is not true" \
+  "$refused_at job go-checks step installer saves a cache (./.github/actions/bun-installer, whose step Install Bun saves one: oven-sh/setup-bun, whose no-cache input is not true): rule 27 (c)" \
+  "$(results_step checks)" "$results_bun_installer$(results_step checks)"
+replace "$root/.github/actions/bun-installer/action.yml" "no-cache: \${{ github.ref != 'refs/heads/main' }}" "no-cache: true"
+printf '%s\n' "$results_passing" > "$results"
+printf '%s\n' "$caller_passing" > "$caller"
+replace "$results" "$(results_step checks)" "$results_bun_installer$(results_step checks)"
+run_check "$root"
+check "passes with a local action in go-checks whose oven-sh/setup-bun has no-cache: true" "$(is "$status" 0)"
+rm -r "$root/.github/actions/bun-installer"
+# A stand-in for .github/actions/setup-bun, whose oven-sh/setup-bun saves on main unless its
+# caller passes cache 'false', so a rule that read the step through it would refuse every form.
+mkdir -p "$root/.github/actions/setup-bun"
+cat > "$root/.github/actions/setup-bun/action.yml" <<'YAML'
+name: Setup Bun
+description: A stand-in for the Bun action, whose cache input turns oven-sh/setup-bun's cache off.
+inputs:
+  cache:
+    description: "'false' turns the Actions cache off."
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Install Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: .bun-version
+        no-cache: ${{ github.ref != 'refs/heads/main' || inputs.cache == 'false' }}
+YAML
+results_models_steps=$'    runs-on: ubuntu-24.04-arm\n    permissions:\n      contents: read\n    steps:\n'
+results_setup_bun="$results_models_steps"$'      - uses: ./.github/actions/setup-bun\n'
+setup_bun_refused="$refused_at job formal-models step ./.github/actions/setup-bun saves a cache (./.github/actions/setup-bun, whose cache input is not false): rule 27 (c)"
+results_refused "a setup-bun in formal-models with no with:" "$setup_bun_refused" \
+  "$results_models_steps" "$results_setup_bun"
+results_refused "a setup-bun in formal-models with cache 'true'" "$setup_bun_refused" \
+  "$results_models_steps" "$results_setup_bun"$'        with:\n          cache: \'true\'\n'
+printf '%s\n' "$results_passing" > "$results"
+printf '%s\n' "$caller_passing" > "$caller"
+replace "$results" "$results_models_steps" "$results_setup_bun"$'        with:\n          cache: \'false\'\n'
+run_check "$root"
+check "passes with a setup-bun in formal-models whose cache is 'false'" "$(is "$status" 0)"
+rm -r "$root/.github/actions/setup-bun"
 results_refused "a corpus-save that also saves at the depth ci" \
   "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not .*: rule 27 (c)" \
   "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" "        if: \${{ !cancelled() }}"
