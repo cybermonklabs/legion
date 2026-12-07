@@ -40,8 +40,8 @@ const TYPED = "changed";
  *  tree and written by no keystroke, so a page that draws it reaches no `getMarkdown()`. */
 const UNREADABLE = "Dispatch cannot read this description as markdown";
 
-/** The desktop the priority's page is measured at (`priorityPage`, `e2e/priorities.e2e.ts`). */
-const DESKTOP = { height: 900, width: 1440 } as const;
+/** The desktop `priorityPage` sets (1440 by 900 px, INFRA-2947 R7). */
+const WIDE = { height: 900, width: 1440 } as const;
 
 /** A piece of a text block, as the editor draws it and as the fixture's parse holds it: text, a
  *  hard break, or inline HTML, which the editor draws as its value's text. Anything else the
@@ -243,7 +243,7 @@ async function openDescription(
   const priority = await createPriority({ description: ENTRY.markdown, owner: "alice", title });
   const stored = async () =>
     (await listPriorities()).priorities?.find((one) => one.id === priority.id)?.description ?? "";
-  await page.setViewportSize(DESKTOP);
+  await page.setViewportSize(WIDE);
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor.locator("li")).toHaveCount(ITEMS.length);
@@ -263,8 +263,8 @@ async function rewriteWord(
   await page.keyboard.type(TYPED);
   await expect(editor.locator("p").last()).toHaveText(EDITED_TEXT);
   await editor.blur();
-  await expect.poll(stored).toContain(TYPED);
-  const written = await stored();
+  let written = "";
+  await expect.poll(async () => (written = await stored())).toContain(TYPED);
   await test.info().attach("stored description", { body: written, contentType: "text/plain" });
   return written;
 }

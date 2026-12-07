@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
+
 ## Tab and Shift+Tab
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
@@ -58,9 +61,6 @@ Dispatch uses the parent item's marker and following whitespace to set the Markd
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
 One undo restores the text before one indent or outdent.
-
-A list item in a priority description can start with a heading, also a heading that holds a line break.
-When Dispatch saves the description, the heading stays in its item.
 
 To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.

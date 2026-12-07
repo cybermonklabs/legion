@@ -17,13 +17,16 @@ const blockSchema = JSON.parse(
   )
 );
 const engine = await createHeadlessProof({ blockSchema });
-// The reading is the serialized document's DOM, so this command brings a document of its own. It
-// is also the global one, because the commonmark preset's inline `html` node draws itself from
-// `globalThis.document` rather than from the document the serializer hands its `toDOM`.
-const window = new Window();
-const document = window.document as unknown as Document;
-Object.assign(globalThis, { document });
 const doc = engine.parseMarkdown(readFileSync(0, "utf8"));
-const answer = process.argv[2] === "document" ? doc.toJSON() : readDocument(doc, document);
-process.stdout.write(JSON.stringify(answer));
-await window.happyDOM.close();
+if (process.argv[2] === "document") {
+  process.stdout.write(JSON.stringify(doc.toJSON()));
+} else {
+  // The reading is the serialized document's DOM, so this command brings a document of its own.
+  // It is also the global one, because the commonmark preset's inline `html` node draws itself
+  // from `globalThis.document` rather than from the document the serializer hands its `toDOM`.
+  const window = new Window();
+  const document = window.document as unknown as Document;
+  Object.assign(globalThis, { document });
+  process.stdout.write(JSON.stringify(readDocument(doc, document)));
+  await window.happyDOM.close();
+}

@@ -17,6 +17,11 @@ const tight = ({ attrs, content, ...rest }: Json): Json => ({
   ...(content === undefined ? {} : { content: content.map(tight) }),
 });
 
+/** The tight document the headless engine reads from `markdown`. */
+function tightRead(engine: HeadlessProofEditor, markdown: string): ProseMirrorNode {
+  return engine.schema.nodeFromJSON(tight(engine.parseMarkdown(markdown).toJSON() as Json));
+}
+
 /** A list item as a test compares it: its own words (its first paragraph's text, "" when it opens
  *  with none), its checked state, the kinds of its blocks, and its sub-items. */
 interface Item {
@@ -205,8 +210,7 @@ for (const [markdown, written] of [
 // sublist on consecutive lines would read back as one paragraph holding both.
 test("an ordered sublist starting past 1 reads back under its parent's words", async () => {
   const engine = await createHeadlessProof();
-  const read = engine.parseMarkdown("- Parent\n\n  2. Child\n");
-  const doc = engine.schema.nodeFromJSON(tight(read.toJSON() as Json));
+  const doc = tightRead(engine, "- Parent\n\n  2. Child\n");
   const reopened = engine.parseMarkdown(engine.serializeMarkdown(doc));
   expect(itemTree(reopened)).toEqual(itemTree(doc));
   // The one fact `itemTree` leaves out: the sublist keeps its start number.
@@ -247,7 +251,7 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
   const deleted = emptied === undefined ? "" : ` with ${JSON.stringify(emptied)} deleted`;
   test(`what an empty sub-item holds reopens under it: ${JSON.stringify(markdown)}${deleted}`, async () => {
     const engine = await createHeadlessProof();
-    const read = engine.schema.nodeFromJSON(tight(engine.parseMarkdown(markdown).toJSON() as Json));
+    const read = tightRead(engine, markdown);
     const [doc, items] =
       emptied === undefined ? ([read, itemTree(read)] as const) : emptyTask(read, emptied);
     // The headless engine's writer, then the live editor's.
@@ -268,13 +272,15 @@ for (const [markdown, written, emptied] of emptySubItemRows) {
 }
 
 // An item whose content is a heading holds an empty paragraph first, since the schema requires a
-// list item to start with a paragraph. Written as nothing, then a blank line, that paragraph leaves
-// a bare marker followed by a blank line, which CommonMark reads as an empty item that has ended,
-// and the heading reads back outside the list. Each row is such a tight item, holding a heading of
-// the text `x`, a hard break, then the text `a`, `a` between inline HTML tags, or inline HTML that
-// would open a block of HTML at the start of a line: in a bullet list, an ordered list, a sublist
-// under another item's words, and a list in a quote. Each writer must write it so that it reads
-// back with the same items, the same blocks in each, and the same heading.
+// list item to start with a paragraph. Each row is such a tight item, holding a heading of the text
+// `x`, a hard break, then the text `a`, `a` between inline HTML tags, or inline HTML that would
+// open a block of HTML at the start of a line: in a bullet list, an ordered list, a sublist under
+// another item's words, and a list in a quote. Each writer must write it so that it reads back with
+// the same items, the same blocks in each, and the same heading. Were the empty paragraph written
+// as a bare marker line before the heading, then the blank line remark writes before a setext
+// heading, the form of each of these headings, CommonMark would read an empty item that has ended,
+// and the heading would read back outside the list; under another item's words, the bare marker
+// would read back as more of those words.
 const text = (value: string): DocumentJSON => ({ type: "text", text: value });
 const html = (value: string): DocumentJSON => ({ type: "html", attrs: { value } });
 const paragraph = (...content: DocumentJSON[]): DocumentJSON => ({ type: "paragraph", content });
@@ -341,16 +347,17 @@ const fillerRows: readonly (readonly [description: string, markdown: string])[] 
 for (const [description, markdown] of fillerRows) {
   test(`list filler serialization preserves item boundaries: ${description}`, async () => {
     const engine = await createHeadlessProof();
-    const doc = engine.schema.nodeFromJSON(tight(engine.parseMarkdown(markdown).toJSON() as Json));
+    const doc = tightRead(engine, markdown);
     await expectWritersKeep(engine, doc);
   });
 }
 
-// A heading with no hard break is written as an ATX heading on the line after the item's bare
-// marker. Under another item's words a bare marker interrupts no paragraph, so it reads back as more
-// of those words. In the last row a task item's words `t` are deleted, so the task holds an empty
-// paragraph, then its heading; no Markdown reads an empty task back as a task, so it must reopen as
-// a plain item holding the same heading.
+// Each row is an item that holds an empty first paragraph, then a heading. Were that paragraph
+// written as a bare marker line before the heading, the marker would interrupt no paragraph under
+// another item's words and read back as more of those words, and before a setext heading the blank
+// line after it would end the item. In the last row a task item's words `t` are deleted, so the
+// task holds an empty paragraph, then its heading; no Markdown reads an empty task back as a task,
+// so it must reopen as a plain item holding the same heading.
 const emptyFirstParagraphRows: readonly (readonly [
   description: string,
   markdown: string,
@@ -367,7 +374,7 @@ const emptyFirstParagraphRows: readonly (readonly [
 for (const [description, markdown, emptied] of emptyFirstParagraphRows) {
   test(`a heading after an empty first paragraph stays in its item: ${description}`, async () => {
     const engine = await createHeadlessProof();
-    const read = engine.schema.nodeFromJSON(tight(engine.parseMarkdown(markdown).toJSON() as Json));
+    const read = tightRead(engine, markdown);
     const [doc, items] =
       emptied === undefined ? ([read, undefined] as const) : emptyTask(read, emptied);
     await expectWritersKeep(engine, doc, items);
@@ -385,21 +392,13 @@ for (const markdown of [
 ]) {
   test(`a sublist under an empty item stays nested: ${JSON.stringify(markdown)}`, async () => {
     const engine = await createHeadlessProof();
-    // Node types and text alone: each parse draws new block ids.
-    type Shape = { readonly type: string; readonly text?: string; readonly content?: Shape[] };
-    const strip = ({ type, text, content }: Shape): Shape => ({
-      type,
-      ...(text === undefined ? {} : { text }),
-      ...(content === undefined ? {} : { content: content.map(strip) }),
-    });
-    const shape = (doc: { toJSON(): unknown }) => JSON.stringify(strip(doc.toJSON() as Shape));
     const read = engine.parseMarkdown(markdown);
     const saved = engine.serializeMarkdown(read);
-    expect(shape(engine.parseMarkdown(saved))).toBe(shape(read));
+    expect(shape(engine.parseMarkdown(saved))).toEqual(shape(read));
     await withMarksEditor(
       markdown,
       ({ handle }) => {
-        expect(shape(engine.parseMarkdown(handle.getMarkdown()))).toBe(shape(read));
+        expect(shape(engine.parseMarkdown(handle.getMarkdown()))).toEqual(shape(read));
       },
       { proofMarks: false }
     );
