@@ -151,6 +151,9 @@ type exportRig struct {
 	// startedAt when the slot's latest broker was started.
 	started   [2]bool
 	startedAt [2]time.Time
+	// cpu is the brokers' CPU sampler of a timed case that started one (startCPU), which its run
+	// timing reads; nil otherwise.
+	cpu *brokerCPU
 }
 
 func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {

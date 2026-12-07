@@ -519,7 +519,7 @@ func exportRunTiming(x *exportRun, r *exportRig, name string, since, committed t
 		var runs, fills []time.Duration
 		var fetch, pages time.Duration
 		fetches, statements, pageStatements := 0, 0, 0
-		first := time.Time{}
+		first, lastEnd := time.Time{}, time.Time{}
 		for _, tx := range r.relays[slot].Transactions() {
 			if tx.Begin.Before(since) || tx.End.IsZero() {
 				continue
@@ -527,6 +527,9 @@ func exportRunTiming(x *exportRun, r *exportRig, name string, since, committed t
 			switch sourceKindOf(tx) {
 			case "run":
 				runs = append(runs, tx.End.Sub(tx.Begin))
+				if tx.End.After(lastEnd) {
+					lastEnd = tx.End
+				}
 				statements += len(tx.Statements)
 				if first.IsZero() || tx.Begin.Before(first) {
 					first = tx.Begin
@@ -572,11 +575,20 @@ func exportRunTiming(x *exportRun, r *exportRig, name string, since, committed t
 		if !first.IsZero() {
 			firstRun = first.Sub(committed).Seconds()
 		}
+		// The broker's CPU while its runs drained (the first run's BEGIN to the last's end) and
+		// over the whole case: how much of its 500m quota every goroutine of it spent, beside the
+		// run times, so the share pages leave the exporter is read from a measurement.
+		cpuDrain, cpuCase := cpuSpan{}, cpuSpan{}
+		if !first.IsZero() {
+			cpuDrain = r.cpu.span(slot, first, lastEnd)
+		}
+		cpuCase = r.cpu.span(slot, since, time.Now())
 		x.e.record("", "run-timing", auditPass, "information: where the timed drain's source time went, outside any claim", map[string]any{
 			"case": name, "broker": slot, "run_transactions": len(runs), "run_ms": quantiles(runs), "run_statements": statements,
 			"fetch_forward": fetches, "fetch_forward_server_ms": ms(fetch), "run_lines": len(rowsPerRun), "run_rows": rows, "run_rows_left": left,
 			"rows_per_run": perRun, "ended": ended, "per_row_fills": len(fills), "per_row_fill_ms": quantiles(fills),
 			"page_statements": pageStatements, "page_server_ms": ms(pages), "first_run_after_commit_seconds": firstRun,
+			"cpu_while_runs_drained": cpuDrain, "cpu_over_the_case": cpuCase, "cpu_sample_interval_seconds": cpuInterval.Seconds(),
 		})
 	}
 }

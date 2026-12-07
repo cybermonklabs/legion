@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
@@ -137,7 +139,10 @@ func grantLogPage(ctx context.Context, addr, token string, q url.Values) pageAns
 }
 
 // readGrantLogPage reads one grant-log page through client and answers how it was answered
-// (pageAnswer). A refusal's body is read only to digest it and to read its code.
+// (pageAnswer). A refusal's body is read only to digest it and to read its code. The answer
+// recorder adds to every refusal an answer id that no two answers share (answer.Header names it);
+// it is digested as one fixed word, so the digest is of the body the refusal's writer wrote, and a
+// body that holds its id other than once is digested as it came, which matches no reference.
 func readGrantLogPage(ctx context.Context, client *http.Client, addr, token string, q url.Values) (a pageAnswer) {
 	a.Sent = time.Now()
 	defer func() { a.Answered = time.Now() }()
@@ -155,6 +160,9 @@ func readGrantLogPage(ctx context.Context, client *http.Client, addr, token stri
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		if err != nil {
 			return a
+		}
+		if id := resp.Header.Get(answer.Header); id != "" && bytes.Count(body, []byte(id)) == 1 {
+			body = bytes.Replace(body, []byte(id), []byte("ANSWER-ID"), 1)
 		}
 		sum := sha256.Sum256(body)
 		var coded struct {
@@ -501,16 +509,18 @@ func (l *pageLoad) outcome(refs map[int]pageRefusal) (good, bad int) {
 }
 
 // gaugeSpan is what one broker's building samples show over a case: Samples answered a value in
-// it, Below and Above of them read less and more than the bound, MaxGap is the longest gap between
-// two of them or between the case's ends and its nearest, Unread scrapes answered no value, and
-// Max is the largest value any of its samples read, in the case or not.
+// it, Below and Above of them read less and more than the bound, BelowAt the first ten of the
+// below ones, each as its seconds after the case's start and the value it read, MaxGap is the
+// longest gap between two of them or between the case's ends and its nearest, Unread scrapes
+// answered no value, and Max is the largest value any of its samples read, in the case or not.
 type gaugeSpan struct {
-	Samples int     `json:"samples"`
-	Unread  int     `json:"unread"`
-	Below   int     `json:"below_bound"`
-	Above   int     `json:"above_bound"`
-	MaxGap  float64 `json:"max_gap_seconds"`
-	Max     float64 `json:"max_ever"`
+	Samples int          `json:"samples"`
+	Unread  int          `json:"unread"`
+	Below   int          `json:"below_bound"`
+	BelowAt [][2]float64 `json:"below_bound_at"`
+	Above   int          `json:"above_bound"`
+	MaxGap  float64      `json:"max_gap_seconds"`
+	Max     float64      `json:"max_ever"`
 }
 
 func judgeGaugeSpan(samples []gaugeSample, slot int, start, end time.Time) gaugeSpan {
@@ -536,6 +546,9 @@ func judgeGaugeSpan(samples []gaugeSample, slot int, start, end time.Time) gauge
 		switch {
 		case s.Value < pageBound:
 			g.Below++
+			if len(g.BelowAt) < 10 {
+				g.BelowAt = append(g.BelowAt, [2]float64{s.At.Sub(start).Seconds(), s.Value})
+			}
 		case s.Value > pageBound:
 			g.Above++
 		}
