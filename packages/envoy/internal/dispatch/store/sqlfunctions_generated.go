@@ -53,7 +53,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"issues_search_term_queue":                             {},
 	"item_blocks_owe":                                      {},
 	"legion_observations_current":                          {},
-	"messages_question_revisions":                          {},
 	"messages_search_items_queue":                          {},
 	"messages_search_term_queue":                           {},
 	"owner_lock_legacy_arrival":                            {},
