@@ -71,13 +71,13 @@ func lateChangesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	}
 }
 
-// seedLateIssue seeds LEGION-208 in ph with status, at generation 1, with its reviewer's, tester's
-// and implementer's rows and each of rows, and pr as the pull request of its branch when pr is not
-// nil.
+// seedLateIssue seeds LEGION-208 in ph (seedAt) with status, at generation 1, with its reviewer's,
+// tester's and implementer's rows and each of rows, and pr as the pull request of its branch when
+// pr is not nil.
 func seedLateIssue(t *testing.T, pool *pgxpool.Pool, ph phase.Phase, status string, pr *record.PullRequest, rows ...record.PhaseRow) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: ph, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: ph, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1}, ph)
 	for _, row := range append([]record.PhaseRow{
 		{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"},
 		{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"},

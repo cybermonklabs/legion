@@ -314,8 +314,8 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			if tc.check != nil {
 				seeded = tc.check(seeded)
 			}
-			seedIssue(t, rig.pool, lookBootRoot())
-			seedIssue(t, rig.pool, child)
+			seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
+			seedAt(t, rig.pool, child, child.Phase)
 			putProductionCheck(t, rig.pool, seeded)
 			if tc.older != "" {
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -487,9 +487,9 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 				seeded = tc.check(seeded)
 			}
 			if tc.issue.Key != "LEGION-208" {
-				seedIssue(t, rig.pool, lookBootRoot())
+				seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
 			}
-			seedIssue(t, rig.pool, tc.issue)
+			seedAt(t, rig.pool, tc.issue, tc.issue.Phase)
 			putProductionCheck(t, rig.pool, seeded)
 			before := productionCheck(t, rig.pool, tc.issue.Key)
 			held := len(outboxKinds(t, rig.pool))

@@ -97,7 +97,8 @@ func silenceToken(t *testing.T, role claim.Role) claim.Token {
 	return token
 }
 
-// seedSilence writes rec as the store holds it: the issue, the admission slot its phase keeps
+// seedSilence writes rec as the store holds it: the issue standing at its phase (seedAt; held,
+// from testing, the phase of the role these cases read), the admission slot its phase keeps
 // (record.KeepsSlot: none in accepting, retro or merging) and its open tree, the role's phase row
 // with the completion it carries, the claim with the moment its agent last stepped, the task it
 // holds and the start already queued for it.
@@ -106,6 +107,9 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	issue := record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Phase: rec.phase,
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
+	if rec.phase == phase.Held {
+		issue.Hold = &record.Hold{From: phase.Testing}
+	}
 	if rec.lingers {
 		until := silenceClock().Add(time.Hour)
 		issue.LingerUntil = &until
@@ -113,7 +117,7 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	if rec.unrecorded {
 		return issue
 	}
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, rec.phase)
 	if record.KeepsSlot(issue) {
 		seedSlot(t, pool, record.Slot{Issue: silenceIssue, Index: 0, AdmittedAt: silenceClock()})
 	} else {

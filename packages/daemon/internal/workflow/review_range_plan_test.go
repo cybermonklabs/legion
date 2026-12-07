@@ -19,18 +19,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// plannedReviewRoundOne is entersRoundOne on a run with plan rows: LEGION-208 in testing with its
-// pull request at headOne, the owner's plan `implementer tester reviewer` with task a running at
-// step 2 (testing), and the tester's pass that takes it into its first review step, step 3.
+// plannedReviewRoundOne is entersRoundOne on a run with plan rows: LEGION-208 in testing on the
+// owner's plan `implementer tester reviewer` with task a running at step 2 (testing, standsInOn),
+// with its pull request at headOne (seedReviewHead), and the tester's pass that takes it into its
+// first review step, step 3.
 func plannedReviewRoundOne(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	standsIn(t, pool, phase.Testing, "testing")
-	seedStepsPlan(t, pool, "LEGION-208", 1, "implementer", "tester", "reviewer")
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+	standsInOn(t, pool, phase.Testing, "testing", func() {
+		seedStepsPlan(t, pool, "LEGION-208", 1, "implementer", "tester", "reviewer")
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		})
 	})
+	seedReviewHead(t, pool, headOne, "green", "ci")
 	engine, apply := entersRoundOne(t, pool)
 	assertWalksAt(t, pool, engine, "LEGION-208", phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 	return pool, engine, apply

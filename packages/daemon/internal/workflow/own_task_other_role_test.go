@@ -45,7 +45,8 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 // confirmed conflicting with main. Where ask is given, the record of each holds it, made of its own
 // head; where it is nil, the record of each holds the notice of its conflict (otherRoleNotice). The
 // phases row of each step of b up to at names its role's claim, as b's entries wrote them, and
-// each such step ran under that claim, the step at at open and the earlier one ended.
+// each such step ran under that claim, the step at at open and the earlier one ended; the copy of
+// where the issue stands is where those rows put it (standAsRows).
 func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -69,6 +70,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, claim.Agent(role)), StepTask: "b", StepPlace: i + 1, Entry: 1})
 		seedRun(t, pool, root.Key, root.Generation, "b", i+1, agentClaim(t, root.Key, claim.Agent(role)), i+1 == step)
 	}
+	standAsRows(t, pool, root.Key)
 	for _, row := range []struct {
 		number       int
 		branch, head string
@@ -94,7 +96,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 // delivered at launch 1, as otherRoleIssue seeds it on each pull request.
 func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictNoticeState {
 	t.Helper()
-	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(RoleFor(at))),
+	return record.ConflictNoticeState{Head: head, Generation: 1, Phase: at, Owner: agentClaim(t, "LEGION-208", claim.Agent(record.TodaysRole(at))),
 		Delivered: true, SentLaunch: 1}
 }
 
@@ -320,6 +322,7 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b",
 		StepPlace: 1, Entry: 1})
 	seedRun(t, pool, root.Key, root.Generation, "b", 1, agentClaim(t, root.Key, "reviewer"), true)
+	standAsRows(t, pool, root.Key)
 	apply := applyFacts(t, pool, engine)
 
 	mustTake(t, "the failure of b's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))

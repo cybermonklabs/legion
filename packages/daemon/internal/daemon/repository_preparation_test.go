@@ -757,8 +757,9 @@ func TestThePerIssueReadLooksUpARepositoryOnlyARecordNames(t *testing.T) {
 	w, _, _, _ := preparationRig(t, &installations{})
 	w.tokens, w.githubAPI = roleTokens{}, github
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-951", Tree: "LEGION-951", Project: "LEGION", Title: "on a repository no other record names",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
+		_, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: "LEGION-951", Tree: "LEGION-951", Project: "LEGION", Title: "on a repository no other record names",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed}, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

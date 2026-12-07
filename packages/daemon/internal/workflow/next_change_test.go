@@ -269,13 +269,13 @@ func TestAReportNamingACheckAnEndedChangeAnsweredIsADefectOfItsOwn(t *testing.T)
 	}
 }
 
-// changeMerges stands issue's open change in merging on pull request number at head, its merger
-// done, and merges it at merge.
+// changeMerges stands issue's open change in merging (seedAt) on pull request number at head, its
+// merger done, and merges it at merge.
 func (r *waitRig) changeMerges(key string, number int, merge, head string) {
 	r.t.Helper()
 	issue := r.issue(key)
 	issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
-	seedIssue(r.t, r.pool, issue)
+	seedAt(r.t, r.pool, issue, phase.Merging)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: "change-merger", HandoffCommit: head})
 	r.pullRequestMerges(key, number, merge, head)
 }
@@ -289,12 +289,12 @@ func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) 
 	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: number, MergeSHA: merge, HeadSHA: head, MergedAt: r.now})
 }
 
-// standIn stands issue's record in at with status, everything else as it was.
+// standIn stands issue's record in at (seedAt) with status, everything else as it was.
 func (r *waitRig) standIn(key string, at phase.Phase, status string) {
 	r.t.Helper()
 	issue := r.issue(key)
 	issue.Phase, issue.Status = at, status
-	seedIssue(r.t, r.pool, issue)
+	seedAt(r.t, r.pool, issue, at)
 }
 
 // mergedChild is a rig whose root works in implementing and whose child merged and waits in
@@ -1260,11 +1260,10 @@ func TestAChangeHeldForItsChildrenEndsWithNoPullRequest(t *testing.T) {
 	mergedRoot(t, rig)
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
-	if _, err := rig.pool.Exec(t.Context(), `update issues set phase = 'awaiting_children', children_wait_start = 'planning',
-		children_wait_task = 'T1', children_wait_reason = 'children', children_wait_since = now(),
-		children_wait_children = array['LEGION-999'] where key = $1`, waitRoot); err != nil {
-		t.Fatalf("hold %s's change for its children: %v", waitRoot, err)
-	}
+	held := rig.issue(waitRoot)
+	held.Phase = phase.AwaitingChildren
+	held.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "T1", Reason: "children", Since: rig.now, Children: []string{"LEGION-999"}})
+	seedAt(t, rig.pool, held, phase.AwaitingChildren)
 
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 

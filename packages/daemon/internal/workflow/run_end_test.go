@@ -34,7 +34,7 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 		key := fmt.Sprintf("LEGION-%d", 400+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
 			Title: name, Phase: row.From, Generation: 1, Status: PhaseStatus(row.From), Rank: "U", LastDispatchSeq: 1}
-		seedIssue(t, pool, issue)
+		seedAt(t, pool, issue, row.From)
 		seedTreeLifecycle(t, pool, key)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 400 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
@@ -104,7 +104,7 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 		key, child := fmt.Sprintf("LEGION-%d", 600+i), fmt.Sprintf("LEGION-%d", 900+i)
 		issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
 			Title: name, Phase: row.From, Generation: 1, Status: PhaseStatus(row.From), Rank: "U", LastDispatchSeq: 1}
-		seedIssue(t, pool, issue)
+		seedAt(t, pool, issue, row.From)
 		seedTreeLifecycle(t, pool, key)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 600 + i,
 			Branch: "legion/" + key, HeadSHA: "head", Failing: []string{}})
@@ -154,7 +154,7 @@ func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Reviewing)
 	root.Generation = 2
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, phase.Reviewing)
 	engine := stepEngine(nil)
 	mergingChild(t, pool, engine)
 	apply := applyFacts(t, pool, engine)

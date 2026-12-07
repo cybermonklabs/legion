@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
@@ -207,7 +208,7 @@ func populatedRecord(s *seeding) {
 
 	// LEGION-240: a root whose owner's plan `implementer checker` moved on to the checker's step, a
 	// role the deployment defines, which the phase alone does not name (record.Issue.ObservedStepRole, read
-	// from the plan rows below). It holds a slot and is at work, and no claim of the checker exists
+	// from the open run of that step below). It holds a slot and is at work, and no claim of the checker exists
 	// yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)
 	// LEGION-241: the same plan at the same step, held from it when its architect escalated the
@@ -216,6 +217,36 @@ func populatedRecord(s *seeding) {
 	// stays its worker, keyed by the role of the deployment (populatedClaims).
 	stepHeld := issue("LEGION-241", "LEGION-241", phase.Held, "in_progress", "acme/widgets", 1, 17)
 	stepHeld.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
+
+	// LEGION-240's and LEGION-241's architects gave the owner's plan `implementer checker`, the
+	// checker a step of the type testing (workflow's planGiven, record.Store.PutPlan), before each
+	// issue's record below stands on it: each task moved on to the checker's step 2 when its
+	// implementer completed (workflow's moveTask), which the seed of the record writes
+	// (seedIssueAt), and the workflow's write of the issue after that move records the step role the
+	// state route serves (record.Issue.ObservedStepRole), read from the step's open run.
+	for _, key := range []string{"LEGION-240", "LEGION-241"} {
+		s.in(key+"'s plan", func(ctx context.Context, tx pgx.Tx) error {
+			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: populatedStepPlans[key], Source: record.PlanSourceOwner,
+				GivenBy: s.token("LEGION", key, claim.RoleArchitect), GivenAt: at(22, 7, 40, 0)}
+			task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget, then check it.", State: record.TaskWaiting}
+			return s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, populatedStepSteps(key))
+		})
+	}
+	// The run each working issue's task stands in at its phase, which the start of its role opened
+	// with the entry that start raised, the entry the role's phases row names (populatedClaims): the
+	// state serves it as the issue's `phaseEntry` (projection's Project, record.Run.Entry). The
+	// seed of each record below keeps the open run of the place it stands the task at, and opens
+	// each run it writes itself with no entry (recordtest.SeedAt).
+	for _, run := range []populatedRun{
+		{key: "LEGION-208", generation: 3, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 4, started: at(22, 8, 58, 14)},
+		{key: "LEGION-211", generation: 2, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 2, started: at(21, 9, 18, 0)},
+		{key: "LEGION-218", generation: 1, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 1, started: at(22, 8, 58, 40)},
+		{key: "LEGION-219", generation: 3, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Reviewing, entry: 2, started: at(20, 14, 5, 33)},
+		{key: "LEGION-220", generation: 1, task: plan.DefaultTask, steps: record.TodaysSteps, stands: phase.Implementing, entry: 1, started: at(22, 8, 20, 5)},
+		{key: "LEGION-240", generation: 1, task: "a", steps: populatedStepSteps("LEGION-240"), stands: phase.Step, entry: 1, started: at(22, 8, 36, 9)},
+	} {
+		run.open(s)
+	}
 
 	s.putRecorded(
 		recorded{merged, mirror("LEGION-207", "done", 3, ""), at(22, 8, 40, 12)},
@@ -393,47 +424,27 @@ func populatedRecord(s *seeding) {
 			LastWakeKind: "issue.deployed", LastWakeDetail: "run 38230245571 completed 2126-09-22T09:10:44Z", LastWakeAt: new(at(22, 9, 10, 51)),
 		})
 	})
-	// LEGION-208's run walks the project's default steps (workflow's defaultRows,
-	// record.Store.PutPlan), and its implementer counts its returns on the plan's one task
-	// (workflow's recordPass, record.Store.PutReturnCounts): three passes, two of them ended by a
-	// review that requested changes, each pair of the moves back that made them.
-	s.in("LEGION-208's plan", func(ctx context.Context, tx pgx.Tx) error {
-		version := record.PlanVersion{Issue: "LEGION-208", Generation: 3, Source: record.PlanSourceDefault, GivenAt: at(21, 18, 42, 11)}
-		task := record.PlanTask{Issue: "LEGION-208", Generation: 3, Task: "default", BlockText: "The project's default steps.",
-			StepsByDefault: true, State: record.TaskWaiting}
-		if err := s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, nil); err != nil {
-			return err
-		}
-		return s.records.PutReturnCounts(ctx, tx, "LEGION-208", 3, "default", record.ReturnCounts{
-			Pass: 3, Rounds: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1},
-		})
-	})
-	// LEGION-240's and LEGION-241's architects gave the owner's plan `implementer checker`, the
-	// checker a step of the type testing (workflow's planGiven, record.Store.PutPlan), and each task
-	// moved on to the checker's step 2 when its implementer completed (workflow's moveTask,
-	// record.Store.MoveTask). The workflow writes the issue after the move in the same transaction,
-	// and that write records the step role the state route serves (record.Issue.ObservedStepRole),
-	// so the seed writes each issue again after its move.
-	for _, key := range []string{"LEGION-240", "LEGION-241"} {
-		s.in(key+"'s plan", func(ctx context.Context, tx pgx.Tx) error {
-			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: populatedStepPlans[key], Source: record.PlanSourceOwner,
-				GivenBy: s.token("LEGION", key, claim.RoleArchitect), GivenAt: at(22, 7, 40, 0)}
-			task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget, then check it.", State: record.TaskWaiting}
-			steps := []record.PlanStep{
-				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
-				{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(populatedChecker), Type: "testing"},
-			}
-			if err := s.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-				return err
-			}
-			if err := s.records.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-				return err
-			}
-			issue, err := s.records.Issue(ctx, tx, key)
-			if err != nil {
-				return err
-			}
-			return s.records.PutIssue(ctx, tx, *issue)
+	// Each run with plan rows counts its implementer's returns on the plan's one task (workflow's
+	// recordPass, record.Store.PutReturnCounts), which the state serves as the implementer's counts
+	// (projection's Project): the runs of the default steps the seed of each record wrote
+	// (workflow's defaultRows, recordtest.SeedAt). LEGION-208 made three passes, two of them ended by
+	// a review that requested changes, each pair of the moves back that made them; LEGION-210's one
+	// pass ended in its round; LEGION-211's work was sent back once in LEGION-200's tree;
+	// LEGION-218's implementer passed once; and LEGION-219's twice, the first sent back by its
+	// review.
+	for _, counted := range []struct {
+		key        string
+		generation uint64
+		counts     record.ReturnCounts
+	}{
+		{"LEGION-208", 3, record.ReturnCounts{Pass: 3, Rounds: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1}}},
+		{"LEGION-210", 1, record.ReturnCounts{Pass: 1, Rounds: 1}},
+		{"LEGION-211", 2, record.ReturnCounts{Rounds: 1}},
+		{"LEGION-218", 1, record.ReturnCounts{Pass: 1}},
+		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
+	} {
+		s.in(counted.key+"'s implementer counts", func(ctx context.Context, tx pgx.Tx) error {
+			return s.records.PutReturnCounts(ctx, tx, counted.key, counted.generation, plan.DefaultTask, counted.counts)
 		})
 	}
 }
@@ -446,6 +457,55 @@ const populatedChecker claim.Role = "checker"
 var populatedStepPlans = map[string]string{
 	"LEGION-240": "5e7a9c12-3b4d-4f68-a0c2-9d1e3f5b7a84",
 	"LEGION-241": "b3d5f7a9-1c2e-4d46-8f80-6a2c4e6b8d03",
+}
+
+// populatedStepSteps is the steps of the owner's plan of key, one of LEGION-240 and LEGION-241,
+// `implementer checker`, the checker a step of the type testing.
+func populatedStepSteps(key string) []record.PlanStep {
+	return []record.PlanStep{
+		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
+		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: string(populatedChecker), Type: "testing"},
+	}
+}
+
+// populatedRun is the open run of the task task of key at generation, standing at the place its
+// line (steps, and the retro and the merge of a task that merges) holds for stands, as the start
+// that raised entry opened it at started (populatedRecord).
+type populatedRun struct {
+	key        string
+	generation uint64
+	task       string
+	steps      []record.PlanStep
+	stands     phase.Phase
+	entry      int64
+	started    time.Time
+}
+
+// open writes run as the start of its place writes it (record.Store.StartRun, workflow's
+// startStep): under the claim of the role that works the place (record.PlaceRole), with the entry
+// the start raised and the start record the workflow keeps, whose id is the workflow's own
+// (workflow.StepID).
+func (run populatedRun) open(s *seeding) {
+	s.t.Helper()
+	place, ok := record.PlaceOn(record.Line(run.steps, true), run.stands)
+	if !ok {
+		s.t.Fatalf("seed the run of %s: the line of its task %s holds no place of %s", run.key, run.task, run.stands)
+	}
+	step, _ := record.StepAt(run.steps, place)
+	role := record.PlaceRole(place.Kind, step)
+	token := s.token("LEGION", run.key, role)
+	at := place.StepPlace(run.task)
+	started := run.started
+	s.in("the open run of "+run.key+" in "+string(run.stands), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := s.records.StartRun(ctx, tx, run.key, at, record.RunStart{Claim: token, Generation: run.generation, StartedAt: started,
+			Entry: record.RunEntry{Entry: run.entry},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(run.key, run.generation, at, ref.Starts()), Task: run.task, Step: place.Position,
+					Kind: place.Kind, Role: string(role), Type: string(step.Type), Agent: string(token), Generation: run.generation,
+					StartedAt: &started}
+			}})
+		return err
+	})
 }
 
 // populatedClaims writes the populated record's phases rows and claims, and the capability report
@@ -477,21 +537,22 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// stands now, and nothing queued a start of one, so the stall reading's second arm holds
 		// (admit/architect_stall.go's architectClaimUnreachable).
 		{Issue: "LEGION-210", Role: claim.RoleArchitect, Entry: 1, EntryRaisedAt: at(21, 19, 5, 26)},
-		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer), Pass: 1, Rounds: 1},
+		// LEGION-210's, LEGION-211's, LEGION-218's and LEGION-219's implementers count their returns
+		// on their runs' tasks (populatedRecord), as LEGION-208's does, so their rows hold none.
+		{Issue: "LEGION-210", Role: claim.RoleImplementer, Claim: token("LEGION-210", claim.RoleImplementer)},
 		// The transition that sent LEGION-211's work back raised its implementer's row to entry 2;
 		// its claim was given entry 1.
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer), Rounds: 1, Entry: 2},
+		{Issue: "LEGION-211", Role: claim.RoleImplementer, Claim: token("LEGION-211", claim.RoleImplementer), Entry: 2},
 		// LEGION-220's own architect was started on its entry when the child's first phase began,
 		// and its implementer holds the work of implementing's entry.
 		{Issue: "LEGION-220", Role: claim.RoleArchitect, Claim: token("LEGION-220", claim.RoleArchitect), Entry: 1, EntryRaisedAt: at(22, 7, 52, 18)},
 		{Issue: "LEGION-220", Role: claim.RoleImplementer, Claim: token("LEGION-220", claim.RoleImplementer), Entry: 1, EntryRaisedAt: at(22, 8, 20, 5)},
 		{Issue: "LEGION-218", Role: claim.RoleImplementer, Claim: token("LEGION-218", claim.RoleImplementer),
-			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063", Pass: 1},
+			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"},
 		{Issue: "LEGION-218", Role: claim.RoleReviewer, Claim: token("LEGION-218", claim.RoleReviewer), Pass: 1, Entry: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"}},
 		{Issue: "LEGION-219", Role: claim.RoleImplementer, Claim: token("LEGION-219", claim.RoleImplementer),
-			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", Pass: 2, Rounds: 1,
-			BackwardMoves: map[string]int{"reviewing-implementing": 1}},
+			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		// The architect and the reviewer were told of the stuck round (workflow's
 		// tellStuckMergeState), which the decision's two marks record.
 		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1, Entry: 2,

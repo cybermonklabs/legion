@@ -60,19 +60,19 @@ func newRetroRig(t *testing.T) *retroRig {
 // at moves the rig's clock to d past retroOpened.
 func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }
 
-// root seeds the tree's root LEGION-208 standing at at, generation 1, its open pull request #42 and
-// its tree lifecycle under the workflow (stepRoot).
+// root seeds the tree's root LEGION-208 standing at at (seedAt), generation 1, its open pull
+// request #42 and its tree lifecycle under the workflow (stepRoot).
 func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	t.Helper()
-	stepRoot(t, r.pool, at)
+	seedAt(t, r.pool, stepRoot(t, r.pool, at), at)
 }
 
-// member seeds key, a member of LEGION-208's tree beneath parent, standing at at, generation 3,
-// titled by its key, and its open pull request numbered pr (none for 0).
+// member seeds key, a member of LEGION-208's tree beneath parent, standing at at (seedAt),
+// generation 3, titled by its key, and its open pull request numbered pr (none for 0).
 func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {
 	t.Helper()
-	seedIssue(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: key, Parent: &parent, Phase: at, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1})
+	seedAt(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: key, Parent: &parent, Phase: at, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, at)
 	if pr != 0 {
 		seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pr,
 			Branch: "legion/" + key, HeadSHA: "head-" + key, Failing: []string{}})
@@ -195,7 +195,8 @@ func (r *retroRig) expireLinger(t *testing.T) {
 
 // readmits is admission's re-admission of key at a person's todo, in the order admit's readmit
 // takes it, in the fact of the todo: the record of key's next generation is written first, a root
-// of its own at admitted and todo with no linger (a child moves out of its tree into the tree its
+// of its own at admitted (its own state, record.IssueAdmitted, on a generation with no plan rows)
+// and todo with no linger (a child moves out of its tree into the tree its
 // own key names, recording the tree it left), and key's open retro after its close then ends
 // (EndOpenRetro), whose step row's end the fact's settle writes. The rest of readmit — the old
 // tree's suspends of a child's roles, the carry of a child's run, the clear of the tree's facts —
@@ -212,7 +213,7 @@ func (r *retroRig) readmits(t *testing.T, key string) {
 			readmitted.HandedOverFrom, readmitted.TakenBack = readmitted.Tree, false
 		}
 		readmitted.Tree, readmitted.HandedOver, readmitted.Ancestry = key, true, nil
-		readmitted.Phase, readmitted.Hold, readmitted.Awaiting, readmitted.ChildrenWait = phase.Admitted, nil, nil, nil
+		readmitted.OwnState, readmitted.Awaiting, readmitted.ChildrenWait = record.IssueAdmitted, nil, nil
 		readmitted.Generation++
 		readmitted.Status, readmitted.DispatchStatus, readmitted.LingerUntil = "todo", "todo", nil
 		if err := r.engine.WriteIssue(ctx, tx, readmitted); err != nil {

@@ -715,8 +715,8 @@ const phaseStepKeyMigration = "_phase_step_key.up.sql"
 // the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
 // its step 5 names that architect, with the session its claim holds and the model that answered it
 // last. The child stands in reviewing under the walk's root, on a pull request of its own; a
-// person's approval moves it to accepting. It holds no plan rows, so it walks today's line, and its
-// sign-off moves it into its retro.
+// person's approval moves it to accepting. It walks the default steps the seed of its record wrote
+// (seedIssueAt), today's line, and its sign-off moves it into its retro.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
@@ -772,7 +772,7 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		child := r.childInAccepting()
 		if into := r.signOff(child); into != phase.Retro {
-			t.Fatalf("the sign-off of %s, which holds no plan rows, moved it into %s, want retro", child, into)
+			t.Fatalf("the sign-off of %s, which walks the default steps, moved it into %s, want retro", child, into)
 		}
 		acceptance(r, child, r.tokenOf(child, claim.RoleArchitect), "", "")
 	})

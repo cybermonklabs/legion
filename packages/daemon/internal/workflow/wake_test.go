@@ -28,9 +28,10 @@ var wakeAt = time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 
 const wakeIssueGeneration = 7
 
-// wakeRig is a released pod the tests wake: a root LEGION-208 implementing at generation 7, its
-// pull request sjawhar/legion#42 open at head1, and its implementer and architect claims both
-// suspended with the source `released`, which is the state a release leaves a pod in.
+// wakeRig is a released pod the tests wake: a root LEGION-208 implementing at generation 7 on
+// today's default plan (seedAt), its pull request sjawhar/legion#42 open at head1, and its
+// implementer and architect claims both suspended with the source `released`, which is the state a
+// release leaves a pod in.
 type wakeRig struct {
 	pool   *pgxpool.Pool
 	engine *Engine
@@ -40,16 +41,32 @@ type wakeRig struct {
 	clock *checkClock
 }
 
+// newWakeRig is the rig, its issue implementing on today's default plan (seedAt).
 func newWakeRig(t *testing.T) wakeRig {
+	t.Helper()
+	return newWakeRigOn(t, nil)
+}
+
+// newWakeRigOn is newWakeRig on the plan rows ownPlan writes once the issue is recorded, for a test
+// of a plan of its own: ownPlan writes those rows and the copy of where they put the issue
+// (standAsRows, or seedAt over them). With no ownPlan the issue stands at implementing on today's
+// default plan (seedAt).
+func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 	t.Helper()
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: wakeAt}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Pods: wakePods(t, pool), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)))
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: wakeIssueGeneration,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	if ownPlan == nil {
+		seedAt(t, pool, issue, phase.Implementing)
+	} else {
+		seedIssue(t, pool, issue)
+		ownPlan(pool)
+	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}})
 	seedReleasedClaim(t, pool, claim.RoleImplementer, "session-implementer")
@@ -742,8 +759,9 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 // arms a backstop for, which workers a CI settlement wakes, and which live claim has a phase
 // reminder armed in it — and it answers none for a phase the architect works, none for a phase no
 // role works, and at step the role the plan names for the running step. Admitted and accepting
-// are the two the architect works (phase.RoleFor); a settlement of an issue in accepting wakes the
-// architect that owns its acceptance (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
+// are the two the architect works (its own at admitted, and the owner's acceptance, record.PlaceRole);
+// a settlement of an issue in accepting wakes the architect that owns its acceptance
+// (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -797,7 +815,7 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 			issue.Key, issue.Tree, issue.Project, issue.Title = "LEGION-208", "LEGION-208", "LEGION", "root"
 			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
 			issue.Generation, issue.Rank, issue.LastDispatchSeq = wakeIssueGeneration, "U", 2
-			seedIssue(t, rig.pool, issue)
+			seedAt(t, rig.pool, issue, issue.Phase)
 			token := wakeToken(t, claim.RoleImplementer)
 			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "report-1"})
 			rig.apply("agent-message", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-2"})
@@ -1028,12 +1046,11 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 }
 
 // setWakeIssuePhase moves the rig's issue to p, whose role a settlement wakes: the phase's worker,
-// or in accepting the architect that owns the acceptance.
+// or in accepting the architect that owns the acceptance. Its task moves to p's place on today's
+// default plan, as the work coming round to it would (seedAt).
 func setWakeIssuePhase(t *testing.T, pool *pgxpool.Pool, p phase.Phase) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `update issues set phase = $1 where key = 'LEGION-208'`, string(p)); err != nil {
-		t.Fatalf("set the issue's phase to %s: %v", p, err)
-	}
+	seedAt(t, pool, *issueRecord(t, pool, "LEGION-208"), p)
 }
 
 // roleMessageTokens is the role topic of every role message queued, in the order they were.
@@ -1124,9 +1141,9 @@ func TestAWakeOfARootsArchitectWhoseStartIsQueuedAtTheTreesRunTakesNothing(t *te
 			t.Parallel()
 			rig := newWakeRig(t)
 			ctx := context.Background()
-			if _, err := rig.pool.Exec(ctx, `update issues set generation = $2 where key = $1`, "LEGION-208", wakeIssueGeneration+1); err != nil {
-				t.Fatalf("move the root's generation on: %v", err)
-			}
+			moved := issueRecord(t, rig.pool, "LEGION-208")
+			moved.Generation = wakeIssueGeneration + 1
+			seedAt(t, rig.pool, *moved, phase.Implementing)
 			root := record.Issue{Key: "LEGION-208"}
 			var generation, treeGeneration int64
 			if err := rig.pool.QueryRow(ctx, `select tree, generation, tree_generation from issues where key = 'LEGION-208'`).Scan(

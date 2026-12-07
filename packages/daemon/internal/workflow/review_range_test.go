@@ -565,8 +565,8 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Run("the retry of a held reviewing phase", func(t *testing.T) {
 		pool, _, apply := reviewRoundTwo(t)
 		held := issueRecord(t, pool, "LEGION-208")
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Reviewing}
-		seedIssue(t, pool, *held)
+		held.Hold = &record.Hold{From: phase.Reviewing}
+		seedAt(t, pool, *held, phase.Held)
 		outboxRan(t, pool)
 		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
 		task := onlyReviewerStart(t, pool).Task
@@ -623,12 +623,13 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		pool, engine, _ := reviewRoundTwo(t)
 		before := reviewerRow(t, pool)
 		// The carried orphan's re-admission raises its generation and keeps its phase and its rows.
-		// This stands in for admission's re-admission, which this package cannot drive; admit's
+		// This stands in for admission's re-admission, which this package cannot drive: the new
+		// generation stands at reviewing (seedAt). Admit's
 		// TestAHandedOverChildCarriesItsPhaseGateAndPullRequest drives the real hand-over, its
 		// reviewing case holding a reviewed commit.
 		carried := issueRecord(t, pool, "LEGION-208")
 		carried.Generation++
-		seedIssue(t, pool, *carried)
+		seedAt(t, pool, *carried, phase.Reviewing)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.startPromotedOn(ctx, tx, *carried, claim.RoleReviewer)
 		})
@@ -639,13 +640,13 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	})
 }
 
-// liveRootOf seeds key as a root whose tree runs, implementing, holding the admission slot of
-// index, which a child of these tests stands under.
+// liveRootOf seeds key as a root whose tree runs, implementing (seedAt), holding the admission
+// slot of index, which a child of these tests stands under.
 func liveRootOf(t *testing.T, pool *pgxpool.Pool, key string, index int) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION",
 		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "T", LastDispatchSeq: 1}
-	seedIssue(t, pool, root)
+	seedAt(t, pool, root, phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: key, Index: index})
 	return root
 }
@@ -658,8 +659,8 @@ func reviewedChild(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fa
 	seedReviewOf(t, pool, headOne, "green")
 	liveRootOf(t, pool, "LEGION-207", 0)
 	parent := "LEGION-207"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent,
-		Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent,
+		Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}, phase.Testing)
 	engine, apply := entersRoundOne(t, pool)
 	reviewedTwice(t, apply, pool)
 	return pool, engine, apply
@@ -674,8 +675,8 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	if issue.Generation != 2 || issue.Phase != phase.Admitted {
 		t.Fatalf("LEGION-208 is at generation %d in %s, want admitted at generation 2", issue.Generation, issue.Phase)
 	}
-	issue.Phase, issue.Status = phase.Testing, "testing"
-	seedIssue(t, pool, *issue)
+	issue.Status = "testing"
+	seedAt(t, pool, *issue, phase.Testing)
 	apply("generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-9", HandoffVersion: 9})
 	if got := issuePhase(t, pool); got != phase.Reviewing {

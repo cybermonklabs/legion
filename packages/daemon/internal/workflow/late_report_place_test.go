@@ -49,13 +49,14 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 	stopped := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-	// The step a stop ended is no running step, so its role is read as the stop's (StoppedStepRole).
+	// The step a stop ended is no running step, so its role is read as the stop's of task a
+	// (StoppedStepRole).
 	stoppedRole := func(held record.Issue) claim.Role {
 		t.Helper()
 		var role claim.Role
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			role, err = StoppedStepRole(ctx, engine.store, tx, held)
+			role, err = StoppedStepRole(ctx, engine.store, tx, held, "a")
 			return err
 		})
 		return role
