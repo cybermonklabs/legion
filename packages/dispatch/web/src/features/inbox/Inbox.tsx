@@ -157,7 +157,7 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { PaneDivider, usePaneWidth } from "./PaneDivider";
+import { PANE_DIVIDER_BOX, PaneDivider, usePaneWidth } from "./PaneDivider";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { type PlacedRow, usePaneSelection } from "./pane-selection";
@@ -3559,7 +3559,24 @@ function InboxBody({
   // above hands the selection on - and a root that changed shape there would have React
   // unmount the whole list, taking the keyboard's focus, the bulk bar and every row's state
   // with it and mounting a fresh one a commit later.
-  const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
+  //
+  // Nor does the list change width as the column takes its row. Beside a list that draws its
+  // rows (`drawsRows`), the list keeps its own track while the column waits for its row: until
+  // the selection settles, which takes no row before every read the list draws from has landed
+  // (`usePaneSelection`'s `rowsReady`), and for the one commit in which the selected row has
+  // left the bands. A reader's press can end that wait: a pointerdown in the list lets in the
+  // thread rows' read the motion hold was keeping out (`motion-hold.ts`). Had the list spread
+  // across the whole grid until then, it would narrow to its share as the column took its row,
+  // every row would move sideways under the pointer, and the press would land in the column
+  // rather than on the row the reader aimed at (INFRA-7716). With the track kept, a press in
+  // flight lands where the reader saw the row. An empty list has no row to press and none to
+  // select, so it takes the whole grid, unless the column is keeping a question for an unsent
+  // answer.
+  const page = (
+    listColumn: ReactNode,
+    subject: InboxListRow | undefined,
+    drawsRows: boolean
+  ): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
     // The row's reading pane: the same one beside the list and in the reading view. Its head's
     // approval chip tells this list of a review from its press (`reviewedHere`).
@@ -3609,9 +3626,19 @@ function InboxBody({
                 not to draw a second header. */}
             {notices}
             {mode === "columns" ? (
-              // The two columns are a grid of two fractions, so the share the reader dragged the
-              // divider to is exactly the share the pane takes, at any width; the divider is the
-              // column between them and takes its own.
+              // The list, the divider and the column are a grid of two fractions with the
+              // divider's own track between them, so the share the reader dragged the divider to
+              // is exactly the share the pane takes, at any width.
+              //
+              // The three tracks stand whenever the list draws rows, the column's row shown or
+              // not yet, as the comment above `page` says. While the column has no row, the
+              // divider's track holds a box of the divider's own size (`PANE_DIVIDER_BOX`) and the
+              // pane's track stays empty, so the list's track is as wide as it will be once the
+              // column takes its row. That box is inert, not the divider: with no pane to resize,
+              // the divider would be a Tab stop that does nothing and would name in
+              // `aria-controls` a pane that is not there. The pane's wrapper is still drawn only
+              // with a row to show, since its unmount is how the Escape record goes with the
+              // column (`holdPane`).
               //
               // One row, `minmax(0, 1fr)`: an implicit `auto` row is as tall as the taller
               // column, so a long document in the pane would make the row - and with it both
@@ -3623,14 +3650,18 @@ function InboxBody({
                 ref={columnsRef}
                 style={{
                   gridTemplateColumns:
-                    subject === undefined
+                    subject === undefined && !drawsRows
                       ? "minmax(0, 1fr)"
                       : `minmax(0, ${1 - paneWidth}fr) auto minmax(0, ${paneWidth}fr)`,
                   gridTemplateRows: "minmax(0, 1fr)",
                 }}
               >
                 {listColumn}
-                {subject === undefined ? null : (
+                {subject === undefined ? (
+                  drawsRows ? (
+                    <div aria-hidden="true" className={PANE_DIVIDER_BOX} />
+                  ) : null
+                ) : (
                   <>
                     <PaneDivider
                       columns={columnsRef}
@@ -3729,7 +3760,7 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject)}
+        {page(empty, emptySubject, false)}
       </>
     );
   }
@@ -3969,7 +4000,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      {page(list, selectedRow)}
+      {page(list, selectedRow, true)}
     </>
   );
 }

@@ -31,6 +31,13 @@ const MAX_PANE_WIDTH = 0.8;
  *  the 1280 px the pane appears from, which is the margin resizer's own step. */
 const PANE_WIDTH_STEP = 0.02;
 
+/** The room the line takes between the two columns: its margins and its width. The Inbox holds
+ *  this same box in the line's place while the column has no row yet (`Inbox.tsx`), so the list's
+ *  column is as wide before the line is drawn as after it. The line's own border is inside this
+ *  width, not added to it: preflight sizes every box by its border (`box-sizing: border-box`), so
+ *  an element with these classes and no border takes exactly the room the line takes. */
+export const PANE_DIVIDER_BOX = "mx-3 h-full w-0.5 shrink-0";
+
 export function clampPaneWidth(width: number): number {
   if (!Number.isFinite(width)) return DEFAULT_PANE_WIDTH;
   return Math.min(Math.max(width, MIN_PANE_WIDTH), MAX_PANE_WIDTH);
@@ -67,7 +74,7 @@ export function PaneDivider({ columns, onWidthChange, width }: PaneDividerProps)
       aria-valuemax={Math.round(MAX_PANE_WIDTH * 100)}
       aria-valuemin={Math.round(MIN_PANE_WIDTH * 100)}
       aria-valuenow={Math.round(width * 100)}
-      className={`mx-3 h-full w-0.5 shrink-0 cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`${PANE_DIVIDER_BOX} cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       data-testid="inbox-pane-divider"
       onDoubleClick={() => setWidth(DEFAULT_PANE_WIDTH)}
       onKeyDown={(event) => {
