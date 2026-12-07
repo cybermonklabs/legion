@@ -120,6 +120,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/asks", class: noVersion, handler: "(*server).listIssueAsks"},
 	{route: "GET /api/v1/issues/{key}/collaborators", class: noVersion, handler: "(*server).getIssueCollaborators"},
 	{route: "GET /api/v1/issues/{key}/comments", class: noVersion, handler: "(*server).listComments"},
+	// issueConstraintsQuery reads graph_tuples and graph_nodes (and artifacts through the constraint predicate's StaleSQL); requireIssueExists reads issues.
+	{route: "GET /api/v1/issues/{key}/constraints", class: noVersion, handler: "(*server).listIssueConstraints"},
 	{route: "GET /api/v1/issues/{key}/coverage", class: noVersion, handler: "(*server).getIssueCoverage"},
 	{route: "GET /api/v1/issues/{key}/decisions", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getIssueDecisions"},
 	{route: "GET /api/v1/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEvents"},
@@ -129,6 +131,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/legion", class: noVersion, handler: "(*server).getLegionIssue"},
 	{route: "GET /api/v1/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessages"},
 	{route: "GET /api/v1/issues/{key}/messages/{id}", class: noVersion, handler: "(*server).getMessage"},
+	// Calls refs.ExcerptedNodes -> resolveNodes -> loadArtifactNodes/loadBlockNodes/loadAskNodes (v.authors, v.created_at) and loadReasoningNodes -> pinnedParentSQL (max(v.number)); a block's excerpt is document_blocks.excerpt.
+	{route: "GET /api/v1/issues/{key}/proposed", class: versionMetadata, handler: "(*server).listIssueProposed"},
 	// Handler calls issueReferenceMembers -> loadArtifactsByRefKey (named columns, versionColumns/versions.SizeOf) and returns member versions' sizes.
 	{route: "GET /api/v1/issues/{key}/references", class: returnsVersionText, handler: "(*server).getIssueReferences"},
 	{route: "GET /api/v1/issues/{key}/results", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listCheckResults"},
@@ -137,6 +141,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/issues/{key}/subscribers", class: noVersion, handler: "(*server).listIssueSubscribers"},
 	// Reads max(v.number) via summaryLatestVersion.
 	{route: "GET /api/v1/issues/{key}/summary", class: versionMetadata, handler: "(*server).getIssueSummary"},
+	// readLenses calls refs.Node -> resolveNodes (v.authors, v.created_at), refs.PinnedParent (max(v.number)) and, for a pinned block, refs.BlockTextAt (the version's existence; block text from document_block_texts, not returned) and RemovedBlockNode (v.authors, v.created_at).
+	{route: "GET /api/v1/lenses", class: versionMetadata, handler: "(*server).listLenses"},
 	{route: "GET /api/v1/limits", class: noVersion, handler: "(*server).getLimits"},
 	{route: "GET /api/v1/machine-logins", class: noVersion, handler: "(*server).listMachineLogins"},
 	{route: "GET /api/v1/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokens"},
@@ -222,7 +228,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/asks/{id}", class: noVersion, handler: "(*server).getAskV2"},
 	// Calls refs.Node("artifact") and refs.BlockLinks -> resolveNodes -> loadArtifactNodes/loadBlockNodes (v.authors, v.created_at).
 	{route: "GET /api/v2/block-links", class: versionMetadata, handler: "(*server).getBlockLinksV2"},
-	{route: "GET /api/v2/block-schema", class: noVersion, handler: "(*server).getBlockSchema"},
+	// getBlockSchemaBytes writes the pre-rendered pmdoc.SchemaJSON bytes and reads no table.
+	{route: "GET /api/v2/block-schema", class: noVersion, handler: "(*server).getBlockSchemaBytes"},
 	{route: "GET /api/v2/broadcasts", class: noVersion, handler: "(*server).listBroadcastsV2"},
 	{route: "GET /api/v2/broadcasts/{id}", class: noVersion, handler: "(*server).getBroadcast"},
 	{route: "GET /api/v2/ci-reconcile-passes", class: noVersion, handler: "(*server).listCIReconcilePassesV2"},
