@@ -709,6 +709,7 @@ describe("every committed recording answers the display tree of every stored tex
       "BroadcastCreated.body",
       "BroadcastRead.body",
       "BroadcastSummary.body",
+      "Candidate.first_line",
       "CheckBlock.text",
       "CheckResult.observed",
       "CommentWithTrees.body",
