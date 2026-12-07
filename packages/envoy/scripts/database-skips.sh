@@ -262,7 +262,7 @@ if [ -n "$from_report" ] && { [ ${#vars[@]} -gt 0 ] || [ ${#race[@]} -gt 0 ] || 
   usage "--report reads a run made elsewhere, so --var, --race, --timeout, --skip and --count-table, which shape a run of its own, are refused beside it"
 fi
 if [ -z "$from_report" ] && { [ -n "$selected" ] || [ -n "$left_out" ]; }; then
-  usage "-run= and -skip= say which tests the run that wrote a --report took, so they are refused without --report (a run of its own narrows go test with GOFLAGS=-run=, and leaves tests out with --skip)"
+  usage "-run= and -skip= say which tests the run that wrote a --report took, so they are refused without --report"
 fi
 if [ -n "$count_table" ] && [ ${#packages[@]} -eq 0 ]; then
   usage "--count-table counts the table's packages among the packages it is given, so it needs a PACKAGE"

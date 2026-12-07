@@ -817,6 +817,15 @@ mod: the first mod instance to name itself holds it, and a second Claude Code pr
 the same session id is refused and stops, so one conversation is in the live view and a person's
 Send has one place to go.
 
+The mod starts separate event and request workers from `session.start`.
+Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
+The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+Both workers share one bounded reconnect attempt.
+The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
+A failed event batch is dropped rather than replayed.
+An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
+A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
+
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
 recording that this session accepted that attempt, whose stored body is what is injected. During
@@ -825,6 +834,18 @@ session is idle it is the prompt of a new turn, in the person's own words. A `/`
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
 arrives as the rendered card that names its sender.
+
+After Stop in a verified tmux pane, the first Dispatch slash command uses a fresh random recovery marker.
+The prompt hook consumes only the exact guarded marker, without adding it to the transcript or starting a model turn.
+A prompt is a marker only when the whole of it is `claude-envoy-recovery-` and a UUID: one that merely contains that prefix, such as a pasted log line, is submitted as typed, and a whole marker no guarded Send owns is dropped.
+Changed input, a replacement slash command or added arguments refuse the delivery.
+Marker admission and command submission keep the three-second deadline and the idle/readiness checks.
+The plugin restores the previous draft and cursor before submitting the stored command through Claude Code's command API.
+Claude Code resolves aliases itself, including `/cost` to `/usage`, without a plugin alias list.
+The command then keeps its normal waiting, completion and no-output replies.
+A native panel still waits for input at the terminal.
+Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command.` because the hook consumes the internal marker.
+That notice does not confirm command completion.
 
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,

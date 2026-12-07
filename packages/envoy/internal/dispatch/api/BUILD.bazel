@@ -1053,6 +1053,7 @@ go_test(
         "document_size_test.go",
         "document_socket_heartbeat_test.go",
         "document_window_tick_test.go",
+        "duplicate_titles_test.go",
         "duplicates_force_test.go",
         "duplicates_test.go",
         "edit_read_back_test.go",
@@ -1523,6 +1524,7 @@ go_test(
         "search_records_read_test.go",
         "search_records_sweep_test.go",
         "search_results_route_test.go",
+        "search_snippet_tags_test.go",
         "search_split_production_test.go",
         "search_split_test.go",
         "search_test.go",
@@ -1672,6 +1674,8 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
+        "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
+        "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy-client:dispatch_cli",  # keep
         "//packages/envoy-client:srcs",  # keep
         "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep

@@ -467,6 +467,7 @@ go_test(
         "merge_state_reads_test.go",
         "merge_state_review_requests_test.go",
         "merge_wait_readable_live_test.go",
+        "merged_before_run_test.go",
         "merged_heads_test.go",
         "merger_gate_test.go",
         "merger_queued_conflict_github_live_test.go",
