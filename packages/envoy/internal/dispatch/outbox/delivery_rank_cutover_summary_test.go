@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,7 +17,7 @@ func TestTheCutoversProjectUpdateNamesTheRuleInItsSummary(t *testing.T) {
 		actor model.Actor
 		names bool
 	}{
-		{deliveryrank.CutoverActor, true},
+		{model.DeliveryRankCutoverActor, true},
 		{model.Actor{Kind: "user", ID: "alice"}, false},
 		{model.Actor{Kind: "system", ID: "parent-status-rule"}, false},
 	} {
@@ -29,7 +28,7 @@ func TestTheCutoversProjectUpdateNamesTheRuleInItsSummary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the envelope of %s's project.updated: %v", row.actor.ID, err)
 		}
-		if named := strings.Contains(item.PayloadSummary, deliveryrank.CutoverSummary); named != row.names {
+		if named := strings.Contains(item.PayloadSummary, deliveryRankCutoverSummary); named != row.names {
 			t.Errorf("the summary of %s:%s's project.updated is %q; naming the rule is %t, want %t",
 				row.actor.Kind, row.actor.ID, item.PayloadSummary, named, row.names)
 		}

@@ -8,7 +8,7 @@ The publisher turns each event still owed to Envoy (`published_at IS NULL`) into
 
 Dispatch settles a `message.withdrawn` receipt on insert, without any destination, so the outbox owes it nothing even if a previous server version holds the publisher lease.
 
-An envelope's human-readable summary of a `project.updated` that the delivery-rank cutover appended, as Dispatch's system actor `deliveryrank.CutoverActor`, names the rule that changed, `deliveryrank.CutoverSummary` (`payloadSummary`), since that event carries the project row as every `project.updated` does.
+An envelope's human-readable summary of a `project.updated` that the delivery-rank cutover appended, as Dispatch's system actor `model.DeliveryRankCutoverActor`, names the rule that changed, `deliveryRankCutoverSummary` (`payloadSummary`), since that event carries the project row as every `project.updated` does.
 
 ## One publisher, and take-over
 

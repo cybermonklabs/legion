@@ -25,7 +25,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -80,7 +79,7 @@ const deliveryRankCutoverLockWait = "500ms"
 // earlier release's creates would store either. It then stores one_board_order in every row that
 // holds another value or none, inserts a row holding it for each project that has none (a project
 // created before INFRA-8306's release), and appends one project.updated to each project that has
-// a Legion setting, as Dispatch's system actor deliveryrank.CutoverActor, with the project as
+// a Legion setting, as Dispatch's system actor model.DeliveryRankCutoverActor, with the project as
 // loadProject reads it, which moves the project's last_seq: the cutover's only write of projects.
 // A daemon of INFRA-7240's release discards a decision it read before the cutover once it hears
 // that event, since the decision's read set holds an earlier sequence of the project. The hook
@@ -129,7 +128,7 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (committed 
 	}
 	owners := make([]model.Event, len(projects))
 	for i, key := range projects {
-		owners[i] = projectOwner(key).event("project.updated", deliveryrank.CutoverActor, nil)
+		owners[i] = projectOwner(key).event("project.updated", model.DeliveryRankCutoverActor, nil)
 	}
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that have a Legion setting: %w", err)

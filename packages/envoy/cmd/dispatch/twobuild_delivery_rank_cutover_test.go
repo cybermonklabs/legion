@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -233,7 +234,7 @@ func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events in
 			select (select count(*) from projects p left join project_rank_orders r on r.project_key = p.key
 			        where r.rank_order is distinct from 'one_board_order'),
 			       (select count(*) from events where type = 'project.updated' and project_key = $1 and actor->>'kind' = $2 and actor->>'id' = $3)`,
-			project, deliveryrank.CutoverActor.Kind, deliveryrank.CutoverActor.ID).Scan(&now.others, &now.appended); err != nil {
+			project, model.DeliveryRankCutoverActor.Kind, model.DeliveryRankCutoverActor.ID).Scan(&now.others, &now.appended); err != nil {
 			t.Fatalf("read the cutover: %v", err)
 		}
 		now.made = rankCutoverDefault(t, builds)

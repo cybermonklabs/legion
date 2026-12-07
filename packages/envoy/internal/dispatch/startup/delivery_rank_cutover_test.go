@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -180,7 +179,7 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 		t.Fatalf("%s: the cutover appended project.updated for %v, want one for each project with a Legion setting, ALSO and WIRED", what, projects)
 	}
 	for _, update := range added {
-		if update.actor.Kind != deliveryrank.CutoverActor.Kind || update.actor.ID != deliveryrank.CutoverActor.ID {
+		if update.actor.Kind != model.DeliveryRankCutoverActor.Kind || update.actor.ID != model.DeliveryRankCutoverActor.ID {
 			t.Errorf("%s: %s's project.updated names %s:%s, want the cutover's system actor", what, update.project, update.actor.Kind, update.actor.ID)
 		}
 		if key := string(update.payload["key"]); key != `"`+update.project+`"` {
