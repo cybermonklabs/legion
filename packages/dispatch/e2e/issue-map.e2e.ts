@@ -5,7 +5,8 @@
  *  group in one column, the outside issue a card waits on and each card's count of its subtree -
  *  and which writes of the tree reach an open map as events, and whether a page with no list of
  *  children asks it anything. A recording would answer each of those with one answer it was given
- *  once. */
+ *  once.
+ * @stack real the server computes the issue map and sends live updates after tree writes. */
 
 // The DOM contract these rows read, which `web/src/features/issue-map/IssueMap.tsx` draws:
 //
