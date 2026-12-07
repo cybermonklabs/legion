@@ -10,8 +10,8 @@ agent sees it, through the HTTP API and the real `dispatch` CLI
 shell's Dispatch URL, token file and Envoy configuration never reach it). It covers a comment
 citing a block and the block's backlinks, a deleted and restored block, a pinned block reference
 that changes and is removed, `GET /api/v1/block-links` between the blocks of two documents, each
-block's changed version, every block `part_of` its document, a link in a list item, the six facts
-every node carries (`made_by`, `made_at`, `changed_by`, `changed_at`, `parent`, `parent_version`)
+block's changed version, every block `part_of` its document, a link in a list item, six facts
+of every node (`made_by`, `made_at`, `changed_by`, `changed_at`, `parent`, `parent_version`)
 for an issue, a document, a file, a picture, a block, a removed pinned block, an ask, a comment, a
 message, a session and a component, read by its own reference, as an edge's other end and on the
 `Node:` line of `dispatch read`, and the older `GET /api/v1/artifacts/{id}/references` route. It
@@ -28,7 +28,7 @@ carries: a comment and a message of 48,000 characters taken and read back whole,
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
 hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters taken by `dispatch ask` and by a document's decision block (A14).
+question of 2,001 characters taken by `dispatch ask` and by a document's ask block (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -58,7 +58,7 @@ failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
   line, and every other section runs.
 
 It writes two issues in `PROJECT`: the first holds the spec, comments, messages and the documents
-`cites.md`, `decisions.md`, `changes.md` and `list.md`; the second is its child, retitled, holding an
+`cites.md`, `rollout.md`, `changes.md` and `list.md`; the second is its child, retitled, holding an
 ask the script rewords, a comment on a quote of its spec and a reply, a message and a reply, and the
 uploads `notes.txt` and `pixel.png`. It resolves the ask and closes both issues, also when a check
 fails.
@@ -495,15 +495,15 @@ DATABASE_URL=<a PostgreSQL this run may truncate> bash e2e/acceptance/with-harne
 The `curl` is the harness's dev sign-in (`/auth/_dev/signin`), which records `alice` as a person
 who has signed in, so the project may name her.
 
-`e2e-token` is the agent bearer the harness pins. The browser suite starts its stacks through
-Playwright's own global setup, which no shell driver can reach.
+`e2e-token` is the agent bearer the harness pins.
+The browser suite starts its stacks through Playwright's own global setup, which no shell driver
+can reach.
 
-Twelve drivers source `e2e/acceptance/lib.sh`: the eleven above, and
-`e2e/acceptance/node-projects.sh`, the driver of the check `c-a-node-projects`.
-It holds the preamble they share: it refuses an unset input or a missing command with exit 2, and
-reads the bearer from `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting
-both so no process the script starts inherits it.
-It holds the check vocabulary, `pass`, `fail`, `skip`, `want_status`, `expect` and `query`.
+`e2e/acceptance/lib.sh` is the preamble and the check vocabulary the drivers in `e2e/acceptance/`
+share: it refuses an unset input or a missing command with exit 2, reads the bearer from
+`DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE` without printing it, unsetting both so no process the
+script starts inherits it, and holds the `pass`, `fail`, `skip`, `want_status`, `expect` and
+`query` each of them checks with.
 It also holds the steps the two looks at production share: `cannot_measure`, which ends a look
 that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints one and back again;
 `now`, the host's clock in seconds; `fetch`, one GET with its status and curl's time;
@@ -521,7 +521,25 @@ now; `probe_complete`, whether the log holds every line it sent; `probe_lines`, 
 until they are all there or the window ends; `probe_verdicts`, each form's p90 by the server's
 clock; `probe_over`, a form whose p90 is over the bound; and `probe_waits`, when the next look
 comes where the lines decided nothing yet.
-`with-harness.sh` is no driver and sources none of it.
+Every driver sources it, most of them directly, except those the list after "These drivers source
+none of it" names.
+`answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
+`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
+which sources `lib.sh`.
+These drivers source none of it:
+`document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
+`outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
+is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
+`outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
+`outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
+`declare -A` and `mapfile`).
+`with-harness.sh` is no driver and sources none of it, and a file another script of the directory
+sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
+`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
+driver.
+`e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
+`c-a-node-projects`.
 
 `e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
 measures which of our listed addresses a machine reaches over the path given to a person from
