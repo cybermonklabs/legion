@@ -333,6 +333,9 @@ func TestATreeStoredWithNoSourcesIsParsedOnceThenNever(t *testing.T) {
 	id, version, ids, anchor := settledMarkedSources(t, handler, documents)
 	markdown, _ := requireStoredSourceRows(t, database, id, version, true)
 	key := texttrees.Key{Sum: pmdoc.TextSum(markdown), Mode: pmdoc.DisplayLatest}
+	// Keep docs/replica.go's weak load rendering alive until the other server's first read.
+	old := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(old) })
 	other, otherDocuments := newerBuildDocuments(t, database, pastTheRun)
 	connectBrowserPeer(t, otherDocuments, id)
 	settledSourceWork(t, otherDocuments)
