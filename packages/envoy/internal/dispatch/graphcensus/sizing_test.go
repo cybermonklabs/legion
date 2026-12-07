@@ -45,7 +45,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Run(func() int { return storetest.
 // `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
 	if err != nil {
 		t.Fatalf("take the store census with its growth pass: %v", err)
 	}
@@ -491,8 +491,9 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 // retraction, a Keep, two components of one imported snapshot, one under and depending on the
 // other, with CORE-1 affecting the first, alice's dismissal of the message's thread, her snooze
 // of an ask the session ses_asker opened before the window, so that inside the window the snooze
-// is the one write of it a term counts, and a copy in the spec of an ask block of a document
-// written before the window.
+// is the one write of it a term counts, a copy in the spec of an ask block of a document written
+// before the window, and an answered ask asked before the window whose block, Dropped, the spec's
+// second version took out.
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -560,6 +561,12 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select $1::uuid, 'copied', (select ref_key from artifacts where id = $1::uuid) || '#copied', 'ask', '',
 			       'Which store does the copy name?', 3, now() from asked`, []any{document}},
+		{"write the answered ask whose block the second version took out", `
+			insert into asks (issue_key, author, question, state, answer, created_at, block_artifact_id, block_id)
+			values ('CORE-1', '{"kind":"user","id":"alice"}', 'Is Dropped kept?', 'answered',
+			        jsonb_build_object('user', 'bob', 'selected', jsonb_build_array(), 'text', 'No.',
+			                           'at', now() - interval '40 days'),
+			        now() - interval '40 days', $1::uuid, 'p-Dropped')`, []any{document}},
 		{"write the components", `
 			with source as (
 				insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -788,9 +795,11 @@ func seededDrives(database *store.Store) []StoreDrive {
 		// The backfill's fill of the project of a node an earlier build stored with none: the
 		// comment's, which the comment pass above wrote with its project, is put back as a build
 		// before the project stored it - no project on its row and no project tuple in its log, as
-		// the column is the projection of its tuples - and the fill states its project. The
-		// comment row stays, so the sized window holds the writes it held.
-		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch", "graphstore/scope.go#FillScopes"},
+		// the column is the projection of its tuples - and the fill states its project, in the lock
+		// and fill FillScopes runs as one batch of its own (store.RunWrite), which calls no other
+		// writer of the store, so the site is writeScopeBatch alone. The comment row stays, so the
+		// sized window holds the writes it held.
+		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch"},
 		Database: database,
 		Ready: func(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -868,17 +877,20 @@ func seededDrives(database *store.Store) []StoreDrive {
 
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
-// (graphstoreDrives), the boot step's ask passes (askBackfillDrives), the seed (seedRunDrives), and
-// the drives of the sites whose packages import this one, which this package's external test
-// registers (ImportedDrives). It holds them to driving every site the register of the store's
-// writers lists (requireEveryListedSiteDriven). Each drive is the writer itself and not a copy of
-// what it writes. It answers how many tuples of each kind each drive appended, read off
-// graph_tuples by the sequences the drive's tuples took, and the terms each drive says count each
-// kind it appends; and it logs, for every listed site, what each drive that runs it appended.
+// (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
+// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
+// (seedRunDrives), and the drives of the sites whose packages import this one, which this
+// package's external test registers (ImportedDrives). It holds them to driving every site the
+// register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
+// itself and not a copy of what it writes. It answers how many tuples of each kind each drive
+// appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
+// drive says count each kind it appends; and it logs, for every listed site, what each drive that
+// runs it appended.
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), askBackfillDrives(t), seedRunDrives(t))
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
+		seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -975,7 +987,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
 		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
-			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL))
+			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
 		}
@@ -1160,19 +1172,22 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// decided_by beside its answered_by, and a resolution's value and its retraction.
 		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 6, writes: 1},
 		"ask_resolved": {tuples: 3, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
-		// The copy of the source document's ask block, and the spec's block the settlement flagged.
+		// The copy of the source document's ask block, the spec's block the settlement flagged, and
+		// the version that took out the answered ask's block; no table dates a moved_to.
 		"ask_copy": {tuples: 1, writes: 1}, "ask_invalid": {tuples: 2, writes: 1},
+		"ask_removal": {tuples: 2, writes: 1}, "block_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
 		"decision": {tuples: 5, writes: 10 * sizingWindowDays, assumed: true},
 		"reading":  {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
 		// No table holds a kind of the lenses child's yet, so each term reads the writes it
-		// is assumed at.
-		"interaction":  {tuples: 4, writes: 10 * sizingWindowDays, assumed: true},
-		"frame":        {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
-		"lens":         {tuples: 6, writes: 2 * sizingWindowDays, assumed: true},
-		"lens_finding": {tuples: 4, writes: 10 * sizingWindowDays, assumed: true},
-		"lens_kind":    {tuples: 8, writes: 11, assumed: true},
-		"constraint":   {tuples: 5, writes: 1 * sizingWindowDays, assumed: true},
-		"risk":         {tuples: 4, writes: 11 * sizingWindowDays, assumed: true},
+		// is assumed at, and the tuples its writer appends (storeKinds names each writer).
+		"interaction":   {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
+		"frame":         {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
+		"lens":          {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
+		"document_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
+		"lens_finding":  {tuples: 8, writes: 10 * sizingWindowDays, assumed: true},
+		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
+		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
+		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]
@@ -1222,7 +1237,7 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("take the store out of the database: %v", err)
 	}
-	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true)
+	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
 	if err != nil {
 		t.Fatalf("take the sizing of a database with no store: %v", err)
 	}
