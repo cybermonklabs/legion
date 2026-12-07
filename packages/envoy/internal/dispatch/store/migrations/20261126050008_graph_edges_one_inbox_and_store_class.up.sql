@@ -47,11 +47,16 @@
 -- (20261126050002), which the ranges alone would drop. The test names the four node kinds as well
 -- as the kind, so the view answers a person's authored_by out of those four kinds alone, and
 -- never out of a comment, a message or an ask they wrote. graph_tuples_as_of_in leads with
--- (to_kind, to_id, kind) and holds no from_kind, so a search into a person under this test reads
--- every authored_by into them, one for each item they wrote, and keeps those out of the four
--- kinds: the read of a person's list costs their authored_by count, where the ranges bind every
--- other kind of tuple into a person to the kinds the view answers. The
--- `lens_block` arm needs no such test: its own kind list holds no delivery.
+-- (to_kind, to_id, kind) and holds no from_kind, so a search into a person under this test keyed
+-- by the person reads every authored_by into them, one for each item they wrote, and keeps those
+-- out of the four kinds; the planner may instead key it by the four kinds on graph_tuples_current,
+-- whose first key is from_kind, and read the current authored_by out of those kinds. Either way
+-- the read of a person's list costs that search's count, where the ranges bind every other kind
+-- of tuple into a person to the kinds the view answers. The `lens_block` arm, as
+-- 20261126050007 states it, needs no such test, since its own kind list holds no delivery; that
+-- list names authored_by, and its from_kind is a filter too, so its search into a person reads
+-- their authored_by count as well (refs' TestAPersonsListKeysEveryReadOfTheStoreOnThePerson
+-- holds both searches to it).
 --
 -- It changes no row either restatement answered but where the other answered it. Beside
 -- 20261126045005's view it answers the rows of the class `store` and the relations out of a

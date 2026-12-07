@@ -16,14 +16,20 @@ import (
 )
 
 // The person whose list the test reads, the deliveries the store holds into them - the far end of
-// each of their mail, which no arm of graph_edges answers - and the tuples it holds out of a
-// document's blocks, each block's part_of, which every store holds many of and no person's list
-// answers either: an arm keyed by `from_kind = 'block'` would read each of them.
+// each of their mail, which no arm of graph_edges answers - the authored_by of each comment they
+// wrote, which no arm answers either, and the tuples it holds out of a document's blocks, each
+// block's part_of, which every store holds many of and no person's list answers either: an arm
+// keyed by `from_kind = 'block'` would read each of them.
 const (
 	listedPerson     = "person-1@example.com"
 	listedDeliveries = 5000
+	listedAuthored   = 2000
 	listedBlockParts = 5000
 )
+
+// reasoningAuthors is the condition of graph_edges' tuple arm on the kinds whose authored_by it
+// answers (migration 20261126050008) as a plan states it.
+const reasoningAuthors = "(from_kind = ANY ('{interaction,lens,risk,constraint}'::text[]))"
 
 // A person's list (Edges inbound at the person) reads the store, graph_tuples, only through
 // searches keyed by that person's address, and reads only what it answers. A person is the far end
@@ -32,14 +38,23 @@ const (
 // costs a read of the list their whole history, and an arm that reads its tuples by another key and
 // tests the person's address on each costs it every tuple of that key (migration 20261126045004
 // says how each arm avoids both). Over a store holding many deliveries into one person, many
-// tuples out of a document's blocks and three comments mentioning that person, whose rows carry
-// the marker, the list answers the three mentions, and its plan - sequential scans off, as every
-// plan test here reads one, and analyzed, so each search says what it read - holds:
+// comments they wrote, many tuples out of a document's blocks and three comments mentioning that
+// person, whose rows carry the marker, the list answers the three mentions, and its plan -
+// sequential scans off, as every plan test here reads one, and analyzed, so each search says what
+// it read - holds:
 //   - no read of graph_tuples whole, and every search of it a search of graph_tuples_as_of_in
 //     keyed by (to_kind, to_id) and naming the person's address, as a literal or as the value the
 //     read computes once from it (readEdgeRows compares the far end with `(select $1::text)`, an
-//     init plan of the plan), but the stale-lens walk's;
+//     init plan of the plan), but the stale-lens walk's and the tuple arm's authored_by search
+//     where the planner keys it by its four kinds;
 //   - one search of the identity arm, bound by kind = 'mentions', reading the three mentions;
+//   - two searches bound by kind authored_by, neither reading a tuple of another kind: the
+//     lens_block arm's, whose kinds name authored_by among six others, keyed by the person and
+//     reading every authored_by into them, since graph_tuples_as_of_in holds no from_kind; and the
+//     tuple arm's, which answers an authored_by out of an interaction, a lens, a risk or a
+//     constraint, either keyed the same way and reading the same tuples, or keyed by those four
+//     kinds on graph_tuples_current and reading none, since this store holds no tuple out of one
+//     (migration 20261126050008 says why);
 //   - the stale-lens walk's searches (StaleLensesOn), keyed by each citer the list answers, reading
 //     no tuple, since no comment here stands under a lens;
 //   - every other search - the tuple arm's and the item block arm's; the reply arms, whose far
@@ -90,7 +105,7 @@ func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
 	keys := explaintest.NewIndexKeys(database.Pool)
 	person := "(to_id = '" + listedPerson + "'::text)"
 	computedPerson := "(to_id = (InitPlan "
-	identity := 0
+	identity, authored := 0, 0
 	for _, node := range explaintest.Nodes(t, plan) {
 		if !strings.HasPrefix(node.Index, "graph_tuples") {
 			continue
@@ -108,6 +123,20 @@ func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
 				listedPerson, node, node.IndexCond, plan)
 			continue
 		}
+		// The tuple arm's authored_by test names its four node kinds, so the planner may key that
+		// search by them on graph_tuples_current, whose first key is from_kind, rather than by the
+		// person on graph_tuples_as_of_in: then it reads the current authored_by out of those kinds
+		// alone, and this store holds none.
+		if node.Index == "graph_tuples_current" && strings.Contains(node.IndexCond, reasoningAuthors) &&
+			strings.Contains(node.IndexCond, "(kind = '"+graphstore.TupleAuthoredBy+"'::text)") &&
+			(strings.Contains(node.IndexCond, person) || strings.Contains(node.IndexCond, computedPerson)) {
+			authored++
+			if read != 0 {
+				t.Errorf("the search %q reads %.0f tuples, want none: it is keyed by the four kinds whose authored_by the tuple arm answers, and this store holds no tuple out of one:\n%s",
+					node.IndexCond, read, plan)
+			}
+			continue
+		}
 		if node.Index != "graph_tuples_as_of_in" || !explaintest.CondNamesFirstKey(node.IndexCond, keys.FirstKey(t, node.Index)) ||
 			!(strings.Contains(node.IndexCond, person) || strings.Contains(node.IndexCond, computedPerson)) {
 			t.Errorf("the list of %s reads %s under %q, want a search of graph_tuples_as_of_in keyed by (to_kind, to_id) and naming %s:\n%s",
@@ -122,21 +151,33 @@ func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
 			}
 			continue
 		}
+		if strings.Contains(node.IndexCond, graphstore.TupleAuthoredBy) {
+			authored++
+			if read != listedAuthored {
+				t.Errorf("the search %q reads %.0f tuples into %s (%.0f answered, %.0f refused by its filter, over %.0f loops), want the %d authored_by the store holds into them and no other tuple:\n%s",
+					node.IndexCond, read, listedPerson, node.Rows, node.RowsRemovedByFilter, node.Loops, listedAuthored, plan)
+			}
+			continue
+		}
 		if read != 0 {
-			t.Errorf("the search %q reads %.0f tuples into %s (%.0f answered, %.0f refused by its filter, over %.0f loops), want none: no arm but the identity arm answers a tuple the store holds into this person:\n%s",
+			t.Errorf("the search %q reads %.0f tuples into %s (%.0f answered, %.0f refused by its filter, over %.0f loops), want none: no arm but the identity arm and the two authored_by searches reads a tuple the store holds into this person:\n%s",
 				node.IndexCond, read, listedPerson, node.Rows, node.RowsRemovedByFilter, node.Loops, plan)
 		}
 	}
 	if identity != 1 {
 		t.Errorf("the list of %s holds %d searches bound by kind = 'mentions', want the identity arm's one:\n%s", listedPerson, identity, plan)
 	}
+	if authored != 2 {
+		t.Errorf("the list of %s holds %d searches bound by kind authored_by, want two, the tuple arm's and the lens_block arm's:\n%s", listedPerson, authored, plan)
+	}
 }
 
 // seedAMailedPerson writes three comments on an issue mentioning the person - each with its node,
 // its mention tuple, appended with the person's node by graphstore.ToPerson, and its row marked,
 // as this release's writer of a comment leaves them - and listedDeliveries deliveries into the
-// person and listedBlockParts tuples out of a document's blocks, each written as the store holds
-// it with no source the list could answer, and answers the three comments' ids. It analyzes
+// person, the authored_by of listedAuthored comments they wrote and listedBlockParts tuples out of
+// a document's blocks, each written as the store holds it with no source the list could answer,
+// and answers the three comments' ids. It analyzes
 // graph_tuples after, as autovacuum has the store a person's list is read from.
 func seedAMailedPerson(t *testing.T, database *store.Store) []string {
 	t.Helper()
@@ -181,6 +222,12 @@ func seedAMailedPerson(t *testing.T, database *store.Store) []string {
 		insert into comment_tuples_stored (comment_id, tuples_stored)
 		select id, true from unnest($1::uuid[]) as id
 	`, mentioning)
+	execFixture(t, tx, "state the authored_by of the person's comments", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'comment', '00000000-0000-4000-9000-' || lpad(n::text, 12, '0'), 'authored_by', 'person', $1,
+		       $2::timestamptz, '{"kind":"user","id":"alice"}'::jsonb, $3, true
+		from generate_series(1, $4::int) n
+	`, listedPerson, at, graphstore.NoEvent, listedAuthored)
 	execFixture(t, tx, "deliver the person's mail", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'message', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), 'delivered_to', 'person', $1,
