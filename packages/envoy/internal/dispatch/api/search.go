@@ -2737,7 +2737,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 //
 // Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
 // makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
-// cmd/dispatch/main.go), and the process that skipped it has no way of its own to learn that
+// cmd/dispatch/startup_store_loops.go), and the process that skipped it has no way of its own to learn that
 // the other has finished: an in-memory flag would leave half the deployment searching the
 // older way for as long as the release lived. This row is the one answer both of them read,
 // and it costs one read of a one-row table on a connection the search already holds.
@@ -2759,7 +2759,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was.
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
-// (cmd/dispatch/main.go), so a process that serves a search has applied every migration it
+// (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
 // carries. What does reach that state is a database somebody repaired by hand, one restored
 // from a dump taken before the migration, or one somebody is in the middle of moving - and each
 // of them is a fact about the deployment, which is why the read says so and answers the
