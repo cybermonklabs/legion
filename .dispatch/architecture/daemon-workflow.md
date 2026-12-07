@@ -6,6 +6,23 @@ paths: [packages/daemon/internal/admit, packages/daemon/internal/intake, package
 This component is the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, the Go Dispatch client and the definitions of the admission signals:
 `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase` and `internal/signals`.
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
+
+The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues, slot holders and issues that wait for a slot.
+An admission pass grants no slot or start from the line without a current decision.
+It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
+If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start.
+The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
+Under the fact lock, admission checks the answer against the current line, slot holders and issues that wait for a slot, and every rank input it saw during the read.
+The holders and the inputs of their effective ranks are also rank inputs.
+Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
+Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
+The reader logs failed and refused rank reads and backs off before retrying.
+A decision with hidden inputs expires 60 seconds after the daemon starts its request.
+The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
+Admission compares the project's sequence with the one in its decision. It does not read the event's `rank_order` value.
+The durable changes filters in place, so updates to that list keep its cursor.
+An issue event of another project reaches admission only when the rank watch accepts its key or blockers.
+
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
 Agents choose a phase in three ways.
@@ -22,7 +39,7 @@ Each reader inside the admission pass, the engine and the projection takes the r
 Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
 It counts each holder in the first of five states that holds for it, `working`, `stopped`, `person`, `issue` or `idle` (`record.HolderStateOf`), with the oldest time in each state.
-It also counts the started work that waits without a slot, and the holders that rank below the first issue that waits for a slot.
+It also counts the started work that waits without a slot, and the holders that Dispatch's current decision puts below the first issue that waits for a slot.
 It dates a holder from the tables `issue_holds` and `slot_waits` and the column `claims.stopped_at`, which migration `20261121103000_slots_reading_times` adds.
 The state serves the reading as `admission.slots`, `legion state` prints it as its `slots:` line (`record.SlotsLine`), the controller's tick notice carries it as `slots`, and each tick logs it as `admission: slots reading` (`Admission.tickWake`).
 The tick reads the reading under a savepoint of its own transaction (`Admission.tickRead`), so where a read of the reading fails, the tick's promotion, its wake of the controller and its fact still commit: the notice then carries no `slots`, and the tick logs `admission: slots reading failed` with the error.
@@ -33,6 +50,27 @@ The engine logs each read of a pull request's merge state that the record takes,
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+
+The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
+A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
+It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
+`record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
+The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
+It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
+In the `review_approved` transition, the engine calls `oweSlot` to write the binding with its slot owed, only under a rule with `BindsPastReview`.
+After the releases and `childrenWaits`, but before promotion, admission's `restoreOwedSlots` checks issues whose live bindings owe a slot.
+It gives a slot to each issue that needs one and holds none, then clears the owed mark.
+The grant can exceed the cap but counts against it.
+`Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
+`StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
+The binding ends when an issue leaves the workflow (`leave`), gets a different pull request (`putPullRequest`), or takes the merge that moves it out of `merging` into `verifying`, where no slot is kept (`closeMerged` in a lingering tree, `enterVerifying` otherwise).
+It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
+Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.
+When re-admission carries an orphan's task, `readmit` uses `BindSlot` to write the same approval for its new tree and generation.
+Other moves leave any binding to the old tree inactive.
+Under `BindsPastReview`, `blockers.waitsOf` frees no slot for a wait of an issue that stands in one of those three phases.
+Work that stood past its review when the release started has no binding, so it runs under the rule it started with.
+A rollback runs the migration's way back first, for the project that rolls back and with its daemon stopped: it takes the slot mark off that project's queued starts of those phases and clears its bindings, and drops nothing (`docs/kubernetes.md`, "Rolling back the release that binds an admission slot to a review approval").
 
 `message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
 The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.

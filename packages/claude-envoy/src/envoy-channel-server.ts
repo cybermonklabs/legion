@@ -368,6 +368,7 @@ interface ChannelDeliveryFrame {
   readonly subject: string
   readonly raw: string
   readonly late?: boolean
+  readonly frame?: ConsumerFrame
 }
 
 type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused"
@@ -465,8 +466,9 @@ export interface ChannelSession {
   /** The Dispatch message a delivered row of the conversation is, or undefined for a row of the
    *  session's own: what tags that row on the live view's frames. */
   messageOf(row: string): string | undefined
-  /** Drain NATS, deregister this listener route, and release timer resources. */
-  shutdown(): Promise<void>
+  /** Close the relay and release local resources. Keep the listener route only when a shared
+   *  owner is handing off a thread that is still loaded. */
+  shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
 
 export interface ChannelSessionOptions {
@@ -986,7 +988,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late }, lifetime) {
+    enqueue({ subject, raw, late, frame }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -1083,7 +1085,7 @@ export function createChannelDelivery(input: {
               }
               if (entry?.withdrawn) return undefined
               if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff)
+                return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
               }
               const target = rendered.delivery
               const { state } = routing
@@ -1105,6 +1107,7 @@ export function createChannelDelivery(input: {
                 rendered,
                 checkRecipient,
                 startHandoff,
+                frame,
                 guardWrite,
               )
               const recorded = turn.then(async (write) => {
@@ -1709,7 +1712,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let outcome: ChannelDeliveryOutcome | RelaySettlement
     try {
       const queued = delivery.enqueue(
-        { subject: frame.subject, raw: frame.data, late: frame.late },
+        { subject: frame.subject, raw: frame.data, late: frame.late, frame },
         {
           isOpen: () => relayOpen(owner),
           started: () => {
@@ -3070,7 +3073,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     stopping() {
       return shuttingDown
     },
-    async shutdown() {
+    async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
       shuttingDown = true
@@ -3095,7 +3098,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // two full waits before it is killed.
       const settleBy = Date.now() + shutdownSettleMs
       const deregistered = settledOrGivenUp(registryWrites, shutdownSettleMs)
-        .then(() => deregister(identity.id, Math.max(0, settleBy - Date.now())))
+        .then(async () => {
+          const retain = await retainRegistration?.().catch((error: unknown) => {
+            process.stderr.write(
+              `envoy-channel: could not check the session handoff — ${messageFor(error)}\n`,
+            )
+            return false
+          })
+          if (!retain) await deregister(identity.id, Math.max(0, settleBy - Date.now()))
+        })
         .then(
           () => undefined,
           (error: unknown) => ({ error }),

@@ -911,7 +911,7 @@ type LegionAgent struct {
 // Answering is the flag the entry's project last stated in its answering record (LegionProject),
 // false while the project has stated none: the condition the listener's hand-off reads on the
 // project (its answeringAgent). A reader that sends a message to a stopped agent so that its
-// daemon answers it (Dispatch's registeredAgent and unheldRoleTarget) sends it only while this is
+// daemon answers it sends it only while this is
 // true, since a send the listener hands to no daemon is stored for a session that will not run
 // again. A listener that predates the field leaves it out, which decodes as false.
 type LegionAgentAnswer struct {
@@ -929,8 +929,8 @@ type LegionAgentList struct {
 // role token's entries, newest first, the first being its current holder, and Answering, the flag
 // the role token's own project last stated in its answering record, false while the project has
 // stated none. It is written out whether the read holds entries or not, so a reader learns whether
-// a daemon answers for a role the registry holds no entry for: Dispatch keeps a message for such a
-// role for its first holder only while one does (unheldRoleTarget). An edge listener answers it
+// a daemon answers for a role the registry holds no entry for: a reader that keeps a message for
+// such a role for its first holder does so only while one does. An edge listener answers it
 // only for a role of one of its token's projects, and false for any other. A listener that
 // predates the field leaves it out, which decodes as false.
 type LegionRoleAgentList struct {

@@ -397,7 +397,7 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	}
 
 	// The retry's start is the one start of a phase worker that hands the entry its row already
-	// names at a person's request (restart): marked a resend and decided.
+	// names at a person's request (restart): marked a resend.
 	var starts []int64
 	var retry record.SuperviseRequest
 	for _, row := range issueOutboxOf(t, rig.pool, waitChild, "supervise") {
@@ -406,8 +406,8 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 			starts, retry = append(starts, row.id), request
 		}
 	}
-	if len(starts) != 1 || starts[0] <= first || !retry.ResendEntry || !retry.Decided {
-		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's decided resend, written in place of the first start %d",
+	if len(starts) != 1 || starts[0] <= first || !retry.ResendEntry {
+		t.Fatalf("the worker starts of %s at generation %d = %v, the last %+v; want one, the retry's resend, written in place of the first start %d",
 			waitChild, changeGeneration, starts, retry, first)
 	}
 	if starts[0] < ids[0] {

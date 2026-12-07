@@ -31,6 +31,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   isUserTurnCandidate,
+  type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
@@ -302,6 +303,7 @@ export interface UserTurnRouter {
     rendered: RenderInboundResult,
     checkRecipient: () => void,
     startHandoff: () => void,
+    frame?: UserTurnAcceptFrame,
     guardWrite?: GuardPersonWrite,
   ): Promise<PreparedUserTurn | undefined>
   /** Identifies possible turns for admission only; Dispatch still decides whether to accept. */
@@ -382,11 +384,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const accepted = (
     rendered: RenderInboundResult,
     checkRecipient: () => void,
+    frame: UserTurnAcceptFrame | undefined,
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
       checkRecipient,
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      frame,
       handle: state.handle,
       handled: state.handled,
       rendered,
@@ -648,7 +652,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const { delivery } = rendered
       return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
     },
-    async prepare(rendered, checkRecipient, startHandoff, guardWrite) {
+    async prepare(rendered, checkRecipient, startHandoff, frame, guardWrite) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
@@ -658,7 +662,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
-      const accept = await accepted(rendered, checkRecipient)
+      const accept = await accepted(rendered, checkRecipient, frame)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
