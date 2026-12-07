@@ -1,13 +1,14 @@
 -- 20261207040651_step_commits.up.sql — the commits each run of a step started and ended at.
 --
 -- step_starts.start_commit and step_starts.end_commit are record.StepStart.StartCommit and
--- EndCommit: the commit the latest start of a place named, the head of its task's open pull
--- request when the run started (workflow's startStep, taskHead), and the commit the end of that
--- start's run named, the one the ending completion reported, else the task's head then (workflow's
--- endRun). Each is '' for none: a start before the issue has an open pull request names no commit,
--- and a run that has not ended names no end commit; each start writes both again (record's
--- keepStart), so neither outlives the run that wrote it. Every row the upgrade finds takes the
--- defaults, no commit, since the release before kept none.
+-- EndCommit: the commit the latest start of a place named, the task's head when the run started,
+-- and the commit the end of that start's run named, the head a review decision named, else the
+-- commit the ending completion reported, else the task's head then (workflow's startStep, endRun
+-- and taskHead). The task's head is the head of the issue's pull request while it is open or once
+-- the issue's own merge merged it. Each is '' for none: a start before the issue has a pull
+-- request names no commit, and a run that has not ended names no end commit; each start writes
+-- both again (record's keepStart), so neither outlives the run that wrote it. Every row the
+-- upgrade finds takes the defaults, no commit, since the release before kept none.
 --
 -- The release before names each column of step_starts it reads and writes (record's StepStarts,
 -- EndStepStart, RaiseStepStarts and keepStart), so it neither reads nor writes these, and every row

@@ -243,11 +243,11 @@ type StepExperiment struct {
 }
 
 // StepCommits is what the record's commits route takes beside the run's identity
-// (HTTPClient.PutStepCommits): the commits the run's task's head was at when the run started and
-// when it ended, each 40 lowercase hexadecimal digits. Each is "" where the write names none, and
-// left out of the body then, which Dispatch takes as stating nothing. It mirrors the record's own
-// StepRecord's two fields of the same names, because this package imports no record of the
-// daemon's.
+// (HTTPClient.PutStepCommits): the commit the run started at, its task's head then, and the commit
+// it ended at, the one the ending completion or review decision named, else its task's head then,
+// each 40 lowercase hexadecimal digits. Each is "" where the write names none, and left out of the
+// body then, which Dispatch takes as stating nothing. It mirrors the record's own StepRecord's two
+// fields of the same names, because this package imports no record of the daemon's.
 type StepCommits struct {
 	StartCommit string `json:"start_commit,omitempty"`
 	EndCommit   string `json:"end_commit,omitempty"`

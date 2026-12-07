@@ -3,6 +3,7 @@ package workflow
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -166,5 +167,65 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 	start, _ := runRecords(t, pool, 2, 1)
 	if start == nil || commitOf(start.StartCommit) != "head" {
 		t.Fatalf("the start of the reviewer's run = %+v, want it at head, the pull request's head", start)
+	}
+}
+
+// A merge ends the merge step at the merged head: the merge's move names no commit (closeMerged),
+// so the end reads the task's head, the head of the pull request the issue's own merge merged (the
+// child's #43 at head-43), in a live tree, where the move is a transition, and in a lingering one,
+// where closeMerged names the end itself (nameMoveEnd). The controls, kept: the task has no head
+// once its pull request closed without a merge or merged into another issue's branch, neither of
+// which is the issue's merge (record.IssueMerged).
+func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
+	t.Parallel()
+	for _, lingering := range []bool{false, true} {
+		name := "a merge in a live tree"
+		if lingering {
+			name = "a merge in a lingering tree"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			stepRoot(t, pool, phase.Reviewing)
+			engine := stepEngine(nil)
+			mergingChild(t, pool, engine)
+			apply := applyFacts(t, pool, engine)
+			if lingering {
+				apply("root-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+					Status: "done", Title: "root", Rank: "U"})
+			}
+			apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
+			_, end := runOf(stepWrites(t, pool, "LEGION-209"), "merge", 0)
+			if !isEnd(end) || commitOf(end.EndCommit) != "head-43" {
+				t.Fatalf("the end of LEGION-209's merge step = %+v, want it at head-43, the merged head", end)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		pr   record.PullRequest
+	}{
+		{name: "a pull request closed without a merge", pr: record.PullRequest{State: record.PullRequestClosed}},
+		{name: "a merge into another issue's branch", pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", MergedIntoIssueBase: true}},
+	} {
+		t.Run(tc.name+" leaves the task no head", func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			stepRoot(t, pool, phase.Merging)
+			pr := tc.pr
+			pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.HeadSHA, pr.Failing = "LEGION-208", "sjawhar/legion", 42, claim.IssueBranch("LEGION-208"), "head", []string{}
+			seedPR(t, pool, pr)
+			engine := stepEngine(nil)
+			var head string
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				var err error
+				head, err = engine.taskHead(t.Context(), tx, "LEGION-208")
+				return err
+			})
+			if head != "" {
+				t.Fatalf("the task's head with %s = %q, want none", tc.name, head)
+			}
+		})
 	}
 }

@@ -10,7 +10,9 @@ import (
 
 // The commits of a step record, as the outbox writes them to Dispatch: the commit a step's run
 // started at and the one it ended at (record.StepRecord.StartCommit and EndCommit). The workflow
-// names them on the record of every run of every step (its startStep and endRun).
+// names each on a run's record where it has one (its startStep and endRun): a start before the
+// issue has a pull request names no commit, and neither does an end that no review decision or
+// completion named a commit for while the task has no head.
 
 // stepCommitsDroppedLine is the one line that says Dispatch refused the commits of a step record
 // for good after it took the record's own write: the record stands in Dispatch, with its
