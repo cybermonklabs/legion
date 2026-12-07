@@ -62,8 +62,7 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 		t.Fatalf("delivery rank changed the event count from %d to %d or stored request keys (%d)", eventCount, afterEvents, requestKeys)
 	}
 
-	seedExec(t, rig.database, "board rank alone", `insert into project_rank_orders (project_key, rank_order) values ($1, 'board_rank_alone')
-		on conflict (project_key) do update set rank_order = excluded.rank_order`, key)
+	storeRankOrder(t, rig.database, key, "board_rank_alone")
 	var order []string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select array(select key from issues where key = any($1) order by rank collate "C")`, request.Starting).Scan(&order); err != nil {
 		t.Fatal(err)
@@ -99,8 +98,7 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 		{deliveryrank.BoardRankAlone, []string{newer, p1}, newer, "returned before starting in the one band"},
 		{deliveryrank.BoardRankAlone, []string{p3, p1}, boardOrder[0], "the starting keys in the decision's order"},
 	} {
-		seedExec(t, rig.database, "rank order", `insert into project_rank_orders (project_key, rank_order) values ($1, $2)
-			on conflict (project_key) do update set rank_order = excluded.rank_order`, key, string(tc.setting))
+		storeRankOrder(t, rig.database, key, string(tc.setting))
 		response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+key+"/delivery-rank",
 			deliveryRankRequest{Returned: []string{newer, older}, Starting: []string{p3, p1}, Waiting: tc.waiting})
 		if response.Code != http.StatusOK {

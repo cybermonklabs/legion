@@ -147,22 +147,25 @@ func projectsShadow(cut string) string {
 // null or been missing then: the event carries what SettingColumn read, and such a project reads
 // priority_first through SettingColumn either way. The rows come from projects, so a row whose key
 // names no project (the table has no foreign key) has no row here; no read joins it, since
-// deliveryrank.SettingJoin reads the table from a project. Each event read is a scalar subquery
-// that events_project_setting serves, as the projects shadow's are; a project with a row now reads
-// no event to have its row.
+// deliveryrank.SettingJoin reads the table from a project. A lateral join reads each project's
+// newest such event once, for the select list and the where clause alike, and a subquery checks
+// for a later one; events_project_setting serves both, as it serves the projects shadow's
+// subqueries. A project with a row now needs no event to have its row.
 func projectRankOrdersShadow(cut string) string {
-	newest := `(select e.payload->>'rank_order' from public.events e
-			where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
-			order by e.seq desc limit 1)`
 	return `select p.key as project_key,
-		coalesce(` + newest + `,
+		coalesce(newest.rank_order,
 			case when not exists (
 				select from public.events e
 				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
 			then r.rank_order end) as rank_order
 	from public.projects p
 	left join public.project_rank_orders r on r.project_key = p.key
-	where p.created_at <= ` + cut + ` and (r.project_key is not null or ` + newest + ` is not null)`
+	left join lateral (
+		select e.payload->>'rank_order' as rank_order from public.events e
+		where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at <= ` + cut + `
+		order by e.seq desc limit 1
+	) newest on true
+	where p.created_at <= ` + cut + ` and (r.project_key is not null or newest.rank_order is not null)`
 }
 
 // priorityTuplesShadow is each tuple written at or before the cut. The log is append-only, and

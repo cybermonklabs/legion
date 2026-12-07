@@ -21,18 +21,13 @@ func TestTheProjectListAtACutAnswersTheSettingOfTheEventAtTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "RANK", "BARE")
-	storeSetting := func(setting string) {
-		t.Helper()
-		seedExec(t, database, "RANK's delivery-rank setting", `insert into project_rank_orders (project_key, rank_order) values ('RANK', $1)
-			on conflict (project_key) do update set rank_order = excluded.rank_order`, setting)
-	}
-	storeSetting("board_rank_alone")
+	storeRankOrder(t, database, "RANK", "board_rank_alone")
 	publishGatedSteps(t, handler, "RANK", []string{"spec"})
 	if carried := string(lastProjectUpdate(t, database, "RANK")["rank_order"]); carried != `"board_rank_alone"` {
 		t.Fatalf("the gated-steps write appended a project.updated carrying rank_order %s, want board_rank_alone", carried)
 	}
 	cut := databaseCut(t, database)
-	storeSetting("priority_first")
+	storeRankOrder(t, database, "RANK", "priority_first")
 
 	for _, read := range []struct {
 		when string

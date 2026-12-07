@@ -214,7 +214,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// snapshot, which does not hold a row the statement inserts. The table has no foreign key, so a
 	// row stored by hand for a key no project held refuses the create.
 	if err := tx.QueryRow(r.Context(), `
-		insert into project_rank_orders as rank_setting (project_key) values ($1)
+		insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
 		returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")

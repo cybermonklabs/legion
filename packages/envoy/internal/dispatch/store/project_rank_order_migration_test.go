@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"maps"
-	"math"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -59,8 +58,8 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // leave out or replace, since a set made from it would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
-	set := migrationsThrough(t, math.MaxInt)
-	both := append(slices.Clone(rankOrderFiles), rankOrderCarryFiles...)
+	set := migrationsThrough(t, latestVersion)
+	both := slices.Concat(rankOrderFiles, rankOrderCarryFiles)
 	for _, name := range both {
 		if set[name] == nil {
 			t.Fatalf("the embedded set holds no %s", name)
@@ -84,27 +83,11 @@ func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 }
 
 // projectRowsAsStored is the row version (xmin) and every column of each project, as text, by the
-// project's key: a statement that writes a row gives it another xmin, even where it changes no
-// column.
-func projectRowsAsStored(t *testing.T, database *Store) map[string]string {
+// project's key, in one JSON object: a statement that writes a row gives it another xmin, even
+// where it changes no column.
+func projectRowsAsStored(t *testing.T, database *Store) string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select p.key, p.xmin::text || ' ' || to_jsonb(p)::text from projects p`)
-	if err != nil {
-		t.Fatalf("read the projects: %v", err)
-	}
-	defer rows.Close()
-	stored := map[string]string{}
-	for rows.Next() {
-		var key, row string
-		if err := rows.Scan(&key, &row); err != nil {
-			t.Fatalf("read a project: %v", err)
-		}
-		stored[key] = row
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the projects: %v", err)
-	}
-	return stored
+	return readText(t, database, "select jsonb_object_agg(p.key, p.xmin::text || ' ' || to_jsonb(p)::text)::text from projects p")
 }
 
 // rankOrdersStored is each row of project_rank_orders, the setting by the project's key. It fails t
@@ -187,8 +170,8 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	if err := database.migrate(ctx, migrationsThrough(t, rankOrderVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", rankOrderVersion, err)
 	}
-	if after := projectRowsAsStored(t, database); !maps.Equal(after, before) {
-		t.Errorf("the migration changed the existing project:\n before %v\n after  %v", before, after)
+	if after := projectRowsAsStored(t, database); after != before {
+		t.Errorf("the migration changed the existing project:\n before %s\n after  %s", before, after)
 	}
 	if projectsHaveRankOrder(t, database) {
 		t.Errorf("projects has rank_order after %d, want the setting in project_rank_orders alone", rankOrderVersion)
@@ -346,8 +329,8 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	if stored := rankOrdersStored(t, database); !maps.Equal(stored, want) {
 		t.Errorf("project_rank_orders holds %v after the carry, want %v", stored, want)
 	}
-	if after := projectRowsAsStored(t, database); !maps.Equal(after, before) {
-		t.Errorf("the migrations changed the projects stored before them:\n before %v\n after  %v", before, after)
+	if after := projectRowsAsStored(t, database); after != before {
+		t.Errorf("the migrations changed the projects stored before them:\n before %s\n after  %s", before, after)
 	}
 	if !projectsHaveRankOrder(t, database) {
 		t.Errorf("projects lost rank_order, want the column kept: dropping it takes ACCESS EXCLUSIVE on projects")
