@@ -1,20 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { myRepliesCountQuery } from "../../api/queries";
-import { useIsHuman } from "../../hooks/useIsHuman";
+import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import {
   needsYouCountOf,
   needsYouFetching,
   READER_ONLY,
-  type ReaderOptions,
   useNeedsYouCount,
   useNeedsYouReads,
 } from "./BlockedOnYou";
 
-/** The read of the unread total below, with the one gate both of its readers share, and `reader`
- *  added to its query's options. */
-function useUnreadThreadRead(reader: ReaderOptions = {}) {
-  return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman(), ...reader });
+/** The read of the unread total below, which asks only while `human` holds: while the sign-in
+ *  read names a person (`isHuman`), as the route's `person` scope needs. */
+function useUnreadThreadRead(human: boolean, reader: Partial<typeof READER_ONLY> = {}) {
+  return useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
 }
 
 /** How many of the Inbox's thread rows are unread: the `total` of
@@ -24,7 +23,7 @@ function useUnreadThreadRead(reader: ReaderOptions = {}) {
  *  browser holds, so nothing without it asks. Undefined until that read answers, and after a
  *  first read that failed. Its own module, so the shell reads it without loading the Inbox. */
 export function useUnreadThreadCount(): number | undefined {
-  return useUnreadThreadRead().data;
+  return useUnreadThreadRead(useIsHuman()).data;
 }
 
 /** The Inbox number from its two halves: undefined while either is, so a sum that counted an
@@ -59,8 +58,9 @@ export function useInboxCount(): number | undefined {
  *  settle wait, `e2e/review-routes.ts`). Only those elements read the fetch state: TanStack
  *  Query draws a caller again for every property of a read it has read, so the reads' fetches
  *  draw again only what marks the number, never a caller of `useInboxCount`. Its reads are
- *  readers only (`READER_ONLY`): the shell's own `useInboxCount` holds the same reads on every
- *  page, and fetches and polls them.
+ *  readers only (`READER_ONLY`), and the unread total's gate is read from the sign-in read among
+ *  them rather than from one of its own: the shell's own `useInboxCount` holds the same reads on
+ *  every page, and it fetches them and polls the credential list.
  *
  *  The mark is each read's own fetch state, with no timer. A read's first fetch, which a mount
  *  starts, marks the number from that render; any other fetch - an invalidation, the credential
@@ -70,7 +70,7 @@ export function useInboxCount(): number | undefined {
  *  leaves no mark behind. */
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
   const reads = useNeedsYouReads(READER_ONLY);
-  const unread = useUnreadThreadRead(READER_ONLY);
+  const unread = useUnreadThreadRead(isHuman(reads.viewer.data), READER_ONLY);
   const count = inboxCountOf(needsYouCountOf(reads), unread.data);
   const waitingFetching = needsYouFetching(reads);
   const unreadFetching = unread.isFetching;

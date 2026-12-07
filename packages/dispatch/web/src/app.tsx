@@ -721,8 +721,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
-  // waiting on the reader plus the threads they have not read.
+  // This call holds the reads that the three elements drawing the Inbox number only read
+  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
+  // every page: it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 

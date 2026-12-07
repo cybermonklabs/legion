@@ -113,21 +113,14 @@ export interface NeedsYouReads {
   >;
 }
 
-/** What a caller adds to each read it opens: nothing, for the read as its query defines it, or
- *  `READER_ONLY`. */
-export interface ReaderOptions {
-  readonly refetchInterval?: false;
-  readonly refetchOnMount?: false;
-}
+/** The options of a read that starts no fetch on mount while its query holds data, and sets no
+ *  poll of its own. */
+export const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
-/** Opens a read as a reader of another observer's fetches: it fetches on mount only while the
- *  query holds no data, joining a fetch already in flight, and it sets no poll of its own. */
-export const READER_ONLY: ReaderOptions = { refetchInterval: false, refetchOnMount: false };
-
-/** Opens the reads `NeedsYouReads` lists, each with `reader` added to its query's options.
- *  TanStack Query draws a caller again only for a property of a read that the caller has read,
- *  so a caller of the count alone is not drawn again when a read starts or ends a fetch. */
-export function useNeedsYouReads(reader: ReaderOptions = {}): NeedsYouReads {
+/** Opens the reads `NeedsYouReads` lists. TanStack Query draws a caller again only for a property
+ *  of a read that the caller has read, so a caller of the count alone is not drawn again when a
+ *  read starts or ends a fetch. */
+export function useNeedsYouReads(reader: Partial<typeof READER_ONLY> = {}): NeedsYouReads {
   return {
     inbox: useQuery({ ...inboxQuery(), ...reader }),
     viewer: useQuery({ ...whoAmIQuery(), ...reader }),
