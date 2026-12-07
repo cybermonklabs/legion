@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 
 import { issueTabs } from "../../web/src/features/issue/issue-tab-list";
+import { ROUTES } from "../../web/src/route-data";
 import {
   ACCESSIBILITY_EXCLUSIONS_CEILING,
   type AccessibilityExclusion,
@@ -23,14 +24,14 @@ import {
   scannedRoutes,
   shotRoutes,
 } from "../review-routes";
-import { walkRoutes } from "../two-builds-routes";
 
 // The review layers (an accessibility pass and a containerised visual review) open exactly the
-// pages e2e/review-routes.ts lists, so a page app.tsx adds without a row there is a page both
-// layers would miss unseen. e2e/__tests__/two-builds-routes.test.ts holds `walkRoutes` to the
-// router itself; this holds the review table to `walkRoutes`. The other direction - that an
-// entry's `pattern` names a router route - is the type of that field (`WalkRoutePath`) and so a
-// compile error, which is why no row below asserts it.
+// pages e2e/review-routes.ts lists, so a page the router adds without a row there is a page both
+// layers would miss unseen. This holds the review table to the router's own route list, `ROUTES`
+// of web/src/route-data.ts: every path of every entry, the redirect's too, which `walkRoutes`
+// (e2e/two-builds-routes.ts) leaves out. The other direction - that an entry's `pattern` names a
+// router route - is the type of that field (`WalkRoutePath`) and so a compile error, which is why
+// no row below asserts it.
 
 const scanned = scannedRoutes.length;
 /** Each shot route is shot twice - the two themes - which is the "about 40" R2 counts. */
@@ -191,9 +192,8 @@ describe("the review layers' route list", () => {
   // entries written.
   test("covers every route of the router, reviewed or excluded with a reason", () => {
     const covered = new Set<string>(reviewRoutes.map((route) => route.pattern));
-    expect(
-      walkRoutes.filter((route) => !covered.has(route.path)).map((route) => route.path)
-    ).toEqual([]);
+    const routerPaths = ROUTES.flatMap((route) => route.paths);
+    expect(routerPaths.filter((path) => !covered.has(path))).toEqual([]);
     const unexplained = reviewRoutes.filter(
       (route) => route.kind === "excluded" && route.reason.trim() === ""
     );

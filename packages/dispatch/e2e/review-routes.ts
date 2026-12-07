@@ -2,9 +2,9 @@
  *  open against `e2e/review-seed.ts`'s corpus, and the locator that says the page is drawn. Two
  *  layers read it - an accessibility pass and a containerised visual review - so the count of
  *  pages each covers is a program's answer rather than a sentence in a plan, and
- *  `e2e/__tests__/review-routes.test.ts` holds every row to the router in `web/src/app.tsx`
- *  through `e2e/two-builds-routes.ts`: a page the router adds is reviewed or excluded with a
- *  reason, never silently unreviewed.
+ *  `e2e/__tests__/review-routes.test.ts` holds every row to the router's route list, `ROUTES` in
+ *  `web/src/route-data.ts`, the redirect's included: a page the router adds is reviewed or
+ *  excluded with a reason, never silently unreviewed.
  *
  *  Each reviewed entry also names its review states (R2 of dispatch://INFRA-7681/spec): each
  *  dialog, menu, drawer, picker or disclosure a person opens on the page, with the presses that
@@ -20,7 +20,8 @@
  *  and a bun unit test imports this module, so it imports only modules that reach no `./psql`,
  *  `./seed` or `./delivery-seed`: `@playwright/test` - its types and `expect`, which
  *  `waitForRouteSettled` and the states assert with - `node:crypto`'s hash of the architecture
- *  model, `./two-builds-routes`'s route paths, `./board-drag`'s mouse drag, `./delivery-chart`'s
+ *  model, `./two-builds-routes`'s route paths (a type, from a module whose one import,
+ *  `web/src/route-data.ts`, imports nothing), `./board-drag`'s mouse drag, `./delivery-chart`'s
  *  timeline chart helpers, `./live-views`'s locator of the live view in front, `./filters`'
  *  locators of a control bar's controls, which read `web/src/components/control-names.ts`,
  *  `./settled`'s `settledState`, and the Inbox's locators of `./inbox-pane`, which reads
@@ -206,10 +207,10 @@ export type ReviewRoute =
       readonly kind: "reviewed";
       /** The entry's own name, which a row's title and a snapshot's file name are built from. */
       readonly name: string;
-      /** The router path this entry stands for, exactly as `e2e/two-builds-routes.ts` writes
-       *  it: typed as that list's own paths, so a pattern no router route has is a compile
-       *  error and `e2e/__tests__/review-routes.test.ts` is left the direction no type can
-       *  express - that every router route is covered. */
+      /** The router path this entry stands for, exactly as `ROUTES` (`web/src/route-data.ts`)
+       *  writes it: typed as that list's own paths (`WalkRoutePath`), so a pattern no router
+       *  route has is a compile error and `e2e/__tests__/review-routes.test.ts` is left the
+       *  direction no type can express - that every router route is covered. */
       readonly pattern: WalkRoutePath;
       readonly path: (seed: ReviewSeed) => string;
       /** Everything that has to be on the screen before this page has settled, one locator per
@@ -5208,13 +5209,15 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "excluded",
     name: "credentials",
     pattern: "/credentials/*",
-    reason: "It draws InboxPage, the same component as `inbox` (web/src/app.tsx).",
+    reason:
+      "It draws InboxPage, the same component as `inbox` (the inbox entry of ROUTES, web/src/route-data.ts).",
   },
   {
     kind: "excluded",
     name: "replies",
     pattern: "/replies",
-    reason: "It redirects to the Inbox's Reply rows, which `inbox` draws (web/src/app.tsx).",
+    reason:
+      "It redirects to the Inbox's Reply rows, which `inbox` draws (the replies entry of ROUTES, web/src/route-data.ts).",
   },
   {
     kind: "reviewed",
