@@ -893,6 +893,19 @@ job_steps_test(
     ],
 )
 
+# The env of both tool fallback targets. harness.sh copies _main into its working directory, so
+# CI_COMPOSITE is a rootpath relative to that copy, not a guessed rules_go output path or runtime go
+# run. CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
+# reads when install-jj's step reads github.token for mise: the key holds this path and never the
+# token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
+# entry's tests. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its
+# own. Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
+# absent token fails the install.
+_TOOL_FALLBACK_ENV = {
+    "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
+    "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
+}
+
 # The tool fallback proof on x86_64: each install action of .github/actions run whole, as the
 # runner runs it (the Bazel-built ci-composite command, through steps.sh), behind the fault the rig
 # (.github/scripts/ci-tools-proof.sh) starts in front of the release hosts, with the eight installs
@@ -929,18 +942,7 @@ harness_test(
         "//.github/scripts:tool-fallback-row-call-sites.sh",
         "//tools/cmd/ci-composite",
     ],
-    # harness.sh copies _main into its working directory, so use a rootpath
-    # relative to that copy, not a guessed rules_go output path or runtime go run.
-    # CI_COMPOSITE_GITHUB_TOKEN_FILE is the one constant path of the job token that ci-composite
-    # reads when install-jj's step reads github.token for mise: the key holds this path and never
-    # the token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel
-    # runs. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own.
-    # Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
-    # absent token fails the install.
-    env = {
-        "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
-        "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
-    },
+    env = _TOOL_FALLBACK_ENV,
     tags = ["requires-network"],
 )
 
@@ -964,11 +966,7 @@ harness_test(
         ":ci_tools_proof",
         "//tools/cmd/ci-composite",
     ],
-    # The job token's path, as for :tool_fallback_test above.
-    env = {
-        "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
-        "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
-    },
+    env = _TOOL_FALLBACK_ENV,
     tags = ["requires-network"],
 )
 

@@ -423,7 +423,8 @@ runs:
 func TestCompositeGitHubTokenFileBoundary(t *testing.T) {
 	const token = "fixture-job-token"
 	for _, test := range []struct {
-		// file is "" for no file named, else "absent", "written" or "directory".
+		// file is "" for no file named, else "absent", "written", "blank" (written, holding only
+		// whitespace) or "directory".
 		name, file string
 		actions    bool
 		status     int
@@ -433,6 +434,7 @@ func TestCompositeGitHubTokenFileBoundary(t *testing.T) {
 		{"written-while-running-in-ci", "written", true, 0, "authenticated", ""},
 		{"absent-off-ci", "absent", false, 0, "anonymous", ""},
 		{"absent-in-ci", "absent", true, 1, "", "holds no job token"},
+		{"blank-in-ci", "blank", true, 1, "", "holds no job token"},
 		{"unnamed-in-ci", "", true, 1, "", "CI_COMPOSITE_GITHUB_TOKEN_FILE names no file"},
 		{"unreadable", "directory", false, 1, "", "is a directory"},
 	} {
@@ -481,6 +483,8 @@ func TestCompositeGitHubTokenFileBoundary(t *testing.T) {
 			switch test.file {
 			case "written":
 				f.write("staged-token", token+"\n", 0600)
+			case "blank":
+				f.write("staged-token", " \n", 0600)
 			case "directory":
 				path = filepath.Dir(path)
 			}

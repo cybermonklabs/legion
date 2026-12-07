@@ -35,12 +35,13 @@ description: >-
   it reads S3 when its three cache inputs (`cache-bucket`, `cache-region` and
   `cache-reader-role`) are set and the run is not from a fork; a caller that passes none reads no
   remote cache. It builds the cache helpers as Bazel targets once per job, then signs in with the
-  job's OIDC token and exports nothing to the job's environment: the three identifiers reach only
-  the reader decision, the sign-in and the step that starts the reader, the session's three
-  credentials reach only that start step, and the credentials are this action's outputs for the
-  job's daily comparison. Each Bazel command of the action runs without the runner's two OIDC
-  request variables, since Bazel writes its client's whole environment into the build events the
-  job uploads.
+  job's OIDC token and exports neither the region nor the session's credentials to the job's
+  environment: of its steps, the bucket reaches only the reader decision and the step that starts
+  the reader, the region those two and the sign-in, and the role the reader decision and the
+  sign-in. The session's three credentials reach only that start step, and the action gives them
+  as its outputs to the daily comparison step of a job that has one. Each Bazel command of the
+  action runs without the runner's two OIDC request variables, since Bazel writes its client's
+  whole environment into the build events the job uploads.
   The recorder starts before bazel-remote, which Bazel reads on 127.0.0.1:9092, read only,
   with R20's outage settings. Otherwise it prints
   `setup-bazel: no remote cache: <why>` and every target the job asks for runs
@@ -103,8 +104,8 @@ outputs:
   remote-cache-read:
     description: Whether this job signed in to read the remote cache.
     value: ${{ steps.remote-cache.outputs.read }}
-  # The reader session's credentials, which the role sign-in masks, for the job's daily comparison
-  # alone; each is empty where the job did not sign in.
+  # The reader session's credentials, which the role sign-in masks, for a calling job's daily
+  # comparison step alone.
   aws-access-key-id:
     description: The reader session's access key id, empty where this job did not sign in.
     value: ${{ steps.aws.outputs.aws-access-key-id }}
@@ -296,7 +297,7 @@ runs:
         echo "setup-bazel: $("$goroot/bin/go" env GOVERSION) from Bazel's go_sdk at $goroot"
     # The reader needs all three cache inputs. A fork or an empty input starts no reader and fails
     # no step for that absence. This step and the start step below are the only ones that receive
-    # the bucket and the region.
+    # the bucket; the region reaches the sign-in between them as well.
     # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - id: remote-cache
       name: Decide whether this job reads the remote cache
@@ -349,7 +350,8 @@ runs:
 
     # The pinned action exports neither the region nor the session's credentials to the job's
     # environment, where every later step, each Bazel command among them, would read them: the
-    # start step below and the job's daily comparison take the credentials from its outputs.
+    # start step below takes the credentials from its outputs, and a calling job's daily comparison
+    # step from this action's outputs, which pass them on.
     # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - if: steps.remote-cache.outputs.read == 'true'
       id: aws

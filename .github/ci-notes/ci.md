@@ -366,7 +366,8 @@ input its key does not hold runs again within a day of the change that broke it.
 `audit` input is true runs the same mode on its ref.
 After their invocations, every shard, browser and lint entry runs `bazel-cache daily` against its results root, including after a failed group or collection.
 This comparison does not depend on whether setup-bazel enabled the remote reader.
-Its step alone takes the bucket and region secrets and setup-bazel's three credential outputs, in its own `env:` (#the-remote-cache-each-bazel-job-reads).
+Of the job's own steps, the daily step alone holds the bucket and region secrets and setup-bazel's three credential outputs in its `env:`, as setup-bazel's reader start holds the same values in its own, and the reader role reaches no daily step (#the-remote-cache-each-bazel-job-reads).
+ci.yaml writes that step once, in the shard job, as the anchor `.github/workflows/ci.yaml#daily_comparison`, and the browser and lint jobs repeat it by its alias.
 An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
@@ -1053,13 +1054,17 @@ Both fetch from the network on purpose: they are members of R13's exception clas
 The copies this proof reads are filled by the changes job (#what-the-changes-job-copies-and-why-the-order-is-the-point), which every shard needs, so the copy of a new row lands before either target reads it.
 
 THE JOB TOKEN MISE READS GITHUB'S API WITH.
-Each of the six install-jj installs of the two targets, four in the x86-64 harness and two in the arm64 one, gives mise the job token for its GitHub reads in its second step, as a runner does; the install with nowhere to go fails in its first step and reads no token.
-ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names when it evaluates the expression, and each target's env (.github/ci/jobs/BUILD.bazel) names one constant path, /var/tmp/legion-ci/github-token.
+Five of the six install-jj installs of the two targets give the job token to mise, for its GitHub reads, in their second step, as a runner does: three of the four in the x86-64 harness, and both in the arm64 one.
+The sixth, base-jj, the install with nowhere to go, fails in its first step, so its second step never reads `github.token`.
+Only two of the five reach GitHub with the token, the x86-64 harness's case 5 and the arm64 harness's first install-jj, which both run before the fault.
+The fault refuses the GitHub reads of the other three.
+ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names each time it evaluates the expression, and both targets take one env, `.github/ci/jobs/BUILD.bazel#_TOOL_FALLBACK_ENV`, which names one constant path, /var/tmp/legion-ci/github-token.
 So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
-The shard job writes the token there before Bazel runs, in a step of its own, and no Bazel command's environment holds it.
+The shard job writes the token there in a step of its own, before Bazel runs the entry's tests (setup-bazel has already built its helpers with Bazel by then), and no Bazel command's environment holds it.
+GitHub discards the job's runner, and the file with it, at the job's end.
 The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable; the targets keep their sandbox.
 Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
-Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent or empty) fails the install, so no CI run reads the API without the token in silence.
+Under `GITHUB_ACTIONS=true` a token that is not there (no file named, or the file absent, empty or only whitespace) fails the install, so no CI run reads the API without the token in silence.
 A file that cannot be read fails the install everywhere, and each failure names the path and never the content.
 `tools/cmd/ci-composite/main_test.go#TestCompositeGitHubTokenFileBoundary` holds each case against a local API that reports what the step authenticated with.
 
@@ -2252,10 +2257,11 @@ How it reads it:
 
 Where each private value goes, and where it never goes:
 
-- The bucket and the region reach setup-bazel's reader decision and the reader's start, and the job's daily comparison; the role reaches the reader decision and the sign-in.
+- Of setup-bazel's steps, the bucket reaches the reader decision and the reader's start, the region those two and the sign-in, and the role the reader decision and the sign-in.
+  The shard, browser and lint jobs, the only jobs with a daily comparison, give that step the bucket and the region as well, and never the role.
   Each is in a step's own `env:` or the sign-in's input, never in a workflow or job variable.
 
-- The session's three credentials reach two steps, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
+- The session's three credentials reach the reader's start and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
   The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
   Where the job did not sign in, each output is empty, and the daily comparison fails for the missing credentials as it did before.
 

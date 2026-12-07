@@ -28,10 +28,11 @@ what the step did, or because what the step read is gone:
 - oven-sh/setup-bun, the Node action .github/actions/setup-bun pins, runs as a stand-in that keeps
   a Bun of the pinned version already installed and otherwise downloads the release asset that
   action downloads, and that reads no Actions cache;
-- install-jj's mise reads GitHub's API with the job token, which ci-composite reads, while the
-  step runs, from the constant path CI_COMPOSITE_GITHUB_TOKEN_FILE names rather than from the
-  runner, so the target's key holds the path and never the token; the shard job writes the file,
-  and off CI there is none and mise reads the API with no token
+- install-jj's mise reads GitHub's API with the job token in the second step of each install that
+  reaches that step, and ci-composite reads the token, when that step's env reads github.token,
+  from the constant path CI_COMPOSITE_GITHUB_TOKEN_FILE names rather than from the runner, so the
+  target's key holds the path and never the token; the shard job writes the file before Bazel runs
+  the entry's tests, and off CI there is none and mise reads the API with no token
   (.github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red);
 - the machine watch (`.github/scripts/disk_watch.py`), a sampler that gated nothing, and the ci-ok
   report left with the jobs.

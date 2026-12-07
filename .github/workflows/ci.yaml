@@ -60,10 +60,6 @@ env:
   # why: .github/ci-notes/ci-caches.md#the-go-module-cache
   GOPROXY: https://proxy.golang.org
   GOTOOLCHAIN: local
-  # The remote cache's three identifiers are no workflow or job variable: each Bazel job passes
-  # them to setup-bazel's cache inputs and to its daily comparison step alone, so no Bazel
-  # command's environment, which Bazel writes into the build events the job uploads, holds them.
-  # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
 
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   CI_OK_EXEMPT: |
@@ -301,10 +297,8 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
-      # The job token for mise's GitHub reads in the tool fallback proofs, in the one file their
-      # targets name (.github/ci/jobs/BUILD.bazel): a test's key holds that path, never the token,
-      # and ci-composite reads the file while install-jj runs. No Bazel command's environment
-      # holds the token, and GitHub discards the job's runner, and the file with it, at the job's end.
+      # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
+      # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
       - name: Write the job token where the tool fallback proofs read it
         timeout-minutes: 1
@@ -334,9 +328,11 @@ jobs:
           CACHE_JOB: shard-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # The bucket's two identifiers and the reader session's credentials reach this step alone.
+      # Of this job's own steps, only this one holds the bucket, the region and setup-bazel's
+      # credential outputs in its env:, as setup-bazel's reader start does in its own.
       # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
-      - name: Compare the daily test results with the cache
+      - &daily_comparison
+        name: Compare the daily test results with the cache
         if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
         env:
           LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
@@ -430,20 +426,7 @@ jobs:
           CACHE_JOB: browser-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # The bucket's two identifiers and the reader session's credentials reach this step alone.
-      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
-      - name: Compare the daily test results with the cache
-        if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
-        env:
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-        run: >-
-          "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
-          --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
-          --request-record "$RUNNER_TEMP/bazel-s3-requests"
+      - *daily_comparison
       - name: Stop the cache reader and collect its request record
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh finish "$RUNNER_TEMP/bazel-results"
@@ -527,20 +510,7 @@ jobs:
           CACHE_JOB: lint-${{ matrix.entry.entry }}
           CACHE_INVOCATION: driver-0000
         run: bash .github/actions/setup-bazel/collect-invocation.sh
-      # The bucket's two identifiers and the reader session's credentials reach this step alone.
-      # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
-      - name: Compare the daily test results with the cache
-        if: ${{ always() && (github.event_name == 'schedule' || inputs.audit) }}
-        env:
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-        run: >-
-          "$RUNNER_TEMP/bazel-ci-bin/bazel-cache" daily --events "$RUNNER_TEMP/bazel-results"
-          --bucket "$LEGION_CACHE_BUCKET" --region "$LEGION_CACHE_REGION"
-          --request-record "$RUNNER_TEMP/bazel-s3-requests"
+      - *daily_comparison
       # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
       # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
       # bazel, so no Runner.Worker is among its parents. Its target passes over that case, and this
