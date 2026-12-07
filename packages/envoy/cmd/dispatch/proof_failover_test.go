@@ -20,11 +20,11 @@
 // starts and every later one reuses, because storetest (internal/cipher/store/storetest) opens one
 // admin pool per binary from BROKER_TEST_DATABASE_URL (openAdminPool): a second server, at a URL
 // of its own, would leave that pool on the first. Its data, socket and log are in one directory,
-// lg and random digits under the machine's temporary directory or /tmp (failoverBrokerDir), and
+// which testtmp.Place makes with room for the server's socket (startFailoverBrokerServer), and
 // TestMain stops it and removes that directory once the tests have ended (stopFailoverBroker). A
 // test binary killed before its cleanups and its TestMain leaves its servers running, the broker's
-// among them, and the broker's directory in place, which the test that started it logs: pg_ctl -D
-// <data> -m immediate stop ends one.
+// among them, and the broker's directory in place, which the test that started it logs, with
+// Place's line when the directory fell back to /tmp: pg_ctl -D <data> -m immediate stop ends one.
 //
 // Each verdict goes into the log as a line that starts "failover verdict:", which the Job copies
 // out as it is produced. The drill's own judgment of the replay is failoverReplayProblems, and its
@@ -77,11 +77,6 @@ const failoverPort = "5432"
 // failoverLockFile is the longest path a server of the drill makes in its socket's directory,
 // written relative to it: the lock file beside the socket.
 const failoverLockFile = ".s.PGSQL." + failoverPort + ".lock"
-
-// failoverFallbackBase is where the broker's server makes its directory (failoverBrokerDir) when
-// the machine's temporary directory holds none or is too long for the server's socket, as
-// testtmp.Dir falls back.
-const failoverFallbackBase = "/tmp"
 
 // failoverRoute is the route each presentation calls: a read that resolves its caller and writes
 // nothing, so its answer is the credential's check and no more.
@@ -351,42 +346,20 @@ var failoverBroker struct {
 	err    error
 }
 
-// failoverBrokerDir makes the directory of the broker's server with os.MkdirTemp: under the
-// machine's temporary directory, os.MkdirTemp's empty base, or under failoverFallbackBase where
-// that one holds no directory or the server's lock file in it (failoverLockFile) would be longer
-// than testtmp.MaxSocketPath, the choice testtmp.Dir makes. It measures the directory it made, as
-// Dir does, and a base where neither fits is an error naming what each base answered.
-func failoverBrokerDir() (string, error) {
-	var answers []string
-	for _, base := range []string{"", failoverFallbackBase} {
-		dir, err := os.MkdirTemp(base, "lg")
-		if err != nil {
-			answers = append(answers, err.Error())
-			continue
-		}
-		size := len(filepath.Join(dir, failoverLockFile))
-		if size <= testtmp.MaxSocketPath {
-			return dir, nil
-		}
-		answers = append(answers, fmt.Sprintf("%s made one leaving a path of %d bytes", filepath.Dir(dir), size))
-		if err := os.RemoveAll(dir); err != nil {
-			return "", fmt.Errorf("remove %s, too long for the broker server's socket: %w", dir, err)
-		}
-	}
-	return "", fmt.Errorf("no base leaves room for %s within the %d bytes a unix socket path holds: %s",
-		failoverLockFile, testtmp.MaxSocketPath, strings.Join(answers, "; "))
-}
-
 // startFailoverBrokerServer makes the broker's server of this test binary and starts it: its data
-// in <dir>/data, its socket in <dir> itself and its log at <dir>/server.log, dir being
-// failoverBrokerDir's, with each test's servers' initdb and settings (initdb). It sets
-// stopFailoverBroker as soon as dir is made, before initdb runs, so TestMain removes the directory
-// even when the start fails. It answers the server once dir is made, beside what failed.
-func startFailoverBrokerServer() (*failoverServer, error) {
-	dir, err := failoverBrokerDir()
+// in <dir>/data, its socket in <dir> itself and its log at <dir>/server.log, dir being the
+// directory testtmp.Place makes with room for the server's lock file (failoverLockFile), with each
+// test's servers' initdb and settings (initdb). It sets stopFailoverBroker as soon as dir is made,
+// before initdb runs, so TestMain removes the directory even when the start fails; a Place that
+// fails leaves no directory to remove. It answers the server once dir is made, beside what failed,
+// and Place's line saying dir fell back to /tmp, empty where it did not, for the test that started
+// the server to log.
+func startFailoverBrokerServer() (*failoverServer, string, error) {
+	placed, err := testtmp.Place(failoverLockFile)
 	if err != nil {
-		return nil, err
+		return nil, placed.Fallback, err
 	}
+	dir := placed.Dir
 	server := &failoverServer{
 		name:    "broker",
 		data:    filepath.Join(dir, "data"),
@@ -401,9 +374,9 @@ func startFailoverBrokerServer() (*failoverServer, error) {
 		return err
 	}
 	if err := server.initdb(); err != nil {
-		return server, err
+		return server, placed.Fallback, err
 	}
-	return server, server.launch()
+	return server, placed.Fallback, server.launch()
 }
 
 // startFailoverBroker starts the secrets broker on the broker's server of this test binary
@@ -412,19 +385,23 @@ func startFailoverBrokerServer() (*failoverServer, error) {
 // the rig never skips for the variable's absence. The URL is the same in every test of the
 // binary, so the one admin pool storetest opens from it (openAdminPool) and the template storetest
 // keeps by it stay on a server that runs. The first test to call it starts the server and logs
-// where its data is; a start that failed fails that test with what failed, and every later test
-// at once. Each test that reaches the server, the one whose start failed among them, logs what the
-// server wrote when that test failed, as start does for a test's own server.
+// where its data is, with testtmp.Place's line when the server's directory fell back to /tmp; a
+// start that failed fails that test with what failed, and every later test at once. Each test that
+// reaches the server, the one whose start failed among them, logs what the server wrote when that
+// test failed, as start does for a test's own server.
 func startFailoverBroker(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	first := false
+	first, fallback := false, ""
 	failoverBroker.once.Do(func() {
 		first = true
-		failoverBroker.server, failoverBroker.err = startFailoverBrokerServer()
+		failoverBroker.server, fallback, failoverBroker.err = startFailoverBrokerServer()
 	})
 	server, err := failoverBroker.server, failoverBroker.err
 	if err != nil && !first {
 		t.Fatalf("the broker server of this test binary failed to start in an earlier test: %v", err)
+	}
+	if fallback != "" {
+		t.Log(fallback)
 	}
 	if server != nil {
 		t.Cleanup(func() { server.logIfFailed(t) })

@@ -18,8 +18,9 @@ import (
 // places a temporary directory itself on purpose. The test logs every one it skips, so a run says
 // what it did not read and nothing is left out quietly.
 var exceptions = map[string]string{
-	"internal/testtmp": "this package, where both shapes belong: Dir reads os.TempDir and makes the directory " +
-		"itself, naming /tmp when it falls back, so that no other test has to",
+	"internal/testtmp": "this package, where both shapes belong: Place reads os.TempDir and makes the directory " +
+		"itself, naming /tmp when it falls back, and Dir calls it, so that no other test has to; its own tests make " +
+		"their bases under /tmp",
 }
 
 // Every test of this module that wants a temporary directory of its own takes it from this
