@@ -216,11 +216,11 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 //     the name of large-pr-lanes.yaml's job that calls ci.yaml, read at the token's workflow_sha,
 //     409 WORKFLOW_NOT_SHOWN or 503 WORKFLOW_UNREADABLE for either file's read): 409
 //     CHECK_RUN_TWO_JOBS where the name reads two ways, two of its candidates giving two outcomes,
-//     else, for the one candidate that a job can make, 409 CHECK_RUN_JOB_NAME_SHARED where the job
-//     name it would map to is the job name of two jobs of the file, a matrix job one of them, else
-//     409 CHECK_RUN_TWO_JOBS where two or more jobs of the file can make it, else 409
-//     CHECK_RUN_NO_JOB, each with the function's reason; and that job is the check's test.job (409
-//     CHECK_NOT_THIS_JOBS).
+//     else the one outcome that every candidate a job can make gives, by the rule for one
+//     candidate: 409 CHECK_RUN_JOB_NAME_SHARED where the job name it would map to is the job name
+//     of two jobs of the file, a matrix job one of them, else 409 CHECK_RUN_TWO_JOBS where two or
+//     more jobs of the file can make it, else 409 CHECK_RUN_NO_JOB, each with the function's
+//     reason; and that job is the check's test.job (409 CHECK_NOT_THIS_JOBS).
 //
 // The row is written as a results token's is: the run, the attempt and the check run from the
 // token, the commit the check run's head_sha, and as recorder the session and the principal a
