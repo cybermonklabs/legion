@@ -74,6 +74,7 @@ A fork pull request reads `isCrossRepository` true, or no `headRepository`.
 - **The first day:** the record's pull requests that closed before activation.
 
 - **Sources:** the fork record's `seen` line names each list that found the pull request by its name here: `open`, `closed`, `registered work` or `first day`, and `event <id>` for a delivery.
+  A pull request whose registered unit, an event's or a reconcile's, holds no decision is found by `registered work`, also where you then work it under that unit's id.
 
 The open list, every page:
 
