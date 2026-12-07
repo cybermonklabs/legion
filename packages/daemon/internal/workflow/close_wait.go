@@ -1379,9 +1379,8 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 // check, and an approval can approve a rewording, so the checks are read again (D9, D15). On an
 // open change that read is what can resolve a check's reason the change carries, since the change
 // ends with no pull request only at a fresh read (changeResolved), which closeChecksRead takes to
-// judgeOpenChange. An issue a person parked during its change is at done, which works no change,
-// so no read is asked for it. A version of close-wait.md, or of any other document, judges
-// nothing.
+// judgeOpenChange. An issue at done gets no read (worksOpenChange). A version of close-wait.md, or
+// of any other document, judges nothing.
 func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
 	if fact.Kind != intake.DispatchArtifactVersion && fact.Kind != intake.DispatchArtifactApproved {
 		return nil

@@ -144,8 +144,9 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 // Verification document come, and lands a read of the checks queued before the park. It fails the
 // test unless the park stands through all three: the root at done with the status backlog and the
 // change still named open, no read asked by the withdrawal or the version, the withdrawal named in
-// the stored wait and the withdrawn defect no longer among its reasons, no status write and no start
-// of a worker queued after the park, and each fact applied with no error (the rig's fact).
+// the stored wait, the withdrawn defect no longer among its reasons and close-wait.md's row queued
+// for it, no status write and no start of a worker queued after the park, and each fact applied
+// with no error (the rig's fact).
 func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	t.Helper()
 	open := rig.issue(waitRoot)
@@ -161,6 +162,7 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	parked("after a-person's backlog")
 	mark := lastOutboxID(t, rig.pool)
 	rig.ranOut(waitRoot, "close_read")
+	rig.ranOut(waitRoot, "close_wait_publish")
 
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 	parked("after the withdrawal of its last defect")
@@ -169,6 +171,9 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	if !slices.ContainsFunc(stored.Withdrawn, func(w record.WaitWithdrawal) bool { return w.ID == defect }) ||
 		slices.ContainsFunc(stored.Defects, func(r record.WaitReason) bool { return r.ID == defect }) {
 		t.Fatalf("the stored wait of %s after the withdrawal = %+v, want defect %d among its withdrawals and not among its reasons", waitRoot, stored, defect)
+	}
+	if publishes := rig.rows(waitRoot, "close_wait_publish"); publishes != 1 {
+		t.Fatalf("the close_wait_publish rows of %s after the withdrawal = %d, want one: close-wait.md says the withdrawal", waitRoot, publishes)
 	}
 	rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 10}})
 	parked("after a new version of its Verification document")
