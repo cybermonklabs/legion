@@ -36,6 +36,8 @@ import (
 // of a claim's activity report calls activityRead, where it is set, with the claim's token once
 // the report is read.
 type releaseRecord struct {
+	mergedHeads      []string
+	mergedHeadsErr   error
 	stop             []store.ProjectReleaseClaim
 	takenOver        []store.TakenOverIdleRelease
 	claims           *outboxClaimStore
@@ -183,9 +185,11 @@ func (s *releaseRecord) PullRequestMerged(context.Context, string) (bool, error)
 	return s.merged, s.mergedErr
 }
 
-// MergedHeads names none: no pull request of this store's issues merged, so the launcher's read
-// leaves nothing out.
-func (*releaseRecord) MergedHeads(context.Context, string, string) ([]string, error) { return nil, nil }
+// MergedHeads names the heads of the issues' merged pull requests that a test set (mergedHeads),
+// none by default, or the error a test set for the read (mergedHeadsErr).
+func (s *releaseRecord) MergedHeads(context.Context, string, string) ([]string, error) {
+	return s.mergedHeads, s.mergedHeadsErr
+}
 
 // EndPodHoldStreaks ends nothing: no hold of this store's pods stands. The end of a deleted pod's
 // streaks is the store's own, which TestAProjectReleaseEndsTheHoldOfThePodItDeletes runs over a
@@ -227,6 +231,8 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 // lists the same Sandboxes as its store after listFails lists of it that fail; storeLists and
 // lists count the lists asked of each.
 type releasePods struct {
+	// launcherHeads is the merged heads each launcher read was sent, one entry per read.
+	launcherHeads   [][]string
 	sandboxes       []runtime.ProjectSandbox
 	storeListFails  int
 	listFails       int
@@ -284,10 +290,11 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool, _ []string) (runtime.WorkspaceWork, error) {
+func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.launcherReads = append(p.launcherReads, issue)
+	p.launcherHeads = append(p.launcherHeads, mergedHeads)
 	if n := len(p.launcherAnswers); n > 0 {
 		answer := p.launcherAnswers[min(len(p.launcherReads), n)-1]
 		return answer.work, answer.err
