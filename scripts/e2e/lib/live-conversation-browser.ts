@@ -1,5 +1,9 @@
 import { createRequire } from "node:module";
-import { type AgentStreamTurnFrame, isAgentStreamTurnFrame } from "@legion/contracts";
+import {
+  AGENT_STREAM_HISTORY_PROBE,
+  type AgentStreamTurnFrame,
+  isAgentStreamTurnFrame,
+} from "@legion/contracts";
 import type { BrowserType, Page } from "@playwright/test";
 import {
   type Budget,
@@ -8,13 +12,17 @@ import {
   fields,
   readObject,
   text,
+  WaitTimeout,
   waitFor,
 } from "./live-conversation-runtime";
 
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 
-export type Wire = { frame: Fields; mode: "frame" | "replay" };
+/** A frame the page's socket carried live (`frame`) or in a replay, or one a history page held. */
+export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
+/** A history page the thread read: its HTTP status, its frames, and whether it names an older one. */
+export type HistoryRead = { status: number; frames: number; earlier: boolean };
 /**
  * Where a Send watch puts the reader: on a row a few rows above the pending Send, in older history,
  * or inside the pending Send itself, with its top above the viewport's top edge.
@@ -88,6 +96,8 @@ export class ConversationPage {
   readonly frames: Wire[] = [];
   readonly replies: { session: string; responding: boolean }[] = [];
   readonly errors: string[] = [];
+  /** The history pages this document's thread read for its session, in the order they came. */
+  readonly pages: HistoryRead[] = [];
   readonly page: Page;
   readonly url: string;
   session = "";
@@ -135,6 +145,34 @@ export class ConversationPage {
         }
       });
     });
+    // A history page the thread read (`/stream/history?before=<cursor>`): its frames join the
+    // capture, so a row drawn from a page is checked against the frame that drew it. The support
+    // probe reads no frames.
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      const before = url.searchParams.get("before");
+      const session = /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+      if (
+        url.origin !== this.url ||
+        session === undefined ||
+        before === null ||
+        before === AGENT_STREAM_HISTORY_PROBE
+      ) {
+        return;
+      }
+      const document = this.document;
+      void response.json().then(
+        (body: unknown) => this.capturePage(document, session, response.status(), fields(body)),
+        () => this.capturePage(document, session, response.status(), {})
+      );
+    });
+  }
+
+  private capturePage(document: number, session: string, status: number, body: Fields): void {
+    if (document !== this.document || decodeURIComponent(session) !== this.session) return;
+    const frames = blocks(body.frames);
+    for (const frame of frames) this.frames.push({ frame, mode: "page" });
+    this.pages.push({ earlier: typeof body.earlier === "string", frames: frames.length, status });
   }
 
   async open(session: string, responding = true): Promise<void> {
@@ -167,8 +205,13 @@ export class ConversationPage {
     this.clearCapture();
     await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.waitResponder(0);
+    await this.replayed();
+  }
+
+  /** Wait for this document's first replay with at least one frame. */
+  async replayed(): Promise<void> {
     await waitFor(
-      "the page's nonempty replay after reload",
+      "the page's nonempty replay",
       async () => this.frames.find(({ mode }) => mode === "replay"),
       60000,
       this.signal
@@ -178,6 +221,50 @@ export class ConversationPage {
   clearCapture(): void {
     this.frames.length = 0;
     this.replies.length = 0;
+    this.pages.length = 0;
+  }
+
+  /**
+   * Press the thread's own "Load earlier turns" once the thread enables it, then wait for the
+   * history page that press read and for the thread to draw more rows. Answers whether the page
+   * names an older one, or `undefined` where the thread shows no enabled control within 15 s.
+   */
+  async loadEarlier(): Promise<boolean | undefined> {
+    const thread = this.page.getByTestId("agent-thread");
+    const button = thread.getByRole("button", { exact: true, name: "Load earlier turns" });
+    const ready = await waitFor(
+      "an enabled Load earlier turns",
+      async () => ((await button.isVisible()) && (await button.isEnabled()) ? true : undefined),
+      15000,
+      this.signal
+    ).catch((error: unknown) => {
+      if (error instanceof WaitTimeout) return false;
+      throw error;
+    });
+    if (!ready) return undefined;
+    const shown = thread.locator("[data-message-id]");
+    const before = await shown.count();
+    const read = this.pages.length;
+    await button.click();
+    const page = await waitFor(
+      "the history page Load earlier turns read",
+      async () => this.pages[read],
+      15000,
+      this.signal
+    );
+    if (page.status !== 200) throw new Error(`Load earlier turns: HTTP ${page.status}`);
+    if (page.frames > 0) {
+      // A page whose turns the thread already holds draws no new row: the wait then just ends.
+      await waitFor(
+        "the thread to draw the history page",
+        async () => ((await shown.count()) > before ? true : undefined),
+        15000,
+        this.signal
+      ).catch((error: unknown) => {
+        if (!(error instanceof WaitTimeout)) throw error;
+      });
+    }
+    return page.earlier;
   }
 
   /**

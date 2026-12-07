@@ -23,6 +23,9 @@ const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
 // The first `main` with the live view's Stop of a Claude Code turn, which the pin above predates:
 // the control of the focused Claude Code runs.
 const claudeMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
+// The merge base `main`, whose sessions answer a view's "Load earlier turns" with history pages (#6992):
+// the control of the earlier-turns step.
+const historyMainRevision = "5f38fc74b966fd82f7a4f125c4661574a24e112e";
 
 async function drive(): Promise<number> {
   const { values } = parseArgs({
@@ -32,6 +35,7 @@ async function drive(): Promise<number> {
       "claude-commands": { type: "boolean" },
       "claude-stop": { type: "boolean" },
       help: { short: "h", type: "boolean" },
+      "history-page": { type: "boolean" },
       "native-attachments": { type: "string" },
       "older-dispatch": { type: "boolean" },
       "plugins-from": { type: "string" },
@@ -40,12 +44,16 @@ async function drive(): Promise<number> {
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
-                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands]
+                                       [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page]
                                        [--older-dispatch]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
 --claude-stop: only the step that presses the live view's Stop on a Claude Code turn.
 --claude-commands: only a Send in a command-output shape and a model pick, each from Dispatch.
-Either or both run without the regular cases, on one stack; their --baseline defaults to ${claudeMainRevision}.
+--history-page: only the step that opens an Oh My Pi session and a Claude Code terminal after
+event rows older than the replay window, then presses the live view's "Load earlier turns".
+Each of the three runs without the regular cases, alone or with the others on one stack.
+The Claude Code steps' --baseline defaults to ${claudeMainRevision}, --history-page's to
+${historyMainRevision}; a baseline of --history-page with either names --plugins-from.
 --older-dispatch: the Dispatch and web under test predate event rows (c-old-clients step 2), so the
 exposure guard judges a person's row drawn from an event frame as that event.
 Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
@@ -60,9 +68,23 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   ) {
     throw new Error("--native-attachments needs plan, normal or mentions");
   }
-  const focused = (["claude-stop", "claude-commands"] as const).filter((name) => values[name]);
+  const focused = (["claude-stop", "claude-commands", "history-page"] as const).filter(
+    (name) => values[name]
+  );
   if (focused.length > 0 && profile !== undefined) {
-    throw new Error("--claude-stop and --claude-commands run without --native-attachments");
+    throw new Error(
+      "--claude-stop, --claude-commands and --history-page run without --native-attachments"
+    );
+  }
+  if (
+    values.baseline &&
+    focused.includes("history-page") &&
+    focused.length > 1 &&
+    values["plugins-from"] === undefined
+  ) {
+    throw new Error(
+      `Run --history-page's baseline (${historyMainRevision}) apart from the Claude Code steps' (${claudeMainRevision}), or name --plugins-from`
+    );
   }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
   if (profile === "normal" && !isAbsolute(omp)) {
@@ -80,18 +102,26 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   const temp = await realpath(scratch);
   const rev =
     values["plugins-from"] ??
-    (values.baseline ? (focused.length > 0 ? claudeMainRevision : mainRevision) : undefined);
+    (values.baseline
+      ? focused.includes("history-page")
+        ? historyMainRevision
+        : focused.length > 0
+          ? claudeMainRevision
+          : mainRevision
+      : undefined);
   if (profile !== undefined && values.baseline && rev !== mainRevision) {
     throw new Error(`The native attachment baseline uses ${mainRevision}`);
   }
   const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
   if (web !== undefined && !web.startsWith(`${temp}/`))
     throw new Error("Keep --web-dist under TMPDIR");
-  const [{ withBrowser }, { claudeCommandScenario, claudeStopScenario, scenarios }] =
-    await Promise.all([
-      import("./lib/live-conversation-browser"),
-      import("./lib/live-conversation-scenarios"),
-    ]);
+  const [
+    { withBrowser },
+    { claudeCommandScenario, claudeStopScenario, historyPageScenario, scenarios },
+  ] = await Promise.all([
+    import("./lib/live-conversation-browser"),
+    import("./lib/live-conversation-scenarios"),
+  ]);
   // Keep the real Claude bridge's nested Unix socket path within sockaddr_un.
   const evidence = await mkdtemp(join(temp, "live-conv."));
   const work = join(evidence, "stack");
@@ -222,6 +252,17 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
           if (focused.includes("claude-commands")) {
             reports.push(
               ...(await claudeCommandScenario(view, checkedRig, values.baseline === true))
+            );
+          }
+          if (focused.includes("history-page")) {
+            reports.push(
+              ...(await historyPageScenario(view, checkedRig, values.baseline === true, {
+                scratch: temp,
+                cli: join(work, "bin/claude"),
+                plugin: join(work, "claude-envoy"),
+                hooks: join(work, "live-conversation-claude"),
+                envoyConfig: join(checkedRig.cc.home, "config/envoy.json"),
+              }))
             );
           }
           return reports;

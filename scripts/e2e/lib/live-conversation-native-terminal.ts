@@ -7,7 +7,7 @@ import {
   nativeMentionNames,
   nativeMentionWords,
 } from "./live-conversation-native-inputs";
-import { fixturePng, Journal, waitFor } from "./live-conversation-runtime";
+import { fields, fixturePng, Journal, text, waitFor } from "./live-conversation-runtime";
 
 const resourceServer = "nativefixture";
 const resourceUri = "test://conversation/readme";
@@ -16,14 +16,80 @@ export const nativeResourceMarker = "CONVERSATION-CENSUS-MCP";
 export const nativeResourceReply = "NATIVE-RESOURCE-ACK";
 export const nativeInstructionsMarker = "CONVERSATION-TTY-ROOT-MEMORY";
 
-/** Start the rig's already installed Claude Code pin without the caller's HOME or credentials. */
+/**
+ * A loopback model for a terminal whose turns need an answer but no script: every Messages
+ * request is answered `reply`, streamed where it asks for a stream, and any other request 404.
+ * `requests` counts the Messages requests, so a caller can show that an input asked the model
+ * nothing.
+ */
+export function startStandInModel(reply: string): {
+  url: string;
+  requests(): number;
+  stop(): void;
+} {
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/messages") {
+        return new Response("Not a Messages request", { status: 404 });
+      }
+      const data = fields(await request.json());
+      const id = `msg_stand_in_${++requests}`;
+      const message = {
+        id,
+        type: "message",
+        role: "assistant",
+        model: text(data.model),
+        stop_sequence: null,
+        usage: { input_tokens: 5, output_tokens: 1 },
+      };
+      if (data.stream !== true) {
+        return Response.json({
+          ...message,
+          content: [{ type: "text", text: reply }],
+          stop_reason: "end_turn",
+        });
+      }
+      const events = [
+        { type: "message_start", message: { ...message, content: [], stop_reason: null } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: reply } },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn", stop_sequence: null },
+          usage: { output_tokens: 1 },
+        },
+        { type: "message_stop" },
+      ];
+      return new Response(
+        events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+        { headers: { "content-type": "text/event-stream" } }
+      );
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    requests: () => requests,
+    stop: () => void server.stop(true),
+  };
+}
+
+/**
+ * Start the rig's already installed Claude Code pin without the caller's HOME or credentials.
+ * `hooks` names a plug-in directory the terminal loads too, for its hooks. The `history`
+ * fixture runs a person's `!` command without a model turn after it (`respondToBashCommands`).
+ */
 export async function startNativeTerminal(options: {
   scratch: string;
   cli: string;
   plugin: string;
+  hooks?: string;
   envoyConfig: string;
   modelUrl: string;
-  fixture: "resource" | "mentions";
+  fixture: "resource" | "mentions" | "history";
   signal: AbortSignal;
 }): Promise<{
   id: string;
@@ -32,7 +98,7 @@ export async function startNativeTerminal(options: {
   submit(prompt: string): Promise<void>;
   stop(): Promise<void>;
 }> {
-  const { scratch, cli, plugin, envoyConfig, modelUrl, fixture, signal } = options;
+  const { scratch, cli, plugin, hooks, envoyConfig, modelUrl, fixture, signal } = options;
   const url = new URL(modelUrl);
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
@@ -118,7 +184,10 @@ export async function startNativeTerminal(options: {
         JSON.stringify(
           fixture === "resource"
             ? { autoMemoryEnabled: true, autoMemoryDirectory: memory }
-            : { autoMemoryEnabled: false }
+            : {
+                autoMemoryEnabled: false,
+                ...(fixture === "history" && { respondToBashCommands: false }),
+              }
         ),
         privateFile
       ),
@@ -182,6 +251,7 @@ export async function startNativeTerminal(options: {
         mcp,
         "--plugin-dir",
         pluginDir,
+        ...(hooks === undefined ? [] : ["--plugin-dir", resolve(hooks)]),
         "--model",
         "claude-sonnet-4-6",
         ...(fixture === "mentions" ? ["--add-dir", join(root, "outside")] : []),
@@ -205,6 +275,10 @@ export async function startNativeTerminal(options: {
           DISABLE_TELEMETRY: "1",
           DISABLE_ERROR_REPORTING: "1",
           DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1",
+          // A rig that runs Claude Code through bunx keeps its package cache where the run put it.
+          ...(process.env.BUN_INSTALL_CACHE_DIR === undefined
+            ? {}
+            : { BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR }),
         },
       }
     );
@@ -223,7 +297,7 @@ export async function startNativeTerminal(options: {
           );
         }
         if (!atPrompt) return undefined;
-        if (fixture === "mentions") return true;
+        if (fixture !== "resource") return true;
         try {
           await access(listed);
           return true;

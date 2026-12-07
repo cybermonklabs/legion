@@ -205,6 +205,40 @@ export default function liveConversation(pi: PiApi): void {
       );
     },
   });
+  pi.registerCommand("conversation-history-cards", {
+    description: "Show visible Envoy cards through the native custom-message API, with no turn",
+    handler: async (args, ctx) => {
+      const [count, marker] = args.trim().split(/\s+/);
+      const cards = Number(count);
+      if (!Number.isSafeInteger(cards) || cards < 1 || !marker) {
+        throw new Error("Expected a card count and a marker");
+      }
+      const { sessionManager } = ctx;
+      const held = (content: string) => {
+        const branch = sessionManager.getBranch?.();
+        if (!branch) throw new Error("The host names no branch to find the cards in");
+        return branch.some((entry) => {
+          const card = fields(entry);
+          return card.type === "custom_message" && card.content === content;
+        });
+      };
+      for (let index = 1; index <= cards; index++) {
+        const content = `${marker}-${index}`;
+        // The card Envoy shows a delivery as, steered into the idle session without a turn. The
+        // host can hand the send back before its branch holds the card.
+        await pi.sendMessage(
+          { content, customType: "envoy-message", display: true },
+          { deliverAs: "steer", triggerTurn: false }
+        );
+        const deadline = Date.now() + 15000;
+        while (!held(content)) {
+          if (Date.now() > deadline) throw new Error(`The session did not hold card ${index}`);
+          await Bun.sleep(10);
+        }
+      }
+      await sessionManager.ensureOnDisk();
+    },
+  });
   pi.registerTool({
     defaultInactive: true,
     description: "An inert tool used only to change the active roster",

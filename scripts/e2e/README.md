@@ -5356,6 +5356,32 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-commands   
 The person sends a Dispatch Send whose whole text is a `<local-command-stdout>` block of the driver's own words, and then picks another model in the live view's model picker (or posts the picker's own `/model` line where the page offers no other model); the head must show the Send as the person's own row with its Dispatch tag and exact words, and Claude Code's `/model` output under `Claude Code command output`, in their places, live and after reload.
 The baseline's session draws neither, so both cases expect `missing`; its page still shows Dispatch's own stored copy of the Send, which that case does not count.
 
+### Event rows older than the replay
+
+`--history-page` runs one step on the regular proof's stack and model settings, alone or with the Claude Code steps on one stack (`<head|baseline>-history-page-trace.zip` and `report.json`):
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --history-page --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --history-page             # expect exit 0
+```
+
+Each session holds event rows older than the replay window, the step's targets, and the driver opens its live view only after them.
+The Oh My Pi session runs `/conversation-python` and `/conversation-custom-events`, with one turn after them, and then the test extension's `/conversation-history-cards` shows 201 visible Envoy cards with no turn: one more than the replay keeps messages (`AGENT_STREAM_LIMITS.historyMessages`).
+A real Claude Code terminal, with the fixture plugin's hooks and a loopback stand-in model, answers one prompt, whose `UserPromptSubmit` hook context it records, and runs one `!` command.
+It then runs 41 `!` commands that each print 16,000 characters, a quarter more than the replay keeps bytes (`historyBytes`).
+The terminal runs the stack's own Claude Code (`bin/claude`), with `BUN_INSTALL_CACHE_DIR` when it is set, and its settings turn off `respondToBashCommands`, so no `!` command asks the model anything.
+The step counts the stand-in's requests and the Pi journal's replies while the padding is written, and fails on any.
+Each target must be absent from the opening replay, with no row and no frame of it.
+The driver then presses the thread's own "Load earlier turns", at most eight times, until the thread draws each target or a page names no older one.
+It captures each history page the thread reads (`/stream/history?before=`, not the probe), so each target is checked against the page frame that drew it.
+Each target must be drawn once, under its sender with its exact words, above every row the opening replay drew, and in journal order with the other targets.
+The driver then reloads, presses again, and checks the same.
+The head must show every target.
+The baseline builds the plugins and the web app from [main `5f38fc74`](https://github.com/cybermonklabs/legion/commit/5f38fc74b966fd82f7a4f125c4661574a24e112e), the merge base, which has the history pages of #6992.
+It must page through to the conversation's start and draw each Pi event and the hook context nowhere, and the `!` output as the person's own message in Claude Code's tags.
+Each phase's `earlier turns` case records the presses in each observation, whether they reached the start, and the padding's rows, characters and model calls.
+A baseline of `--history-page` with either Claude Code step names `--plugins-from`, since their baselines differ.
+
 ## envoy-session-delivery.sh
 
 INFRA-594's live proof: every Envoy event reaches a real Oh My Pi session and a real Claude Code session exactly once, also when it was published while the session, its NATS connection, either listener or Dispatch was down, and when it was stored for a session before that session first registered (INFRA-771).

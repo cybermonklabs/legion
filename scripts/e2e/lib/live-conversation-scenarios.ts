@@ -1,5 +1,6 @@
 import { type FileHandle, open, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { PICTURE_PLACEHOLDER } from "../../../packages/contracts/src/dispatch-text-rules";
 import { legacyDispatchIssueSubject } from "../../../packages/contracts/src/subject";
@@ -13,6 +14,7 @@ import {
   type HeldTurnWitness,
   type Report,
 } from "./live-conversation-check";
+import { startNativeTerminal, startStandInModel } from "./live-conversation-native-terminal";
 import {
   blocks,
   claudeInput,
@@ -608,6 +610,64 @@ function piModeChecks(log: TranscriptRow[], session: string): Check[] {
       testId: user,
     };
   });
+}
+
+/** The rows `/conversation-custom-events` gives the session: one per recorded custom kind, each
+ *  under its sender with its words, and the instruction-section notice, which no reader sees. */
+function piCustomChecks(customOperation: string): Check[] {
+  return [
+    ...piCustomKinds.map((kind) => {
+      const expected = piCustomWords(kind);
+      return {
+        ...event(
+          kind === "skill-prompt" ? "skill-prompt (agent)" : kind,
+          customOperation,
+          piCustomSources[kind],
+          (row) => {
+            const message = row.type === "custom_message" ? row : fields(row.message);
+            if (message.customType !== kind) return false;
+            const details = fields(message.details);
+            const rawFixture = `${piRawMarker}${kind}`;
+            if (kind === "irc:incoming") {
+              return (
+                details.id === rawFixture &&
+                details.from === piIrcSender &&
+                details.message === expected[0] &&
+                text(message.content).startsWith("<irc>")
+              );
+            }
+            return (
+              details.rawFixture === rawFixture &&
+              (kind !== "skill-prompt" || message.attribution === "agent") &&
+              (kind !== "collab-prompt" ||
+                (message.attribution === "user" && details.from === piCollabSender)) &&
+              JSON.stringify(customBody(row)) === JSON.stringify(expected)
+            );
+          },
+          kind === "irc:incoming" ? () => expected : customBody
+        ),
+        foldLong: kind === "eval-state-context",
+        marker: expected[0]?.split("\n", 1)[0],
+        role: "user" as const,
+      };
+    }),
+    {
+      ...words(
+        "instruction-section-notice",
+        customOperation,
+        "user",
+        piInstructionMarker,
+        (row) =>
+          custom("instruction-section-notice")(row) &&
+          row.type === "custom_message" &&
+          row.display === false &&
+          row.content === piInstructionMarker &&
+          text(row.id) !== ""
+      ),
+      baseline: "withheld",
+      id: piSource,
+    },
+  ];
 }
 
 export async function scenarios(
@@ -1493,57 +1553,7 @@ export async function scenarios(
     await idle(rig.pi);
   });
   await check([
-    ...piCustomKinds.map((kind) => {
-      const expected = piCustomWords(kind);
-      return {
-        ...event(
-          kind === "skill-prompt" ? "skill-prompt (agent)" : kind,
-          customOperation,
-          piCustomSources[kind],
-          (row) => {
-            const message = row.type === "custom_message" ? row : fields(row.message);
-            if (message.customType !== kind) return false;
-            const details = fields(message.details);
-            const rawFixture = `${piRawMarker}${kind}`;
-            if (kind === "irc:incoming") {
-              return (
-                details.id === rawFixture &&
-                details.from === piIrcSender &&
-                details.message === expected[0] &&
-                text(message.content).startsWith("<irc>")
-              );
-            }
-            return (
-              details.rawFixture === rawFixture &&
-              (kind !== "skill-prompt" || message.attribution === "agent") &&
-              (kind !== "collab-prompt" ||
-                (message.attribution === "user" && details.from === piCollabSender)) &&
-              JSON.stringify(customBody(row)) === JSON.stringify(expected)
-            );
-          },
-          kind === "irc:incoming" ? () => expected : customBody
-        ),
-        foldLong: kind === "eval-state-context",
-        marker: expected[0]?.split("\n", 1)[0],
-        role: "user" as const,
-      };
-    }),
-    {
-      ...words(
-        "instruction-section-notice",
-        customOperation,
-        "user",
-        piInstructionMarker,
-        (row) =>
-          custom("instruction-section-notice")(row) &&
-          row.type === "custom_message" &&
-          row.display === false &&
-          row.content === piInstructionMarker &&
-          text(row.id) !== ""
-      ),
-      baseline: "withheld",
-      id: piSource,
-    },
+    ...piCustomChecks(customOperation),
     {
       ...words("skill-prompt (person)", skillOperation, "user", skillArgs, (row) => {
         const message = row.type === "custom_message" ? row : fields(row.message);
@@ -2345,6 +2355,250 @@ export async function claudeCommandScenario(
     if (failed === undefined) continue;
     report.failures.push(`native operation: ${failed}`);
     delete report.verdict;
+  }
+  return reports;
+}
+
+/** The most presses of "Load earlier turns" one observation of an earlier-turns phase takes. */
+const earlierPresses = 8;
+
+/**
+ * Event rows older than the replay window, which the live view draws only once the person presses
+ * its "Load earlier turns". An Oh My Pi session's Python execution and custom events sit behind
+ * one visible Envoy card more than the replay keeps messages, and a Claude Code terminal's hook
+ * context and `!` output behind `!` commands that print more than the replay keeps bytes; neither
+ * padding asks a model anything. Each session is opened only after its rows, so each row must be
+ * absent from the opening replay, then drawn from a history page under its sender with its words,
+ * once, above every row the replay drew and in journal order, and again after a reload.
+ */
+export async function historyPageScenario(
+  view: ConversationPage,
+  rig: Rig,
+  baseline: boolean,
+  terminal: Omit<Parameters<typeof startNativeTerminal>[0], "fixture" | "modelUrl" | "signal">
+): Promise<Report[]> {
+  const { signal } = view;
+  const failures = new Map<string, string>();
+  const attempt = async (phase: string, operation: string, action: () => Promise<unknown>) => {
+    signal.throwIfAborted();
+    try {
+      await action();
+    } catch (error) {
+      signal.throwIfAborted();
+      const status = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+      failures.set(operation, status);
+      console.error(`${phase} / ${operation}: ${status}`);
+    }
+  };
+  // An operation that failed leaves its own rows unproved, and a failed padding every row.
+  const judged = (phaseReports: Report[], padding: string, written: Report["padding"]) => {
+    for (const report of phaseReports) {
+      if (report.kind === "earlier turns") report.padding = written;
+      const failed = failures.get(report.operation) ?? failures.get(padding);
+      if (failed === undefined) continue;
+      report.failures.push(`native operation: ${failed}`);
+      delete report.verdict;
+    }
+    return phaseReports;
+  };
+
+  const piPhase = "Oh My Pi earlier turns";
+  const pi = rig.pi;
+  const piJournal = new Journal(pi.transcript);
+  const piPrompt = async (message: string) => {
+    await waitIdle(pi, signal);
+    await sendRpc(pi, { message, type: "prompt" }, "prompt_result", signal);
+  };
+  await waitIdle(pi, signal);
+  const piFloor = (await piJournal.read()).length;
+  const piScope = (rows: TranscriptRow[]) => rows.filter((row) => row.line > piFloor);
+  const pythonOperation = "Pi /conversation-python";
+  const customOperation = "Pi /conversation-custom-events";
+  const piReply = "CONVERSATION-PI-HISTORY-ACK";
+  const customInput = `The custom notices are fixture data. Reply ${piReply} only.`;
+  await attempt(piPhase, pythonOperation, () => piPrompt("/conversation-python"));
+  await attempt(piPhase, customOperation, async () => {
+    await piPrompt("/conversation-custom-events");
+    await piPrompt(customInput);
+    await waitIdle(pi, signal);
+  });
+  // One card more than the replay keeps messages, so the session's ring holds none of the rows.
+  const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
+  const cardMarker = "CONVERSATION-PI-HISTORY-CARD";
+  const cardOperation = `Pi ${cards} visible Envoy cards with no turn`;
+  let piPadding: Report["padding"];
+  await attempt(piPhase, cardOperation, async () => {
+    await piPrompt(`/conversation-history-cards ${cards} ${cardMarker}`);
+    const card = (row: TranscriptRow) =>
+      custom("envoy-message")(row) &&
+      row.display === true &&
+      text(row.content).startsWith(`${cardMarker}-`);
+    const rows = await waitFor(
+      "the session's padding cards",
+      async () => {
+        const rows = piScope(await piJournal.read());
+        return rows.filter(card).length >= cards ? rows : undefined;
+      },
+      60000,
+      signal
+    );
+    const written = rows.filter(card);
+    const first = written[0]?.line ?? 0;
+    piPadding = {
+      rows: written.length,
+      characters: written.reduce((sum, row) => sum + text(row.content).length, 0),
+      modelCalls: rows.filter((row) => row.line > first && roleOf(row) === "assistant").length,
+    };
+    if (piPadding.modelCalls > 0) throw new Error("A padding card started a turn");
+  });
+  await view.open(pi.id);
+  const reports = judged(
+    await checkPhase({
+      baseline,
+      journal: piJournal,
+      mode: "replay",
+      pages: earlierPresses,
+      phase: piPhase,
+      scope: piScope,
+      view,
+      cases: [
+        event(
+          "Python execution",
+          pythonOperation,
+          "Oh My Pi Python execution",
+          roleIs("pythonExecution"),
+          executionBody
+        ),
+        ...piCustomChecks(customOperation),
+        {
+          ...words("reply after the custom events", customOperation, "assistant", piReply),
+          select: (rows) => answerTo(rows, customInput, piReply),
+        },
+      ],
+    }),
+    cardOperation,
+    piPadding
+  );
+
+  const ccPhase = "Claude Code earlier turns";
+  const ccReply = "CONVERSATION-CLAUDE-HISTORY-ACK";
+  const model = startStandInModel(ccReply);
+  try {
+    const session = await startNativeTerminal({
+      ...terminal,
+      fixture: "history",
+      modelUrl: model.url,
+      signal,
+    }).catch((error: unknown) => {
+      signal.throwIfAborted();
+      const status = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+      reports.push({
+        baseline: "shown",
+        failures: [`native operation: ${status}`],
+        kind: "earlier turns",
+        operation: "start the Claude Code terminal",
+        phase: ccPhase,
+      });
+      return undefined;
+    });
+    if (session === undefined) return reports;
+    try {
+      const scope = (rows: TranscriptRow[]) =>
+        rows.filter((row) => row.sessionId === session.id && row.isSidechain !== true);
+      const seen = (label: string, predicate: Selector) =>
+        waitFor(
+          label,
+          async () => scope(await session.journal.read()).find(predicate),
+          60000,
+          signal
+        );
+      const printed = (row: TranscriptRow, words: string) =>
+        row.type === "user" && messageBody(row).join("\n").startsWith(`<bash-stdout>${words}`);
+      const promptOperation = "Claude Code terminal prompt";
+      await attempt(ccPhase, promptOperation, async () => {
+        await session.submit(`CONVERSATION-CLAUDE-HISTORY-PROMPT. Reply ${ccReply} only.`);
+        await seen("the reply to the terminal prompt", textFrom("assistant", ccReply));
+      });
+      const bashOperation = "Claude Code terminal ! command";
+      const bashWords = "CONVERSATION-CLAUDE-HISTORY-BASH";
+      // The command line spells the words another way, so only the output row holds them.
+      const bashOutput = (row: TranscriptRow) => printed(row, `${bashWords}</bash-stdout>`);
+      await attempt(ccPhase, bashOperation, async () => {
+        await session.submit("!printf 'CONVERSATION-CLAUDE-HISTORY-%s' BASH");
+        await seen("the ! command's output row", bashOutput);
+      });
+      // The live view keeps a part's characters of each output: a quarter more outputs than
+      // those take to fill the replay's bytes.
+      const { historyBytes, partChars } = AGENT_STREAM_LIMITS;
+      const pads = Math.ceil((1.25 * historyBytes) / partChars);
+      const padOperation = `Claude Code ${pads} ! commands of ${partChars} characters`;
+      let ccPadding: Report["padding"];
+      await attempt(ccPhase, padOperation, async () => {
+        const asked = model.requests();
+        let characters = 0;
+        for (let index = 1; index <= pads; index++) {
+          const marker = `CONVERSATION-CLAUDE-HISTORY-PAD-${index}`;
+          await session.submit(`!printf '${marker} %0${partChars}d' 0`);
+          const output = await seen(`! command output ${index}`, (row) =>
+            printed(row, `${marker} 0`)
+          );
+          characters += messageBody(output).join("\n").length;
+        }
+        ccPadding = { rows: pads, characters, modelCalls: model.requests() - asked };
+        if (ccPadding.modelCalls > 0) throw new Error("A padding command asked the model");
+      });
+      await view.open(session.id);
+      reports.push(
+        ...judged(
+          await checkPhase({
+            baseline,
+            journal: session.journal,
+            mode: "replay",
+            pages: earlierPresses,
+            phase: ccPhase,
+            scope,
+            view,
+            cases: [
+              {
+                ...claudeAttachment(
+                  "plug-in hook context",
+                  promptOperation,
+                  "UserPromptSubmit hook context",
+                  "hook_additional_context"
+                ),
+                select: (rows) =>
+                  rows.find(
+                    (row) =>
+                      attachment("hook_additional_context")(row) &&
+                      render(row.attachment).includes("CONVERSATION-CLAUDE-HOOK-PRIVATE")
+                  ),
+              },
+              words("reply to the terminal prompt", promptOperation, "assistant", ccReply),
+              {
+                ...event(
+                  "! command output",
+                  bashOperation,
+                  "Claude Code bash output",
+                  bashOutput,
+                  baseline ? claudeMessageBody : () => [bashWords],
+                  claudeSource
+                ),
+                // `main` draws the output as the person's own message, in Claude Code's tags, and
+                // its history page names that message by the row's UUID alone.
+                baseline: "wrong source",
+                baselinePersonId: (row) => `u:${text(row.uuid)}`,
+              },
+            ],
+          }),
+          padOperation,
+          ccPadding
+        )
+      );
+    } finally {
+      await session.stop();
+    }
+  } finally {
+    model.stop();
   }
   return reports;
 }

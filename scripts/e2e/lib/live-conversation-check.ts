@@ -33,6 +33,7 @@ import {
   text,
   WaitTimeout,
   waitFor,
+  within,
 } from "./live-conversation-runtime";
 
 export type Baseline = "shown" | "missing" | "wrong source" | "withheld" | "wrong order";
@@ -132,6 +133,17 @@ type Observation = {
   results: Result[];
   settled: boolean;
   capturedFrames: number;
+  /** The ids of the rows the last read found drawn, top to bottom. */
+  ids: string[];
+};
+/** One observation's presses of the thread's "Load earlier turns" (`checkPhase`'s `pages`). */
+type EarlierTurns = {
+  /** The opening replay before the first press, each case expected absent from it. */
+  opening: Observation;
+  presses: number;
+  /** A page answered with no older page: the presses reached the conversation's start. */
+  start: boolean;
+  failure?: string;
 };
 
 export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
@@ -176,13 +188,14 @@ const asText = (parts: Fields[]) =>
 // `data-dispatch-turn`.
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
 
-function currentFrames(wires: Wire[], mode: Wire["mode"]): Captured {
+function currentFrames(wires: Wire[], mode: "frame" | "replay"): Captured {
   // Keep final snapshots, including malformed ones: newer output cannot be excused by an
   // earlier, valid frame for the same ID. Never compare the transport sequence across reloads.
+  // A history page the thread read belongs to either observation.
   const messages = new Map<string, Fields>();
   const results = new Map<string, Fields>();
   for (const { frame, mode: actual } of wires) {
-    if (actual !== mode) continue;
+    if (actual !== mode && actual !== "page") continue;
     const map = frame.kind === "message" ? messages : frame.kind === "tool-result" ? results : null;
     if (map === null) continue;
     const id = text(
@@ -521,8 +534,19 @@ export type Report = {
   afterReload?: Result;
   /** On a baseline that expects the wrong order, this row's inversions in each observation. */
   orderInversions?: { beforeReload: OrderInversion[]; afterReload: OrderInversion[] };
+  /** A row older than the replay window: what each opening replay showed of it before the first
+   *  press of "Load earlier turns". */
+  openingReplay?: { beforeReload?: Result; afterReload?: Result };
+  /** A phase of such rows: each observation's presses, and whether they reached the start. */
+  earlierTurns?: Record<
+    "beforeReload" | "afterReload",
+    { presses: number; start: boolean; openingRows: number } | undefined
+  >;
+  /** A phase of such rows: the rows that pushed them out of the replay window, their characters,
+   *  and the model calls made while they were written. */
+  padding?: { rows: number; characters: number; modelCalls: number };
   witness?: NativeWitness | HookWitness;
-  nativeAttachment?: AttachmentReceipt & { beforeReloadMode: Wire["mode"] };
+  nativeAttachment?: AttachmentReceipt & { beforeReloadMode: "frame" | "replay" };
   nativeOrder?: number;
   toolCallId?: string;
   queue?: QueueWitness;
@@ -578,20 +602,27 @@ export async function checkPhase({
   mode,
   baseline,
   globalPrivateValues,
+  pages,
 }: {
   view: ConversationPage;
   journal: Journal;
   scope: (rows: TranscriptRow[]) => TranscriptRow[];
   phase: string;
   cases: Check[];
-  mode: Wire["mode"];
+  mode: "frame" | "replay";
   baseline: boolean;
   globalPrivateValues?: readonly string[];
+  /**
+   * Every case's row is older than the replay window, and the view opened after it: each row
+   * must be absent from the opening replay, then drawn from the history pages that pressing the
+   * thread's "Load earlier turns" reads, at most this many presses an observation, above every
+   * row the replay drew.
+   */
+  pages?: number;
 }): Promise<Report[]> {
   const expected = cases.map((check) =>
     baseline || check.baseline === "withheld" ? check.baseline : "shown"
   );
-  const observesAbsence = expected.includes("missing") || expected.includes("withheld");
   let selected: Selected[] = [];
   let excludedIds = new Set<string>();
   try {
@@ -707,8 +738,13 @@ export async function checkPhase({
       if (selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
     }
   }
-  const inspect = async (transport: Wire["mode"]): Promise<Observation> => {
+  const inspect = async (
+    transport: "frame" | "replay",
+    wanted: readonly Baseline[] = expected
+  ): Promise<Observation> => {
+    const observesAbsence = wanted.includes("missing") || wanted.includes("withheld");
     let results: Result[] = [];
+    let ids: string[] = [];
     let exposed = false;
     let settled = false;
     let previous = "";
@@ -720,6 +756,7 @@ export async function checkPhase({
           const frames = currentFrames(view.frames, transport);
           // Event IDs come from native rows, so the browser opens only disclosures under test.
           const rows = await view.rows(budget, expandTools, eventIds);
+          ids = rows.map(({ id }) => id);
           if (globalGuards.length > 0) {
             const dom = await view.page
               .locator("html")
@@ -746,7 +783,7 @@ export async function checkPhase({
               selected[index] ?? {},
               rows,
               frames,
-              expected[index] ?? "shown",
+              wanted[index] ?? "shown",
               modeIds,
               baseline
             )
@@ -785,7 +822,7 @@ export async function checkPhase({
             results.some(
               (result, index) =>
                 (selected[index]?.row || selected[index]?.hook) &&
-                problems(result, expected[index] ?? "shown").length > 0
+                problems(result, wanted[index] ?? "shown").length > 0
             )
           ) {
             settledAt = undefined;
@@ -812,19 +849,87 @@ export async function checkPhase({
     } catch (error) {
       if (!(error instanceof WaitTimeout)) throw error;
     }
-    return { exposed, results, settled, capturedFrames: view.frames.length };
+    return { exposed, ids, results, settled, capturedFrames: view.frames.length };
+  };
+  // Absent from what the view opened on: no frame of the row's own identity and no row of it or
+  // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
+  const absent = cases.map((): Baseline => "withheld");
+  /** The opening replay without the rows, then presses of "Load earlier turns" until the thread
+   *  draws every row or reaches the conversation's start (`pages`). */
+  const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
+    const earlier: Omit<EarlierTurns, "opening"> = { presses: 0, start: false };
+    try {
+      // The thread draws the replay before a row can be absent from what it drew.
+      await waitFor(
+        "the opening replay's rows",
+        async (budget) =>
+          (await view.rows(budget, false, new Set())).length > 0 ? true : undefined,
+        60000,
+        view.signal
+      );
+    } catch (error) {
+      if (!(error instanceof WaitTimeout)) throw error;
+    }
+    const opening = await inspect(transport, absent);
+    try {
+      while (earlier.presses < limit) {
+        const frames = currentFrames(view.frames, transport);
+        const rows = await within(
+          "the thread's rows",
+          (budget) => view.rows(budget, false, new Set()),
+          15000,
+          view.signal
+        );
+        const undrawn = cases.some((check, index) => {
+          const found = selected[index] ?? {};
+          return (
+            (found.row !== undefined || found.hook !== undefined) &&
+            assess(check, found, rows, frames, expected[index] ?? "shown", modeIds, baseline)
+              .count === 0
+          );
+        });
+        if (!undrawn) break;
+        const more = await view.loadEarlier();
+        if (more === undefined) break;
+        earlier.presses++;
+        if (!more) {
+          earlier.start = true;
+          break;
+        }
+      }
+    } catch (error) {
+      view.signal.throwIfAborted();
+      earlier.failure = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+    }
+    return { ...earlier, opening };
   };
 
+  const liveEarlier = pages === undefined ? undefined : await observeEarlier(mode, pages);
   const live = await inspect(mode);
   let replay: Observation | undefined;
+  let replayEarlier: EarlierTurns | undefined;
   try {
     await view.reload();
+    if (pages !== undefined) replayEarlier = await observeEarlier("replay", pages);
     replay = await inspect("replay");
   } catch (error) {
     view.signal.throwIfAborted();
     if (!(error instanceof WaitTimeout)) throw error;
   }
   view.clearCapture();
+  // Each observation with presses, and where its settled thread drew the first row the opening
+  // replay drew: a row a history page drew is older than all of those, so it comes above it.
+  const paged = (
+    [
+      ["opening replay", liveEarlier, live],
+      ["reload replay", replayEarlier, replay],
+    ] as const
+  ).flatMap(([when, earlier, settledView]) => {
+    if (earlier === undefined) return [];
+    const replayed = new Set(earlier.opening.ids);
+    const top = settledView?.ids.findIndex((id) => replayed.has(id)) ?? -1;
+    return [{ when, earlier, settledView, top }];
+  });
 
   const reports = cases.map((check, index): Report => {
     const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
@@ -953,13 +1058,24 @@ export async function checkPhase({
     }
     if (check.tool && !tool) failures.push("no exact native tool call ID");
     if (row || hook) {
+      const later = pages === undefined ? "" : " and its pages";
       for (const [when, observed] of [
-        [mode === "frame" ? "live" : "opening replay", before],
-        ["reload replay", after],
+        [mode === "frame" ? "live" : `opening replay${later}`, before],
+        [`reload replay${later}`, after],
       ] as const) {
         if (!observed) failures.push(`${when}: no observation`);
         else {
           for (const problem of problems(observed, wants)) failures.push(`${when}: ${problem}`);
+        }
+      }
+      for (const { when, earlier, settledView, top } of paged) {
+        const opening = earlier.opening.results[index];
+        if (opening && (opening.count > 0 || opening.transport)) {
+          failures.push(`${when}: drawn or sent before Load earlier turns`);
+        }
+        const shown = settledView?.results[index]?.index ?? -1;
+        if (shown >= 0 && top >= 0 && shown > top) {
+          failures.push(`${when}: drawn below a row the replay drew`);
         }
       }
       if (
@@ -992,6 +1108,12 @@ export async function checkPhase({
       },
       operation: check.operation,
       ...(wants === "wrong order" && { orderInversions: { beforeReload: [], afterReload: [] } }),
+      ...(pages !== undefined && {
+        openingReplay: {
+          beforeReload: liveEarlier?.opening.results[index],
+          afterReload: replayEarlier?.opening.results[index],
+        },
+      }),
       phase,
       queue: check.queue,
       heldTurn: check.heldTurn,
@@ -1074,13 +1196,49 @@ export async function checkPhase({
       phase,
     });
   }
-  if (live.exposed || replay?.exposed || globalPrivateValues !== undefined) {
+  if (pages !== undefined) {
+    const failures: string[] = [];
+    const earlierTurns: NonNullable<Report["earlierTurns"]> = {
+      beforeReload: undefined,
+      afterReload: undefined,
+    };
+    for (const [key, when, earlier, settledView] of [
+      ["beforeReload", "opening replay", liveEarlier, live],
+      ["afterReload", "reload replay", replayEarlier, replay],
+    ] as const) {
+      if (!earlier) {
+        failures.push(`${when}: no observation`);
+        continue;
+      }
+      const { failure, opening, presses, start } = earlier;
+      earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
+      if (failure !== undefined) failures.push(`${when}: ${failure}`);
+      if (opening.ids.length === 0) failures.push(`${when}: the thread drew no rows`);
+      if (presses === 0) failures.push(`${when}: no press of Load earlier turns read a page`);
+      else if (
+        !start &&
+        settledView?.results.some(
+          (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
+        )
+      ) {
+        failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
+      }
+    }
     reports.push({
       baseline: "shown",
-      failures:
-        live.exposed || replay?.exposed
-          ? ["the stream or thread exposed excluded fixture data"]
-          : [],
+      earlierTurns,
+      failures,
+      kind: "earlier turns",
+      operation: "Load earlier turns",
+      phase,
+    });
+  }
+  const exposed =
+    live.exposed || replay?.exposed || paged.some(({ earlier }) => earlier.opening.exposed);
+  if (exposed || globalPrivateValues !== undefined) {
+    reports.push({
+      baseline: "shown",
+      failures: exposed ? ["the stream or thread exposed excluded fixture data"] : [],
       ...(globalPrivateValues !== undefined && {
         privacy: {
           guardedValues: globalGuards.length,
