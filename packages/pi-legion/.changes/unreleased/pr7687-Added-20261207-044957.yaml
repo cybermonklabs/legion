@@ -10,10 +10,12 @@ body: |-
   its start and on each tick, spaced by the journal it publishes on its report issue. It reads each
   diff as data, approves held runs or comments with the condition that blocks them, has a fresh
   `reviewer` task review each exact head, posts that verdict as a `COMMENT` review, asks the owner
-  to approve that head, and sends an owner-approved head to the merge path the instructions name.
-  It records each GitHub request with `legion gh-journal`. These writes, and `legion gh-journal`
-  from bash, are the one exception to the controller's rules against GitHub writes, merges and
-  `legion` from bash: it never posts an approving review, bypasses a check or merges.
+  to approve that head, sends an owner-approved head to the merge path the instructions name, and
+  takes a queued head out of the queue when the owner's approval of it ends. It records each GitHub
+  request with `legion gh-journal` and reads a head's runs with `legion fork-runs`. These writes, and
+  `legion gh-journal` and `legion fork-runs` from bash, are the one exception to the controller's
+  rules against GitHub writes, merges and `legion` from bash: it never posts an approving review,
+  bypasses a check or merges.
 time: 2026-12-07T04:49:57Z
 custom:
-    Issue: fork-contributions
+    Issue: pr7687

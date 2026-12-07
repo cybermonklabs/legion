@@ -11,4 +11,4 @@ body: |-
   it names without a warning.
 time: 2026-12-07T03:35:53Z
 custom:
-    Issue: INFRA-8112
+    Issue: pr7687
