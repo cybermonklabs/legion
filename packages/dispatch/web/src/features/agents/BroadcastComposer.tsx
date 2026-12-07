@@ -12,9 +12,9 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
   borderDefault,
+  borderedInputClasses,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -291,7 +291,7 @@ export function BroadcastComposer({
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
           size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
+          triggerClassName={`rounded-lg text-left text-sm ${borderedInputClasses(true)}`}
           value={delivery}
         />
       </div>

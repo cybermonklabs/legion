@@ -472,7 +472,7 @@ const TINT_CONSUMERS: readonly (readonly [
 // The baseline exports of the two modules of classes.
 // ------------------------------------------------------------------------------------------
 
-/** Every export name `shell-classes.ts` keeps exporting: 67. */
+/** Every export name `shell-classes.ts` keeps exporting: 71. */
 const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "surfaceBg",
   "surfaceMutedBg",
@@ -489,6 +489,9 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "borderDefault",
   "borderStrong",
   "focusVisibleRing",
+  "keyboardFocusRing",
+  "keyboardFocusRingInInk",
+  "hasKeyboardFocusRing",
   "linkText",
   "linkHoverText",
   "dangerText",
@@ -511,6 +514,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "secondaryButtonHoverBorder",
   "secondaryButtonDisabledText",
   "inputClasses",
+  "borderedInputClasses",
   "secondaryButtonCompact",
   "secondaryButton",
   "railBg",
@@ -543,7 +547,7 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "canvasText",
 ];
 
-/** Every export name `classes.ts` keeps exporting: 244, its two interfaces among them. */
+/** Every export name `classes.ts` keeps exporting: 243, its two interfaces among them. */
 const BASE_CLASSES_EXPORTS: readonly string[] = [
   "ColorPair",
   "ContrastCheck",
@@ -576,7 +580,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "borderStrongHover",
   "focusBorder",
   "focusRing",
-  "hasFocusVisibleRing",
   "cardHoverBorder",
   "enabledCardHoverBorder",
   "controlHoverBorder",
@@ -805,6 +808,16 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › borderDefault": ["border=slate-200/slate-800"],
   "shell-classes.ts › borderStrong": ["border=slate-300/slate-700"],
   "shell-classes.ts › borderTransparent": ["border=transparent/transparent"],
+  "shell-classes.ts › borderedInputClasses(true)": [
+    "bg=white/slate-950",
+    "border=slate-300/slate-700",
+    "focus:border=sky-600/sky-400",
+  ],
+  "shell-classes.ts › borderedInputClasses(false)": [
+    "bg=white/slate-900",
+    "border=slate-300/slate-700",
+    "focus:border=sky-600/sky-400",
+  ],
   "shell-classes.ts › calloutDangerBg": ["bg=rose-50/rose-950"],
   "shell-classes.ts › calloutDangerBorder": ["border=rose-200/rose-900"],
   "shell-classes.ts › calloutWarningBg": ["bg=amber-50/amber-950"],
@@ -822,6 +835,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "text=slate-700/slate-300",
   ],
   "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
+  "shell-classes.ts › hasKeyboardFocusRing": ["has-focus-visible:ring=sky-600/sky-400"],
   "shell-classes.ts › inputClasses(true)": [
     "bg=white/slate-950",
     "border=slate-300/slate-700",
@@ -833,6 +847,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "focus:border=sky-600/sky-400",
   ],
   "shell-classes.ts › kbdHint": ["bg=slate-100/slate-800", "text=slate-600/slate-400"],
+  "shell-classes.ts › keyboardFocusRing": ["focus-visible:ring=sky-600/sky-400"],
   "shell-classes.ts › linkHoverText": ["hover:text=sky-900/sky-300"],
   "shell-classes.ts › linkText": ["text=sky-700/sky-400"],
   "shell-classes.ts › liveDotBg": ["bg=emerald-500/emerald-400"],
@@ -985,7 +1000,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › forcedColorsPressedOutline": [
     "forced-colors:aria-pressed:outline=CanvasText/CanvasText",
   ],
-  "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
   "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
   "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
   "classes.ts › iconRailAccentBg": ["bg=icon-rail-accent/icon-rail-accent"],

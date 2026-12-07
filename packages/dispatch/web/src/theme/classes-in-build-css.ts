@@ -35,11 +35,15 @@ type FunctionBranches = Readonly<
   Record<string, readonly (readonly [label: string, value: string])[]>
 >;
 
-/** `shell-classes.ts`'s function exports, by their branches. `inputClasses(recessed)` returns one
- *  of two literal strings chosen at runtime — both are static text in shell-classes.ts
- *  (Tailwind's scanner sees both), but neither is reachable by iterating the module's own
- *  exports, since the function itself is the export. */
+/** `shell-classes.ts`'s function exports, by their branches. `inputClasses(recessed)` and
+ *  `borderedInputClasses(recessed)` each return one of two literal strings chosen at runtime —
+ *  both are static text in shell-classes.ts (Tailwind's scanner sees both), but neither is
+ *  reachable by iterating the module's own exports, since the function itself is the export. */
 export const SHELL_CLASS_FUNCTION_BRANCHES: FunctionBranches = {
+  borderedInputClasses: [
+    ["true", shellClasses.borderedInputClasses(true)],
+    ["false", shellClasses.borderedInputClasses(false)],
+  ],
   inputClasses: [
     ["true", shellClasses.inputClasses(true)],
     ["false", shellClasses.inputClasses(false)],

@@ -12,9 +12,9 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
+  borderedInputClasses,
   borderStrong,
   dismissButtonText,
-  inputClasses,
   secondaryButtonCompact,
   secondaryButtonCompactDanger,
   surfaceBg,
@@ -106,7 +106,7 @@ function arrivedSince(over: DeliverySessionGroup, group: DeliverySessionGroup): 
 }
 
 const sectionLabel = `text-xs tracking-wide uppercase ${textMutedOnSurface}`;
-const fieldClass = `h-8 min-w-0 flex-1 rounded border px-2 text-sm ${inputClasses(true)} ${textPrimaryOnSurface}`;
+const fieldClass = `h-8 min-w-0 flex-1 rounded px-2 text-sm ${borderedInputClasses(true)} ${textPrimaryOnSurface}`;
 
 /** What a group's card says before why the live update carrying its write is not drawn, once the
  *  hold for it ran out (`useHoldUntilDrawn`): the editor reads its groups from that update. */

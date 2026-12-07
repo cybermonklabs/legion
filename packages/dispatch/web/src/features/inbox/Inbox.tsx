@@ -55,7 +55,7 @@ import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -399,9 +399,7 @@ function InboxRowShell({
        biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
     <li
       aria-current={selected ? "true" : undefined}
-      className={`group rounded-xl focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${
-        selected ? surfaceMutedBg : ""
-      }`}
+      className={`group rounded-xl ${keyboardFocusRing} ${selected ? surfaceMutedBg : ""}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
@@ -1068,7 +1066,7 @@ const THREADS_REFUSED_TEXT = "Could not load your replies.";
  * `pane-selection.ts`), with the empty state's ring, so the Inbox's keys still work from there.
  */
 function ThreadsRefused({ focus = false }: { focus?: boolean }): ReactNode {
-  const focusRing = focus ? ` outline-none focus-visible:ring-2 ${focusVisibleRing}` : "";
+  const focusRing = focus ? ` ${keyboardFocusRing}` : "";
   return (
     <p
       {...(focus ? { [EMPTY_ATTRIBUTE]: "" } : {})}

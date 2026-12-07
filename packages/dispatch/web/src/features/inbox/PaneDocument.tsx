@@ -16,7 +16,7 @@ import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
+import { keyboardFocusRing } from "../../theme/shell-classes";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
@@ -175,7 +175,7 @@ export function PaneFrame({
           substring: each of the two names matches only itself. */}
       <section
         aria-label="Question body"
-        className={`min-h-0 flex-1 overflow-y-auto focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`}
+        className={`min-h-0 flex-1 overflow-y-auto ${keyboardFocusRing}`}
         data-inbox-pane-scroller=""
         data-testid="inbox-pane-scroller"
         ref={scroller}

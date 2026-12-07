@@ -234,14 +234,13 @@ export const CONTROL_HOVER_ACCENT = THEME_COLORS.accent;
 /** A plain (non-accent) hover affordance on an editable field that otherwise has no border,
  * e.g. an inline title showing its editability on hover without a persistent outline. */
 export const borderStrongHover = "hover:border-line-strong";
-export const focusBorder = "focus:border-focus";
+/** A field's focus border, for a field with a border width (`border`), whose focus border is its
+ *  focus mark: forced colours draw every border in one system colour, so it also takes
+ *  `outline-hidden`, the outline forced colours draw while the field has focus. */
+export const focusBorder = "focus:border-focus focus:outline-hidden";
 /** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
-export const focusWithinBorder = "focus-within:border-focus";
+export const focusWithinBorder = "focus-within:border-focus focus-within:outline-hidden";
 export const focusRing = "focus:ring-focus";
-/** `focusVisibleRing` for a wrapper whose focusable control is invisible inside it (e.g. a
- * native `<select>` laid over a badge): the ring shows on the wrapper when the control has
- * keyboard focus, beside `has-focus-visible:outline-hidden` for forced colours. */
-export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 /** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`styles.css`)
  *  skips a `disabled` button and one held with `aria-disabled` alike, so it pairs with a button
@@ -879,9 +878,10 @@ export const pageWaitingBg = "bg-page-waiting";
  *  R13, rulings 3 and 8 of its build-rulings-md). */
 export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
- *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
+ *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret, with
+ *  `focusBorder`'s outline for forced colours; for a box with a border width. */
 export const pageField =
-  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
+  "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink focus:outline-hidden";
 /** An issue's status as the header's pill draws it (the prototype's `.st-*`): in progress, under
  *  test and in review in the in-progress blue, done in the passed green, and every other status
  *  in the not-run grey. The pill's glyph and its word say the status; the colour repeats it. */

@@ -23,10 +23,10 @@ import {
 } from "../theme/classes";
 import {
   borderDefault,
+  borderedInputClasses,
   borderStrong,
   card,
   dangerText,
-  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -894,7 +894,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               aria-invalid={searchInvalid || undefined}
               aria-label={searchLabel}
               {...marks?.search}
-              className={`block min-h-11 w-full rounded-lg border px-3 py-2 text-sm focus:outline-hidden ${tooltips ? inputClasses(true) : ON_PAGE.search}`}
+              className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm ${tooltips ? borderedInputClasses(true) : `border ${ON_PAGE.search}`}`}
               disabled={disabled}
               onChange={(event) => {
                 // A word typed moves the reader on from the option the list opened on, which is

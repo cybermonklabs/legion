@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import {
   borderStrong,
-  focusVisibleRing,
+  keyboardFocusRing,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../theme/shell-classes";
@@ -25,10 +25,7 @@ export function EmptyState({
    *  reader's action leaves no item in the list. */
   tabIndex?: -1;
 }): ReactNode {
-  const focusRing =
-    tabIndex === undefined
-      ? ""
-      : ` focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`;
+  const focusRing = tabIndex === undefined ? "" : ` ${keyboardFocusRing}`;
   return (
     <section
       {...marks}

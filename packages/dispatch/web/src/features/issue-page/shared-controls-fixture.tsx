@@ -87,8 +87,8 @@ export function holdsItsLine(element: Element): string[] {
 }
 
 /** The variants of a focus indicator, kept inside `NoTooltips`: `focusVisibleRing`,
- *  `hasFocusVisibleRing` and `main`'s focus rule on a field stay, since the page's palette holds
- *  no focus colour and the application has one focus indicator. */
+ *  `keyboardFocusRing`, `hasKeyboardFocusRing` and `main`'s focus rule on a field stay, since the
+ *  page's palette holds no focus colour and the application has one focus indicator. */
 export const FOCUS_VARIANTS: readonly string[] = ["focus", "focus-visible", "has-focus-visible"];
 
 /** The CSS system colours (CSS Color 4). Under forced colours the system draws every colour, so

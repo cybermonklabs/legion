@@ -7,8 +7,8 @@ import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, textMutedOnCanvas } from "../../theme/classes";
 import {
+  borderedInputClasses,
   dangerText,
-  inputClasses,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textPrimaryOnCanvas,
@@ -259,7 +259,7 @@ export function MachineLoginPage(): ReactNode {
             Code shown on the machine
           </label>
           <input
-            className={`rounded-lg border px-3 py-2 font-mono ${inputClasses(false)} ${textPrimaryOnCanvas}`}
+            className={`rounded-lg px-3 py-2 font-mono ${borderedInputClasses(false)} ${textPrimaryOnCanvas}`}
             id="machine-code"
             onChange={(event) => {
               const cleaned = event.target.value

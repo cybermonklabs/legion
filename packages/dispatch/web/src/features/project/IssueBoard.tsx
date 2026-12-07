@@ -38,7 +38,7 @@ import {
   borderDefault,
   borderStrong,
   card,
-  focusVisibleRing,
+  keyboardFocusRing,
   linkHoverText,
   linkText,
   surfaceMutedBg,
@@ -97,9 +97,6 @@ const CARD_SELECTOR = "[data-board-card]";
  *  agent), so "the first link" is not the issue's. */
 const ISSUE_LINK = "[data-issue-link]";
 const COLUMN_SELECTOR = "[data-board-column]";
-
-/** The focus ring every board focus target draws: cards, columns and rails alike. */
-const boardFocusRing = `focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`;
 
 function cardAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, CARD_SELECTOR);
@@ -160,7 +157,7 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
+      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${keyboardFocusRing} ${
         isDragging ? "opacity-50" : ""
       }`}
       data-board-card={issue.key}
@@ -237,7 +234,7 @@ const BoardColumnView = memo(function BoardColumnView({
   return (
     <section
       aria-label={statusLabel(column.status)}
-      className={`w-72 shrink-0 snap-start ${boardFocusRing}`}
+      className={`w-72 shrink-0 snap-start ${keyboardFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}

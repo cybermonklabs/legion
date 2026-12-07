@@ -26,7 +26,7 @@ import {
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  inputClasses,
+  borderedInputClasses,
   pageInkText,
   pageMutedText,
   textSecondaryOnSurface,
@@ -220,7 +220,9 @@ export function MentionField({
 }): ReactNode {
   const tooltips = useTooltips();
   const fieldLook =
-    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
+    fieldClassName === undefined && tooltips
+      ? `${borderedInputClasses(true)} ${textPrimaryOnSurface}`
+      : `border ${fieldClassName ?? ON_PAGE.field}`;
   const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   /** Where the caret is, which is what the picker reads the open door from. It follows the
@@ -395,7 +397,7 @@ export function MentionField({
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal focus:outline-hidden ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
+              ? `mt-1 block w-full rounded-lg px-3 py-2 font-normal ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           // The pickers this field opens, a hook the review layer's opener rows read

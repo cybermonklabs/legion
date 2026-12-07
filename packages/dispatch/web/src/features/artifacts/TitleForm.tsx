@@ -1,7 +1,12 @@
 import { type FormEvent, type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
+import {
+  borderedInputClasses,
+  dangerText,
+  linkHoverText,
+  linkText,
+} from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 
 interface TitleFieldsProps {
@@ -67,7 +72,7 @@ function TitleFields({
         <span className="sr-only">Title</span>
         <input
           aria-label="Title"
-          className={`block min-h-11 w-full rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+          className={`block min-h-11 w-full rounded-lg px-3 py-2 text-sm ${borderedInputClasses(true)}`}
           onChange={(event) => {
             const typed = event.target.value;
             if (onTitleSubmit !== undefined) setDraft(typed);

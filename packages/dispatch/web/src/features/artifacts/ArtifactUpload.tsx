@@ -29,8 +29,8 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
+  borderedInputClasses,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
@@ -779,7 +779,7 @@ export function ArtifactUploadStaging({
       </span>
       <input
         aria-label="Summary (optional)"
-        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm focus:outline-hidden ${inputClasses(true)}`}
+        className={`min-h-11 min-w-40 flex-1 rounded-lg px-3 py-2 text-sm ${borderedInputClasses(true)}`}
         disabled={upload.summaryHeld}
         onChange={(event) => upload.setSummary(event.target.value)}
         placeholder="Summary (optional)"

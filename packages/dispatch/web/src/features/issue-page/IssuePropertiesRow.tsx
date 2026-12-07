@@ -9,7 +9,6 @@ import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
 import {
   bgTransparent,
-  hasFocusVisibleRing,
   pageLabelChip,
   pageSegmentBg,
   pageSegmentProgressBg,
@@ -18,6 +17,7 @@ import {
 } from "../../theme/classes";
 import {
   focusVisibleRing,
+  hasKeyboardFocusRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -128,7 +128,7 @@ export function IssuePropertiesRow({
           draws the keyboard focus ring of the select laid over it, as `badge-select.ts`'s
           wrappers do. */}
       <label
-        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] has-focus-visible:outline-hidden has-focus-visible:ring-2 ${hasFocusVisibleRing} ${statusTone(status)}`}
+        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${hasKeyboardFocusRing} ${statusTone(status)}`}
       >
         <span className="self-center">
           <StatusGlyph glyph={statusGlyph(status)} />
