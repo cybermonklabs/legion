@@ -110,7 +110,7 @@ describe("ask census since #1671", () => {
       ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
         cwd: home,
-        env: { ...bunCacheOff, ...environment, HOME: home },
+        env: { ...environment, ...bunCacheOff, HOME: home },
         stdout: "pipe",
         stderr: "pipe",
       }
@@ -172,7 +172,7 @@ describe("ask census since #1671", () => {
       ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
         cwd: checkout,
-        env: { ...bunCacheOff, ...environment, HOME: home },
+        env: { ...environment, ...bunCacheOff, HOME: home },
         stdout: "pipe",
         stderr: "pipe",
       }
