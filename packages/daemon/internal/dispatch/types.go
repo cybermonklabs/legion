@@ -61,9 +61,10 @@ type Client interface {
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
-	// ISSUE_CHANGED rather than written over. It is the daemon's only status write: its own queued
-	// writes (the outbox's status row) and every route that writes a status for its caller
-	// (set_status, release_children, rerun_child) go through it.
+	// ISSUE_CHANGED rather than written over. The daemon's own queued writes (the outbox's status
+	// row) and every route that writes a status for its caller (set_status, release_children,
+	// rerun_child) go through it; the todo that starts a next change goes marked
+	// (SetStatusMarked), and through it only where Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
 	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
 	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
@@ -72,6 +73,15 @@ type Client interface {
 	// sign_off and close_root write their status with it, before the daemon records the
 	// acceptance or the close.
 	SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error)
+	// SetStatusMarked is SetStatusAt marked with writeID, a UUID of the caller's own, which
+	// Dispatch stores on the write's own issue event (`write_id`) and on no other, so the caller
+	// tells that event from any other write's: POST /api/v2/issues/{key}/status-writes, fenced on
+	// issue.LastSeq, under a key of the write, that sequence and keyRound, the count of the
+	// refusals that wrote nothing which the caller sent the write again after. The outbox sends
+	// the todo that starts a next change with it (record.NextChangeStatusRow). Its error, nil
+	// included, reads as a Verdict (VerdictOf), and a Dispatch that does not serve the route
+	// answers its router's 404 (NoRouteAtV2).
+	SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error)
 	// ReleaseClaim clears the issue's Dispatch claim through DELETE
 	// /api/v1/issues/{key}/claim, as the daemon's own session. Dispatch answers 409
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
@@ -1095,6 +1105,22 @@ const (
 	noRouteCode          = "NOT_FOUND"
 	noRouteMessagePrefix = "no route for "
 )
+
+// NoRouteAtV2 is whether err is a Dispatch process's answer that it has no route for a request
+// under /api/v2: its router's 404 under the code NO_ROUTE
+// (packages/envoy/internal/dispatch/routes/router.go, writeNoRoute;
+// testdata/issue-row/no-route-status-writes-v2.json). Only the router answers that code, so the
+// code alone tells its answer from a handler's own 404, ISSUE_NOT_FOUND among them, with no
+// reading of the message, as NoRoute needs under /api/v1. A Dispatch older than the marked status
+// write (HTTPClient.SetStatusMarked) answers it so, and so does the older build while a release
+// rolls out: no handler ran, and nothing was written. No mechanism shares a value between this
+// module and Dispatch's, so the spellings change together.
+func NoRouteAtV2(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteAtV2Code
+}
+
+const noRouteAtV2Code = "NO_ROUTE"
 
 // PermanentRefusal is a write Dispatch will refuse the same way however many times it is made:
 // the issue is gone, or what it carries is something Dispatch will not take. Only a refusal

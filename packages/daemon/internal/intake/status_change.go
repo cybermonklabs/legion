@@ -9,7 +9,8 @@ import (
 )
 
 // StatusChange is what one event of an issue's Dispatch event log says about the issue's status:
-// the event's sequence, whether the event changed the status, and who made the event.
+// the event's sequence, whether the event changed the status, who made the event, and the marked
+// status write that made it.
 type StatusChange struct {
 	// Seq is the event's place in its issue's event log.
 	Seq int64
@@ -25,32 +26,41 @@ type StatusChange struct {
 	// same event (DispatchIssue.DaemonActor): the actor is the session of the event's issue that
 	// dispatch.DaemonSession names. The set-back's check passes over the daemon's own changes.
 	DaemonActor bool
+	// WriteID is the UUID of the marked status write that made the event, as the decoder reads it
+	// on the same event (DispatchIssue.WriteID): the issue's `write_id` on an issue.updated or an
+	// issue.closed, empty on every other event and on the event of every other write. The outbox's
+	// recovery read of a next change's todo looks for its own write's UUID among them.
+	WriteID string
 }
 
 // StatusChangeOf reads one event of an issue's Dispatch event log, as dispatch.Client.EventsAfter
 // serves it. The outbox reads the events after a set-back's sequence with it, so that the set-back
 // never writes over a later status change. Only a status change counts for that check: a comment,
 // a message or the daemon's own reason post moves the sequence and changes no status. An event
-// that does not decode as a Dispatch event, or an issue.updated whose payload does not decode, is
-// an error, because a log the daemon cannot read tells it nothing it can act on.
+// that does not decode as a Dispatch event, or an issue.updated or issue.closed whose payload does
+// not decode, is an error, because a log the daemon cannot read tells it nothing it can act on.
 func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
 	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor(), Changed: event.Type == "issue.closed"}
-	if event.Type != "issue.updated" {
+	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
 	var issue struct {
 		Changed []string `json:"changed"`
+		WriteID string   `json:"write_id"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, err)
 		}
 	}
-	change.Changed = slices.Contains(issue.Changed, "status")
+	change.WriteID = issue.WriteID
+	if event.Type == "issue.updated" {
+		change.Changed = slices.Contains(issue.Changed, "status")
+	}
 	return change, nil
 }
 
@@ -74,6 +84,26 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 		}
 	}
 	return nil, nil
+}
+
+// NewestStatusChange is the last event of events, a page of an issue's Dispatch event log as
+// dispatch.Client.EventsAfter serves it, oldest first, that changed the issue's status
+// (StatusChange.Changed), whoever made it; nil for none. Every event after it changed no status:
+// a comment, a message, or an issue.updated of another field. The boot listing's preparation asks
+// it whose write the status a listing shows is, by the change's WriteID. An event it cannot read
+// is StatusChangeOf's error, wherever it stands in the page, since a change after it is unknown.
+func NewestStatusChange(events []json.RawMessage) (*StatusChange, error) {
+	var newest *StatusChange
+	for _, raw := range events {
+		change, err := StatusChangeOf(raw)
+		if err != nil {
+			return nil, err
+		}
+		if change.Changed {
+			newest = &change
+		}
+	}
+	return newest, nil
 }
 
 // NeedsEventLog says whether the fact's preparation reads the issue's Dispatch event log: a

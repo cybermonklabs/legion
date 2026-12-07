@@ -181,6 +181,12 @@ func (d *outboxDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch
 	d.acceptanceWrites = append(d.acceptanceWrites, write)
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
+
+// SetStatusMarked is the marked write a next change's status row makes, answered as this
+// stand-in's own SetStatusAt.
+func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
 func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, status string) error {
 	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))
 	if d.handOverHook != nil {
