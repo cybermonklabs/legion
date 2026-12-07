@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,6 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	ctx := context.Background()
 	head := craftedSet(pgmigratetest.SupersedeRowsFiles("0001_rows.up.sql", "0002_old_keys.up.sql", "0003_new_keys.up.sql"))
 	base := migrationSubset(t, head, func(version int) bool { return version < 3 })
-	before := migrationSubset(t, head, func(version int) bool { return version < 2 })
 	headSet, err := pgmigrate.LoadBuilt(head, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -31,25 +29,23 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A nil prior denotes the empty history: apply the head first and seed N's
-	// form afterwards. Otherwise seed the prior release's form before the head.
-	prepare := func(which string, prior fs.FS, seed string) *Store {
+	// Each history migrates through its earlier release with this runner alone, seeds the form
+	// that release left, then applies the head; the empty one applies the head first and seeds
+	// N's form afterwards (pgmigratetest.PrepareSuperseded, which the two-build rollback test
+	// prepares its databases with too).
+	appliedL, pendingL, empty := pgmigratetest.SupersedeRowsHistories(1, 2)
+	prepare := func(which string, history pgmigratetest.SupersedeHistory) *Store {
 		t.Helper()
 		store := openEmptyTestStore(t)
-		initial := prior
-		if initial == nil {
-			initial = head
-		}
-		if err := store.migrate(ctx, initial); err != nil {
-			t.Fatalf("%s: apply the initial release: %v", which, err)
-		}
-		if _, err := store.Pool.Exec(ctx, seed); err != nil {
-			t.Fatalf("%s: seed the named rows in the form it holds: %v", which, err)
-		}
-		if prior != nil {
-			if err := store.migrate(ctx, head); err != nil {
-				t.Fatalf("%s: apply the head: %v", which, err)
-			}
+		if err := pgmigratetest.PrepareSuperseded(ctx, history, pgmigratetest.SupersedeSteps{
+			Through: func(ctx context.Context, version int) error { return store.migrateThrough(ctx, head, version) },
+			Head:    func(ctx context.Context) error { return store.migrate(ctx, head) },
+			Exec: func(ctx context.Context, statement string) error {
+				_, err := store.Pool.Exec(ctx, statement)
+				return err
+			},
+		}); err != nil {
+			t.Fatalf("%s: %v", which, err)
 		}
 		return store
 	}
@@ -90,15 +86,14 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	var databases []database
 	for _, history := range []struct {
 		name    string
-		prior   fs.FS
-		seed    string
+		history pgmigratetest.SupersedeHistory
 		skipped bool
 	}{
-		{"database (a), L applied", base, pgmigratetest.SupersedeRowsSeedLanded, false},
-		{"database (b), L pending", before, pgmigratetest.SupersedeRowsSeedBefore, true},
-		{"database (c), empty", nil, pgmigratetest.SupersedeRowsSeedNew, true},
+		{"database (a), L applied", appliedL, false},
+		{"database (b), L pending", pendingL, true},
+		{"database (c), empty", empty, true},
 	} {
-		store := prepare(history.name, history.prior, history.seed)
+		store := prepare(history.name, history.history)
 		assertRows(history.name, store)
 		recorded, err := pgmigrate.ReadRecorded(ctx, store.Pool, versionTable)
 		if err != nil {
@@ -138,7 +133,7 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	// Judge run-varying columns from two runs of the SAME history, never from
 	// different histories: a lost key in one history must not become run-varying.
 	// This fixture has only fixed values, so none of its columns may be masked.
-	repeated := prepare("database (a), repeated for run-varying columns", base, pgmigratetest.SupersedeRowsSeedLanded)
+	repeated := prepare("database (a), repeated for run-varying columns", appliedL)
 	assertRows("database (a), repeated for run-varying columns", repeated)
 	varying := runVaryingOf(t, ctx, databases[0].store, repeated)
 	if len(varying) != 0 {

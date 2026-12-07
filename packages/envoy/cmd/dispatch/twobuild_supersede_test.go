@@ -5,139 +5,79 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// supersedeRowsReleases adds the shared before/L/N fixture to this tree through build overlays,
-// as nextRelease does for edited files. No fixture migration is written into the checkout.
-func supersedeRowsReleases(t *testing.T) (releaseBefore, releaseL, releaseLN string, landed, superseding pgmigrate.Migration) {
-	t.Helper()
-	storeDir := filepath.Join("..", "..", "internal", "dispatch", "store")
-	set, err := pgmigrate.Load(os.DirFS(storeDir), "migrations")
-	if err != nil {
-		t.Fatalf("load this tree's migrations: %v", err)
-	}
-	if len(set) == 0 {
-		t.Fatal("this tree has no migrations")
-	}
-	maxVersion := set[len(set)-1].Version
-	const timestamp = "20060102150405"
-	newest, err := time.Parse(timestamp, strconv.Itoa(maxVersion))
-	if err != nil {
-		t.Fatalf("parse newest migration version %d as a UTC timestamp: %v", maxVersion, err)
-	}
-	var versions [3]int
-	previous := maxVersion
-	for i := range versions {
-		digits := newest.Add(time.Duration(i+1) * time.Second).UTC().Format(timestamp)
-		version, err := strconv.Atoi(digits)
-		if err != nil || len(digits) != 14 || version <= previous {
-			t.Fatalf("fixture version %q must be a 14-digit UTC timestamp greater than %d and %d: %v", digits, previous, maxVersion, err)
-		}
-		versions[i], previous = version, version
-	}
-	beforeVer, landedVer, supersedingVer := versions[0], versions[1], versions[2]
-	beforeName := fmt.Sprintf("%d_supersede_rows.up.sql", beforeVer)
-	landedName := fmt.Sprintf("%d_supersede_old_keys.up.sql", landedVer)
-	supersedingName := fmt.Sprintf("%d_supersede_new_keys.up.sql", supersedingVer)
-	files := pgmigratetest.SupersedeRowsFiles(beforeName, landedName, supersedingName)
-	dir := t.TempDir()
-	for name, text := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
-			t.Fatalf("write fixture migration %s: %v", name, err)
-		}
-	}
-	fixture, err := pgmigrate.Load(os.DirFS(dir), ".")
-	if err != nil {
-		t.Fatalf("load supersede rows fixture: %v", err)
-	}
-	migrationsDir, err := filepath.Abs(filepath.Join(storeDir, "migrations"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	build := func(name string, names ...string) string {
-		t.Helper()
-		replace := make(map[string]string, len(names))
-		for _, name := range names {
-			replace[filepath.Join(migrationsDir, name)] = filepath.Join(dir, name)
-		}
-		overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
-		if err != nil {
-			t.Fatalf("marshal %s overlay: %v", name, err)
-		}
-		overlayFile := filepath.Join(t.TempDir(), "overlay.json")
-		if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
-			t.Fatalf("write %s overlay: %v", name, err)
-		}
-		return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: []string{"-overlay", overlayFile}})
-	}
-	return build("envoy-dispatch-supersede-before", beforeName),
-		build("envoy-dispatch-supersede-landed", beforeName, landedName),
-		build("envoy-dispatch-supersede-head", beforeName, landedName, supersedingName),
-		fixture[1], fixture[2]
-}
-
 // The L-only release, a release holding neither L nor N, and the head each boot on the two
 // histories that skip L: (b) L was pending over seeded rows, and (c) the head migrated from empty.
-// Only the real previous-release probe skips when DISPATCH_PREVIOUS_BUILD is unset.
+// Both old releases use the base's own server, the commit DISPATCH_MIGRATION_BASE names
+// (twobuild_supersede_builds_test.go). Both carry before; only the L-only release carries L, and
+// neither carries N. Both readers that boot over the head's skip row are the ones that base
+// ships. History (b) reaches the version before L with that base's runner alone, starting no
+// server, since a release's code may read what L makes. Both histories are prepared as the
+// store's three-way test prepares its own
+// (pgmigratetest.PrepareSuperseded). With DISPATCH_MIGRATION_BASE unset the row skips outside CI
+// and fails in CI (migrationBase); the real previous-release probe also skips when
+// DISPATCH_PREVIOUS_BUILD is unset.
 func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
-	thisTree := cmdtest.Build(t, "envoy-dispatch")
-	releaseBefore, releaseL, releaseLN, landed, superseding := supersedeRowsReleases(t)
-	_, nats := multiprocessNATS(t)
 	page := lanePage(t)
-	boot := func(t *testing.T, kind, url, binary, webDist, which string) {
+	builds := supersedeRowsBuildsOf(t, page)
+	_, nats := multiprocessNATS(t)
+	prepare := func(t *testing.T, kind, url string, conn *pgx.Conn, history pgmigratetest.SupersedeHistory) {
 		t.Helper()
-		t.Logf("%s: booting %s", kind, which)
-		p := startDispatchProcessWith(t, url, dispatchOptions{
-			NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: webDist,
-		})
-		p.waitHealthy(t)
-		getJSON(t, p, "/api/v1/projects", nil)
-		stop(t, p)
-		t.Logf("%s: %s served GET /api/v1/projects and stopped", kind, which)
+		if err := pgmigratetest.PrepareSuperseded(context.Background(), history, pgmigratetest.SupersedeSteps{
+			Through: func(_ context.Context, version int) error {
+				return builds.migrateThroughWithBase(t, kind, url, conn, version)
+			},
+			Head: func(context.Context) error {
+				supersedeRowsBoot(t, kind, url, nats, builds.head)
+				return nil
+			},
+			Exec: func(ctx context.Context, statement string) error {
+				_, err := conn.Exec(ctx, statement)
+				return err
+			},
+		}); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
 	}
+	_, pending, empty := pgmigratetest.SupersedeRowsHistories(builds.before.Version, builds.landed.Version)
+	rebooted := builds.head
+	rebooted.name += ", rebooted after both rollbacks"
 	for _, history := range []struct {
 		kind    string
-		pending bool
+		history pgmigratetest.SupersedeHistory
 	}{
-		{kind: "kind (b), L pending", pending: true},
-		{kind: "kind (c), empty"},
+		{kind: "kind (b), L pending", history: pending},
+		{kind: "kind (c), empty", history: empty},
 	} {
 		t.Run(history.kind, func(t *testing.T) {
+			// Unlike history (b), a fresh head database records the head's real texts. The
+			// ordinary scenario excludes that history alone when shared files were edited;
+			// the base's reader remains unchanged.
+			if history.history.Through == 0 {
+				if differ := sharedMigrationDifferences(t, builds.base, builds.baseMigrations, builds.headMigrations); len(differ) > 0 {
+					t.Skipf("%s: real migration files shared with the base %s have different bytes: %v; a fresh head database records the head's texts, which the unchanged base reader may refuse",
+						history.kind, builds.base, differ)
+				}
+			}
 			url, conn := supersedeRowsDatabase(t, history.kind)
-			if history.pending {
-				boot(t, history.kind, url, releaseBefore, page, "releaseBefore, holding before alone")
-				supersedeRowsSeed(t, history.kind, conn, pgmigratetest.SupersedeRowsSeedBefore, "the form before L")
-			}
-			boot(t, history.kind, url, releaseLN, page, "releaseLN, holding L and N")
-			if !history.pending {
-				supersedeRowsSeed(t, history.kind, conn, pgmigratetest.SupersedeRowsSeedNew, "N's new form")
-			}
-			supersedeRowsRecords(t, history.kind, conn, landed, superseding)
+			prepare(t, history.kind, url, conn, history.history)
+			supersedeRowsRecords(t, history.kind, conn, builds.landed, builds.superseding)
 			supersedeRowsIntact(t, history.kind, "after the head migrated", conn)
 			snapshot := supersedeRowsSnapshot(t, history.kind, conn)
-			for _, release := range []struct{ binary, which string }{
-				{releaseL, "releaseL, holding L and not N"},
-				{thisTree, "thisTree, holding neither L nor N"},
-				{releaseLN, "releaseLN, rebooted after both rollbacks"},
-			} {
-				boot(t, history.kind, url, release.binary, page, release.which)
-				supersedeRowsIntact(t, history.kind, "after "+release.which, conn)
-				supersedeRowsUnchanged(t, history.kind, release.which, conn, snapshot)
+			for _, release := range []supersedeRelease{builds.landedBase, builds.plainBase, rebooted} {
+				supersedeRowsBoot(t, history.kind, url, nats, release)
+				supersedeRowsIntact(t, history.kind, "after "+release.name, conn)
+				supersedeRowsUnchanged(t, history.kind, release.name, conn, snapshot)
 			}
 		})
 	}
@@ -148,23 +88,60 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 		previous := openPreviousBuild(t)
 		const kind = "kind (b), L pending, after the previous release migrated it from empty"
 		url, conn := supersedeRowsDatabase(t, kind)
-		previousBinary, previousWeb := previous.path("envoy-dispatch"), previous.path("web")
-		boot(t, kind, url, previousBinary, previousWeb, "the previous release, migrating the empty database")
-		boot(t, kind, url, releaseBefore, page, "releaseBefore, holding before alone")
-		supersedeRowsSeed(t, kind, conn, pgmigratetest.SupersedeRowsSeedBefore, "the form before L")
-		boot(t, kind, url, releaseLN, page, "releaseLN, holding L and N")
-		supersedeRowsRecords(t, kind, conn, landed, superseding)
+		release := supersedeRelease{
+			name:   "the previous release " + previous.commit + ", migrating the empty database",
+			binary: previous.path("envoy-dispatch"), webDist: previous.path("web"), commit: previous.commit,
+		}
+		supersedeRowsBoot(t, kind, url, nats, release)
+		prepare(t, kind, url, conn, pending)
+		supersedeRowsRecords(t, kind, conn, builds.landed, builds.superseding)
 		supersedeRowsIntact(t, kind, "after the head migrated", conn)
 		snapshot := supersedeRowsSnapshot(t, kind, conn)
-		for _, release := range []struct{ binary, webDist, which string }{
-			{previousBinary, previousWeb, "the previous release, holding neither L nor N"},
-			{releaseLN, page, "releaseLN, rebooted after the previous release"},
-		} {
-			boot(t, kind, url, release.binary, release.webDist, release.which)
-			supersedeRowsIntact(t, kind, "after "+release.which, conn)
-			supersedeRowsUnchanged(t, kind, release.which, conn, snapshot)
+		release.name = "the previous release " + previous.commit + ", holding neither L nor N"
+		afterPrevious := builds.head
+		afterPrevious.name += ", rebooted after the previous release"
+		for _, release := range []supersedeRelease{release, afterPrevious} {
+			supersedeRowsBoot(t, kind, url, nats, release)
+			supersedeRowsIntact(t, kind, "after "+release.name, conn)
+			supersedeRowsUnchanged(t, kind, release.name, conn, snapshot)
 		}
 	})
+}
+
+// supersedeRowsBoot boots release on url and waits for it to be healthy; requires its /healthz to
+// name release's commit, null for this tree's unstamped builds, so each boot is known to be the
+// build its name says; reads GET /api/v1/projects through it, a read of the database's own rows;
+// and stops it as a deploy does.
+func supersedeRowsBoot(t *testing.T, kind, url, nats string, release supersedeRelease) {
+	t.Helper()
+	t.Logf("%s: booting %s", kind, release.name)
+	p := startDispatchProcessWith(t, url, dispatchOptions{
+		NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: release.binary, WebDist: release.webDist,
+	})
+	p.waitHealthy(t)
+	var health struct {
+		Commit        *string `json:"commit"`
+		SchemaVersion *int64  `json:"schema_version"`
+	}
+	getJSON(t, p, "/healthz", &health)
+	commit, want := "null", "null"
+	if health.Commit != nil {
+		commit = *health.Commit
+	}
+	if release.commit != "" {
+		want = release.commit
+	}
+	if (health.Commit == nil) != (release.commit == "") || commit != want {
+		t.Fatalf("%s: %s answers /healthz commit %s; want %s", kind, release.name, commit, want)
+	}
+	projects := getJSON(t, p, "/api/v1/projects", nil)
+	stop(t, p)
+	schema := "null"
+	if health.SchemaVersion != nil {
+		schema = strconv.FormatInt(*health.SchemaVersion, 10)
+	}
+	t.Logf("%s: %s (/healthz commit %s, schema_version %s) served GET /api/v1/projects (%d bytes) and stopped",
+		kind, release.name, commit, schema, len(projects))
 }
 
 // supersedeRowsDatabase is an empty database of t's own and a connection to it, which closes
@@ -182,13 +159,6 @@ func supersedeRowsDatabase(t *testing.T, kind string) (string, *pgx.Conn) {
 		}
 	})
 	return url, conn
-}
-
-func supersedeRowsSeed(t *testing.T, kind string, conn *pgx.Conn, text, form string) {
-	t.Helper()
-	if _, err := conn.Exec(context.Background(), text); err != nil {
-		t.Fatalf("%s: seed rows in %s: %v", kind, form, err)
-	}
 }
 
 // The missing L row and an applied checksum are nonfatal: a broken skip must still reach the
