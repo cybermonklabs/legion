@@ -173,6 +173,9 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 		h.manualTakes()
 		c := fixture(StateWorking)
 		c.PluginContract = testTakeContract
+		// Its result is recorded, so the turn's end retires it rather than holding it in doubt
+		// (Machine.restoredDoubt), as a push row keeps that rule on a take claim too.
+		c.Pending.Ran = true
 		h.restore(c)
 		h.helloOf(true, true)
 		h.wantState(StateWorking)

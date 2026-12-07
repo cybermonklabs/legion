@@ -2769,9 +2769,10 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // take-back clears the confirmation before the relaunch in interrupted), so any confirmed delivery
 // a row holds there is not in doubt (its turn is that prompt's, and the let-go's recordEnd already
 // gave back what it told), and outside ready, idle and working nothing waits for a result
-// (resultPending is false), so settle retires it. A claim the take model keeps (keepsTakeBookkeeping)
-// holds no such doubt, its push row included: its worker's report and finish settle its task, not a
-// prompt's result, and the take's own restore and bounds wait for them (restoreTake).
+// (resultPending is false), so settle retires it. A numbered take row (Delivery.Number) holds no
+// such doubt: its worker's report and finish settle its task, not a prompt's result, and the take's
+// own restore and bounds wait for them (restoreTake). A push row holds it on every claim, one whose
+// plugin takes tasks included, since a push row stays on the push path for its whole life.
 func (m *Machine) build(c Claim, sameProcess bool, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
@@ -2799,7 +2800,7 @@ func (m *Machine) build(c Claim, sameProcess bool, event string) {
 		}
 	}
 	m.restoredDoubt = restoredDoubt{}
-	if p := c.Pending; p != nil && !keepTake && !p.ConfirmedAt.IsZero() && !p.Ran {
+	if p := c.Pending; p != nil && p.Number == 0 && !p.ConfirmedAt.IsZero() && !p.Ran {
 		switch c.State {
 		case StateReady, StateIdle, StateWorking:
 			m.doubtConfirmation(p.ID, event)
