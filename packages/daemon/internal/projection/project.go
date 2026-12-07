@@ -180,9 +180,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	checks := make(map[string]record.ProductionCheck, len(openChecks))
+	checks := make(map[string][]api.CheckView, len(openChecks))
 	for _, check := range openChecks {
-		checks[check.Issue] = check
+		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
 	// The three facts each issue's view reads of its own rows — its phase rows, its pull request and
 	// its design gates — are each read once for every issue the state lists, before the loop below,
@@ -453,8 +453,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if issue.Key == issue.Tree {
 			view.GatedSteps = api.GatedStepViewsOf(record.TreeSteps(in.Steps, gates), gates)
 		}
-		if check, ok := checks[issue.Key]; ok {
-			view.Check = checkView(check)
+		if open := checks[issue.Key]; len(open) > 0 {
+			view.ProductionChecks = open
+			view.Check = &open[len(open)-1]
 		}
 		projected.Issues[issue.Key] = view
 	}
@@ -555,6 +556,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// New starts wait behind returned work in the same band.
 		returned := bandPart{entry.Band, record.PartReturned}
 		view.WaitingLine.Reason = waitingLineReason(entry, view.WaitingLine.PartLength, parts[returned])
+		if facts.RankFallback {
+			view.WaitingLine.Reason = fallbackLineReason(entry)
+		}
 		projected.Issues[key] = view
 	}
 	// What the slots in use are spent on: each holder counted by what it is doing, the two
@@ -1094,12 +1098,12 @@ func handshakeTimes(h supervise.EntryHandshake, generation uint64) (*time.Time, 
 // whichever names the next look, the time the checking agent named for itself on a pending report
 // or the retry of a look nobody reported (record.ProductionCheck.WakeAt), and the check's bound,
 // the moment its last look starts, where neither stands.
-func checkView(check record.ProductionCheck) *api.CheckView {
+func checkView(check record.ProductionCheck) api.CheckView {
 	next := check.BoundAt
 	if check.WakeAt != nil {
 		next = *check.WakeAt
 	}
-	view := &api.CheckView{
+	view := api.CheckView{
 		Repo: check.Repo, PullRequest: check.Number, MergeCommit: check.MergeSHA, OpenedAt: check.OpenedAt,
 		Role: string(check.Role), Looks: check.Looks, LookOpen: check.LookOpen, NextWakeAt: next, Last: check.Last,
 	}
