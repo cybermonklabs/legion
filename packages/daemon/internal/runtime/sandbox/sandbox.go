@@ -1323,11 +1323,13 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has the shim of the claim token names read whether the issue workspace every claim
 // of the issue shares holds work that no branch or tag on origin holds, over that claim's
-// connection, within Options.SlowCommandTimeout. The claim must be one whose process runs in the
-// issue's own running pod (runningClaimConn), since its shim reads the workspace it already works
-// in, so a claim with no locator, one whose pod is not the recorded one, and one with no
-// connection are each a refusal rather than an answer of no work. A role does not name a numbered
-// agent's claim on its step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
+// connection, within Options.SlowCommandTimeout, leaving out mergedHeads, the final heads of the
+// issue's merged pull requests, and their ancestors (runtime.WorkspaceWorkReader), which the frame
+// carries (runtime.Conn.WorkspaceWork). The claim must be one whose process runs in the issue's own
+// running pod (runningClaimConn), since its shim reads the workspace it already works in, so a
+// claim with no locator, one whose pod is not the recorded one, and one with no connection are each
+// a refusal rather than an answer of no work. A role does not name a numbered agent's claim on its
+// step (record.WorkerClaim), so the caller names the claim (the outbox reads it from
 // record.IssueWorkspaceCheck.Claim).
 //
 // The reviewer is the one role whose shim does not work in the issue workspace: its
@@ -1335,16 +1337,17 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // the other roles' working copy or local commits. A read through a claim that holds the reviewer's
 // role — the idle release's and a left pod's close in reviewing, whose phase worker it is, and a
 // pod round's through its process — is made by the launcher of the pod its process runs in, which
-// reads the issue workspace (launcherWorkspaceWork), and the answer names that pod.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token) (runtime.WorkspaceWork, error) {
+// reads the issue workspace (launcherWorkspaceWork) with the same heads, and the answer names that
+// pod.
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
 	if held.Role == claim.RoleReviewer {
-		return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false)
+		return r.launcherWorkspaceWork(ctx, issue, held.Locator.Sandbox.PodUID, false, mergedHeads)
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)
+	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}

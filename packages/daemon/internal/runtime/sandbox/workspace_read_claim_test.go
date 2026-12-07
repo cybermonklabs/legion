@@ -26,7 +26,7 @@ func TestAKeyedClaimsWorkspaceReadUsesItsOwnConnection(t *testing.T) {
 		Role: claim.RoleTester, Locator: &loc})
 	g.store.mu.Unlock()
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, keyed)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, keyed, nil)
 	if err != nil {
 		t.Fatalf("read the workspace of the claim that runs: %v", err)
 	}

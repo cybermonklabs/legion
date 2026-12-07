@@ -160,6 +160,7 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 }
 
 func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	const root, key = "LEGION-750", "LEGION-751"
 	seedTreeAndMember(t, pool, root, key, phase.Implementing, 1, false)

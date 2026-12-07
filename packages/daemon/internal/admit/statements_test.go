@@ -101,6 +101,7 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 // rows and one of all their plans (readSlotHolders, over record.Store.PhasesOf and PlansOf), so a
 // slotted issue at work costs no statement of its own.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
+	t.Parallel()
 	facts := []struct {
 		name string
 		fact intake.Fact
