@@ -13,4 +13,4 @@ body: |-
   Its way back, in `docs/rollbacks/20261207034849_workspace_no_reader.md`, drops both tables, so copy them out first, deletes each unsent `workspace-no-reader` notice, and writes each `workspace_no_reader` decline as `workspace_unread`.
 time: 2026-12-07T04:37:23Z
 custom:
-    Issue: INFRA-6764
+    Issue: pr7700

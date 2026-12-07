@@ -9,4 +9,4 @@ body: |-
   A round over a drift that breaks the pod keeps its own rule.
 time: 2026-12-07T04:37:22Z
 custom:
-    Issue: INFRA-6764
+    Issue: pr7700

@@ -8,4 +8,4 @@ body: |-
   The `legion-controller` and `legion-architect` skills say how each handles the new `workspace-no-reader` notice: the owning architect asks the person in Dispatch, and the controller records the answer.
 time: 2026-12-07T04:37:25Z
 custom:
-    Issue: INFRA-6764
+    Issue: pr7700
