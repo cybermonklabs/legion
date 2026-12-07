@@ -154,6 +154,58 @@ func TestTheSizingPrintsNoDateWhereNothingIsOwed(t *testing.T) {
 	}
 }
 
+// readBacklog reads the block-index backlog of database as the sizing reads it
+// (readBlockIndexBacklog), in a transaction it rolls back.
+func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the backlog: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	backlog, err := readBlockIndexBacklog(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the block-index backlog: %v", err)
+	}
+	return backlog
+}
+
+// On a database migration 20261120122600 has not reached, which holds no store_owed_rule, the
+// sizing reads a null version as the only debt (refs.OwedBlockIndexDebtsBeforeTheMark) and leaves
+// a retired document out of both figures, as the full text does, since the block index lists it
+// no more. On one migration 20261117002045 has not reached either, which holds no
+// artifact_retirements, it reads every null version, as it read them before
+// (refs.OwedBlockIndexDebtsBeforeTheRetirements). Three documents are owed, each through its
+// version 1, and the oldest of them is retired.
+func TestTheSizingBeforeTheMarkLeavesARetiredDocumentOut(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	clock := time.Now().UTC().Truncate(time.Microsecond)
+	ages := []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour}
+	seedOwedDocuments(t, database, clock, ages)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_retirements (artifact_id) select id from artifacts where slug = 'spec-0';
+		alter table document_block_versions drop column store_owed_rule cascade;
+	`); err != nil {
+		t.Fatalf("retire the oldest document and take the mark's rule out of the database: %v", err)
+	}
+	retiredLeftOut := clock.Add(-ages[1])
+	if backlog := readBacklog(t, database); backlog.Documents != int64(len(ages)-1) || !backlog.OldestOwedAt.Equal(retiredLeftOut) {
+		t.Errorf("before the mark's rule the sizing reads %d owed document(s), the oldest owed at %s, want %d, the oldest owed at %s: the retired document left out",
+			backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(ages)-1, refs.OwedTimeText(retiredLeftOut))
+	}
+
+	if _, err := database.Pool.Exec(ctx, `drop table artifact_retirements cascade`); err != nil {
+		t.Fatalf("take artifact_retirements out of the database: %v", err)
+	}
+	every := clock.Add(-ages[0])
+	if backlog := readBacklog(t, database); backlog.Documents != int64(len(ages)) || !backlog.OldestOwedAt.Equal(every) {
+		t.Errorf("before artifact_retirements the sizing reads %d owed document(s), the oldest owed at %s, want every null version, %d, the oldest owed at %s",
+			backlog.Documents, refs.OwedTimeText(backlog.OldestOwedAt), len(ages), refs.OwedTimeText(every))
+	}
+}
+
 // The sizing refuses nothing on size. Once the store is backfilled graph_tuples stays past the
 // limit, so the gate is the migration census's bounded-write rule: a pending migration writes rows
 // of a table above the limit only as an insert of at most pgmigrate.BoundedWriteRows literal rows

@@ -103,6 +103,8 @@ type BlockIndexTick struct {
 	OrphansGone     int
 	StaleLensesGone int
 	// OwedDocuments, OwedTexts, OwedItems and OwedItemBlocks are what is still owed after the tick.
+	// OwedDocuments, as OldestOwedDocumentAt below, counts no retired document, which the block
+	// index leaves out whatever it owes (owedDocuments).
 	OwedDocuments  int
 	OwedTexts      int
 	OwedItems      int
@@ -437,16 +439,20 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	// (artifact_id, number), the same read the owed listing makes for the version it indexes.
 	// Both count only what this build's own marking rule lists (refs.OwedMarkListed), so a mark of
 	// a higher rule that this build leaves to that rule's build, as a build of rule 1 does after a
-	// rollback from rule 2, is no backlog of this build's that only grows.
+	// rollback from rule 2, is no backlog of this build's that only grows; and neither counts a
+	// retired document, which the listing leaves out with the same keyed probe of
+	// artifact_retirements (refs.DocumentNotRetired), so a debt its row holds is no backlog either.
 	// `envoy-dispatch census --store --sizing` reads the same two figures from the database
 	// alone (graphcensus's blockIndexBacklogQuery), so an operator who cannot read the server's
 	// log can still read the backlog; both derive the debts from one text
 	// (refs.OwedBlockIndexDebts).
 	var oldestOwed *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `
-		select (select count(*) from document_block_versions where version is null) +
+		select (select count(*) from document_block_versions n
+		        where n.version is null and `+refs.DocumentNotRetired("n.artifact_id")+`) +
 		       (select count(*) from document_block_versions b
-		        where b.version is not null and `+refs.OwedMarkListed("b", "$1::integer")+`),
+		        where b.version is not null and `+refs.OwedMarkListed("b", "$1::integer")+`
+		          and `+refs.DocumentNotRetired("b.artifact_id")+`),
 		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts+`
 		       ) owed),
 		       (select count(*) from block_grammar_owed),
@@ -613,8 +619,8 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 // hold, and a document under continuous editing would otherwise keep no window at all until its
 // settlement wrote the next version. This arm is the one reader of that rendering: the
 // owed-document arm leaves such a document owed, for its settlement to index at the version it
-// writes or, with none pending, for a later pass whose read is the version's text, and clears the
-// mark of a retired one, whose save writes no version (indexOwedDocument, clearRetiredDebt). This
+// writes or, with none pending, for a later pass whose read is the version's text, and leaves a
+// retired one out, writing nothing for it (owedDocuments, indexOwedDocument). This
 // arm windows a retired document as it windows any. An empty read of a document that has stored
 // state is a read like any other (textWithBlocksAndState): one that is not the version's markdown
 // takes the version's own rendering too. A version this build cannot read back is windowed as
@@ -869,6 +875,14 @@ func (liveAhead liveAheadDocuments) forgetUnlisted(after string, owed []owedDocu
 // status (indexOwedDocument). A document with no markdown version has nothing to index and is
 // listed with version 0, which indexOwedDocument passes over.
 //
+// A retired document (artifact_retirements, RetireDocument) is listed by neither arm, whatever it
+// owes: the block index leaves it out and writes nothing for it (indexOwedDocument, which reads
+// the retirement again under the owner's lock for one that commits after this read), so any debt
+// its document_block_versions row holds stays there, where no reader of the backlog counts it
+// (ReconcileBlockIndex, refs.OwedBlockIndexDebts). Each arm reads the retirement as one keyed
+// probe of artifact_retirements' primary key for each row it takes (refs.DocumentNotRetired), so
+// each still walks its partial index in key order.
+//
 // A document is owed in either of two ways, and each is read through its own partial index in key
 // order before the two are merged: its version is null (document_block_versions_owed), which every
 // release reads and sets; or it holds this build's own mark, store_owed_at
@@ -900,13 +914,15 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 		                 where v.artifact_id = b.artifact_id and v.markdown is not null), 0),
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from (
-			(select artifact_id from document_block_versions
-			 where version is null and ($1::uuid is null or artifact_id > $1::uuid)
-			 order by artifact_id limit $2)
+			(select n.artifact_id from document_block_versions n
+			 where n.version is null and ($1::uuid is null or n.artifact_id > $1::uuid)
+			   and `+refs.DocumentNotRetired("n.artifact_id")+`
+			 order by n.artifact_id limit $2)
 			union all
 			(select o.artifact_id from document_block_versions o
 			 where o.version is not null and `+refs.OwedMarkListed("o", "$3::integer")+`
 			   and ($1::uuid is null or o.artifact_id > $1::uuid)
+			   and `+refs.DocumentNotRetired("o.artifact_id")+`
 			 order by o.artifact_id limit $2)
 		) b
 		order by b.artifact_id
@@ -1107,21 +1123,24 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // An empty read of a document that has stored state is held to the version's text as any other
 // read (textWithBlocksAndState).
 //
-// A retired document (RetireDocument; artifactOwner.Retired, read beside the owner's lock)
-// takes neither of the two ends above where its read cannot be indexed: unreadable, with no
-// stored state, or, with no settlement pending, not holding the version's rendering. A save of a
-// retired document keeps its typing in its stored state and writes no version (settlement's
-// commitVersion), so its live text stays ahead of its latest version for ever with no settlement
-// pending: left owed, it would stay in the backlog every tick and the census report, read again
-// on every tick; and its stored markdown indexed with no blocks would have the full index treat
-// each block recorded for it as deleted and write a null text at the version indexed
-// (refs.PlanBlocks), so a pinned read of that block (`#<block>@v<n>`, api's blockReferenceNode)
-// would answer 404. The pass clears the document's owed mark instead, at the version its blocks
-// stand at, and writes nothing else (clearRetiredDebt), which answers neither indexed
-// nor liveAhead. A retired document with a settlement pending whose live text differs from the
-// version is left owed as live ahead, as any is: the save that settles it clears the pending row
-// and writes no version, and a later pass clears the mark. One whose read holds the version's
-// text is indexed as any document is.
+// A retired document (RetireDocument; artifactOwner.Retired, read beside the owner's lock) is left
+// out of the block index: the pass writes nothing for it and answers neither indexed nor
+// liveAhead, whatever its read and whatever it owes. A save of a retired document keeps its typing
+// in its stored state and writes no version (settlement's commitVersion), so no read of it need
+// ever be its latest version's text, and an index of any read of it would write its block
+// references and mention rows again under this build's reading of the forms, over what its
+// versions recorded. So its block rows, block texts, block references and mention rows stay as
+// they are, and each block a version recorded still answers its pinned read (`#<block>@v<n>`,
+// refs.BlockTextAt) with its text, its references and its excerpts. Its document_block_versions
+// row keeps any debt it holds, a null version or this build's mark (store_owed_at), and no reader
+// of the backlog counts it (owedDocuments, ReconcileBlockIndex, refs.OwedBlockIndexDebts). The
+// check stands right after the owner's lock, before any other read, so it holds for every caller:
+// the tick, whose listing leaves a retired document out and which reaches this check only for a
+// retirement that commits after its listing; the forms drain (drainFormsDocument), which settles a
+// retired document's row itself and reaches this check only for a retirement that commits after
+// its own read, whose row then stays owed for a later pass to settle; and the debts
+// drainOwedDocument and reindexScope owe a document (oweDocumentIndex), which may mark a retired
+// document's row and which no pass then drains.
 //
 // A pair the index inserts takes the version's created_at, and the source_seq of the event that
 // recorded the version (stampVersionEvent), queued in the step that appends the pass's facts.
@@ -1146,9 +1165,9 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // lock, after every check
 // above, and the index runs for it only while it holds the enqueued_at it was listed with
 // (refs.StillOwed): a row this index did not run for - a document another process indexed first,
-// one whose live text is ahead, one whose read is not its latest version's text, one whose latest
-// version moved - is left owed, and so is one a write moved meanwhile, with nothing written for
-// it. The index then settles every queue the document is in, after its own deletes
+// one retired, one whose live text is ahead, one whose read is not its latest version's text, one
+// whose latest version moved - is left owed, and so is one a write moved meanwhile, with nothing
+// written for it. The index then settles every queue the document is in, after its own deletes
 // from block_refs and from refs (refs.BlockIndexing.Queue, then the reconciliation of its
 // references, which settles the document's row of each forms queue it is in:
 // refs.Replacement.SettlingForms), each of which owes the first forms queue the document it
@@ -1185,6 +1204,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
+	if owner.Retired {
+		return false, false, nil
+	}
 	var version int
 	var stored string
 	var stamp *int
@@ -1214,9 +1236,6 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	switch {
 	case unreadable != nil || !hasState:
-		if owner.Retired {
-			return false, false, s.clearRetiredDebt(queued, tx, ledger, document.id, version)
-		}
 		if unreadable != nil {
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
 				"artifact", document.id, "error", unreadable)
@@ -1225,9 +1244,6 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	case markedAt != nil && markdown != stored:
 		return false, true, nil
 	case markedAt == nil && !holdsRendering(stored, stamp, markdown):
-		if owner.Retired {
-			return false, false, s.clearRetiredDebt(queued, tx, ledger, document.id, version)
-		}
 		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
 			"artifact", document.id, "version", version)
 		return false, false, nil
@@ -1273,77 +1289,6 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	return true, false, nil
-}
-
-// clearRetiredDebt ends indexOwedDocument's pass over a retired document whose read cannot be
-// indexed (the read is unreadable, has no stored state, or, with no settlement pending, does not
-// hold the latest version's rendering): it clears the block index's owed mark with the revision
-// fence's own statement (refs.RevisionFenceStatement), at the version the document's blocks stand
-// at and at this build's marking rule (Service.markingRule), and commits tx. tx holds the document
-// owner's lock, ctx queues its writes on ledger (queueWrites), and latest is the document's latest
-// version. The version the blocks stand at is read in tx, in one statement: the version the
-// document_block_versions row stands at, where it is not null, which is the fence's own stand;
-// else, where a write owing the document an index set it null, the newest of
-// document_indexed_versions, which migration 0121 made the record of each version a block index
-// indexed and which the index writes in the batch that wins the fence (refs.BlockIndexing.Queue);
-// else 0, where no version was ever indexed. So the fence is written at no version no pass indexed
-// unless it already stood there. Nothing else is written: no block, block text, reference, excerpt
-// or node. latest, where no pass indexed it, stays unindexed, and every block recorded for an
-// indexed version keeps its text there, its references and its excerpts, so a pinned read of it
-// (`#<block>@v<n>`, refs.BlockTextAt) still answers that text. It logs at Info the document,
-// latest and the version the fence stands at.
-//
-// What is then recorded for a retired document whose latest version no pass indexed: the row's
-// version and store_version are that version - the one it stood at, else the last indexed
-// version, else 0; store_owed_at is cleared where its rule is this build's or a lower one, the
-// fence's rule guard, and a mark of a higher rule stays for that rule's build to drain, which this
-// build no longer lists (refs.OwedMarkListed reads the store as stating the version);
-// windows_owed_at keeps the time it holds or takes the fence's now(), so the window arm windows
-// the latest version's stored rendering once more (windowDocument), whose text that version holds.
-// Neither owedDocuments, nor the tick's owed count and oldest owed time (ReconcileBlockIndex), nor
-// the census's backlog (refs.OwedBlockIndexDebts) counts the document then: its version is not
-// null, and no mark this build lists stands on it. A version written later owes it again
-// (migration 0122's trigger).
-//
-// indexOwedDocument's re-read under the owner's lock found the row owed in one of two ways, and
-// the fence admits both: a null version, at any version, and a mark this build lists at the version
-// the row stands at, by its equal-version arm, whose condition is that listing's own
-// (refs.OwedMarkListed). A writer that takes no owner lock may write the row in between
-// (readBlockStand names them): one that sets the version null leaves the fence admitting, and only
-// a mark of a higher rule that this build does not list, written at a row whose store states its
-// version, makes the fence refuse, as it refuses an index pass then (queueStand). That refusal is
-// an error, the pass commits nothing, and this build no longer lists the document.
-func (s *Service) clearRetiredDebt(ctx context.Context, tx pgx.Tx, ledger *Ledger, artifactID string, latest int) error {
-	var standAt int
-	if err := tx.QueryRow(ctx, `
-		select coalesce((select b.version from document_block_versions b where b.artifact_id = $1),
-		                (select max(i.version) from document_indexed_versions i where i.artifact_id = $1), 0)
-	`, artifactID).Scan(&standAt); err != nil {
-		return fmt.Errorf("read the version the blocks of retired document %s stand at: %w", artifactID, err)
-	}
-	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue(fmt.Sprintf("clear the block index owed by retired document %s at version %d", artifactID, standAt),
-			refs.RevisionFenceStatement, artifactID, standAt, s.markingRule).QueryRow(func(row pgx.Row) error {
-			// The one column says the row was written; nothing reads its value.
-			if err := row.Scan(nil); !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			return fmt.Errorf("the revision fence refused to clear the block index owed by retired document %s at version %d, the version its blocks stand at: its document_block_versions row moved after the pass read it, and the pass commits nothing",
-				artifactID, standAt)
-		})
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	s.log().Info("dispatch: block index cleared a retired document's debt: no version holds the text it reads, and its blocks keep the version they stand at",
-		"artifact", artifactID, "latest_version", latest, "fence_version", standAt)
-	return nil
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for

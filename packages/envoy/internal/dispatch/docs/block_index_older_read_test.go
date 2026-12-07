@@ -140,9 +140,10 @@ func blockIDs(blocks []model.ArtifactBlock) []string {
 }
 
 // indexHeld is what the block index holds of a document: its block rows with their excerpts, its
-// block references, its mention rows and the version its blocks are indexed at.
+// block texts, its block references, its mention rows and the version its blocks are indexed at.
 type indexHeld struct {
 	blocks   map[string]string
+	texts    []string
 	pairs    []blockPair
 	mentions map[refs.Target]storedRefRow
 	at       *int
@@ -152,10 +153,29 @@ func indexHeldOf(t *testing.T, database *store.Store, document string) indexHeld
 	t.Helper()
 	return indexHeld{
 		blocks:   documentBlockRows(t, database, document),
+		texts:    blockTextsOf(t, database, document),
 		pairs:    blockPairsOf(t, database, document),
 		mentions: readStoredRefs(t, database, document),
 		at:       blockIndexAt(t, database, document),
 	}
+}
+
+// blockTextsOf is each document_block_texts row of the document as text, in key order: the block,
+// the version and the block's text there, null where the version deleted the block.
+func blockTextsOf(t *testing.T, database *store.Store, document string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select format('%s at version %s: %s', block_id, version, coalesce(quote_literal(text), 'null'))
+		from document_block_texts where artifact_id = $1 order by block_id, version
+	`, document)
+	if err != nil {
+		t.Fatalf("read the block texts: %v", err)
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the block texts: %v", err)
+	}
+	return texts
 }
 
 // shownMentions is each mention row as text, its pointers read through.
@@ -168,14 +188,17 @@ func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
 	return shown
 }
 
-// assertSameIndex fails for each of the block rows, block references and mention rows the block
-// index holds of a document (indexHeld) that pass changed from before to after, leaving out the
-// version its blocks are indexed at. Each failure names the rows as whose: "the", or a document's
-// name with its "'s".
+// assertSameIndex fails for each of the block rows, block texts, block references and mention rows
+// the block index holds of a document (indexHeld) that pass changed from before to after, leaving
+// out the version its blocks are indexed at. Each failure names the rows as whose: "the", or a
+// document's name with its "'s".
 func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) {
 	t.Helper()
 	if !maps.Equal(after.blocks, before.blocks) {
 		t.Errorf("%s changed %s block rows from %d rows %v to %d rows %v", pass, whose, len(before.blocks), before.blocks, len(after.blocks), after.blocks)
+	}
+	if !slices.Equal(after.texts, before.texts) {
+		t.Errorf("%s changed %s block texts from %q to %q", pass, whose, before.texts, after.texts)
 	}
 	if !reflect.DeepEqual(after.pairs, before.pairs) {
 		t.Errorf("%s changed %s block references from %+v to %+v", pass, whose, before.pairs, after.pairs)
@@ -270,7 +293,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 // version 1 taken before version 2 existed (staleFirstLoad), as the excerpt reconciliation's same
 // read can (TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne). It
 // holds each pass to version 2's text: no block row, block reference, excerpt or window of version
-// 2 may come from version 1's text (R5, c-block-index). Version 1 is either a paragraph that cites
+// 2 may come from version 1's text. Version 1 is either a paragraph that cites
 // CORE-2 in other words, or empty, which renders no text and no blocks, as a document with no
 // stored state reads; version 2 cites CORE-2 in a paragraph of its own words and holds a list too
 // long to index in its own request, so the block index owes it.
@@ -436,35 +459,48 @@ func derefOrNil[T any](v *T) any {
 	return *v
 }
 
-// A retired document's typing that a save kept, versioning nothing
+// A retired document is left out of the block index, and the block index's passes write nothing
+// for it. A retired document's typing that a save kept, versioning nothing
 // (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the document's stored
 // state ahead of its latest version with no settlement pending, and no later save writes a version
-// of it. Owed a block index then - the census's batch mark (graphcensus.BlockBatchMarkStatement)
-// marks it as it marks any document - the block index must not index the typing, which no version
-// holds, as the latest version's text, and must not hold the document owed for ever either: no read
-// of it will ever be that version's text, so a pass that waits for one keeps it in the backlog that
-// every tick and the census report (owed_documents, oldest_owed_at) and reads it again on every
-// tick. Nor may it index the version's stored markdown with no blocks: the full index would record
-// each block of the version deleted there, and a pinned read of the block (`#<block>@v1`,
-// refs.BlockTextAt, which api's blockReferenceNode answers with) would answer 404 (R5,
-// c-block-index).
+// of it, so no read of it need ever be that version's text; and an index of a read that is would
+// write its block references and mention rows again under this build's reading of the forms. Owed
+// a block index all the same - the census's batch mark (graphcensus.BlockBatchMarkStatement) marks
+// it as it marks any document, and a version no pass indexed leaves it owed - such a document is
+// listed by no pass, counted by no reader of the backlog (owed_documents and oldest_owed_at, which
+// the tick reports, and refs.OwedBlockIndexDebts, which the census reports) and indexed by none:
+// its block rows, block texts, block references and mention rows stay as they were before its
+// retirement, so each block of version 1 still answers its pinned read (`#<block>@v1`,
+// refs.BlockTextAt, which api's blockReferenceNode answers with) with its text; and its
+// document_block_versions row states no version, keeps its stand and the mark it holds, and may
+// take a debt (a null version or a mark), which no reader counts. Its rows of the forms queues
+// are settled with no index.
 //
-// Two documents are retired so. The first's version 1 is indexed, with its windows and its
-// citations - its block references and excerpts - recorded; the second's version 1 is indexed and
-// its version 2, a list too long to index in its own request (deferredItems), is written and left
-// owed. Each holds a row of the forms queue (refs_forms_owed) before its retirement. The forms
-// duty's passes (formsDutyPass) settle each row, and the row its settle relays into the decisions
-// queue (migration 20261126040100), with no index and without owing the document a block index.
-// After three ticks of the block index and the window pass (windowDocument), no document is listed
-// owed, neither the tick nor the census's backlog reader (refs.OwedBlockIndexDebts) counts a debt,
-// no version was written, the second's version 2 is still unindexed, no row - a block's text, a
-// block row's excerpt, a mention's excerpt or a window - holds the typing, and every block of
-// version 1 answers its pinned read with the text it answered before the retirement, its block
-// reference and its excerpts unchanged (retiredDocument.assertKept). The forms rows stay settled
-// over the ticks, and a later forms pass over rows a write owes again settles them, neither owing
-// the block index again - the document_block_versions row is unchanged - nor changing what is
-// recorded. The test reads that the census's mark was written, and not that the document is
-// listed, since a build may leave a retired document out of its listing.
+// Seven documents are retired, each citing CORE-2 in a version 1 the block index indexed. Two keep
+// typing a save kept at their retirement (retireKeepingTyping), and each holds the census's mark
+// and a row of the forms queue (refs_forms_owed): the first, whose windows are recorded too, and
+// the second, whose version 2, a list too long to index in its own request (deferredItems), is
+// left owed. The other five are retired with no typing, so a read of each is its latest version's
+// text: the third holds the census's mark and owes nothing else; the fourth holds a version 2 of
+// version 1's text that no pass indexed (nextVersionRow), written as a build without the block
+// index writes one, which owes it to the forms queue too; the fifth holds a row of the forms queue,
+// as a version an older build indexed without the forms this build reads leaves it; the sixth holds
+// a row of the store forms queue (refs_store_forms_owed); and the seventh holds a version 2 as the
+// fourth does, and is retired after the tick's listing (owedDocuments) lists it and before the pass
+// for it (indexOwedDocument) takes its owner's lock, and that pass writes nothing.
+//
+// The forms duty's passes (formsDutyPass) settle each row of the forms queues as gone, with the
+// row the settle of a forms queue's row relays into the decisions and the store forms queues
+// (migrations 20261126040100 and 20261206140100), with no index and without owing the document a
+// block index - the document_block_versions row is unchanged. After three ticks of the block index
+// and the window pass (windowDocument), no document is listed owed, neither the tick nor the
+// census's backlog reader counts a debt, no version was written, no version after version 1 is
+// indexed, no row - a block's text, a block row's excerpt, a mention's excerpt or a window - holds
+// the typing, and each document is held as above (retiredDocument.assertKept). The forms rows stay
+// settled over the ticks, and a later forms pass over rows a write owes again settles them,
+// neither owing the block index again - the document_block_versions row is unchanged - nor
+// changing what is recorded. The test reads that the census's mark was written, and not that the
+// document is listed, since this build leaves a retired document out of its listing.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -487,18 +523,42 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	if at := blockIndexAt(t, database, unindexed); at != nil && *at >= 2 {
 		t.Fatalf("the upload of the second document's version 2 indexed its blocks in its request (at %d), want them owed to the block index", *at)
 	}
-	documents := []*retiredDocument{
-		{name: "the first document", id: windowed, versions: 1},
-		{name: "the second document", id: unindexed, versions: 2},
+	// readable writes a document whose version 1 the block index indexes and, with versions 2, a
+	// version 2 of the same text that no pass indexes, so a read of it is its latest version's text.
+	readable := func(slug string, versions int) string {
+		t.Helper()
+		document := writeIndexedDocument(t, database, service, slug, first)
+		settle(t, database, document)
+		if versions == 2 {
+			live, _, err := service.TextWithBlocks(ctx, document)
+			if err != nil {
+				t.Fatalf("read %s: %v", slug, err)
+			}
+			nextVersionRow(t, database, document, live)
+		}
+		return document
 	}
-	// oweForms owes each document to the forms queue, as a write of the release before leaves it,
-	// whose index of the text reads no form of this build's.
+	raced := &retiredDocument{name: "the seventh document", id: readable("retired-raced", 2), versions: 2}
+	documents := []*retiredDocument{
+		{name: "the first document", id: windowed, versions: 1, typing: true, marked: true, forms: refs.RefsFormsOwed},
+		{name: "the second document", id: unindexed, versions: 2, typing: true, marked: true, forms: refs.RefsFormsOwed},
+		{name: "the third document", id: readable("retired-marked", 1), versions: 1, marked: true},
+		{name: "the fourth document", id: readable("retired-version-unindexed", 2), versions: 2},
+		{name: "the fifth document", id: readable("retired-formless", 1), versions: 1, forms: refs.RefsFormsOwed},
+		{name: "the sixth document", id: readable("retired-store-forms", 1), versions: 1, forms: refs.RefsStoreFormsOwed},
+		raced,
+	}
+	// oweForms owes each document that names a forms queue a row of it, as a write of the release
+	// before leaves it, whose index of the text reads no form of this build's.
 	oweForms := func(when string) {
 		t.Helper()
 		for _, document := range documents {
-			if _, err := database.Pool.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid) on conflict (kind, id) do nothing`,
+			if document.forms.Table() == "" {
+				continue
+			}
+			if _, err := database.Pool.Exec(ctx, `insert into `+document.forms.Table()+` (kind, id) values ('artifact', $1::uuid) on conflict (kind, id) do nothing`,
 				document.id); err != nil {
-				t.Fatalf("owe %s to the forms queue %s: %v", document.name, when, err)
+				t.Fatalf("owe %s to %s %s: %v", document.name, document.forms.Table(), when, err)
 			}
 		}
 	}
@@ -519,38 +579,85 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 				t.Fatalf("before its retirement the pinned read of %s's block %s at version 1 answers %s, want its text", document.name, id, read)
 			}
 		}
-		if queues := formsQueuesHolding(t, database, document.id); !slices.Contains(queues, refs.RefsFormsOwed.Table()) {
-			t.Fatalf("before its retirement %s is owed in %v, want a row of the forms queue", document.name, queues)
+		if queues := formsQueuesHolding(t, database, document.id); document.forms.Table() != "" && !slices.Contains(queues, document.forms.Table()) {
+			t.Fatalf("before its retirement %s is owed in %v, want a row of %s", document.name, queues, document.forms.Table())
 		}
 
-		live, _, err := service.TextWithBlocks(ctx, document.id)
-		if err != nil {
-			t.Fatalf("read %s: %v", document.name, err)
+		switch {
+		case document == raced:
+			// Retired below, once the tick's listing has listed it.
+		case document.typing:
+			live, _, err := service.TextWithBlocks(ctx, document.id)
+			if err != nil {
+				t.Fatalf("read %s: %v", document.name, err)
+			}
+			retireKeepingTyping(t, database, service, document.id, document.name, live+"\n"+typed+"\n", typed, document.versions)
+		default:
+			retireAsItStands(t, database, document.id, document.name)
 		}
-		retireKeepingTyping(t, database, service, document.id, document.name, live+"\n"+typed+"\n", typed, document.versions)
 	}
 
-	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{windowed, unindexed}, service.markingRule); err != nil {
+	// The forced order: the tick's listing lists the seventh document while it stands, the
+	// document is retired after that listing, and the pass for it as listed then takes its owner's
+	// lock.
+	listing, err := service.owedDocuments(ctx, "")
+	if err != nil {
+		t.Fatalf("list the documents owed a block index: %v", err)
+	}
+	listedAt := slices.IndexFunc(listing, func(document owedDocument) bool { return document.id == raced.id })
+	if listedAt < 0 || listing[listedAt].version != 2 {
+		t.Fatalf("the tick's listing lists %+v, want %s at version 2: this test proves nothing of a retirement after the listing", listing, raced.name)
+	}
+	racedStand := blockRowOf(t, database, raced.id)
+	retireAsItStands(t, database, raced.id, raced.name)
+	const racedPass = "the pass for the document as the listing before its retirement listed it"
+	if indexed, ahead, err := service.indexOwedDocument(ctx, listing[listedAt], nil); err != nil || indexed || ahead {
+		t.Errorf("%s answered indexed=%t and live ahead=%t (%v), want neither and no error", racedPass, indexed, ahead, err)
+	}
+	racedHeld := indexHeldOf(t, database, raced.id)
+	assertSameIndex(t, raced.held, racedHeld, racedPass, raced.name+"'s")
+	if !reflect.DeepEqual(racedHeld.at, raced.held.at) {
+		t.Errorf("%s moved %s's block index from version %v to %v", racedPass, raced.name, derefOrNil(raced.held.at), derefOrNil(racedHeld.at))
+	}
+	assertStandKept(t, racedStand, blockRowOf(t, database, raced.id), racedPass, raced.name)
+
+	var marked []string
+	for _, document := range documents {
+		if document.marked {
+			marked = append(marked, document.id)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, marked, service.markingRule); err != nil {
 		t.Fatalf("mark the documents owed a block index: %v", err)
 	}
 	for _, document := range documents {
-		if !blockRowOf(t, database, document.id).marked {
+		document.stand = blockRowOf(t, database, document.id)
+		if document.marked && !document.stand.marked {
 			t.Fatalf("the census's mark left %s with no owed mark: this test proves nothing", document.name)
 		}
 	}
 
-	drained := formsDutyPass(t, service)
-	if drained[0].Gone != 2 || drained[0].Documents != 0 || drained[0].Unindexed != 0 || drained[1].Gone != 2 || drained[1].Unindexed != 0 {
-		t.Errorf("the forms duty's passes were %+v, want each retired document's row of the forms queue settled with no index, and the row each settle relayed to the decisions queue too",
-			drained)
+	// standRows is each document's document_block_versions row as text, which a forms pass that
+	// owes no block index leaves as it is.
+	standRows := func() map[string]string {
+		t.Helper()
+		stands := make(map[string]string, len(documents))
+		for _, document := range documents {
+			stands[document.id] = blockStandRow(t, database, document.id)
+		}
+		return stands
 	}
+	stands := standRows()
+	gone := formsRowsGone(t, database, documents)
+	assertFormsSettledAsGone(t, formsDutyPass(t, service), gone, "the forms duty's pass")
 	for _, document := range documents {
 		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
 			t.Errorf("after the forms drain %s is still owed in %v, want its rows settled", document.name, queues)
 		}
-	}
-	if at := blockIndexAt(t, database, windowed); at == nil || *at != 1 {
-		t.Errorf("after the forms drain the first document's blocks stand at %v, want version 1: the drain owed the retired document a block index", derefOrNil(at))
+		if stand := blockStandRow(t, database, document.id); stand != stands[document.id] {
+			t.Errorf("the forms drain moved %s's document_block_versions row from %s to %s: it owed the retired document a block index",
+				document.name, stands[document.id], stand)
+		}
 	}
 
 	var tick BlockIndexTick
@@ -563,14 +670,14 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	}
 	for _, document := range documents {
 		if listed(t, service, document.id) {
-			t.Errorf("after three ticks %s is still listed owed a block index: no read of it is its latest version's text, so it stays in the backlog for ever", document.name)
+			t.Errorf("after three ticks %s is still listed owed a block index, want a retired document left out of the listing", document.name)
 		}
 		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
 			t.Errorf("after the block index's ticks %s is owed in %v again, want its forms rows still settled", document.name, queues)
 		}
 	}
 	if tick.OwedDocuments != 0 || !tick.OldestOwedDocumentAt.IsZero() || debts != 0 {
-		t.Errorf("after three ticks the retired documents are still owed a block index (the tick's owed_documents=%d, oldest_owed_at=%s, live_ahead=%d, the census's debts=%d): no read of them is their latest version's text, so they stay in the backlog for ever",
+		t.Errorf("after three ticks the backlog counts retired documents (the tick's owed_documents=%d, oldest_owed_at=%s, live_ahead=%d, the census's debts=%d), want none: a retired document is left out of the block index",
 			tick.OwedDocuments, refs.OwedTimeText(tick.OldestOwedDocumentAt), tick.LiveAhead, debts)
 	}
 	for _, document := range documents {
@@ -582,15 +689,10 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		document.assertKept(t, database, "the forms drain, the block index's ticks and the window pass", typed)
 	}
 
-	stands := make(map[string]string, len(documents))
-	for _, document := range documents {
-		stands[document.id] = blockStandRow(t, database, document.id)
-	}
+	stands = standRows()
 	oweForms("after its retirement")
-	later := formsDutyPass(t, service)
-	if later[0].Gone != 2 || later[0].Documents != 0 || later[0].Unindexed != 0 || later[1].Gone != 2 || later[1].Unindexed != 0 {
-		t.Errorf("the later forms duty's passes were %+v, want each retired document's rows settled again with no index", later)
-	}
+	gone = formsRowsGone(t, database, documents)
+	assertFormsSettledAsGone(t, formsDutyPass(t, service), gone, "the later forms duty's pass")
 	for _, document := range documents {
 		if queues := formsQueuesHolding(t, database, document.id); len(queues) != 0 {
 			t.Errorf("after the later forms pass %s is still owed in %v, want its rows settled", document.name, queues)
@@ -608,25 +710,15 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 // retireKeepingTyping keeps typing in document as the save of a retired document keeps it
 // (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion): service takes text as a
-// browser's edit (browserReplaceText), the document is retired, and the settlement then stores the
-// edit (settleCurrentGeneration). It fails unless the document then holds versions versions, owes
-// no settlement and reads typed. name names the document in each failure.
+// browser's edit (browserReplaceText), the document is retired (retireAsItStands), and the
+// settlement then stores the edit (settleCurrentGeneration). It fails unless the document then
+// holds versions versions, owes no settlement and reads typed. name names the document in each
+// failure.
 func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, document, name, text, typed string, versions int) {
 	t.Helper()
 	ctx := context.Background()
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	browserReplaceText(t, service, document, text, alice)
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the retirement of %s: %v", name, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, alice, "The test retires it."); err != nil {
-		t.Fatalf("retire %s: %v", name, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the retirement of %s: %v", name, err)
-	}
+	browserReplaceText(t, service, document, text, model.Actor{Kind: "user", ID: "alice"})
+	retireAsItStands(t, database, document, name)
 	settleCurrentGeneration(t, service, document)
 	var stored, pending int
 	if err := database.Pool.QueryRow(ctx, `
@@ -642,21 +734,47 @@ func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, 
 	}
 }
 
+// retireAsItStands retires document as it stands, in a transaction of its own (RetireDocument):
+// no edit comes before the retirement, so the document keeps no typing unless its caller made
+// some. name names the document in each failure.
+func retireAsItStands(t *testing.T, database *store.Store, document, name string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retirement of %s: %v", name, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+		t.Fatalf("retire %s: %v", name, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement of %s: %v", name, err)
+	}
+}
+
 // retiredDocument is one document of
 // TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog: how many versions it
-// holds, what the block index held of it before its retirement, and what a pinned read of each
-// block of version 1 answered then (pinnedReads).
+// holds, whether a save keeps typing at its retirement, whether the census's mark is written on
+// it, the forms queue it is owed a row of before its retirement (none where the queue's table is
+// empty), what the block index held of it before its retirement, what a pinned read of each block
+// of version 1 answered then (pinnedReads), and its document_block_versions row once it is retired
+// and marked.
 type retiredDocument struct {
-	name, id string
-	versions int
-	held     indexHeld
-	pinned   map[string]string
+	name, id       string
+	versions       int
+	typing, marked bool
+	forms          refs.OwedQueue
+	held           indexHeld
+	pinned         map[string]string
+	stand          blockRowState
 }
 
 // assertKept fails for each way pass left the retired document other than as it was before its
-// retirement: a version written, a version indexed other than version 1, its blocks standing
-// elsewhere than at version 1, a block row, a block reference or a mention row changed, a pinned
-// read of a block of version 1 that answers other than it did, or a row holding typed.
+// retirement: a version written, a version indexed other than version 1, a block row, a block
+// text, a block reference or a mention row changed, a pinned read of a block of version 1 that
+// answers other than it did, a row holding typed, or its document_block_versions row moved from
+// where its retirement and its mark left it (assertStandKept).
 func (d *retiredDocument) assertKept(t *testing.T, database *store.Store, pass, typed string) {
 	t.Helper()
 	var versions int
@@ -673,16 +791,71 @@ func (d *retiredDocument) assertKept(t *testing.T, database *store.Store, pass, 
 	if !slices.Equal(indexed, []int{1}) {
 		t.Errorf("after %s %s holds versions %v indexed, want version 1 alone", pass, d.name, indexed)
 	}
-	after := indexHeldOf(t, database, d.id)
-	if after.at == nil || *after.at != 1 {
-		t.Errorf("after %s %s's blocks stand at %v, want version 1, the last version indexed", pass, d.name, derefOrNil(after.at))
-	}
-	assertSameIndex(t, d.held, after, pass, d.name+"'s")
+	assertSameIndex(t, d.held, indexHeldOf(t, database, d.id), pass, d.name+"'s")
+	assertStandKept(t, d.stand, blockRowOf(t, database, d.id), pass, d.name)
 	if read := pinnedReads(t, database, d.id, d.held.blocks); !maps.Equal(read, d.pinned) {
 		t.Errorf("after %s the pinned reads of %s's blocks at version 1 answer %v, want what they answered before its retirement, %v", pass, d.name, read, d.pinned)
 	}
 	if holding := rowsHolding(t, database, d.id, typed); len(holding) != 0 {
 		t.Errorf("after %s these rows of %s hold the typing no version holds: %v", pass, d.name, holding)
+	}
+}
+
+// assertStandKept fails where pass moved a retired document's document_block_versions row from
+// before to after other than by a debt: a version stated other than the one it held, a stand
+// (store_version) moved, or a mark (store_owed_at) it held cleared, which a pass that indexed the
+// document or stated its blocks writes. A debt taken - a null version, or a mark - is no failure:
+// a retired document's row may take one, which no reader of the backlog counts. name names the
+// document.
+func assertStandKept(t *testing.T, before, after blockRowState, pass, name string) {
+	t.Helper()
+	if after.version != nil && standsText(after.version) != standsText(before.version) ||
+		standsText(after.stand) != standsText(before.stand) || before.marked && !after.marked {
+		t.Errorf("after %s %s's document_block_versions row is %s, want %s or that row with a debt taken, its stand and the mark it held kept",
+			pass, name, after, before)
+	}
+}
+
+// formsRowsGone is, by table, how many rows of each queue of the forms duty its pass
+// (formsDutyPass) settles as gone where each of documents is retired: each row the queue holds of
+// them now, and, in the decisions and the store forms queues, each row the settle of a document's
+// row of the forms queue relays there (migrations 20261126040100 and 20261206140100).
+func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocument) map[string]int {
+	t.Helper()
+	held := map[string]map[string]struct{}{}
+	hold := func(table, document string) {
+		if held[table] == nil {
+			held[table] = map[string]struct{}{}
+		}
+		held[table][document] = struct{}{}
+	}
+	for _, document := range documents {
+		queues := formsQueuesHolding(t, database, document.id)
+		for _, table := range queues {
+			hold(table, document.id)
+		}
+		if slices.Contains(queues, refs.RefsFormsOwed.Table()) {
+			hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
+			hold(refs.RefsStoreFormsOwed.Table(), document.id)
+		}
+	}
+	gone := make(map[string]int, len(held))
+	for table, ids := range held {
+		gone[table] = len(ids)
+	}
+	return gone
+}
+
+// assertFormsSettledAsGone fails unless each of passes, one for each queue of the forms duty in the
+// order formsDutyPass runs them, settled as gone the rows gone counts of its queue (formsRowsGone),
+// indexed no document and left none owed. what names the passes.
+func assertFormsSettledAsGone(t *testing.T, passes []RefsFormsTick, gone map[string]int, what string) {
+	t.Helper()
+	for index, drain := range newFormsDrains() {
+		table := drain.queue.Table()
+		if pass := passes[index]; pass.Gone != gone[table] || pass.Documents != 0 || pass.Unindexed != 0 || pass.LiveAhead != 0 {
+			t.Errorf("%s over %s was %+v, want %d row(s) settled as gone, each retired document's with no index", what, table, pass, gone[table])
+		}
 	}
 }
 

@@ -389,20 +389,17 @@ func (drained formsDocumentDrain) count(tick *RefsFormsTick) {
 // 20261206140100), so a removal leaves at worst a row this settles as gone.
 //
 // So is a retired document (retired, artifact_retirements, read by latestDocumentVersion), counted
-// as gone, whatever its read would be: it is never owed a block index here (oweDocumentIndex),
-// which would set its version null on every pass and put it back in the block index's backlog. No
-// version of it is written while it is retired, and a save of it keeps its typing in its stored
-// state and writes no version, so its live text can stay ahead of its latest version for ever with
-// no settlement pending, which no index of that version may read as the version's text; the block
-// index clears such a document's own mark and writes nothing (indexOwedDocument,
-// clearRetiredDebt). The settle of a refs_forms_owed row relays it into refs_decisions_forms_owed
-// and refs_store_forms_owed (migrations 20261126040100 and 20261206140100), and the passes over
-// those queues, which the duty runs after this one in the same tick (refsFormsTick), settle the
-// relayed rows here again, and relay nothing. A retirement that commits after
-// latestDocumentVersion's read goes on to indexOwedDocument: a read that holds the latest
-// version's text is indexed, settling the row; otherwise the pass clears the mark
-// (clearRetiredDebt) or, with a settlement pending, finds the document live ahead, and the row is
-// left owed for a later pass to settle here.
+// as gone, whatever its read would be, in whichever of the four queues its row stands: the block
+// index leaves a retired document out and writes nothing for it (owedDocuments,
+// indexOwedDocument), so it is neither owed a block index here (oweDocumentIndex) nor indexed, and
+// its row is settled with no index (refs.SettleOwed). The settle of a refs_forms_owed row relays it
+// into refs_decisions_forms_owed and refs_store_forms_owed (migrations 20261126040100 and
+// 20261206140100), and the passes over those queues, which the duty runs after this one in the
+// same tick (refsFormsTick), settle the relayed rows here again, and relay nothing. A retirement
+// that commits after latestDocumentVersion's read goes on to indexOwedDocument, whose check under
+// the owner's lock writes nothing, so the row stays owed for a later pass, which reads the
+// retirement and settles it here; the debt oweDocumentIndex marked on the document's row then
+// stays, and no reader of the block index's backlog counts it.
 func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, document owedDocument, retired bool, liveAhead formsLiveAhead) (formsDocumentDrain, error) {
 	liveAhead.forget(document.id)
 	if document.version == 0 || retired {

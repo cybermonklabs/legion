@@ -1061,13 +1061,11 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	}
 }
 
-// fenceWriter names where a statement that writes document_block_versions may live: the revision
-// fence's statement (refs.RevisionFenceStatement), whose text stands once, in queueStand's file.
-// Two writers queue it: refs' BlockIndexing.queueStand, the block index's record of the version it
-// indexes on its write phase, which the plan queues only where it won the fence, and
-// clearRetiredDebt, which clears a retired document's owed mark at the version its blocks stand
-// at. A statement that only owes a document an index writes no revision at all, so it is told
-// apart by what it sets rather than by where it is.
+// fenceWriter names where a statement that writes document_block_versions may live: the one
+// fenced writer, the block index's record of the version it indexes on its write phase
+// (BlockIndexing.queueStand), which the plan queues only where it won the fence. A statement that
+// only owes a document an index writes no revision at all, so it is told apart by what it sets
+// rather than by where it is.
 const (
 	fenceWriterFile     = "refs/block_stand.go"
 	fenceWriterFunction = "func (b BlockIndexing) queueStand("

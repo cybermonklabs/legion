@@ -181,10 +181,8 @@ func (b BlockIndexing) queueStand(batch *store.WriteBatch) {
 	})
 }
 
-// RevisionFenceStatement is the revision fence's statement. Its text stands once, here in
-// queueStand's file, and two writers queue it: queueStand, and docs' clearRetiredDebt, which clears
-// a retired document's owed mark at the version its blocks stand at. It binds the document as $1,
-// the version the pass indexes as $2 and the pass's marking rule as $3. Its arm at the
+// RevisionFenceStatement is the revision fence's statement (queueStand), which binds the document
+// as $1, the version the pass indexes as $2 and the pass's marking rule as $3. Its arm at the
 // version the row already stands at is OwedMarkListed over the row: that arm holds the row's
 // version equal to excluded.version, so the condition the owed listing reads (docs'
 // owedDocuments) decides there whether the pass wins, and a change to that rule lands in the
@@ -273,7 +271,10 @@ func owedColumn(row, column string) string {
 // its version null, or this build's own mark on it that such a build lists (store_owed_at,
 // blockStand.owed, OwedMarkListed) - each dated by the write that owed it: the created_at of the
 // latest markdown version the document holds, which is the version a tick would index, or the
-// document's own created_at where it holds no markdown version at all.
+// document's own created_at where it holds no markdown version at all. A retired document is no
+// row of it, whatever its row holds (DocumentNotRetired): the block index lists it no more and
+// writes nothing for it (docs' owedDocuments and indexOwedDocument), so a mark its row holds is
+// counted by no reader of the backlog.
 //
 // Nothing dates a null version - document_block_versions records no time it was set back to null
 // (migration 0121) - so the date is derived, and this build's mark is dated the same way, which
@@ -283,18 +284,40 @@ func owedColumn(row, column string) string {
 // the log (graphcensus's blockIndexBacklogQuery). Each wraps it in its own aggregate and binds
 // its build's marking rule as $1.
 var OwedBlockIndexDebts = owedBlockIndexDebtsFrom + `
-		where b.version is null or ` + OwedMarkListed("b", "$1::integer")
+		where (b.version is null or ` + OwedMarkListed("b", "$1::integer") + `)
+		  and ` + DocumentNotRetired("b.artifact_id")
+
+// DocumentNotRetired is whether the document whose uuid the SQL expression id names is not retired
+// (artifact_retirements, docs' RetireDocument): documentRetired negated, so it stays a keyed probe
+// of artifact_retirements_pkey for each row the read takes, and a read that walks a partial index
+// in key order still walks it. The block index leaves a retired document out through it: its owed
+// listing (docs' owedDocuments), the owed count its tick logs (docs' ReconcileBlockIndex),
+// OwedBlockIndexDebts and OwedBlockIndexDebtsBeforeTheMark.
+func DocumentNotRetired(id string) string {
+	return `not (` + documentRetired(id) + `)`
+}
 
 // OwedBlockIndexDebtsBeforeTheMark is OwedBlockIndexDebts over a database migration
 // 20261120122600 has not reached yet, which holds no store_owed_rule column: only a null version
-// is read as owed there. `census --store --sizing` takes its readings on such a database, before
+// is read as owed there, and a retired document is left out as OwedBlockIndexDebts leaves it
+// (DocumentNotRetired). `census --store --sizing` takes its readings on such a database, before
 // this branch's migrations run (R4), where migration 20261116221539 has not added store_owed_at
-// either and the backfill has marked nothing, and reads this one there; the tick only ever runs
-// on a migrated database and reads the full text. It binds nothing.
-const OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom + `
+// either and the backfill has marked nothing, and reads this one there where artifact_retirements
+// exists (migration 20261117002045), and OwedBlockIndexDebtsBeforeTheRetirements where it does not
+// (graphcensus's readBlockIndexBacklog); the tick only ever runs on a migrated database and reads
+// the full text. It binds nothing.
+var OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom + `
+		where b.version is null and ` + DocumentNotRetired("b.artifact_id")
+
+// OwedBlockIndexDebtsBeforeTheRetirements is OwedBlockIndexDebtsBeforeTheMark over a database
+// migration 20261117002045 has not reached either, which holds no artifact_retirements and so no
+// retired document: every null version is read as owed there. It names no artifact_retirements,
+// since a statement that names a table the database lacks fails as Postgres parses it, whatever
+// its conditions. It binds nothing.
+const OwedBlockIndexDebtsBeforeTheRetirements = owedBlockIndexDebtsFrom + `
 		where b.version is null`
 
-// owedBlockIndexDebtsFrom is the select both owed-debt texts share, so the two date a debt alike.
+// owedBlockIndexDebtsFrom is the select every owed-debt text shares, so they all date a debt alike.
 const owedBlockIndexDebtsFrom = `
 		select coalesce(
 		         (select v.created_at from artifact_versions v

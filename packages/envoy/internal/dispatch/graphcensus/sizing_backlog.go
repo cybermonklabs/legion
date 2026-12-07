@@ -15,9 +15,11 @@ import (
 // hold no indexed version (document_block_versions.version null) or hold this build's own mark
 // (store_owed_at, which the backfill and every debt this build owes beside the null version set)
 // of a kind a build of this binary's marking rule lists (refs.OwedMarkListed), and when the
-// oldest of those debts was incurred. The server's own tick reads the same two figures and logs
-// them (docs.ReconcileBlockIndex); this is the read for somebody holding the database and not the
-// log. It binds the marking rule as $1 (readBlockIndexBacklog).
+// oldest of those debts was incurred. A retired document (artifact_retirements) is in neither
+// figure, whatever its row holds, since the block index leaves it out (refs.DocumentNotRetired).
+// The server's own tick reads the same two figures and logs them (docs.ReconcileBlockIndex); this
+// is the read for somebody holding the database and not the log. It binds the marking rule as $1
+// (readBlockIndexBacklog).
 //
 // Nothing dates a debt, so the rows are dated by the write that owed them, which is what
 // refs.OwedBlockIndexDebts derives; the tick's own read of the same backlog derives it from
@@ -28,15 +30,29 @@ var blockIndexBacklogQuery = `
 
 // blockIndexBacklogBeforeTheMarkQuery is the same backlog on a database migration
 // 20261120122600 has not reached, where the mark's rule (store_owed_rule) the full text reads
-// does not exist and a null version is the only debt read (refs.OwedBlockIndexDebtsBeforeTheMark).
-// The sizing takes its readings on such a database too.
-var blockIndexBacklogBeforeTheMarkQuery = `
+// does not exist and a null version is the only debt read, a retired document left out as the
+// full text leaves it (refs.OwedBlockIndexDebtsBeforeTheMark); and
+// blockIndexBacklogBeforeTheRetirementsQuery the same again on a database migration
+// 20261117002045 has not reached either, which holds no artifact_retirements for that text to
+// read (refs.OwedBlockIndexDebtsBeforeTheRetirements). The sizing takes its readings on such
+// databases too.
+var (
+	blockIndexBacklogBeforeTheMarkQuery = `
 	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebtsBeforeTheMark + `
 	) owed`
+	blockIndexBacklogBeforeTheRetirementsQuery = `
+	select count(*), min(owed.owed_at) from (` + refs.OwedBlockIndexDebtsBeforeTheRetirements + `
+	) owed`
+)
 
 const backfillMarkHeldQuery = `select exists (
 	select 1 from pg_attribute
 	where attrelid = to_regclass('document_block_versions') and attname = 'store_owed_rule' and not attisdropped)`
+
+// retirementsHeldQuery is whether the database holds artifact_retirements, which migration
+// 20261117002045 creates, before 20261120122600 adds the mark's rule: a database that holds the
+// rule holds the table too, so only a database that holds no rule is asked.
+const retirementsHeldQuery = `select to_regclass('artifact_retirements') is not null`
 
 // backlogClockQuery is the newest write the database recorded: the created_at of its highest
 // event id, read through events_pkey. It is the clock the oldest debt's age is measured
@@ -78,7 +94,14 @@ func readBlockIndexBacklog(ctx context.Context, tx pgx.Tx) (BlockIndexBacklog, e
 	}
 	query, args := blockIndexBacklogQuery, []any{refs.BlockIndexMarkingRule}
 	if !markHeld {
+		var retirementsHeld bool
+		if err := tx.QueryRow(ctx, retirementsHeldQuery).Scan(&retirementsHeld); err != nil {
+			return BlockIndexBacklog{}, fmt.Errorf("read whether artifact_retirements exists: %w", err)
+		}
 		query, args = blockIndexBacklogBeforeTheMarkQuery, nil
+		if !retirementsHeld {
+			query = blockIndexBacklogBeforeTheRetirementsQuery
+		}
 	}
 	if err := tx.QueryRow(ctx, query, args...).Scan(&backlog.Documents, &oldest); err != nil {
 		return BlockIndexBacklog{}, fmt.Errorf("read the documents owed a block index: %w", err)
