@@ -445,6 +445,13 @@ A request that got no sequence number lists its `collection_error`'s own ID inst
 A unit is complete only with its close and an empty `unacknowledged_ids`; a unit registered and never closed stays registered and incomplete.
 No record holds a token, a cookie, a request body or an answer body.
 
+`legion fork-runs --repo <owner>/<repo> --head <sha> [--until <RFC 3339 time>]`, which the controller runs from bash beside `legion gh-journal`, reads every workflow run at one head: `GET repos/<owner>/<repo>/actions/runs?head_sha=<sha>&per_page=100&page=<n>`, every page, through this process's own `legion gh` relay, so each request is budgeted, counted on the call's `legion_gh_calls` line and, under `LEGION_GH_JOURNAL_UNIT`, journaled as `gh api`'s requests are.
+GitHub lists at most 1,000 results of a run search, so a search that reports 1,000 or more is split by `created` time, from 2019 to its newest run, and each slice that still does is halved, down to one second; runs are deduplicated by id.
+It prints one JSON object, `{"repository", "head_sha", "complete", "requests", "runs", "incomplete"}`: each run's `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`, newest first, and each slice left unread or still at 1,000 as `{"from", "to"}`, inclusive RFC 3339 times.
+`complete` is true only when `incomplete` is empty: no one-second slice still reported 1,000 and `--until` did not pass; once `--until` passes, the read starts no request and prints what it read.
+It exits 0 whenever it prints the object, 2 for a malformed flag or a call it cannot route, and 1 with a line on standard error for a refused request.
+A build tagged `e2e_forkruns_stub`, which no release build sets, sends `fork-runs`' requests, with no token, to the stub server `LEGION_FORK_RUNS_STUB_URL` names, for the live proof's row S59, and still journals them; every other subcommand is unchanged, and in any other build the variable does nothing.
+
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
