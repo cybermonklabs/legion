@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
-func prepareStartup() (prepared *startupState) {
+func prepareStartup() *startupState {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
 	if len(os.Args) > 1 {
@@ -91,12 +91,6 @@ func prepareStartup() (prepared *startupState) {
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	// The return transfers cleanup to main; a panic before it must still run these defers.
-	defer func() {
-		if prepared == nil {
-			cancel()
-		}
-	}()
 	return &startupState{
 		env:         env,
 		boot:        boot,
