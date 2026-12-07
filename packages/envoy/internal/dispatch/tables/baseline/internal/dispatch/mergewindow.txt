@@ -8,6 +8,7 @@ place func Evaluator.readPass sites=1 writes=
 place func Evaluator.readVerdicts sites=1 writes=
 place func Evaluator.repository sites=1 writes=merge_window_passes
 place func Evaluator.reservePost sites=4 writes=merge_window_post_attempts
+place func Evaluator.settingsReadable sites=1 writes=
 place func beginPublication sites=2 writes=merge_window_post_attempts,merge_window_verdicts
 place func confirmPublication sites=2 writes=merge_window_post_attempts,merge_window_verdicts
 place func refusePublication sites=2 writes=merge_window_post_attempts,merge_window_verdicts
