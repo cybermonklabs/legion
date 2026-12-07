@@ -101,7 +101,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 			tn := tailnet(a)
 			tn.Hostname, tn.DnsName = v, v+".example-tailnet.ts.net"
 		}, lowerSeed, "other-dispatch"),
-		str("tailnet.dnsName", func(a *A, v string) { tailnet(a).DnsName = v }, "dispatch."+lowerSeed+".ts.net", "dispatch.other-tailnet.ts.net"),
+		str("tailnet.dnsName", func(a *A, v string) { tailnet(a).DnsName = v }, "dispatch.example-tailnet.ts.net/"+lowerSeed, "dispatch.example-tailnet.ts.net"),
 		str("privateDns.namespaceId", func(a *A, v string) { a.PrivateDns.NamespaceId = pulumi.String(v) }, "ns-"+lowerSeed, "ns-other"),
 		str("privateDns.serviceLogicalName", func(a *A, v string) { a.PrivateDns.ServiceLogicalName = v }, "cloudmap-"+lowerSeed, "other-cloudmap"),
 		str("agentTokenSecretArn", func(a *A, v string) { a.AgentTokenSecretArn = pulumi.String(v) }, secretArn+testSeed, secretArn+"-other-agent-token"),
