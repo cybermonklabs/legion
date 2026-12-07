@@ -3,10 +3,7 @@
   "models": [
     {
       "id": "fixture",
-      "properties": [
-        { "name": "mutex" },
-        { "name": "lockAgrees" }
-      ]
+      "properties": [{ "name": "mutex" }, { "name": "lockAgrees" }]
     },
     {
       "id": "another-model",
