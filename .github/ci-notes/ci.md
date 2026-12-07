@@ -93,15 +93,15 @@ and runs `.github/actions/bazel-test` (`bazel test --config=ci <flags>` or `buil
 the Build Event Protocol file and, for each target, its log (`test.log`), its JUnit report
 (`test.xml`) and its undeclared test outputs.
 When `changes` did not succeed (no artifact at all when it failed before its upload step), when no
-`changes` was handed in and `bazel-reached` did not download (a run with no first job, such as
-dispatch-browser-nightly.yaml's call of dispatch-browser.yaml, where every leg falls back alike),
-or `bazel-reached` holds no file for the leg (a fixed legs matrix wider than the legs the answer
-gave the unit), `.github/actions/bazel-test` runs the unit whole:
-it writes the unit's patterns, as `bazel/bazel-select.sh units` reads them from the workflows,
-into a `whole` file and takes the leg's share of them over the unit's `[<legs>]`, as for a unit
-the answer runs whole. A leg whose download of `bazel-reached` failed while `changes` succeeded
-fails with an `::error` instead: the other legs run their own files, so its share of the unit
-whole could leave out a target its file named, and the run would read green. Failing keeps the
+`changes` was handed in and `bazel-reached` did not download (browser-image.yaml's step, below,
+which runs one leg, so that leg runs the whole unit), or `bazel-reached` holds no file for the leg
+(a fixed legs matrix wider than the legs the answer gave the unit), `.github/actions/bazel-test`
+runs the unit whole:
+it writes the unit's patterns, as `bazel/bazel-select.sh units` reads them from the workflows, into
+a `whole` file and takes the leg's share of them over the unit's `[<legs>]`, as for a unit the
+answer runs whole. A leg handed a `changes` that succeeded, whose download of `bazel-reached`
+failed, fails with an `::error` instead: the other legs run their own files, so its share of the
+unit whole could leave out a target its file named, and the run would read green. Failing keeps the
 leg's time bound, which running the whole unit on one leg would not.
 Each bazel-test step passes the action `toJSON(needs.changes)` (`changes: ${{ inputs.ci-ok-changes }}`)
 for that, since an action cannot read `needs`, but .github/workflows/browser-image.yaml's: that
@@ -2062,8 +2062,7 @@ scope.
 When `changes` fails, those jobs still run; `lint` runs on every change anyway.
 `ci-ok` still fails, so the extra runs tell us whether anything else is broken.
 Each runs every unit whole then: `.github/actions/bazel-test` reads a `changes` result other than
-success, with or without a `bazel-reached` artifact, as `whole`, and fails a leg whose download of
-that artifact failed while `changes` succeeded
+success, with or without a `bazel-reached` artifact, as `whole`
 (#how-the-changes-job-selects-jobs-and-targets-with-bazel), and the sub-jobs and steps of
 daemon-go and text-checks that test their unit in `bazel_units` carry the same term, a `changes`
 whose result is not success, with daemon-go's legs matrices listing every leg then.

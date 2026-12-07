@@ -1032,15 +1032,16 @@ run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "fallback runs after the two whole-graph queries for an unmatched pattern" \
   "$(is "$(grep -c 'no_such_target' "$root.run/queries.log")" 2)"
 
-echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file"
+echo "case: the bazel-test action's step runs its unit whole when changes did not succeed or left the leg no file, and fails a leg whose download failed while changes succeeded"
 # .github/actions/bazel-test's run step, as the runner runs it (bash -eo pipefail), in a repository
 # the rows above build, with GITHUB_ACTION_PATH at the action itself, so it calls this
 # bazel-select.sh. Main's rule
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken): a job
-# whose `changes` did not succeed runs its unit whole. So a leg with no artifact, or with a changes
-# result other than success, runs its share of the unit's patterns, the share a leg of a unit the
-# answer runs whole takes. Bazel's queries go to the stand-in above; any other command logs its
-# words and the targets it was handed.
+# whose `changes` did not succeed runs its unit whole. So a leg with a changes result other than
+# success, a leg handed no changes whose download failed, and a leg whose artifact holds no file for
+# it run their share of the unit's patterns, the share a leg of a unit the answer runs whole takes;
+# a leg handed a changes that succeeded, whose download failed, fails and runs nothing. Bazel's
+# queries go to the stand-in above; any other command logs its words and the targets it was handed.
 action_step="$work/bazel-test-step.sh"
 python3 - "$script_dir/../.github/actions/bazel-test/action.yml" > "$action_step" <<'PY'
 import sys
@@ -1113,9 +1114,8 @@ check "the download failed, changes succeeded: exit 1, and no bazel test runs" \
   "$(is "$action_status/$(cat "$run/ran.log")" 1/)"
 check "  naming the download" \
   "$(contains "$action_out" "::error::bazel-test: the download of the artifact bazel-reached ended failure")"
-# No changes was handed in, as in a run with no first job (dispatch-browser-nightly.yaml's call of
-# dispatch-browser.yaml): every leg's download fails alike, so each runs its share of the unit
-# whole, and together the legs run the whole unit.
+# No changes was handed in, as by browser-image.yaml's one-leg step: a failed download runs the
+# leg's share of the unit whole, which for one leg is the whole unit.
 run_action_step "$run" "" 1 false failure
 check "the download failed, no changes handed in: exits 0, on its share of the unit whole" \
   "$(is "$action_status/$ran" "0/$(whole_share 1)")"
@@ -1155,9 +1155,10 @@ check "list-only, changes succeeded, with that artifact: exits 0, its labels the
   "$(is "$action_status/$labels" '0/["//packages/daemon/internal/lookpath:lookpath_test"]')"
 check "  and runs no bazel test" "$(is "$(cat "$run/ran.log")" "")"
 # The leg's run after its list-only step runs the targets that step read, whatever its own
-# download gave: here the artifact's file for the leg is gone, which alone would run the unit whole.
+# download gave: here its download failed and the artifact's file for the leg is gone, either of
+# which alone would fail the leg or run the unit whole.
 rm "$run/bazel-reached/daemon-go/legs.1.txt"
-run_action_step "$run" "$SUCCEEDED" 1
+run_action_step "$run" "$SUCCEEDED" 1 false failure
 check "the run after a list-only step, its artifact gone, runs the targets that step read" \
   "$(is "$action_status/$ran" 0///packages/daemon/internal/lookpath:lookpath_test)"
 check "  and says so" "$(contains "$action_out" "bazel-test: daemon-go/legs leg 1 runs the targets its list-only step read")"

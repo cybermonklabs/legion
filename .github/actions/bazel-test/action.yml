@@ -12,14 +12,15 @@ description: >-
   labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split).
   When the first job did not succeed (`changes`' result is not success, and no artifact at all
   where it failed before its upload step), when no `changes` was handed in and the artifact did
-  not download (a run with no first job, where every leg falls back alike), or when the artifact
-  holds no file for this leg, the leg runs the unit whole in the same way, on the unit's patterns
-  and legs as the workflows write them (the `units` verb of bazel/bazel-select.sh): the rule that
-  a job whose `changes` did not succeed runs its unit whole
+  not download (.github/workflows/browser-image.yaml's step, which hands none and runs one leg, so
+  that leg runs the whole unit), or when the artifact holds no file for this leg, the leg runs the
+  unit whole in the same way, on the unit's patterns and legs as the workflows write them (the
+  `units` verb of bazel/bazel-select.sh): the rule that a job whose `changes` did not succeed runs
+  its unit whole
   (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken). A leg
-  whose download of bazel-reached failed while the first job succeeded fails instead: the other
-  legs run their files, and its share of the unit whole could leave out a target its own file
-  named. Then,
+  handed a `changes` that succeeded, whose download of bazel-reached failed, fails instead: the
+  other legs run their files, and its share of the unit whole could leave out a target its own
+  file named. Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs).
