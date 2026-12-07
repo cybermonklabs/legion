@@ -716,7 +716,7 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
               const gap = (wordsTop ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0));
               expect(gap).toBeGreaterThanOrEqual(0);
               expect(gap).toBeLessThanOrEqual(40);
-            }).toPass();
+            }).toPass({ timeout: 10_000 });
           await barAboveWords();
           await shoot(name);
           await barAboveWords();
