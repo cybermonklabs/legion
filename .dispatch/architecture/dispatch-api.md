@@ -136,14 +136,15 @@ Under the owner lock it reads `next_number` and `proven_sessions` and picks the 
 Only a create that needs controller authority to make P0 reads the controller binding after the number.
 A same-project P0 or spec-writer exception that passed only while `proven_sessions` was off is refused with its usual response if the setting is now on.
 It then reads the database time and records the pending issue key and spec address on the ledger.
-Still under that lock, `SeedText` checks the targets and CI results that need the address and queues the prepared update.
-The create queues the version and the prepared task count without planning the block or reference index.
-Its first write then increments `next_number` and returns the project's default assignee.
+Still under that lock, it records the spec's index debt (`OweCreatedSpecIndex`) and, for a spec that holds an ask block, opens each ask through the settlement's own opening (`CreatedSpecNodes.OpenAsks`), so the seed holds the ask blocks as that opening writes them.
+`SeedText` then checks the targets and CI results that need the address and queues the prepared update.
+The create queues the version and the prepared task count, then plans the spec's typed nodes (`CreatedSpecNodes.IndexTypedNodes`: each decision and reading node, with its tuples and their typed-tie projections), the one part of the spec's index it plans; each of these writes is queued on the ledger, which sends it in the write phase.
+Its first statement that writes, sent before that batch, then increments `next_number` and returns the project's default assignee.
 The create takes the board's rank lock after that update and reads the rank (and, under the parent-status rule, the parent `for share`) in one round trip.
 A create that names no blockers, advances, explicit components or external link sends its inserts and their read-back in one more; each of those four sends the batch early for its own check, and the rest after it.
 Then it commits those writes and the ledger in the same transaction.
 The project owner lock lasts through the commit, but the text-only work holds neither that lock nor a transaction.
-The create commits a debt row in `document_block_versions` and sends `dispatch_block_index_owed` on commit; it writes no spec block index, references or block graph rows.
+The create commits a debt row in `document_block_versions` and sends `dispatch_block_index_owed` on commit; apart from its typed nodes and its asks' own rows, references and parts, it writes no spec block index, references or block graph rows.
 `issue.created` reports any blocker changes.
 After commit, reconciliation appends `artifact.references_indexed` and uses its id for the new `refs` and `block_refs` rows' `source_seq` and the new block-link tuples' `legacy_source_seq`, while `issue.created` remains the graph write's cause.
 
