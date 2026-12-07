@@ -74,14 +74,14 @@ Record what you ran, and report any failure or missing check, as your tester rol
    Read every rule at it and fetch nothing: every role of the issue writes the shared clone's remotes, refs and Git configuration, the change's author among them, so no branch or remote-tracking ref such as `origin/<base>` is a source of the rules.
 
 2. List the files the base holds, one path a line, with `legion review-read ls --base`, and pipe the listing through `grep` for the paths each step below needs.
-   Do not print the listing whole, since a repository's base can hold tens of thousands of paths, and do not keep it in a file, so that each path you read comes from a listing the reader verified at that moment.
+   Do not print the listing whole, since a base can hold tens of thousands of paths, and keep no copy of it: take each path from a listing verified at that moment.
    If a read of the base fails, you have read no rules: end without a verdict and tell the architect what the read printed.
 
 3. Read the diff with `legion review-read diff`: its `diff --git a/<path> b/<path>` lines name the changed paths, and its hunks show what each change does.
    Match the guides to the diff itself, even if the plan has `Skills:` and `Docs:` lines.
 
 4. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, the review checks and the repository's body form with `legion review-read file --base <path>`.
-   Find each of their paths in the base's listing: the agent files with `legion review-read ls --base | grep -E '(^|/)(AGENTS|CLAUDE)\.md$'`, and a guide by its name with `legion review-read ls --base | grep '<name>/SKILL\.md$'`.
+   Find each of their paths in the base's listing, the agent files for example with `legion review-read ls --base | grep -E '(^|/)(AGENTS|CLAUDE)\.md$'`.
    The body form is the pull request template and each section or line that `CONTRIBUTING.md` or an agent file asks the pull request body to hold.
    The template is a file whose name, in any letter case, is `pull_request_template` with an extension such as `.md` or `.txt`, in the root, `docs/` or `.github/`, or any file in a `PULL_REQUEST_TEMPLATE/` directory of one of them: GitHub takes each of these places and does not compare the letter case, but `legion review-read file` does, so find the exact path with `legion review-read ls --base | grep -i pull_request_template`.
    Where the base holds more than one template, hold the body to the one whose headings it follows, and where it follows none, request changes that name each template the base holds.
