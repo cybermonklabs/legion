@@ -1025,17 +1025,17 @@ export function MentionComposer({
   // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
   // that answer brought (`useInboxComposerHold`); undefined anywhere else.
   const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
-  // Inbox replies keep the captured press through their read, and on until the Inbox's list draws
-  // it; a reply still reading the agent states it needs keeps the press Send was made with.
+  // Inbox replies keep the current preparation's press, even over a refused send, then the send's
+  // captured press through its write and read, and on until the Inbox's list draws that read.
   // Compose's focus hold ends when its send becomes late, without releasing its draft or adding an
   // Inbox read.
   useHeldThroughAnswer(
     (inInbox && (sending || inboxListHold !== undefined)) ||
       heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
     inInbox
-      ? outgoing.held === undefined
-        ? (outgoing.preparingFocus ?? inboxListHold ?? null)
-        : (outgoing.held.focus ?? null)
+      ? (outgoing.preparingFocus ??
+          (outgoing.held === undefined ? inboxListHold : outgoing.held.focus) ??
+          null)
       : undefined
   );
   const refusedKind = isRefusedKind(closed, kind);
