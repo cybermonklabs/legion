@@ -51,9 +51,9 @@ A fork record is an issue of your project, a child of the report issue, found or
 It is `in_progress` while the pull request is open, `done` once it closes, with no `legion` label and no route.
 Repeated events reuse it.
 
-Its comments are one line each, opening with its kind, each with its SHA: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (the R2 deadline D of the first decision), `diff` (digest, time), `runs` (each id, status and conclusion), `read` (each `legion fork-runs` call's result and read time), `total` (the head's run-read time with no `complete`), `notice` (the head's time notice), `late` (the late mark at D with no first decision), `decision` (kind, time, link), `approve` (run, answer), `verdict` (verdict, its public object's kind and node id), `ask`, `owner`, `merge` (action, answer), or `outside the scope`.
+Its comments are one line each, opening with its kind, each with its SHA: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (its first-decision deadline D), `diff` (digest, time), `runs` (each id, status and conclusion), `read` (each `legion fork-runs` call's result and read time), `total` (the head's run-read time with no `complete`), `notice` (the head's time notice), `late` (the late mark at D with no first decision), `decision` (kind, time, link), `approve` (run, answer), `verdict` (verdict, its public object's kind and node id), `ask`, `owner`, `merge` (action, answer), or `outside the scope`.
 
-D is activation plus 24 hours for each of the activation record's frozen pull requests, those that closed before activation included, and for every other pull request open at activation.
+The first-decision deadline D is activation plus 24 hours for each of the activation record's frozen pull requests, those that closed before activation included, and for every other pull request open at activation.
 For a pull request opened after activation, D is its opening plus 24 hours.
 
 ## The lists

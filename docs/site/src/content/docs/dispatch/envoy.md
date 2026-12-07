@@ -75,7 +75,7 @@ event names none, as GitHub sends it once a fork is deleted. A pull request whos
 of the repository itself has no such copy, and no other event of a pull request has one. The copy
 is published before the `pr.<n>` envelope, with the same `event_id`, payload and dedupe key, so a
 session that follows both topics is handed the event once, on the fork lane. A subscriber to
-`notifications.github.acme.widgets.fork.pr.*` hears every event of each fork pull request of
+`notifications.github.acme.widgets.fork.pr.*` hears only `pull_request` webhook events of fork pull requests of
 `acme/widgets` and no event of the repository's own pull requests. Every other subject is
 unchanged: `pr.<n>` carries every pull request's events, a fork's included, as before.
 

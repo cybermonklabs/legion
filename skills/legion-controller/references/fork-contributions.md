@@ -107,6 +107,6 @@ Send each finding to the brief's destination.
 
 17. On a cache-read finding or a refused approval, set the activation record `stopped` with the link, and approve nothing more.
 
-18. Each fork pull request gets its decision by its R2 deadline D (lists file, "The fork record").
+18. Each fork pull request gets its decision by its first-decision deadline D (lists file).
     One that closes first, a frozen one closed before activation included, gets a comment that names its closed state as what prevents approval.
     The daily report names each one due within 2 hours, drill pull requests apart from contributor ones.

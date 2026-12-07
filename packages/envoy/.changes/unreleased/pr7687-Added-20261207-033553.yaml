@@ -4,11 +4,11 @@ body: |-
   `notifications.github.<owner>.<repo>.fork.pr.<n>`, when its head repository is not the event's
   repository, compared without case, or GitHub names none, as it does once a fork is deleted. The
   copy goes out before the `pr.<n>` envelope with the same event id, payload and dedupe key, so a
-  subscriber of `….fork.pr.*` hears every event of the repository's fork pull requests and nothing
-  of its own, and a session that follows both topics is handed the event once. A same-repository
-  pull request has no copy, and every existing subject is unchanged. `fork` joins
-  `contracts.GithubTopicKinds`, so the listener reads a subscription to the lane as the repository
-  it names without a warning.
+  subscriber of `….fork.pr.*` hears only `pull_request` webhook events of the repository's fork
+  pull requests and nothing of its own, and a session that follows both topics is handed the
+  event once. A same-repository pull request has no copy, and every existing subject is unchanged.
+  `fork` joins `contracts.GithubTopicKinds`, so the listener reads a subscription to the lane as
+  the repository it names without a warning.
 time: 2026-12-07T03:35:53Z
 custom:
     Issue: pr7687

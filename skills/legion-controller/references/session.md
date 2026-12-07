@@ -1,6 +1,7 @@
 # How the controller session runs
 
-Read this when you need to know who launched you, what the `legion` tool does, where `set_status` takes its `sequence` from, how to restart a root, how to read a pull request or Dispatch's API, why `set_status` answers 403 or 409, or how a person takes the controller over by hand. The `How this controller runs` part of your system prompt says who launched you.
+Read this for who launched you, the `legion` tool, `set_status`'s `sequence` and 403 or 409 answers, root restarts, pull-request or Dispatch API reads, or manual controller takeover.
+Your system prompt's `How this controller runs` part names your launcher.
 
 ## Launched by the operator (`controller: operator`, the default)
 

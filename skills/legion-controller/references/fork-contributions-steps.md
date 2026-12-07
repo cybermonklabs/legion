@@ -44,7 +44,9 @@ The journal of each unit:
   Mention the drill's architect on its issue as `skill://legion-controller/references/operations.md#a-request-to-another-session` says.
 
 - The diff: `git -C <clone> fetch origin +refs/pull/<n>/head:refs/fork/<n> +refs/heads/<base>:refs/base/<base>`, check that `refs/fork/<n>` is `<sha>`, then `git -C <clone> diff refs/base/<base>...refs/fork/<n>`, its digest that output's `sha256sum`.
-  The reviewer's copy: `git -C <clone> worktree add --detach "$TMPDIR/fork-route/<n>-<sha>" <sha>`.
+  For each review: `review_dir=$(mktemp -d "$TMPDIR/fork-route/<n>-<sha>-XXXXXX") && git -C <clone> worktree add --detach "$review_dir/tree" <sha>`.
+  Keep `review_dir` for that review.
+  After that reviewer's `wait` returns, remove only its worktree and empty directory: `git -C <clone> worktree remove --force "$review_dir/tree" && rmdir "$review_dir"`.
 
 - The runs and their jobs, and the words of the comments about runs: `fork-contributions-runs.md`.
 

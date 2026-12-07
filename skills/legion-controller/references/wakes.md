@@ -1,6 +1,8 @@
 # Wakes
 
-Read this when the skill's wake table sends you here, and for the every-turn check of trees waiting on a root claim. Check each in `read_state` before you act. A notice's `reason` is the daemon's own account: quote it, never rewrite it.
+Read this when the wake table sends you here, and each turn to check trees waiting on a root claim.
+Check each in `read_state` before you act.
+A notice's `reason` is the daemon's own account: quote it, never rewrite it.
 
 ## Trees waiting on a root claim
 

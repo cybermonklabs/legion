@@ -1,13 +1,16 @@
 # Fork contributions: the run read
 
 Read this for step 9's run read in `skill://legion-controller/references/fork-contributions.md`: `legion fork-runs`, its results, the time rules of an owed first decision and of follow-up work, and the fixed words of the comments about runs.
-`<owner>/<name>` is the brief's repository, `<sha>` a head, and D the pull request's R2 deadline on its fork record.
+`<owner>/<name>` is the brief's repository, `<sha>` a head, and D the pull request's first-decision deadline on its fork record.
 
 ## The read
 
 - Read the runs at a head with `legion fork-runs --repo <owner>/<name> --head <sha> --until <RFC 3339>`, with `LEGION_GH_JOURNAL_UNIT` set, since it reads through `legion gh`.
-  It prints one JSON object with its `runs` (each `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`) and its `result`: `complete`, `time` when it stopped at `--until`, or `ceiling` when a one-second slice still returns 1,000, so that no slicing can recover it.
+  It prints one JSON object with its `runs` (each `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`) and its `result`: `complete`, `time` when `--until` stops a request or GitHub returns an incomplete page, or `ceiling` when a one-second slice still returns 1,000, so that no slicing can recover it.
+  A page is incomplete when it lists no run though the search's `total_count` counts runs on it.
+  The read cannot tell which runs GitHub left out.
   `--until` bounds every request: the command sends no request after it, and a `--until` already past reads nothing and returns `time`.
+  Each call starts at the search's first page, with no resume from an earlier call.
   Write the call's result and read time on the fork record.
 
 - Keep each run whose `path` starts `.github/workflows/ci-fork.yaml`.
@@ -33,7 +36,7 @@ D less 2 minutes starts the reserve for the decision's write.
 
 - On `complete`, the branches of step 9 decide.
   On `ceiling`, post the coverage comment.
-  On `time` at the turn's end, the next turn reads on.
+  On `time` at the turn's end or from an incomplete page, the next turn reads the head again.
 
 - Once the reserve is spent (now at or after D less 2 minutes) with no first decision, or a read stops at D less 2 minutes with `time`, post the time notice once, with the finding.
   The first decision stays owed, and the reads after that use follow-up cutoffs: the turn's end, or now plus 5 minutes once it has passed.
@@ -51,11 +54,12 @@ This is a later head, or a new run at a decided head.
 - On `ceiling`, post the coverage comment at once.
 
 - On `time`, add that call's read time to the head's total on the fork record.
+  The next turn reads the head again.
   When the total reaches 30 minutes with no `complete`, post the head's time notice once, with the finding, and go on reading the head at each turn, under the spacing rule.
 
 - Post the time notice at most once on a head: a head that got it while its first decision was owed gets no second one, and the reads made while its first decision was owed do not count toward that total.
 
-- Every new head keeps its own run decision and technical read, due with no R2 deadline of its own.
+- Every new head keeps its own run decision and technical read, due with no first-decision deadline of its own.
 
 ## In every case
 
@@ -63,7 +67,7 @@ This is a later head, or a new run at a decided head.
 
 - The no-run, edited-only and no-tests branches, and step 10's "none held", use only a `complete` list.
 
-- The time notice is never R2's first decision, and never a head's run decision.
+- The time notice is never a first decision, and never a head's run decision.
 
 - Neither the coverage comment nor the time notice is a technical read, so the head's technical read stays due.
 
