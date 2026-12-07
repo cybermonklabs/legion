@@ -6093,7 +6093,6 @@ test("beside the column, a live read that takes the last row away with nothing o
   const narrow = widenToReadingPane();
   let threads = [replyRow("c1")];
   const mocks = [
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listMyReplies").mockImplementation(async () => threadsAnswer(threads)),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     spyOn(api, "listComments").mockResolvedValue([]),
@@ -14283,7 +14282,6 @@ function openDismissed(
     return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
   });
   const reads = [
-    spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),
     spyOn(api, "listComments").mockResolvedValue([]),
   ];
