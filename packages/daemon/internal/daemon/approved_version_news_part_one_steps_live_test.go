@@ -378,11 +378,6 @@ func (r *versionNewsLive) writeHandoff(key, word, session string) (string, int) 
 	return latest.ID, latest.Version
 }
 
-// versionNewsVerifying is phase.Verifying, the phase A6's merged root waits in for its close,
-// written by its value: part one's negative control builds this file into the base commit, whose
-// phase package names no verifying phase, and that run ends at A2, before A6 reads it.
-const versionNewsVerifying phase.Phase = "verifying"
-
 // Step A6. A root in merging whose pull request GitHub reports merged moves to verifying, where its
 // close waits for its child still in reviewing. It is sent nothing for a spec change the person
 // approves, and its merger's request_backward_move is refused, since no role runs verifying and a
@@ -402,7 +397,7 @@ func (r *versionNewsLive) a6() {
 		}
 		return issue.PullRequest.State == string(record.PullRequestMerged), "pull request " + issue.PullRequest.State + " in phase " + string(issue.Phase)
 	})
-	r.holdPhase(root.key, versionNewsVerifying)
+	r.holdPhase(root.key, phase.Verifying)
 	r.held("GitHub's merge of #%d is recorded and %s waits in verifying for %s", root.pr, root.key, child.key)
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepSpec, versionNewsDesign, versionNewsDesignAgain, 2)
@@ -420,7 +415,7 @@ func (r *versionNewsLive) a6() {
 		r.fail("%s's request_backward_move to implementing = %d %s: %s, want BACKWARD_REFUSED: no role runs verifying, and a merged change never moves back", merger.name(), status, failure.Code, failure.Error)
 	}
 	r.note("POST /legion/v1/phase/backward as %s: %d %s: %s", merger.name(), status, failure.Code, failure.Error)
-	r.holdPhase(root.key, versionNewsVerifying)
+	r.holdPhase(root.key, phase.Verifying)
 	r.held("%s's request_backward_move was refused %s, and %s stays in verifying", merger.name(), failure.Code, root.key)
 }
 

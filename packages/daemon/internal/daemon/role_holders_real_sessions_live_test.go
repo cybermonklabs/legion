@@ -1286,18 +1286,32 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		r.note("the restart: %d role-holder PUTs for %d issues (statuses %v); the first at +%s and the last at +%s after the boot began",
 			len(puts), len(issues), statuses, puts[0].at.Sub(booted).Round(time.Millisecond), puts[len(puts)-1].at.Sub(booted).Round(time.Millisecond))
 	}
-	mismatched := 0
+	// Every issue agrees with the daemon within the bound converge gives this step after the boot:
+	// a claim the boot relaunches is live again only once its new pane registers, which can come
+	// after the boot's last PUT. At the bound, each issue that still disagrees is named.
 	all := append([]string{r.t1, r.u, r.v, r.w, r.x, r.y, r.z}, r.bulk[1:]...)
-	for _, key := range all {
-		want := r.live(key)
-		got := r.listed(key)
-		if !slices.Equal(got, want) {
-			mismatched++
-			r.note("   after the restart %s: Dispatch %v, daemon %v", key, got, want)
+	within := 150 * time.Second
+	start := time.Now()
+	var apart []string
+	for time.Since(start) < within {
+		apart = apart[:0]
+		for _, key := range all {
+			want := r.live(key)
+			got := r.listed(key)
+			if !slices.Equal(got, want) {
+				apart = append(apart, fmt.Sprintf("   after the restart %s: Dispatch %v, daemon %v", key, got, want))
+			}
 		}
+		if len(apart) == 0 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
-	r.check(mismatched == 0, "%d issues disagree with the daemon after the restart", mismatched)
-	r.note("after the restart %d of %d issues agree with the daemon's live set (the eight-day probe %s left out)", len(all)-mismatched, len(all), r.bulk[0])
+	for _, line := range apart {
+		r.note("%s", line)
+	}
+	r.check(len(apart) == 0, "%d issues disagree with the daemon %s after the restart's PUTs settled", len(apart), within)
+	r.note("after the restart %d of %d issues agree with the daemon's live set, after %s (the eight-day probe %s left out)", len(all)-len(apart), len(all), time.Since(start).Round(time.Millisecond), r.bulk[0])
 	_, gotOld, body := r.holders(r.bulk[0])
 	r.note("after the boot's PUTs settled, %s: Dispatch lists %v (%s); the daemon's live set is %v", r.bulk[0], gotOld, body, r.live(r.bulk[0]))
 }

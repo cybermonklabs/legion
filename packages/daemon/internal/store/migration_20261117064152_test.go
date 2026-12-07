@@ -151,12 +151,14 @@ func (s rollBackStore) recordID(place string) string {
 // earlier release reads it, and the release that keys a phases row by its step
 // (docs/rollbacks/20261203085337_phase_step_key.md), which writes the key (issue, role) again: the
 // earlier release's upsert of a phases row names it, and no unique index of the newer key answers
-// it. The eleven migrations between the two, 20261205212853_claim_launch_failure_times,
-// 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
-// 20261204085751_cap_prompt, 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run,
-// 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
-// 20261204000100_task_held and 20261203110224_claim_session_agent, are recorded here too, and
-// wayBack leaves their ways back out. The claim launch failure times' takes the key readmission off
+// it. The twelve migrations between the two, 20261207001429_production_check_of_each_merge,
+// 20261205212853_claim_launch_failure_times, 20261205174728_release_cyber_policy_holds,
+// 20261205154717_claim_starting_since, 20261204085751_cap_prompt,
+// 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run, 20261204000300_delivery_branch,
+// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held and
+// 20261203110224_claim_session_agent, are recorded here too, and wayBack leaves their ways back
+// out. The production check of each merge's touches production_checks and queued check_bound
+// rows, which the tests do not seed. The claim launch failure times' takes the key readmission off
 // the queued supervise rows and drops two columns of claims, three of issues
 // (issues.readmitted_generation, issues.readmitted_seq and issues.children_wait_readmission) and
 // two of plan_tasks, none of which a test here reads, and its version row. The release holds' and

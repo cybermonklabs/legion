@@ -196,33 +196,37 @@ test("a look's report names its check and its look and is posted as it is, with 
   }
 });
 
-test("a call without check_opened_at is a step's completion on every phase", async () => {
-  const state = stateAtPhase("done", checkRecord());
-  // The tester works no phase of a done issue: the daemon names the phase of its run, testing.
-  const tester = { ...implementer, role: "tester" };
-  const { ops, lookups, posted } = runtime(tester, state, undefined, REPORT, {
-    [tester.claimToken]: "testing",
-  });
-  await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
-  expect(lookups).toEqual(["done tester of testing"]);
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "tests pass",
-    verdict: "pass",
-    ...REPORT,
-  });
-  for (const input of [
-    { verdict: "pending" },
-    { verdict: "pass", wake_at: NEXT_LOOK },
-    { verdict: "pass", look_id: LOOK_ID },
-  ]) {
-    const fresh = runtime({ ...implementer, role: "tester" }, state);
-    await expect(
-      executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
-    ).rejects.toThrow("check_opened_at");
-    expect(fresh.routes).toEqual([]);
+test.each(["done", "verifying"] as const)(
+  "the tool prepares a phase completion without check_opened_at in %s",
+  async (phase) => {
+    const state = stateAtPhase(phase, checkRecord());
+    // The tester works no phase of a done or verifying issue: the daemon names the phase of its
+    // run, testing.
+    const tester = { ...implementer, role: "tester" };
+    const { ops, lookups, posted } = runtime(tester, state, undefined, REPORT, {
+      [tester.claimToken]: "testing",
+    });
+    await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
+    expect(lookups).toEqual([`${phase} tester of testing`]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "tests pass",
+      verdict: "pass",
+      ...REPORT,
+    });
+    for (const input of [
+      { verdict: "pending" },
+      { verdict: "pass", wake_at: NEXT_LOOK },
+      { verdict: "pass", look_id: LOOK_ID },
+    ]) {
+      const fresh = runtime({ ...implementer, role: "tester" }, state);
+      await expect(
+        executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
+      ).rejects.toThrow("check_opened_at");
+      expect(fresh.routes).toEqual([]);
+    }
   }
-});
+);
 
 test("a look's report refuses here only what no state decides", async () => {
   for (const fields of [
@@ -348,6 +352,14 @@ test("the description sets the host's texts before and after handoff_complete's 
   const tool = placed.lastIndexOf(publish);
   expect(tool, "the Envoy publish tool is not named after `after`").toBeGreaterThan(later);
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
+});
+
+// Each backticked phase appears only in its own unnamed-look refusal sentence.
+// The description names check_opened_at and CHECK_LOOK_NOT_SERVED elsewhere,
+// so checking those names here would not detect a missing refusal sentence.
+test("the description names `done` and `verifying` in the unnamed-look refusals", () => {
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  expect(namesMissing(description, ["`done`", "`verifying`"])).toEqual([]);
 });
 
 // The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal

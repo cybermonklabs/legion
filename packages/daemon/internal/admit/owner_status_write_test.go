@@ -244,9 +244,20 @@ func (r *ownerRig) check(key string) *record.ProductionCheck {
 	r.t.Helper()
 	var check *record.ProductionCheck
 	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		var err error
-		if check, err = record.NewStore().ProductionCheck(context.Background(), tx, key); err != nil {
-			r.t.Fatalf("read the production check of %s: %v", key, err)
+		ctx, records := r.t.Context(), record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			r.t.Fatalf("read %s: %v", key, err)
+		}
+		if issue == nil {
+			return
+		}
+		checks, err := records.ProductionChecksOf(ctx, tx, key, issue.Generation)
+		if err != nil {
+			r.t.Fatalf("read the production checks of %s: %v", key, err)
+		}
+		if len(checks) > 0 {
+			check = &checks[len(checks)-1]
 		}
 	})
 	return check

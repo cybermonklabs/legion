@@ -542,12 +542,12 @@ func TestAReopenedRootsCheckStartsNoLookWhileItRunsAgain(t *testing.T) {
 // A done child a person parks and sets done again leaves twice more, each a close of the same
 // merge: the check it has stands, recorded or open, and no second check is opened over it, no
 // second bound row queued, no look started, and the second done frees the pod, since the check of
-// its merge has closed (checkOfMerge, for openCheck and for podFree). That holds for a recorded
+// its merge has closed (checkStands, for openCheck and for podFree). That holds for a recorded
 // check that the release before this one opened, with its OpenedGeneration and no Generation, and
 // for one an older binary opened and closed before this release, which the boot gave no
 // generation, since it gives one to an open check alone: both of its fields stay 0, and the merge
-// alone decides it. A rerun's merge, of another pull request, still replaces a check (openCheck;
-// TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
+// alone decides it. A rerun's merge, of another pull request, still closes the earlier run's open
+// check as not run (closeEarlierChecks; TestAReplacedOpenCheckClosesNotRunNamingTheMergeThatReplacedIt).
 func TestADoneChildSetDoneAgainKeepsItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

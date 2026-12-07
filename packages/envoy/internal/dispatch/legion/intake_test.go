@@ -929,15 +929,25 @@ func (r *intakeRig) waitingOn(project string) int {
 // it is keyed by then. It reads the durable first, so a message that moves from the runner's count
 // to its acknowledgement meanwhile counts on the durable's side. The durable's counts are every
 // project's, so it is for a test whose messages are all project's.
+//
+// Whether every message has been delivered is read from the durable's delivered sequence, against
+// the stream's last sequence read before it, as settledHolding reads it, and not from its pending
+// count alone: the server answers a publish before it counts the message among the durable's
+// pending ones (nats-server v2.15.1, stream.go: processJetStreamMsg sends the PubAck, then queues
+// the signal that signalConsumersLoop applies through consumer.go's processStreamSignal), so a
+// reading taken in that window finds nothing pending, nothing waiting for an ack and nothing
+// waiting on the runner, for a message the durable has not delivered yet.
 func (r *intakeRig) judgedOrWaiting(project string) (string, bool) {
 	r.t.Helper()
+	last := r.lastStreamSeq()
 	info := r.consumerInfo()
 	waiting := r.waitingOn(project)
 	r.mu.Lock()
 	parked := len(r.backs)
 	r.mu.Unlock()
-	return fmt.Sprintf("%d messages not delivered, %d not acknowledged, %d waiting on %s's runner, %d parked", info.NumPending, info.NumAckPending, waiting, project, parked),
-		info.NumPending == 0 && info.NumAckPending == waiting+parked
+	return fmt.Sprintf("delivered through stream sequence %d of %d, %d messages not delivered, %d not acknowledged, %d waiting on %s's runner, %d parked",
+			info.Delivered.Stream, last, info.NumPending, info.NumAckPending, waiting, project, parked),
+		info.Delivered.Stream >= last && info.NumPending == 0 && info.NumAckPending == waiting+parked
 }
 
 // lastStreamSeq is the stream sequence of the message published last.

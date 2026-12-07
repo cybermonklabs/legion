@@ -434,14 +434,13 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the five seams this checkout's part-one driver calls
+# builds, the base's version of each of the four seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines four beside the tests that use them (basis_stays_scratch_dispatch_test.go and
-# seed_at_test.go) and versionNewsStartWorker in approved_version_news_start_live_test.go, files
-# the control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends
-# .go.txt, which no Go tool reads there, and the control copies it where TREE's package daemon
-# defines no function of that name. seedTransact, the seed's transaction
+# head defines all four beside the tests that use them (basis_stays_scratch_dispatch_test.go and
+# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
+# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
+# package daemon defines no function of that name. seedTransact, the seed's transaction
 # (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
@@ -453,13 +452,32 @@ news_base() {
 # seedIssueAt, which writes a member's record standing in a phase
 # (approved-version-news-control-seed.go.txt), writes the record in that phase, since the base's
 # record holds the phase it is given where the head computes it from the plan rows and runs.
-# versionNewsStartWorker, which starts a member's phase worker as the promotion of a mid-phase
-# member starts it (approved-version-news-control-start.go.txt), calls the base's own
-# workflow.Engine.StartPromotedWorker with the issue, where the head's reads the scope of the
-# role's step (Engine.PromotedScope) and starts the worker on that scope. Where the base's record
-# package has no TodaysRole, the copied seed asks phase.RoleFor, its name there: the one line of a
-# copied driver file the control changes. The transcript names each file written, each seam TREE
-# already defines and that change.
+# The transcript names each file written and each seam TREE already defines.
+#
+# The other seams the copied files call belong to another package (record, phase, workflow, api)
+# or to a type of the base's own tests (the shim), which no file of package daemon can add to, so
+# where TREE lacks one, control_adapt writes a function of the control's own for it and points the
+# copied files' calls at that function. Each is read from TREE's own source:
+#   - record.TodaysRole: no file; the copied seed asks phase.RoleFor, its name on the base;
+#   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
+#     versionNewsVerifying, which no issue of the base's daemon ever stands in;
+#   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
+#     approved-version-news-control-promoted.go.txt takes the issue as its own scope and starts
+#     the worker through the base's StartPromotedWorker of the issue and the role;
+#   - workflow.Engine's OpenFact and SettleFact: approved-version-news-control-fact.go.txt
+#     opens no fact and settles nothing, since the base applies each start as it runs;
+#   - workflow.Engine's StartArchitect: approved-version-news-control-architect.go.txt
+#     starts a root's architect as the base's admission does, with the decisions parked for its
+#     tree as its task, but, as the head does, tells a fresh root's architect its first act and
+#     raises its entry on it, since the seed waits for each start's task at an entry of 1 or more;
+#   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and
+#     counts a claim's reader as the head's serve does;
+#   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
+#     completion carries no rating, as every completion did before the plan was rated.
+# One more is a refusal of the base's Dispatch rather than a seam it lacks: an older Dispatch
+# refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
+# so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
+# boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -467,8 +485,7 @@ control_compat() {
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
     "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
-    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
-    "versionNewsStartWorker approved-version-news-control-start.go.txt approved_version_news_control_start_live_test.go starts each member's phase worker through"; do
+    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
@@ -477,12 +494,66 @@ control_compat() {
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
-  local copied_seed=$daemon_dir/approved_version_news_seed_live_test.go
-  if ! grep -q -E '^func TodaysRole\(' "$tree/packages/daemon/internal/record"/*.go 2>/dev/null; then
-    sed -i -E 's/record\.TodaysRole\(/phase.RoleFor(/g' "$copied_seed" ||
-      fail "could not adapt the copied seed's TodaysRole calls in $copied_seed"
-    note "adapted the copied seed's record.TodaysRole calls to the base's phase.RoleFor"
+  local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
+  local api_dir=$tree/packages/daemon/internal/api record_dir=$tree/packages/daemon/internal/record
+  grep -q -E '^func TodaysRole\(' "$record_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base's record package has no TodaysRole" 'record\.TodaysRole\(' 'phase.RoleFor('
+  grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
+  grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" promoted "the base lacks workflow.Engine's PromotedScope and its six-argument StartPromotedWorker" \
+      'engine\.PromotedScope\(' 'versionNewsPromotedScope(engine, ' \
+      'engine\.StartPromotedWorker\(' 'versionNewsStartPromotedWorker(engine, '
+  grep -q -E '^func \(e \*Engine\) OpenFact\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" fact "the base lacks workflow.Engine's OpenFact and SettleFact" \
+      'engine\.OpenFact\(' 'versionNewsOpenFact(engine, ' \
+      'engine\.SettleFact\(' 'versionNewsSettleFact(engine, '
+  grep -q -E '^func \(e \*Engine\) StartArchitect\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" architect "the base lacks workflow.Engine's StartArchitect" 'engine\.StartArchitect\(' 'versionNewsStartArchitect(engine, '
+  grep -q -E '^func \(s \*shim\) serve\(' "$daemon_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" serve "the base lacks the test shim's serve and serving" \
+      'c\.sh\.serve\(' 'versionNewsServe(c.sh, ' \
+      'c\.sh\.serving\.' 'versionNewsServing(c.sh).'
+  grep -q -E '^[[:space:]]+PlanRating[[:space:]]+\*int' "$api_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
+      'PlanRating: &rating, PlanReason: &reason\}' '}' \
+      '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+  if grep -q -F 'REPO_NOT_MAPPED' "$tree"/packages/envoy/internal/dispatch/api/issue_repo.go 2>/dev/null; then
+    control_adapt "$tree" repository "the base's Dispatch refuses an issue on a repository that no mapping gives its project" \
+      '^([[:space:]]*)fixture\(\)$' '\1versionNewsMapRepository(r); fixture()'
   fi
+}
+
+# control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
+# into TREE to a base on which they would not build or run, for WHY, a clause that names the
+# seam of another package the base lacks (control_compat). Where SEAM is not -, the seam file
+# scripts/e2e/lib/approved-version-news-control-SEAM.go.txt is written into TREE's package daemon
+# as approved_version_news_control_SEAM_live_test.go. Each FROM, an extended regular expression,
+# is then replaced by its TO wherever it stands in the copied driver, steps and seed files. A FROM
+# that none of them holds fails the run, naming it: the head then calls the seam in a way the
+# control does not adapt, and the driver would not build or run over the base.
+control_adapt() {
+  local tree=$1 seam=$2 why=$3 from to file found
+  shift 3
+  if [ "$seam" != - ]; then
+    file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
+    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    note "wrote $file, since $why"
+  fi
+  while [ $# -ge 2 ]; do
+    from=$1 to=$2
+    shift 2
+    found=no
+    for file in "$driver_file" "$steps_file" "$seed_file"; do
+      if grep -q -E "$from" "$tree/$file"; then
+        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        found=yes
+      fi
+    done
+    [ "$found" = yes ] ||
+      fail "the copied part-one files hold no $from, which the control adapts since $why: read how the head's driver reads that seam now"
+  done
+  note "adapted the copied part-one files, since $why"
 }
 
 # jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload

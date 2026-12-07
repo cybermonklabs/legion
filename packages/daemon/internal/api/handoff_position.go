@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,11 +25,13 @@ import (
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
 // holds the asking role (record.MergeForwardHolds) — the issue's open runs where that merge forward
 // is owed, which name the worker it holds (record.MergeForwardWorker), the issue's entry runs, whose
-// starts raised the entry each role stands on (record.Store.EntryRuns), its production check, nil
-// while none was ever opened, and the record of its newest run that holds a retro Legion opened
-// after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
-// one. Each route reads a role's row where the task stands from these (roleRow), and the run of
-// the role's entry there (roleEntry).
+// starts raised the entry each role stands on (record.Store.EntryRuns), the production check at the
+// requested opening, nil if no opening is requested or none is recorded there, and, where an
+// opening is requested or the issue is done, the newest open check, which only a refusal's text
+// reads (checkReport, doneNotServed). The snapshot also holds the newest run with a retro opened
+// after the issue's close (record.RunRetro.AfterClose), open or ended, nil if none. Each route
+// reads a role's row where the task stands from these (roleRow), and the run of the role's entry
+// there (roleEntry).
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -48,27 +51,28 @@ import (
 // generation (record.Store.RunPhase), and ran whether that claim runs or ran one there at all: the
 // phase a completion is of (answerCompletion).
 type completionPosition struct {
-	issue          *record.Issue
-	phase          phase.Phase
-	hold           *record.Hold
-	completion     phase.Phase
-	ran            bool
-	taskState      record.TaskState
-	treeGeneration uint64
-	lingers        bool
-	task           string
-	noStep         bool
-	branch         string
-	pass           int
-	at             record.TaskPlace
-	steps          []record.PlanStep
-	merges         bool
-	rows           []record.PhaseRow
-	pullRequest    *record.PullRequest
-	runs           []record.Run
-	entries        []record.Run
-	check          *record.ProductionCheck
-	retro          *record.RunRetro
+	issue           *record.Issue
+	phase           phase.Phase
+	hold            *record.Hold
+	completion      phase.Phase
+	ran             bool
+	taskState       record.TaskState
+	treeGeneration  uint64
+	lingers         bool
+	task            string
+	noStep          bool
+	branch          string
+	pass            int
+	at              record.TaskPlace
+	steps           []record.PlanStep
+	merges          bool
+	rows            []record.PhaseRow
+	pullRequest     *record.PullRequest
+	runs            []record.Run
+	entries         []record.Run
+	check           *record.ProductionCheck
+	newestOpenCheck *record.ProductionCheck
+	retro           *record.RunRetro
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
@@ -99,10 +103,11 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 }
 
 // handoffPosition reads key's position (completionPosition) for the claim completing, the
-// completing claim or the claim asking what it owes; an issue the workflow does not record is a
-// position with no issue and no error. The pull request is the completing run's row, else the
-// task's, else the issue's merge row: each route reads its head and state and writes nothing of it.
-func (s *server) handoffPosition(ctx context.Context, key string, completing claim.Token) (completionPosition, error) {
+// completing claim or the claim asking what it owes, and, where one is named, the production check
+// opened at checkOpenedAt; an issue the workflow does not record is a position with no issue and
+// no error. The pull request is the completing run's row, else the task's, else the issue's merge
+// row: each route reads its head and state and writes nothing of it.
+func (s *server) handoffPosition(ctx context.Context, key string, completing claim.Token, checkOpenedAt *time.Time) (completionPosition, error) {
 	var position completionPosition
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, key)
@@ -187,8 +192,15 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 				}
 			}
 		}
-		if pos.check, err = s.records.ProductionCheck(ctx, tx, key); err != nil {
-			return err
+		if checkOpenedAt != nil {
+			if pos.check, err = s.records.ProductionCheckAt(ctx, tx, key, *checkOpenedAt); err != nil {
+				return err
+			}
+		}
+		if checkOpenedAt != nil || issue.Phase == phase.Done {
+			if pos.newestOpenCheck, err = s.records.NewestOpenProductionCheck(ctx, tx, key); err != nil {
+				return err
+			}
 		}
 		if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 			return err
