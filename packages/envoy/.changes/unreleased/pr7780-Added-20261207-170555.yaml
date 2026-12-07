@@ -30,4 +30,4 @@ body: |-
   `acme/..` are refused.
 time: 2026-12-07T17:05:55Z
 custom:
-    Issue: INFRA-7128
+    Issue: pr7780
