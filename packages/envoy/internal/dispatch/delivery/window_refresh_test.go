@@ -75,8 +75,8 @@ func TestARefusedWritersOnlyReadLeavesTheReviewsUnread(t *testing.T) {
 }
 
 // A refused writers-only read leaves #7's reviews unread only until a read answers them, also once
-// the approval it was to confirm is gone: alice's approval is dismissed, so the search no longer
-// returns #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
+// the approval it was to confirm is gone: alice's approval is dismissed, so the list does not
+// record #7 and Dispatch holds no approval of it, and the complete pass still reads #7 directly.
 // That read answers no opinion, which clears the mark, and ReadWindow then answers no #7, so #7
 // holds no conflicting pull request below it as unknown. Negative control: a pass that reads
 // directly only the pull requests with an approval or a queue place leaves #7's reviews unread,
@@ -101,7 +101,7 @@ func TestAnAnsweredReadClearsReviewsAWithdrawnApprovalLeftUnread(t *testing.T) {
 	withdrawn := windowTestPull(7, "main")
 	withdrawn["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 	fake.mu.Lock()
-	fake.direct[7], fake.directRefused = withdrawn, false
+	fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{withdrawn}, withdrawn, false
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
@@ -505,7 +505,7 @@ func (run *windowRunLoop) nextGap(t *testing.T, what string) time.Time {
 }
 
 // A failed scheduled pass is followed a gap later by a refresh, with no wake: the approval the
-// failed pass did not reach counts. The pass fails at the approval search, so it records no
+// failed pass did not reach counts. The pass fails at the open pull request list, so it records no
 // repository. Run's loop runs on the reconcile's fake clock (startWindowRun), and the row moves it
 // to the wait the loop arms after the failed pass. Negative control: a Run that waited for the
 // next period after a failed pass would arm its timer for that period, five minutes on, and make
@@ -515,7 +515,7 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	recordWindowApproval(t, r, "alice", 7, 7)
 	fake.mu.Lock()
-	fake.failSearchOf, fake.direct[7] = "acme/widgets", windowTestPull(7, "main")
+	fake.failListOf, fake.direct[7] = "acme/widgets", windowTestPull(7, "main")
 	fake.mu.Unlock()
 	run := startWindowRun(t, r, nil)
 	retry := run.next(t, "the loop's wait after its failed boot pass")
@@ -531,7 +531,7 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 		t.Fatalf("ReadWindow's reviews after the refresh that follows the failed pass = %q, want %q", got, want)
 	}
 	if n := windowPassesRead(t, r); n != 0 {
-		t.Fatalf("%d repositories recorded after a pass that failed its search, want none", n)
+		t.Fatalf("%d repositories recorded after a pass that failed its list, want none", n)
 	}
 }
 
