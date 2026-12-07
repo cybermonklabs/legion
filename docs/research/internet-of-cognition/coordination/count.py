@@ -309,19 +309,12 @@ class StoredFileError(Exception):
     """A 2xx answer that is a stored file's bytes, `Content-Disposition: attachment`."""
 
 
-def attachment(headers):
-    """Whether an answer's Content-Disposition gives the disposition type attachment (RFC 6266),
-    in any letter case and with or without parameters."""
-    disposition = headers.get("Content-Disposition") or ""
-    return disposition.split(";", 1)[0].strip().lower() == "attachment"
-
-
 def fetch(path, token, base):
     """The JSON body of GET <path>.  urlopen raises HTTPError on a status that is not a 2xx; a 2xx
     that is an attachment raises StoredFileError before its body is read."""
     req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=120) as r:
-        if attachment(r.headers):
+        if r.headers.get_content_disposition() == "attachment":
             raise StoredFileError(
                 "GET %s answered a stored file's bytes (Content-Disposition: attachment), not JSON" % path
             )

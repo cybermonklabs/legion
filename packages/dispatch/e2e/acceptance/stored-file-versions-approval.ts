@@ -6,13 +6,17 @@
 // threw, and exits 2 on an argument it cannot read. stored-file-versions.sh beside it runs it.
 import { join } from "node:path";
 
-// Loaded by its path because a static import cannot work here: replay.ts is
-// scripts/approval-eval's, outside the composite e2e program that typechecks this file, and tsc
-// refuses such a program a file it does not list (TS6307), as e2e/tsconfig.json says of its JSON
-// fixtures.
+// Loaded by their paths because a static import cannot work here: replay.ts and dispatch-read.ts
+// are scripts/approval-eval's, outside the composite e2e program that typechecks this file, and
+// tsc refuses such a program a file it does not list (TS6307), as e2e/tsconfig.json says of its
+// JSON fixtures.
 const replayPath = join(import.meta.dir, "../../../../scripts/approval-eval/replay.ts");
+const readPath = join(import.meta.dir, "../../../../scripts/approval-eval/dispatch-read.ts");
 const { replayCase } = await import(replayPath);
+const { dispatchConfig } = await import(readPath);
 
+// The Dispatch config, read once, on the first case: a read that fails fails every case alike.
+let config: Promise<unknown> | undefined;
 for (const argument of Bun.argv.slice(2)) {
   const parsed = /^([^=]+)=([^@]+)@([1-9][0-9]*)$/.exec(argument);
   if (parsed === null) {
@@ -34,14 +38,13 @@ for (const argument of Bun.argv.slice(2)) {
           artifactId,
           version,
           requestedVersion: version,
-          named: null,
-          summary: null,
         },
       ],
     },
   };
   try {
-    const replayed = await replayCase(row);
+    config ??= dispatchConfig();
+    const replayed = await replayCase(row, await config);
     const [document] = replayed.documents;
     console.log(
       JSON.stringify({

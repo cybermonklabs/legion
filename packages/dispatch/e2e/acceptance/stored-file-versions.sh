@@ -13,7 +13,8 @@
 #             readVersion and readJson (stored-file-versions-approval.ts beside this file)
 #   export    the markdown function of packages/envoy/scripts/lib/dispatch-export.sh, which both
 #             exports read every spec version with, in a shell of its own as
-#             dispatch-export.test.sh runs it, and packages/envoy/scripts/near-copy-replay.sh
+#             packages/envoy/scripts/dispatch-export.test.sh runs it, and
+#             packages/envoy/scripts/near-copy-replay.sh
 #   count     docs/research/internet-of-cognition/coordination/count.py, a copy of it beside a
 #             window.json naming one project of this run, since it reads the window beside it
 #
@@ -163,7 +164,7 @@ readonly data_text="This paragraph is the bytes of data.json, uploaded as a file
 readonly second_text="Version two: the document's own Markdown, which the version route answers as JSON."
 readonly projects=(SFJ SFZ SFB SFE)
 readonly stored=(SFJ SFZ SFB)
-declare -A case_of=([SFJ]=json-file [SFZ]=json-empty [SFB]=bytes [SFE]=empty-markdown)
+declare -A case_of=([SFJ]=json-file [SFZ]=json-empty [SFB]=bytes)
 declare -A stored_mime=([SFJ]=application/json [SFZ]=application/json [SFB]=application/pdf)
 declare -A issue_key spec_id
 
@@ -269,19 +270,24 @@ header() { tr -d '\r' <"$work/headers" | grep -i "^$1:" | tail -n 1 || true; }
 # stored_file_answer WHAT MIME FILE: the last read answered FILE's bytes as an attachment of MIME.
 stored_file_answer() {
   want 200 "$1"
-  if [[ ! "$(header Content-Disposition)" =~ ^[Cc]ontent-[Dd]isposition:\ attachment ]] ||
-    [[ "$(header Content-Type)" != *"$2"* ]] || ! cmp -s "$work/body" "$3"; then
-    fail fixture "$1" "want the stored bytes as an attachment of $2: $(header Content-Type), $(header Content-Disposition)"
+  local disposition type
+  disposition="$(header Content-Disposition)"
+  type="$(header Content-Type)"
+  if [[ ! "$disposition" =~ ^[Cc]ontent-[Dd]isposition:\ attachment ]] ||
+    [[ "$type" != *"$2"* ]] || ! cmp -s "$work/body" "$3"; then
+    fail fixture "$1" "want the stored bytes as an attachment of $2: $type, $disposition"
   fi
-  printf 'fixture: %s answers %s, %s, the stored bytes\n' "$1" "$(header Content-Type)" "$(header Content-Disposition)"
+  printf 'fixture: %s answers %s, %s, the stored bytes\n' "$1" "$type" "$disposition"
 }
 # document_answer WHAT FILTER: the last read answered JSON holding FILTER, with no
 # Content-Disposition.
 document_answer() {
   want 200 "$1"
-  if [[ -n "$(header Content-Disposition)" ]] ||
+  local disposition
+  disposition="$(header Content-Disposition)"
+  if [[ -n "$disposition" ]] ||
     ! jq -e --arg second "$second_text" "$2" "$work/body" >/dev/null 2>&1; then
-    fail fixture "$1" "want JSON with no Content-Disposition: $(header Content-Disposition) $(head -c 300 "$work/body")"
+    fail fixture "$1" "want JSON with no Content-Disposition: $disposition $(head -c 300 "$work/body")"
   fi
   printf 'fixture: %s answers %s with no Content-Disposition, its markdown %s\n' "$1" \
     "$(header Content-Type)" "$(jq -c '.markdown | .[0:60]' "$work/body")"
@@ -507,10 +513,11 @@ export_found() {
 stored_line() {
   printf "GET /artifacts/%s/versions/1 answered 200 with a stored file's bytes (Content-Disposition: attachment), not JSON" "$1"
 }
-export_stored() {
-  local dir="$work/export/$1"
-  export_found "$dir" version
-  [[ "$(status_of "$dir")" != 0 && ! -e "$dir/version" ]] && grep -qxF -- "$(stored_line "$2")" "$dir/err"
+# export_refused DIR FILE ID: the export run in DIR stopped on version 1 of ID naming the stored
+# file, and left no FILE.
+export_refused() {
+  export_found "$1" "$2"
+  [[ "$(status_of "$1")" != 0 && ! -e "$1/$2" ]] && grep -qxF -- "$(stored_line "$3")" "$1/err"
 }
 export_empty() {
   local dir="$work/export/empty-markdown"
@@ -526,12 +533,6 @@ export_version_2() {
       return 1
     fi
   done
-}
-export_near_copy() {
-  local dir="$work/export/near-copy-SFJ"
-  export_found "$dir" export.jsonl
-  [[ "$(status_of "$dir")" != 0 && ! -e "$dir/export.jsonl" ]] &&
-    grep -qxF -- "$(stored_line "${spec_id[SFJ]}")" "$dir/err"
 }
 export_near_copy_empty() {
   local dir="$work/export/near-copy-SFE"
@@ -592,16 +593,16 @@ verdict approval version-2 "the case of version 2 of each spec is complete, with
 for project in "${stored[@]}"; do
   verdict export "${case_of[$project]}" \
     "markdown stops on version 1 of ${issue_key[$project]}'s spec naming the stored file, and leaves no file" \
-    export_stored "${case_of[$project]}" "${spec_id[$project]}"
+    export_refused "$work/export/${case_of[$project]}" version "${spec_id[$project]}"
 done
 verdict export data-json "markdown stops on version 1 of data.json naming the stored file, and leaves no file" \
-  export_stored data-json "$data_id"
+  export_refused "$work/export/data-json" version "$data_id"
 verdict export empty-markdown "markdown writes version 1 of ${issue_key[SFE]}'s spec as an empty file" \
   export_empty
 verdict export version-2 "markdown writes version 2 of each spec as its Markdown" export_version_2
 verdict export near-copy \
   "near-copy-replay.sh SFJ stops on version 1 of ${issue_key[SFJ]}'s spec naming the stored file, and writes no export" \
-  export_near_copy
+  export_refused "$work/export/near-copy-SFJ" export.jsonl "${spec_id[SFJ]}"
 verdict export near-copy-empty \
   "near-copy-replay.sh SFE exports ${issue_key[SFE]}'s spec's version 1 as \"\" and its version 2 as its Markdown" \
   export_near_copy_empty
