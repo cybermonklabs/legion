@@ -118,11 +118,12 @@ func callbackLinesWritten() bool {
 	return true
 }
 
-// subscriptionsOn lists the subscriptions the server srv runs holds that a message published to
-// subject reaches, each as its subject and connection, read from its monitoring endpoint (/subsz).
-func subscriptionsOn(t *testing.T, srv *testnats.Server, subject string) []string {
+// subscriptionsOn lists the subscriptions a server holds that a message published to subject
+// reaches, each as its subject and connection, read from monitor, its monitoring endpoint (/subsz):
+// testnats.Server's MonitorURL, or testnatscallout.Hub's.
+func subscriptionsOn(t *testing.T, monitor, subject string) []string {
 	t.Helper()
-	endpoint := srv.MonitorURL() + "/subsz?subs=1&test=" + url.QueryEscape(subject)
+	endpoint := monitor + "/subsz?subs=1&test=" + url.QueryEscape(subject)
 	response, err := http.Get(endpoint)
 	if err != nil {
 		t.Fatalf("read %s: %v", endpoint, err)
@@ -150,7 +151,7 @@ func subscriptionsOn(t *testing.T, srv *testnats.Server, subject string) []strin
 func awaitOneSubscriptionOn(t *testing.T, srv *testnats.Server, subject string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the server to hold one subscription on %s", subject), func() ([]string, bool) {
-		held := subscriptionsOn(t, srv, subject)
+		held := subscriptionsOn(t, srv.MonitorURL(), subject)
 		return held, len(held) == 1
 	})
 }
@@ -320,7 +321,10 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe core role lane: %v", err)
 	}
-	if err := publisher.Flush(); err != nil {
+	// One context for every flush below, the passes of the wait among them, rather than a context
+	// and its cleanup on each.
+	flushing := testnats.Context(t)
+	if err := publisher.FlushWithContext(flushing); err != nil {
 		t.Fatalf("flush core publisher: %v", err)
 	}
 
@@ -329,7 +333,7 @@ func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 		if err := publisher.Publish("notifications.role.recovery", []byte("recovered")); err != nil {
 			t.Fatalf("publish to recovered core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(flushing); err != nil {
 			t.Fatalf("flush recovered core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -369,11 +373,14 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
+	// One context for every flush of the wait below, rather than a context and its cleanup on each
+	// of its passes.
+	flushing := testnats.Context(t)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(flushing); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -402,11 +409,14 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	}
 
 	client.Conn.Close()
+	// One context for every flush of the wait below, rather than a context and its cleanup on each
+	// of its passes.
+	flushing := testnats.Context(t)
 	waitFor(t, "core role subscription to recover beside a durable that refuses the bind", func() bool {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.Flush(); err != nil {
+		if err := publisher.FlushWithContext(flushing); err != nil {
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -987,7 +997,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	// the publisher's, so the server holds both queue members before the first
 	// publish. Core NATS drops a message with no subscriber.
 	for name, client := range map[string]*bus.Client{"first": first, "second": second} {
-		if err := client.Conn.Flush(); err != nil {
+		if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush %s subscription: %v", name, err)
 		}
 	}
@@ -996,7 +1006,7 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 			t.Fatalf("publish queue test message: %v", err)
 		}
 	}
-	if err := publisher.Flush(); err != nil {
+	if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush queue test messages: %v", err)
 	}
 	waitFor(t, "one queue delivery per role event", func() bool {

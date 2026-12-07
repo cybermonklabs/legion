@@ -38,9 +38,12 @@ import (
 // is the same fake, so the deadline publish ends at its caller's 500 ms alone and the control
 // publish once the server is back at the shared wait's end (testwait.Context) alone; and the
 // bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
-// that fake too. The row waits for the open and for the deadline publish through the shared wait
-// (testwait.Returns), which names a call that does not return. The client's JetStream requests
-// wait to the test's give-up (bus.Answered), since each must be answered.
+// that fake too. The fake's moment stands still until something moves it (clocktest.New), so a
+// bound armed on it is pending however short it is; on a fake whose moment follows the wall clock
+// (clocktest.Held), a bound of a few nanoseconds would be past as it is armed. The row waits for
+// the open and for the deadline publish through the shared wait (testwait.Returns), which names a
+// call that does not return. The client's JetStream requests wait to the test's give-up
+// (bus.Answered), since each must be answered.
 //
 // The controls: a send on the client's own connection during the outage fails with nats.go's
 // refusal, whose text the two writes' errors must not hold; and once the server is back, the same
@@ -67,8 +70,8 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
-	held := bus.MovedAtTheGiveUp(t, clocktest.Held())
-	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(bus.ShortReconnectWait))...)
+	fake := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.Answered(t, bus.WithClock(fake), bus.WithPublishAcknowledgementClock(fake), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

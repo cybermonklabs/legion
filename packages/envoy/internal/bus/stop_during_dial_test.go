@@ -2,7 +2,6 @@ package bus_test
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,7 +30,7 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	relay.hold()
 	client.Conn.Close()
 	testwait.Receive(t, "the recovery to dial", relay.held)
-	_ = client.Drain(5 * time.Second)
+	_ = client.Drain(bus.UntilGiveUp(t))
 	relay.open()
 
 	// The abandoned dial connects once the relay lets it through, and connectTrying closes the

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -163,26 +164,37 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			return client.PublishStoredAs(context.Background(), item.Topic, item, item.DedupeKey)
 		}},
 	}
-	// Step 1: every publish function refuses every topic this build stores.
+	// Step 1: every publish function refuses every topic this build stores. The refusals run at
+	// once, one goroutine for each publish function and topic. Each waits for a read of the
+	// deployed subjects that started after its publish asked (undeployedOnFreshRead,
+	// subjectsReadSince), and refusals asked before a read started share that read, as judgements
+	// under SubjectsAsk.Uncaptured do. One after another, each would wait out
+	// streamSubjectsRereadGap on the wall clock behind the last one's read: the periodic read
+	// (followDeployedSubjects), which would serve them too, runs on the fake, and step 1 does not
+	// move it.
+	var refusals sync.WaitGroup
 	for _, publish := range publishes {
 		for _, topic := range []string{agentTopic, "notifications.team.t", ExceptionTopicPrefix + agentTopic, handoffTopic, keptLane} {
-			err := publish.publish(envelope(topic, publish.name+"-"+topic))
-			if !errors.Is(err, ErrSubjectNotDeployed) {
-				t.Errorf("%s of %s: %v, want ErrSubjectNotDeployed", publish.name, topic, err)
-				continue
-			}
-			for _, other := range []error{ErrRefused, ErrUnacknowledged, ErrUnavailable, ErrStreamFull, ErrPublishDenied} {
-				if errors.Is(err, other) {
-					t.Errorf("%s of %s: %v also matches %v", publish.name, topic, err, other)
+			refusals.Go(func() {
+				err := publish.publish(envelope(topic, publish.name+"-"+topic))
+				if !errors.Is(err, ErrSubjectNotDeployed) {
+					t.Errorf("%s of %s: %v, want ErrSubjectNotDeployed", publish.name, topic, err)
+					return
 				}
-			}
-			for _, part := range []string{Stream, topic, "nothing was sent"} {
-				if !strings.Contains(err.Error(), part) {
-					t.Errorf("%s of %s: %q does not name %q", publish.name, topic, err, part)
+				for _, other := range []error{ErrRefused, ErrUnacknowledged, ErrUnavailable, ErrStreamFull, ErrPublishDenied} {
+					if errors.Is(err, other) {
+						t.Errorf("%s of %s: %v also matches %v", publish.name, topic, err, other)
+					}
 				}
-			}
+				for _, part := range []string{Stream, topic, "nothing was sent"} {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("%s of %s: %q does not name %q", publish.name, topic, err, part)
+					}
+				}
+			})
 		}
 	}
+	refusals.Wait()
 
 	// Step 2: flush any accidental write before checking that the stream stored nothing.
 	if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {

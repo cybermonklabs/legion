@@ -26,7 +26,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	// wall-clock bound.
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()))...)
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -37,7 +37,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 
 	// Every connection from here is held before the proxy dials the server, so the reconnect
 	// reaches no INFO and hangs with the connection's lock held.
-	proxy.delay.Store(int64(time.Minute))
+	proxy.hold()
 	proxy.drop()
 	awaitHeldConnectionLock(t, proxy, client.Conn)
 
@@ -52,7 +52,7 @@ func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 
 	// The reconnect that lands is what puts the answer back: a flag the callbacks stopped keeping
 	// current would leave the client reading disconnected for the rest of its life.
-	proxy.delay.Store(0)
+	proxy.open()
 	waitFor(t, "the client to read connected again once its link is back", client.Connected)
 }
 

@@ -326,23 +326,30 @@ const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
 // a role send answers the stored forward by. A stream's duplicate that names no sequence is no
 // stored forward: Wait says so at once, as ErrForwardNotStored wrapping
 // ErrDuplicateWithoutSequence, rather than wait out the forward's window for an answer that does
-// not come; the check is that Wait returned before the forward's own deadline, which a wait for
-// the window's end cannot. A reply that names no stream is no acknowledgement, whatever else it
-// says, and Wait passes it over for the stream's acknowledgement after it.
+// not come. Each forward's window runs on its client's clock (WithClock), a clocktest.Fake that
+// nothing moves before the test's give-up (movedAtTheGiveUp), and the row waits for Wait through
+// testwait: a wait for the window's end would end only at that give-up, where movedAtTheGiveUp
+// fails the row before it moves the fake past every deadline armed on it, the window's end among
+// them. The check is that the fake still stands before the forward's own deadline once Wait has
+// returned, where a wait for the window's end cannot leave it. A reply that names no stream is no
+// acknowledgement, whatever else it says, and Wait passes it over for the stream's acknowledgement
+// after it.
 func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	// window is long beside any answer's time on a loaded runner, so only a wait that does not end
-	// on the answer reaches it.
+	// window is the forward's, armed on a fake nothing moves before the test's give-up, so only a
+	// wait that does not end on the answer reaches it, and only at that give-up.
 	const window = 30 * time.Second
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
-		client := &Client{Conn: answeringServer(t, "", ack)}
+		fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+		client := &Client{Conn: answeringServer(t, "", ack), clock: fake}
 		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window)
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)
 		}
-		got, err := pending.Wait()
-		return got, time.Now().Before(pending.deadline), err
+		var got StoredAck
+		testwait.Returns(t, "the forward's wait to end on the stream's answer", func() { got, err = pending.Wait() })
+		return got, fake.Now().Before(pending.deadline), err
 	}
 	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
 		t.Fatalf("a duplicate forward's wait = %+v (%v), want sequence 7 and Duplicate", got, err)

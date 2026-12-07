@@ -121,7 +121,7 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	if _, err := observer.ChanSubscribe(item.Topic, received); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := observer.Flush(); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush subscription: %v", err)
 	}
 	proxy.refuse.Store(false)
@@ -132,7 +132,7 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	if err := client.Conn.Publish(item.Topic, []byte("marker")); err != nil {
 		t.Fatalf("publish the marker: %v", err)
 	}
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the marker: %v", err)
 	}
 	if message := testwait.Receive(t, "the marker published after the reconnect", received); string(message.Data) != "marker" {

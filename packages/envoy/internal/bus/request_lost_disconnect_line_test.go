@@ -36,8 +36,8 @@ func (h *heldDisconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *heldDisconnectLine) WithGroup(string) slog.Handler { return h }
 
 // disconnectLineHold is how long the row's disconnect line takes to write: past the client's
-// ReconnectWait (1 s), after which nats.go dials the server again, so the reconnect comes while
-// the line is still being written.
+// ReconnectWait (shortReconnectWait, 20 ms), after which nats.go dials the server again, so the
+// reconnect comes while the line is still being written.
 const disconnectLineHold = 2 * time.Second
 
 // A KV read waited for through BoundedOn, lost with its connection, fails with
@@ -54,7 +54,7 @@ func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.
 		key    = "ses_read_lost_under_held_disconnect_line"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
-	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(&heldDisconnectLine{hold: disconnectLineHold})))...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(&heldDisconnectLine{hold: disconnectLineHold})), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}

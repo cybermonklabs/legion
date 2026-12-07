@@ -344,12 +344,15 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 // it out, so the Get's own read of the record, after the answer, is the one that could take it. It
 // waits for that record through testwait (InHelper: the Get's caller hands it no t), so a record a
 // loaded machine writes late is still read, and a record never written ends the Get with the
-// wait's error at the test's give-up.
+// wait's error at the test's give-up. Its flush of the publish that earns the refusal waits under
+// flushed, a context to the test's give-up (testnats.Context) that the row makes on the test's
+// goroutine.
 type refusingGetLegacy struct {
 	nats.KeyValue
 	conn    *nats.Conn
 	owner   *Client
 	subject string
+	flushed context.Context
 }
 
 func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
@@ -357,7 +360,7 @@ func (l refusingGetLegacy) Get(key string) (nats.KeyValueEntry, error) {
 	if err := l.conn.Publish(l.subject, nil); err != nil {
 		return nil, err
 	}
-	if err := l.conn.Flush(); err != nil {
+	if err := l.conn.FlushWithContext(l.flushed); err != nil {
 		return nil, err
 	}
 	if err := testwait.InHelper("refusingGetLegacy.Get", "the record to hold the refusal of "+l.subject, func() bool {
@@ -403,7 +406,7 @@ func TestARefusalOfASubjectAReadDoesNotSendAnswersItNothing(t *testing.T) {
 		t.Fatal("no client owns the connection, so nothing records the server's refusals")
 	}
 	sentAt := time.Now()
-	refusing := NewKeyValue(refusingGetLegacy{KeyValue: kv.Legacy(), conn: conn, owner: owner, subject: bare}, kv.WatchHandle(), kv.Streams())
+	refusing := NewKeyValue(refusingGetLegacy{KeyValue: kv.Legacy(), conn: conn, owner: owner, subject: bare, flushed: testnats.Context(t)}, kv.WatchHandle(), kv.Streams())
 	_, err = refusing.Get("key")
 	if errors.Is(err, ErrPublishDenied) || !errors.Is(err, nats.ErrTimeout) {
 		t.Fatalf("a Get that drew no answer beside a refusal of %s, which a Get never sends = %v, want its own nats.ErrTimeout", bare, err)
@@ -469,7 +472,11 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(nats.MaxWait(time.Second))
+	// The open's lookup waits to the test's give-up (testnats.MaxWait): the open ends at the
+	// refusal once the connection records it (refusedBy), and a wait of the row's own could end the
+	// lookup unanswered before a loaded machine had recorded the refusal, which the open would then
+	// report as a plain timeout.
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -587,7 +594,7 @@ func refusalOfAnotherSubject(t *testing.T, relay *testnats.UnansweredRelay, owne
 			t.Fatalf("publish to %s, which the connection's grant does not cover: %v", subject, err)
 		}
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the publishes the server refuses: %v", err)
 	}
 	// Both refusals must be in the record before one is taken: nats.go hands each -ERR to the

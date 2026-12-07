@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -199,14 +200,17 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
 func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster) {
-	// Keep the publish acknowledgement timer from ending either cursor write before the leader answers.
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
+	// Keep the publish acknowledgement timer from ending either cursor write before the leader
+	// answers: both clients take as their acknowledgement clock one fake whose moment stands still
+	// (clocktest.New) and that nothing moves before the test's give-up (movedAtTheGiveUp).
+	acknowledgements := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(acknowledgements))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
 	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
-		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(acknowledgements))...)
 		if err != nil {
 			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
 		}
@@ -236,17 +240,20 @@ func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster)
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
 // The row writes through the member that leads the stream rather than moving the leader, since a
 // move is a step-down and an election, and a missed election waits out nats-server's election
-// timeout. Both clients take a held publish acknowledgement clock
-// (WithPublishAcknowledgementClock), so publishBound cannot end either write before the leader
-// answers, and the writes run under testwait.Context, which ends at the test's give-up.
+// timeout. Both clients take one publish acknowledgement clock (WithPublishAcknowledgementClock), a
+// fake whose moment stands still (clocktest.New) and that nothing moves before the test's give-up
+// (movedAtTheGiveUp), so publishBound, which each write arms on it (publishStoredRaw), cannot end
+// either write before the leader answers, and the writes run under testwait.Context, which ends at
+// the test's give-up.
 func checkTakeoverRecordWriteLosesIsMoved(t *testing.T, cluster *testnats.Cluster) {
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
+	acknowledgements := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(acknowledgements))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
 	if leader := leadingMember(t, cluster, client.JS(), Stream); leader != 0 {
-		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(clocktest.Held()))...)
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, answered(t, WithReplicas(3), WithPublishAcknowledgementClock(acknowledgements))...)
 		if err != nil {
 			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
 		}

@@ -46,7 +46,7 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
-	admin, err := nats.Connect(uri)
+	admin, err := nats.Connect(uri, nats.Timeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect as the server's admin: %v", err)
 	}

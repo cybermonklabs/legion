@@ -64,13 +64,15 @@ func roleEnvelope(topic string) contracts.Envelope {
 // transport for these role lanes (bus.Client.UsesCoreTransport).
 //
 // Each publish is answered by the server alone: Publish arms its bound (publishBound, 5 s) on the
-// client's clock (WithClock), here a fake that nothing moves before the test's give-up
-// (clocktest.Held, bus.MovedAtTheGiveUp), which holds every client timer, so the bound never ends
-// either publish however long the server takes. The row waits for each publish to return through
-// the shared wait (testwait.Returns), which names a publish that does not, and reads no duration.
+// client's clock (WithClock), and the core publish under it arms it there again as the window its
+// flush waits for the server's answer within (PublishCoreContext). That clock is a fake whose
+// moment stands still and that nothing moves before the test's give-up (clocktest.New,
+// bus.MovedAtTheGiveUp), which holds every client timer, so the bound never ends either publish
+// however long the server takes. The row waits for each publish to return through the shared wait
+// (testwait.Returns), which names a publish that does not, and reads no duration.
 func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	t.Parallel()
-	client, subscriber := grantedClient(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.Held())))
+	client, subscriber := grantedClient(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	received, err := subscriber.SubscribeSync(grantedRole)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -145,11 +147,11 @@ func deniedJetStreamClient(t *testing.T, options ...bus.ConnectOption) *bus.Clie
 // The denied publish names its denial as soon as the client records the server's refusal of it
 // (sendStored, deniedPublish), and not at the end of its bound (publishBound, 5 s), which Publish
 // arms on the client's clock (WithClock) and the stored publish under it arms again on its
-// acknowledgement clock (WithPublishAcknowledgementClock). The row hands both options one fake that
-// nothing moves before the test's give-up (clocktest.Held, bus.MovedAtTheGiveUp), which holds every
-// client timer, so no bound ends the publish and only the refusal can answer it; the row waits for
-// the publish to return through the shared wait (testwait.Returns), which names a publish that does
-// not, and reads no duration.
+// acknowledgement clock (WithPublishAcknowledgementClock). The row hands both options one fake
+// whose moment stands still and that nothing moves before the test's give-up (clocktest.New,
+// bus.MovedAtTheGiveUp), which holds every client timer, so no bound ends the publish and only the
+// refusal can answer it; the row waits for the publish to return through the shared wait
+// (testwait.Returns), which names a publish that does not, and reads no duration.
 //
 // The granted publish is answered by the stream alone: its client hands both options the same fake,
 // which holds every client timer, so neither arm of its bound ends it however long the stream
@@ -169,8 +171,8 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	held := bus.MovedAtTheGiveUp(t, clocktest.Held())
-	denied := deniedJetStreamClient(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
+	fake := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	denied := deniedJetStreamClient(t, bus.WithClock(fake), bus.WithPublishAcknowledgementClock(fake))
 	var err error
 	testwait.Returns(t, "the denied publish to return, on a client whose clocks the row never moves", func() {
 		err = denied.Publish(envelope)
@@ -185,7 +187,7 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		t.Fatalf("denied JetStream publish error %q does not carry the server's violation for %s", err, topic)
 	}
 
-	granted := jetStreamClientAllowing(t, []string{"notifications.dispatch.>"}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))
+	granted := jetStreamClientAllowing(t, []string{"notifications.dispatch.>"}, bus.WithClock(fake), bus.WithPublishAcknowledgementClock(fake))
 	testwait.Returns(t, "the granted JetStream publish to return, on a client whose clocks the row never moves", func() {
 		err = granted.Publish(envelope)
 	})

@@ -21,9 +21,10 @@ const (
 	// to show that; a scheduler that kept such a constructor from running for the whole window would
 	// let it through, and the test's control (the close not waited for) is run to show it does not.
 	closeHeldWindow = 500 * time.Millisecond
-	// closeHeldBound is the bound of the close's wait in that test (WithCloseSettleBound), far past
-	// the window, so the bound never ends a wait the test is holding.
-	closeHeldBound = 2 * time.Minute
+	// closeHeldBound is the bound of the close's wait in that test (WithCloseSettleBound): an
+	// hour, past the -timeout of every CI step that runs this package, so the bound never ends a
+	// wait the test is holding, and no verdict reads it.
+	closeHeldBound = time.Hour
 )
 
 // A start that failed has finished closing the client it made when the constructor returns, as long

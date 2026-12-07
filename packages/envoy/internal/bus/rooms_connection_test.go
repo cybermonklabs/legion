@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -28,6 +30,7 @@ type roomConnectionTest struct {
 	client *bus.Client
 	proxy  *testnats.Proxy
 	rooms  *bus.Rooms
+	hub    *testnatscallout.Hub
 }
 
 func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) roomConnectionTest {
@@ -59,7 +62,10 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
 	env := map[string]string{bus.ServiceTokenFileEnvVar: tokenFile, bus.AllowRemoteEnvVar: "1"}
 	proxy := testnats.StartProxy(t, hub.URL())
-	client, err := bus.Connect([]string{proxy.URL()}, bus.Answered(t, bus.WithLogger(logger), bus.WithEnvironment(func(name string) (string, bool) {
+	// The client dials again bus.ShortReconnectWait after a loss rather than the bus's second: no
+	// row reads how long a reconnect took or how many dials it made, and each waits for the
+	// connection event it needs (waitRoomCoverage).
+	client, err := bus.Connect([]string{proxy.URL()}, bus.Answered(t, bus.WithLogger(logger), bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithEnvironment(func(name string) (string, bool) {
 		value, ok := env[name]
 		return value, ok
 	}))...)
@@ -69,7 +75,7 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	rooms, err := bus.NewRooms(client, [][]byte{make([]byte, 32)})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = rooms.Close() })
-	return roomConnectionTest{admin, client, proxy, rooms}
+	return roomConnectionTest{admin, client, proxy, rooms, hub}
 }
 
 // flushRoomConnection flushes conn to the test's give-up (testnats.Context, which shows nats.go's
@@ -375,12 +381,17 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			flushRoomConnection(t, rig.admin)
 
 			// R10's request must be answered, so it waits to the test's give-up (testnats.Context,
-			// which shows a deadline even under -timeout 0); R11's must end at its own deadline once
-			// its connection is replaced, the row's verdict, so it keeps one.
+			// which shows a deadline even under -timeout 0). R11's must end at its own deadline once
+			// its connection is replaced, the row's verdict. That deadline is on a fake of the
+			// row's own (requestClock), shown to Request, which refuses a context that reports none
+			// (clock.WithShownTimeout), and the row moves the fake past it only once the server
+			// holds no subscription to the request's reply subject and the reply has been sent, so
+			// the reply reaches no one.
 			ctx := testnats.Context(t)
+			requestClock := clocktest.New(time.Now())
 			if row.replace {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
+				ctx, cancel = clock.WithShownTimeout(requestClock, t.Context(), 10*time.Second)
 				defer cancel()
 			}
 			type result struct {
@@ -403,6 +414,10 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			old := rig.client.Connection()
 			before := settledRoomEvents(t, rig.client)
 			if row.replace {
+				// The control: the server lists the request's reply subscription before the
+				// replacement, so the wait below for none reads the server and subject that hold
+				// it.
+				require.Len(t, subscriptionsOn(t, rig.hub.MonitorURL(), query.Reply), 1, "the server's subscriptions to the request's reply subject before the replacement")
 				rig.replace(t, old)
 			} else {
 				rig.cut(t)
@@ -416,10 +431,17 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 				require.Same(t, old, next)
 			}
 			flushRoomConnection(t, next)
+			if row.replace {
+				testwait.Until(t, "the server to hold no subscription to the request's reply subject once its connection is replaced", func() ([]string, bool) {
+					held := subscriptionsOn(t, rig.hub.MonitorURL(), query.Reply)
+					return held, len(held) == 0
+				})
+			}
 			require.NoError(t, query.Respond(bus.SealRoomForTest(rig.rooms, query.Reply, []byte(named))))
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {
+				requestClock.Advance(10 * time.Second)
 				got = testwait.Receive(t, "the request deadline after replacement", end)
 				require.ErrorIs(t, got.err, context.DeadlineExceeded)
 				require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)

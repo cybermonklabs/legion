@@ -101,6 +101,16 @@ type clientConnect func([]string, ...bus.ConnectOption) (*bus.Client, error)
 // round trip publishes its marker again at each ask until the marker comes back, since a publish
 // made before the server holds the subscription again is lost, and reads what has come back so far
 // without waiting for more.
+//
+// A client's round trip publishes on a role lane, over core NATS: Publish arms its bound
+// (publishBound) on the client's clock (WithClock), and the core publish under it arms it there
+// again as the window its flush waits for the server's answer within (PublishCoreContext). That
+// clock is a fake whose moment stands still and that nothing moves before the test's give-up
+// (clocktest.New, bus.MovedAtTheGiveUp), so no bound ends a publish before the server has answered
+// its flush, and a publish made while nats.go reconnects waits for the reconnect's connection event
+// (ensureConnWithContext). The row needs none of the client's timers to fire: nats.go's redial
+// waits on nats.go's own timer, and the recovery that dials the replacement makes its first attempt
+// at once, waiting on the client's clock only after an attempt that failed (recoverUntilHealthy).
 func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	t.Parallel()
 	want := testsocks5.Request{AddressType: 0x03, Address: unresolvable}
@@ -109,7 +119,7 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(bus.ShortReconnectWait))...)
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}

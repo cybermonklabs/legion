@@ -25,7 +25,7 @@ type forger struct{ conn *nats.Conn }
 
 func newForger(t *testing.T) *forger {
 	t.Helper()
-	conn, err := nats.Connect(testnats.URL(t))
+	conn, err := nats.Connect(testnats.URL(t), nats.Timeout(UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the forger: %v", err)
 	}

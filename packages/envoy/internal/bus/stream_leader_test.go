@@ -46,17 +46,30 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	if _, err := EnsureKeyValue(WithResentWriteWait(t.Context(), createdBucketSendWait), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
+	created, err := EnsureKeyValue(WithResentWriteWait(t.Context(), createdBucketSendWait), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
 	// The put needs an answer, so it does not go through the start's 2 s context, whose wait is for
-	// the create, which the start sends again.
+	// the create, which the start sends again, but through a handle of the row's own, whose requests
+	// wait to the test's give-up (rawJetStream).
 	kv, err := rawJetStream(t, cluster.Servers[0].URL()).KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open a handle on the bucket the start created, for the put: %v", err)
 	}
 	if _, err := kv.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put into the bucket the start created: %v", err)
+	}
+	// The handle the start returned reads the key back from the stream's leader, which holds the put
+	// once it is answered, within the test's give-up (testwait.Context): that read builds a
+	// JetStream context of its own on the handle's connection and takes ctx as its one bound
+	// (GetFromLeader), not the start's 2 s wait.
+	entry, err := created.GetFromLeader(testwait.Context(t), "key")
+	if err != nil {
+		t.Fatalf("read the key back through the handle the start returned: %v", err)
+	}
+	if got := string(entry.Value()); got != "value" {
+		t.Fatalf("the handle the start returned read the key as %q, want the value written, %q", got, "value")
 	}
 	if copies := testnats.Copies(testnats.AwaitSettledStream(t, rawJetStream(t, cluster.URL()), "KV_"+bucket).Cluster); copies != 3 {
 		t.Fatalf("bucket stream has %d copies, want 3", copies)

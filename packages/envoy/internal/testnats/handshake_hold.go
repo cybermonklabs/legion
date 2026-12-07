@@ -108,11 +108,12 @@ func (h *HandshakeHold) Hold() <-chan struct{} {
 // HoldReconnect holds (Hold) and waits until conn's reconnect handshake is held (AwaitAttempt): a
 // CONNECT made after the call has reached the server through the hold, and conn's connection lock
 // is taken. The wait is testwait's, so a reconnect that never reaches the hold fails the test naming
-// what it waited for. A bus client reconnects about a second after its connection drops
-// (ReconnectWait). It leaves conn's connect timeout as the client set it, as main's HoldReconnect
-// does: the attempt it holds ends at that timeout, nats.go's DefaultTimeout (2 s) or a bus client's
-// connectTimeout (5 s), and nats.go then waits between attempts with its lock free and makes the
-// next, which the hold holds too. A row reads that end with AwaitLockFree.
+// what it waited for. A bus client dials again its ReconnectWait after its connection drops: a
+// second, or what bus.WithReconnectWait sets (20 ms for a bus test's shortReconnectWait). It leaves
+// conn's connect timeout as the client set it, as main's HoldReconnect does: the attempt it holds
+// ends at that timeout, nats.go's DefaultTimeout (2 s) or a bus client's connectTimeout (5 s), and
+// nats.go then waits between attempts with its lock free and makes the next, which the hold holds
+// too. A row reads that end with AwaitLockFree.
 func (h *HandshakeHold) HoldReconnect(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
 	before := h.Attempts()

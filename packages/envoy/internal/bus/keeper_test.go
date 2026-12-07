@@ -653,10 +653,10 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
 		name string
-		stop func(*Client)
+		stop func(*testing.T, *Client)
 	}{
-		{name: "close", stop: (*Client).Close},
-		{name: "drain", stop: func(client *Client) { _ = client.Drain(5 * time.Second) }},
+		{name: "close", stop: func(_ *testing.T, client *Client) { client.Close() }},
+		{name: "drain", stop: func(t *testing.T, client *Client) { _ = client.Drain(UntilGiveUp(t)) }},
 	} {
 		t.Run(stop.name, func(t *testing.T) {
 			t.Parallel()
@@ -689,7 +689,7 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 
 			stopped := make(chan struct{})
 			go func() {
-				stop.stop(client)
+				stop.stop(t, client)
 				close(stopped)
 			}()
 			testwait.Receive(t, stop.name+" of the client to return", stopped)
@@ -841,10 +841,10 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 	t.Parallel()
 	for _, stop := range []struct {
 		name string
-		stop func(*Client)
+		stop func(*testing.T, *Client)
 	}{
-		{name: "close", stop: (*Client).Close},
-		{name: "drain", stop: func(client *Client) { _ = client.Drain(5 * time.Second) }},
+		{name: "close", stop: func(_ *testing.T, client *Client) { client.Close() }},
+		{name: "drain", stop: func(t *testing.T, client *Client) { _ = client.Drain(UntilGiveUp(t)) }},
 	} {
 		t.Run(stop.name, func(t *testing.T) {
 			t.Parallel()
@@ -859,7 +859,7 @@ func TestStoppingABackgroundClientBeforeItsFirstConnectionStartsNoKeeper(t *test
 			})
 			stopped := make(chan struct{})
 			go func() {
-				stop.stop(client)
+				stop.stop(t, client)
 				close(stopped)
 			}()
 			testwait.Receive(t, stop.name+" of a client that never connected to return", stopped)

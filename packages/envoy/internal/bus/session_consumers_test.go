@@ -1117,11 +1117,33 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
-	consumers.pullExpires, consumers.pullHeartbeat = time.Second, 400*time.Millisecond
+	// 800 ms is the shortest expiry nats-server takes beside a 400 ms heartbeat: it refuses a pull
+	// request whose heartbeat is over half its expiry (nextReqFromMsg).
+	consumers.pullExpires, consumers.pullHeartbeat = 800*time.Millisecond, 400*time.Millisecond
 	consumers.pullClock = clocktest.New(time.Now())
-	var want []uint64
+	// The messages are stored without waiting for each one's answer before the next is sent. They
+	// go out in order on one connection, so the server stores them in that order, and once nats.go
+	// has every answer (PublishAsyncComplete) each future holds its own, so want is in stream
+	// order. nats.go times no answer out on owner's context (jetStreamOn, under answered's
+	// acknowledgement clock), so the wait for them is testwait's alone.
+	js := owner.JS()
+	futures := make([]nats.PubAckFuture, 0, sessionPullBatch+76)
 	for i := range sessionPullBatch + 76 {
-		want = append(want, publishStored(t, owner, agent, strconv.Itoa(i)))
+		future, err := js.PublishAsync(agent, []byte(strconv.Itoa(i)))
+		if err != nil {
+			t.Fatalf("publish %d: %v", i, err)
+		}
+		futures = append(futures, future)
+	}
+	testwait.Receive(t, "the server to answer every message stored", js.PublishAsyncComplete())
+	var want []uint64
+	for i, future := range futures {
+		select {
+		case ack := <-future.Ok():
+			want = append(want, ack.Sequence)
+		case err := <-future.Err():
+			t.Fatalf("publish %d: %v", i, err)
+		}
 	}
 	pull := pullSession(t, consumers, session)
 	var got []uint64

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -18,12 +20,17 @@ import (
 // its deadline for an answer that never comes), is ErrInvalidSubject. Each is an ErrRefused, which
 // a caller answers as a refusal rather than a failure to retry, and none may close the connection
 // every subscription and watcher of the client runs on. Each refusal is Publish's, which refuses
-// before it sends anything; each control publish, which the stream must answer, waits to the
-// test's give-up (PublishWithin on testwait.Context), and its own bound (publishBound) runs on the
-// acknowledgement clock answered gives the client, so no 5 s bound of the bus's ends it.
+// before it sends anything. Publish arms its bound (publishBound) on the client's clock
+// (WithClock), and the publish under it arms it again, a core one there (PublishCoreContext) and a
+// stored one on the acknowledgement clock answered gives the client (publishStoredEnvelope): each
+// a fake whose moment stands still and that nothing moves before the test's give-up
+// (movedAtTheGiveUp), so no bound ends a publish before its refusal comes. Each control publish,
+// which the stream must answer, waits to the test's give-up (PublishWithin on testwait.Context),
+// and its own bound (publishBound) runs on that acknowledgement clock, so no 5 s bound of the
+// bus's ends it.
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -37,7 +37,7 @@ func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	// The keeper also puts the stream's age back; its period on a clock nobody moves (keptOnFake)
 	// keeps that to the ensure.
-	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, keptOnFake())...)
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, keptOnFake(), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}

@@ -96,12 +96,15 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 // connects the client a shortened reconnect wait after the server is back
 // (bus.ShortReconnectWait), and the row waits for the connection and then for each delivery.
 //
-// The publisher's publishes are answered by the server alone: it arms their bound (publishBound,
-// 5 s) on its own clock (WithClock) and, for the stored one, on its acknowledgement clock
-// (WithPublishAcknowledgementClock), both a fake that nothing moves before the test's give-up
-// (clocktest.Held, bus.MovedAtTheGiveUp), which holds every client timer, so no bound ends a
-// publish however long the server takes, and the row waits for each to return through the shared
-// wait (testwait.Returns), which names a publish that does not. The first connection's bind of the
+// The publisher's stored publish waits to the test's give-up (PublishWithin on testwait.Context),
+// and its bound (publishBound, 5 s) runs on the publisher's acknowledgement clock
+// (WithPublishAcknowledgementClock). Its core publishes arm that bound on its own clock
+// (WithClock): Publish arms it, and the core publish under it arms it again as the window its
+// flush waits for the server's answer within (PublishCoreContext). Both clocks are one fake whose
+// moment stands still and that nothing moves before the test's give-up (clocktest.New,
+// bus.MovedAtTheGiveUp), which holds every client timer, so no bound ends a publish however long
+// the server takes, and the row waits for each to return through the shared wait
+// (testwait.Returns), which names a publish that does not. The first connection's bind of the
 // JetStream subscription, and every other JetStream request of the row's clients, waits to the
 // test's give-up (bus.Answered), since each must be answered.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
@@ -141,8 +144,8 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	held := bus.MovedAtTheGiveUp(t, clocktest.Held())
-	publisher, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held))...)
+	fake := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	publisher, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(fake), bus.WithPublishAcknowledgementClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -153,7 +156,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 		DedupeKey: "before-the-first-connection", IssuedAt: contracts.NowMillis(),
 	}
 	testwait.Returns(t, "the publisher's stored publish to return, on clocks the row never moves", func() {
-		err = publisher.Publish(stored)
+		err = publisher.PublishWithin(testwait.Context(t), stored)
 	})
 	if err != nil {
 		t.Fatalf("publish %s: %v", stored.DedupeKey, err)
@@ -176,8 +179,9 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 // shortAcknowledgementClock bounds the first publish's wait to bound, so a test sees that deadline
 // pass without waiting out the five seconds a publish has, and keeps the deadline context it made
 // for it, so the test reads, once that publish has returned, whether its deadline had passed. Every
-// later publish arms its bound on later, a fake nothing moves (clocktest.Held), so no bound of its
-// own ends a publish the row needs answered: only the answer does.
+// later publish arms its bound on later, which the row makes a fake whose moment stands still and
+// that nothing moves before the test's give-up (clocktest.New, bus.MovedAtTheGiveUp), so no bound
+// of its own ends a publish the row needs answered: only the answer does.
 type shortAcknowledgementClock struct {
 	bound time.Duration
 	later *clocktest.Fake
@@ -217,15 +221,16 @@ func (c *shortAcknowledgementClock) passed() bool {
 // row needs none of them to fire: the server answers each read of the stream's ensure, and the
 // client reads no refusal of a credential once it has connected. nats.go connects the client a
 // shortened reconnect wait after the server is back (bus.ShortReconnectWait), and the row waits for
-// a publish that succeeds. Each publish after the first arms its acknowledgement bound on a fake
-// nothing moves (shortAcknowledgementClock's later clock) and its bound on the client's clock as
-// well, so no bound of the bus's ends it: the row waits for each to return through the shared wait
-// (testwait.Returns), which names a publish that does not.
+// a publish that succeeds. Each publish after the first waits to the test's give-up (PublishWithin
+// on testwait.Context) and arms its acknowledgement bound on a fake whose moment stands still and
+// that nothing moves before that give-up (shortAcknowledgementClock's later clock), so no bound of
+// the bus's ends it: the row waits for each to return through the shared wait (testwait.Returns),
+// which names a publish that does not.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
 	clientClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
-	acknowledgements := &shortAcknowledgementClock{bound: 300 * time.Millisecond, later: clocktest.Held()}
+	acknowledgements := &shortAcknowledgementClock{bound: 300 * time.Millisecond, later: bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))}
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
 		bus.WithConnectInBackground(),
 		bus.WithClock(clientClock),
@@ -259,7 +264,7 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 	waitFor(t, "a publish after the first connection", func() bool {
 		var err error
 		testwait.Returns(t, "a publish after the first connection to return, on clocks the row does not move", func() {
-			err = client.Publish(envelope)
+			err = client.PublishWithin(testwait.Context(t), envelope)
 		})
 		return err == nil
 	})

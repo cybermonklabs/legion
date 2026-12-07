@@ -256,9 +256,11 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 // A publish to an ad-hoc topic the server denies the publisher is a refusal naming the subject, not
 // a five-second wait: a listener whose grant leaves the topic out reports that at once. The
 // publish's bound (publishBound) runs on the client's clock (WithClock), a fake that nothing moves
-// before the test's give-up (movedAtTheGiveUp), so a denial that waited for that bound would not
-// return before the give-up, and the granted publish after it, which the server must confirm, is
-// ended by the server's answer alone.
+// before the test's give-up (movedAtTheGiveUp), so a denial that waited for that bound would end
+// only at the give-up, where movedAtTheGiveUp fails the row, naming the move, before it moves the
+// fake past every deadline armed on it; the check of ErrPublishDenied then reads what the publish
+// answered once that move ended it. The row reads no duration. The granted publish after it, which
+// the server must confirm, is ended by the server's answer alone.
 func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -280,13 +282,9 @@ func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 		PayloadSummary: "denied",
 		TraceID:        "trace-denied",
 	}
-	started := time.Now()
 	err = client.Publish(envelope)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("denied ad-hoc publish returned %v, want ErrPublishDenied", err)
-	}
-	if elapsed := time.Since(started); elapsed >= 5*time.Second {
-		t.Fatalf("denied ad-hoc publish waited %s", elapsed)
 	}
 	envelope.Topic = grantedTopic
 	if err := client.Publish(envelope); err != nil {

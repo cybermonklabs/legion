@@ -344,11 +344,15 @@ func TestDrainSubscriptionWhileTheConnectionIsDownLeavesNoPushBindingBehind(t *t
 //
 // The server is read from a second client connected to it directly, as the row above does: the
 // giving-up client's own reads run over the link under test.
+//
+// The giving-up client waits bus.ShortReconnectWait between its rounds of reconnect attempts, as
+// the row above's does: the relay refuses every attempt until the server reads the durable free
+// and the probe is published, so none can reconnect early.
 func TestDrainSubscriptionWhileTheDrainIsInFlightLeavesNoPushBindingBehind(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	relay := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

@@ -772,8 +772,10 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 
 // shortReconnectWait is the wait between two rounds of nats.go's redials that a test sets with
 // WithReconnectWait in place of the bus's second, so its client redials soon after a loss. A test
-// uses it only where no verdict reads how long the reconnect took or how many tries it made: each
-// waits for the reconnect it needs.
+// uses it only where no verdict reads how long the reconnect took or how many tries it made, each
+// waiting for the reconnect it needs, with one exception: the guard that the reconnect came within
+// a quarter of a read's bound (requireLostBeforeHalfItsBound in request_lost_test.go), which a
+// shorter wait can only pass sooner and cannot fail.
 const shortReconnectWait = 20 * time.Millisecond
 
 // answered is options with a request wait (WithRequestWait) and a start's hang guard

@@ -131,10 +131,13 @@ func requireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay,
 
 // lostReadBound is the bound the reads requireLostBeforeHalfItsBound loses are held to: well above
 // the reconnect the row cuts its connection into (nats.go dials the same server again after its
-// ReconnectWait, 1 s), which the row requires to take at most a quarter of it, so a read that fails
-// before half of it failed at the reconnect and not at its bound. roles.Buckets holds its reads to
-// 2 s (readTimeout), which leaves no such margin over that second; the takeover records are read
-// within their caller's context, the claim route's handover window of 10 minutes among them.
+// ReconnectWait, which each such row's client sets to shortReconnectWait), which the row requires
+// to take at most a quarter of it, so a read that fails before half of it failed at the reconnect
+// and not at its bound. A shorter wait between dials only brings the reconnect sooner, so it cannot
+// fail that check. roles.Buckets holds its reads to 2 s (readTimeout), a quarter of which, 500 ms,
+// leaves the reconnect a narrower margin on a loaded runner than this bound's 2 s; the takeover
+// records are read within their caller's context, the claim route's handover window of 10 minutes
+// among them.
 const lostReadBound = 8 * time.Second
 
 // requireLostBeforeHalfItsBound makes call within bound on conn's client, loses its request with
@@ -176,7 +179,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 		t.Fatalf("no consumer name for %s", session)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t)...)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -206,7 +209,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 // (relayedJetStream's rows do).
 func lostRelayedJetStream(t *testing.T, relay *testnats.UnansweredRelay) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	client, err := Connect([]string{relay.URL()}, answered(t)...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
@@ -293,7 +296,7 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	h := &heldReconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
-	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(h)))...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(h)), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
@@ -339,11 +342,15 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 // watch taken before the call started, would keep the read waiting out the role lane's held
 // handshake, up to its connect timeout (5 s), past its own bound: the role lane reads a claim
 // within 2 s (cmd/listener's roleHolderReadTimeout). Here another client's reconnect handshake is
-// held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
-// the read must answer within that handshake attempt. It reads through a handle on a connection no
-// client owns, for which the lookup reads every live client's copy, the held client's among them.
+// held until the row ends it (testnats.HandshakeHold.HoldReconnectUntilEnded, whose connect timeout
+// runs to the test's give-up) and its ResendRefusedCore holds that client's lock meanwhile, and the
+// read must answer within that handshake attempt: a read that waited for the lock would give no
+// answer while the hold holds, and the wait for its answer fails the row at the give-up
+// (AnswersWithinAttempt). No wall-clock bound decides the row, so it runs beside the package's
+// other tests. It reads through a handle on a connection no client owns, for which the lookup reads
+// every live client's copy, the held client's among them.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
-	// Not parallel: its read must answer within the held handshake's attempt, a wall-clock bound.
+	t.Parallel()
 	const (
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"
@@ -364,14 +371,14 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	lane, err := Connect([]string{hold.URL()}, answered(t)...)
+	lane, err := Connect([]string{hold.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the other client through the handshake hold: %v", err)
 	}
 	t.Cleanup(lane.Close)
 	t.Cleanup(hold.Release)
 	laneConn := lane.Connection()
-	hold.HoldReconnect(t, laneConn)
+	hold.HoldReconnectUntilEnded(t, laneConn)
 	// The self-health probe's send, made while the lane reconnects, holds the lane's lock until the
 	// held attempt ends; resent closes once it returns.
 	resent := make(chan struct{})
@@ -434,7 +441,7 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
 	const role = "reviewer"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+RoleClaimBucket+".$KV."+RoleClaimBucket+"."+role)
-	client, err := Connect([]string{relay.URL()}, answered(t)...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -500,7 +507,7 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 		claim = `{"holder_session_id":"ses_leader_read_lost"}`
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+RoleClaimBucket)
-	client, err := Connect([]string{relay.URL()}, answered(t)...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -547,7 +554,7 @@ func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -601,7 +608,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *t
 		t.Fatalf("store a kept copy on %s: %v", subject, err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
-	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour))...)
+	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -725,7 +732,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *te
 		t.Fatalf("flush the subscriber that never answers: %v", err)
 	}
 	link := newReconnectAfterTheWatch(t, uri)
-	client, err := Connect([]string{link.proxy.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithWatchWentOn(link.went))...)
+	client, err := Connect([]string{link.proxy.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour), WithWatchWentOn(link.went), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -766,7 +773,7 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheReconnectThatFollows(t *testin
 	}
 	t.Cleanup(owner.Close)
 	link := newReconnectAfterTheWatch(t, uri)
-	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, answered(t, WithWatchWentOn(link.went))...)
+	consumers, err := ConnectSessionConsumers([]string{link.proxy.URL()}, 0, nil, answered(t, WithWatchWentOn(link.went), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the proxy: %v", err)
 	}
