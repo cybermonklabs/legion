@@ -3319,7 +3319,7 @@ An attempt is several lock waits, the first lock's or the drop's and the migrati
 Each timed-out attempt is logged at WARN.
 A migration that times out on every attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds, so it has held its table's reads and writes for no single wait longer than that.
 Each wait of a concurrent build or of its drop lasted at most five minutes, and held up no read or write.
-The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes or the runner's five seconds), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
+The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes, the concurrent drop's five minutes or the runner's five seconds), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
 end the holder or let it finish and start the server again.
 That query can come back empty: a prepared transaction's locks carry no pid, so the join to `pg_stat_activity` drops them (LEGION-432).
 A migration that needs another bound sets its own `SET LOCAL lock_timeout`, which each attempt sets again after the first lock.

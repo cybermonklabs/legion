@@ -38,9 +38,15 @@ a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX
 `graph_tuples` and `graph_nodes` are unpartitioned for that reason, and a later index on either is one such migration:
 `20261116172615_graph_nodes_proposed_index` is one, a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds `graph_nodes_interaction_live`, a partial index of the interaction nodes of the source `going_requests` that are not gone, which the sweep reads for the runs past the hour whose row is gone.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
-An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
+A UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
 A marked `DROP INDEX CONCURRENTLY IF EXISTS` needs no flag: the census exempts a `drop index` with `RESTRICT` as catalog-only work, which reads no row.
-The census voids that exemption, for every pending migration, while the database holds any enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop` whose tags are unset or name one of the tags `ddlEventTriggersQuery` reads (`pgmigrate/exempt.go`), and after an earlier pending migration that can create or enable an event trigger.
+The census voids both exemptions, a marked build's and a catalog-only migration's such as a marked drop's, in three cases (`pgmigrate/census.go`, where `runsCode` decides it; `../../../cmd/dispatch/README.md`, "Pre-deploy census", gives each statement of the second case):
+
+- for every pending migration, while the database holds an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop` whose tags are unset or name one of the tags `ddlEventTriggersQuery` reads (`pgmigrate/exempt.go`);
+
+- for every pending migration after one with a statement that creates or alters an event trigger, or that the census cannot rule out doing so: a DO block, a CALL, a statement of an extension or of any other kind off the census's list, or a statement that names a relation of `pg_catalog` or a relation whose rules read one (`takesLaterExemptions` in `pgmigrate/exempt_first_pass.go`);
+
+- for every pending migration after one that does not parse in the census's Postgres 17 grammar, since the census cannot see whether it creates or alters an event trigger.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
