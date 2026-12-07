@@ -709,7 +709,11 @@ var indexPasses = map[string]string{
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
 	"api/issue_create.go#createIssueFrom":           "the issue and spec nodes, the spec's typed-node facts and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	// The one payment of an owed block index, the tick's and the edit's that supersedes a created
+	// spec's first version (payOwedIndex), and the created spec's requirement, check and plan-task
+	// pass, appended under issue.created (QueueCausedStart).
+	"docs/block_index.go#payOwedIndex":            "the facts the payment's index pass stated and the event that recorded the version",
+	"docs/reference_excerpts.go#QueueCausedStart": "the facts the created spec's requirement, check and plan-task pass stated and the issue's own event",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",
