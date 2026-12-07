@@ -315,6 +315,7 @@ func TestRelationsReadResolvesViewsAndCalledFunctions(t *testing.T) {
 		{"cte_self_name_keeps_base_read", "with a as (select * from a) select * from a", []string{"a"}, false},
 		{"cte_scope_keeps_outer_relation", "select * from b where exists (with b as (select * from a) select * from b)", []string{"a", "b"}, false},
 		{"sql_standard_body", "select atomic_read()", []string{"a"}, false},
+		{"builtin_window_and_aggregate", "select lag(id) over (order by id), count(*) over () from a", []string{"a"}, false},
 		{"definitions_in_this_transaction", "create function pending() returns int language sql as $$ select count(*)::int from b $$; select pending()", []string{"b"}, false},
 		{"pending_overloads", "create function pending(n int) returns int language sql as $$ select count(*)::int from a $$; create function pending(n text) returns int language sql as $$ select count(*)::int from b $$; select pending(1)", []string{"a", "b"}, false},
 		{"view_in_this_transaction", "create view pending_view as select * from b; select * from pending_view", []string{"b", "pending_view"}, false},

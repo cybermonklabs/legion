@@ -474,10 +474,11 @@ func (w *relationWalk) call(call functionCall, entry *StatementLock, bound *Effe
 		if len(local) > 0 {
 			return nil
 		}
-		// Aggregates have no executable pg_proc function body, but their argument expressions
-		// were already walked. Built-in aggregates are safe; user aggregates can call code.
+		// Aggregates and window functions have no executable pg_proc function body, but their
+		// argument expressions were already walked. Built-in ones (count, lag, row_number) are
+		// safe; user aggregates can call code.
 		var builtinAggregate bool
-		if err := w.r.q.QueryRow(w.ctx, `select exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname=$1 and p.prokind='a' and n.nspname='pg_catalog' and ($2::text is null or n.nspname=$2))`, last, schema).Scan(&builtinAggregate); err != nil {
+		if err := w.r.q.QueryRow(w.ctx, `select exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname=$1 and p.prokind in ('a','w') and n.nspname='pg_catalog' and ($2::text is null or n.nspname=$2))`, last, schema).Scan(&builtinAggregate); err != nil {
 			return err
 		}
 		if builtinAggregate {
