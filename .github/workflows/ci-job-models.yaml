@@ -148,6 +148,16 @@ jobs:
       - id: check-fixture-go-lock-agrees-with-the-model
         name: Hold the Go lock to the fixture model
         run: go -C packages/envoy test -count=1 -run '^TestTheLockAgreesWithTheFixtureModel$' -v ./modelreplay/fixturelock
+      # For a negative control alone: the tlc kind with --temporal on a scratch copy of the
+      # fixture, with a fault aimed at its temporal property aStaysEntered that breaks only the
+      # invariant mutex. Its id does not begin `check-`, since no check of .dispatch/spec is its.
+      - id: temporal-control
+        name: Catch the fault temporal-acquire-without-guard with the temporal property aStaysEntered
+        working-directory: tests/models/fixture
+        run: |
+          git apply faults/temporal-acquire-without-guard.patch
+          trap 'git apply -R faults/temporal-acquire-without-guard.patch' EXIT
+          ../../../.github/scripts/quint-check.sh tlc --temporal --heap 2G --workers 1 violation fixtureTemporal.qnt "$RUNNER_TEMP/traces/fixtureTemporal-aStaysEntered-tlc.json" aStaysEntered
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
