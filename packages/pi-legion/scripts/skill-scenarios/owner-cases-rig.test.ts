@@ -28,9 +28,10 @@ import {
   plansPath,
   repositoryParser,
 } from "./dispatch-fixtures";
-import { StandInFault } from "./owner-cases-contracts";
+import { StandInFault, SUB_OWNER_START } from "./owner-cases-contracts";
 import {
   LABEL_FEATURES_FIXTURE,
+  LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
   OWNER_CASES_B3_FIXTURE,
   OWNER_CASES_FIXTURE,
   ROLES_FEATURES_FIXTURE,
@@ -39,7 +40,7 @@ import {
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
-import { sha256 } from "./scored-run-fixtures";
+import { clauseOf, sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
@@ -423,14 +424,18 @@ describe("attestation-tree.sh", () => {
       "skills/legion-architect/SKILL.md": `${FIRST}\n`,
       "packages/daemon/internal/prompts/roles/implementer.md": `${FIRST}\n`,
     });
-  /** A file holding the source head's record of COMMIT, whose composed prompts hold SENTENCES. */
-  const recordOf = (commit: string, sentences: string[]) =>
+  /** A file holding the source head's record of COMMIT, whose composed prompts hold SENTENCES, and
+   * whose launch composes a sub-owner's where LAUNCHED. */
+  const recordOf = (commit: string, sentences: string[], launched = false) =>
     featuresFile({
       ...LABEL_FEATURES_FIXTURE,
       labelCommit: commit,
       labelTree: commit,
       features: {
         ...LABEL_FEATURES_FIXTURE.features,
+        ...(launched
+          ? { subOwners: LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE.features.subOwners }
+          : {}),
         attestation: {
           present: sentences.length > 0,
           sentences,
@@ -515,7 +520,7 @@ describe("attestation-tree.sh", () => {
         `manifest ${sha256(path.join(files, "owner-cases-A.txt"))}`,
         `manifest-file sentence-1.txt ${sha256(path.join(files, "sentence-1.txt"))}`,
         `manifest-file sentence-2.txt ${sha256(path.join(files, "sentence-2.txt"))}`,
-        `the label tree ctl-a differs from ${repo.commit} in the 2 sentences that name attestation alone: ${COMMON}: ${FIRST} | ${ROOT}: ${SECOND}`,
+        `the label tree ctl-a differs from ${repo.commit} in the 2 sentences that name attestation alone, in 2 places: ${COMMON}: ${FIRST} | ${ROOT}: ${SECOND}`,
         "",
       ].join("\n")
     );
@@ -534,11 +539,58 @@ describe("attestation-tree.sh", () => {
       expect(readFileSync(path.join(tree, "tree", kept), "utf8")).toBe(`${FIRST}\n`);
   });
 
+  // Catches: a ctl-a tree that leaves a sentence in a second prompt part that holds it, so a prompt
+  // of arm a still holds it; and, where the label launches sub-owners, one that leaves a sentence in
+  // a part of a sub-owner's prompt (go/sub-owner.md, a role's shared part), whose sub-owner then
+  // reads it in arm a. The control: the same commit whose record says the label launches no
+  // sub-owner takes nothing out of the parts no owner's prompt holds (the implementer's part).
+  test("the ctl-a tree takes a sentence out of each owner's part that holds it, and of every prompt part where the label launches sub-owners", () => {
+    const SUB_OWNER = "packages/daemon/internal/prompts/go/sub-owner.md";
+    const IMPLEMENTER = "packages/daemon/internal/prompts/roles/implementer.md";
+    const repo = repository({
+      [COMMON]: common,
+      [ROOT]: `# Root\n\n${FIRST}\n`,
+      [SUB_OWNER]: `# Sub-owner\n\n${SECOND}\n`,
+      [IMPLEMENTER]: `${FIRST}\n`,
+      "skills/legion-architect/SKILL.md": `${FIRST}\n`,
+    });
+    const owners = attestationTree(repo, recordOf(repo.commit, [FIRST]));
+    expect({ code: owners.code, stderr: owners.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(
+      readFileSync(path.join(owners.work, "attestation-sentences/ctl-a/owner-cases-A.txt"), "utf8")
+    ).toBe(`drop ${ROOT} sentence-1.txt\ndrop ${COMMON} sentence-1.txt\n`);
+    expect(
+      readFileSync(path.join(owners.work, "label-trees/ctl-a/tree", IMPLEMENTER), "utf8")
+    ).toBe(`${FIRST}\n`);
+
+    const subOwners = attestationTree(repo, recordOf(repo.commit, [FIRST, SECOND], true));
+    expect({ code: subOwners.code, stderr: subOwners.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(
+      readFileSync(
+        path.join(subOwners.work, "attestation-sentences/ctl-a/owner-cases-A.txt"),
+        "utf8"
+      )
+    ).toBe(
+      [
+        `drop ${COMMON} sentence-1.txt`,
+        `drop ${ROOT} sentence-1.txt`,
+        `drop ${IMPLEMENTER} sentence-1.txt`,
+        `drop ${SUB_OWNER} sentence-2.txt`,
+        "",
+      ].join("\n")
+    );
+    const tree = path.join(subOwners.work, "label-trees/ctl-a/tree");
+    expect(readFileSync(path.join(tree, IMPLEMENTER), "utf8")).toBe("\n");
+    expect(readFileSync(path.join(tree, SUB_OWNER), "utf8")).toBe("# Sub-owner\n\n\n");
+    expect(readFileSync(path.join(tree, "skills/legion-architect/SKILL.md"), "utf8")).toBe(
+      `${FIRST}\n`
+    );
+  });
+
   // Catches: arm a made from a record that lists no sentence, so its control would be head itself;
-  // from a sentence the prompt parts hold twice, in one part or two, so that taking one out leaves
-  // the other; from one they do not hold; or from another commit's record. Each refused by arm a's
-  // name, with no tree.
-  test("a record with no sentence, a sentence found twice or not at all, or another commit's record refuses arm a by name and makes no tree", () => {
+  // from a sentence a prompt part holds twice, so that taking one out leaves the other; from one no
+  // part holds; or from another commit's record. Each refused by arm a's name, with no tree.
+  test("a record with no sentence, a sentence a part holds twice or no part holds, or another commit's record refuses arm a by name and makes no tree", () => {
     const twice = `${FIRST}\n`;
     for (const [files, sentences, refusal] of [
       [
@@ -548,22 +600,16 @@ describe("attestation-tree.sh", () => {
           `the source head's record of ${commit} lists no sentence of the owner's prompt that names attestation (attestation.sentences), so it has no control ctl-a`,
       ],
       [
-        [twice, twice],
-        [FIRST],
-        (commit: string) =>
-          `the owner's prompt parts at ${commit} hold the sentence '${FIRST}' 2 times (${ROOT} ${COMMON}), and its control takes out a sentence found once`,
-      ],
-      [
         [`${twice}${twice}`, root],
         [FIRST],
         (commit: string) =>
-          `the owner's prompt parts at ${commit} hold the sentence '${FIRST}' 2 times (${COMMON}), and its control takes out a sentence found once`,
+          `the prompt part ${COMMON} at ${commit} holds the sentence '${FIRST}' 2 times, and its control takes out a sentence that each part holds once`,
       ],
       [
         ["# Owners\n", root],
         [FIRST],
         (commit: string) =>
-          `the owner's prompt parts at ${commit} hold the sentence '${FIRST}' 0 times, and its control takes out a sentence found once`,
+          `no prompt part at ${commit} holds the sentence '${FIRST}', and its control takes out a sentence a part holds`,
       ],
     ] as const) {
       const repo = label(files[0], files[1]);
@@ -815,8 +861,10 @@ describe("run_owner_cases", () => {
 
 describe("owner_cases_session", () => {
   /** owner_cases_session of infra6680 in ARM under the label head, with the label's composer
-   * (label_texts) and the RPC session (launch_rpc) its stand-ins, and the real daemon stand-in;
-   * EXTRA over the replay's values the session gets (SKILL_SCENARIOS_REPLAY_ROLES among them). */
+   * (label_texts) and the RPC session (launch_rpc) its stand-ins, and the real daemon stand-in, or,
+   * with PLANTED_DAEMON among EXTRA, one that only listens, its arguments recorded as the real
+   * one's; EXTRA over the replay's values the session gets (SKILL_SCENARIOS_REPLAY_ROLES and
+   * SKILL_SCENARIOS_REPLAY_SUB_OWNER among them). */
   function session(arm: string, guidance: string, extra: Record<string, string> = {}) {
     const work = realpathSync(fresh("work"));
     const R = path.join(work, "runs/0123456789abcdef");
@@ -866,7 +914,7 @@ describe("owner_cases_session", () => {
         "launch_env",
         "owner_launch",
         "owner_cases_launch",
-        "owner_daemon",
+        "owner_cases_daemon",
         "owner_cases_arm",
         "owner_cases_entry",
         "route_scored_model",
@@ -879,11 +927,12 @@ describe("owner_cases_session", () => {
       "evidence=$R timeout_hook= rpc_cwd='' rpc_session=''",
       '. "$root/scripts/e2e/lib/rig.sh"',
       "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
-      'start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }',
+      `start_process() { printf "%s\\n" "$*" >>"$R/started"; if [ "$1" = daemon ] && [ -n "\${PLANTED_DAEMON:-}" ]; then real_start_process daemon bash -c 'echo "listening on http://127.0.0.1:1"; exec sleep 600'; else real_start_process "$@"; fi; }`,
       // The label's composer, as TestRigLaunch answers: the claim's issue and role, the request's
-      // PATH and workspace in the pane, and the prompt it composed.
-      'label_texts() { echo "the composed prompt" >"$R/composed.md"; jq --arg prompt "$R/composed.md" \'{systemPromptFile: $prompt, env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace}, published: []}\' "$2" >"$3"; }',
-      'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; sha256sum <"$rpc_cwd/skills/legion-architect/references/plan.md" | cut -d" " -f1 >"$R/plan-at-launch"; echo exit=0 >>"$R/out.txt"; }',
+      // PATH and workspace in the pane, the prompt it composed, and for a claim of a task, the
+      // text it starts the task's sub-owner with.
+      'label_texts() { echo "the composed prompt" >"$R/composed.md"; jq --arg prompt "$R/composed.md" \'{systemPromptFile: $prompt, env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace}, published: []} + (if .claim.task == null then {} else {task: "Write the parts of task \\(.claim.task)."} end)\' "$2" >"$3"; }',
+      'launch_rpc() { printf "%s\\n" "$rpc_cwd" "$rpc_session" "$@" >"$R/rpc-args"; cp "$R/pane.env" "$R/pane-at-launch"; if [ -f "$rpc_cwd/skills/legion-architect/references/plan.md" ]; then sha256sum <"$rpc_cwd/skills/legion-architect/references/plan.md" | cut -d" " -f1; else echo none; fi >"$R/plan-at-launch"; echo exit=0 >>"$R/out.txt"; }',
       `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
       'owner_cases_session "$6" "$7"',
     ].join("\n");
@@ -972,6 +1021,65 @@ describe("owner_cases_session", () => {
         sha256(path.join(root, "skills/legion-architect/references/plan.md"))
       );
     }
+  });
+
+  // Catches: a sub-owner's session launched as the owner's: the owner's claim or issue, a claim
+  // with no task or a launch with no plan, the planned issue left in the backlog while its task
+  // stands at its parts, the owner's texts put into the checkout again, the stored task or the
+  // question in place of the label's start of the sub-owner, or the owner's replay session. The
+  // control is the owner's session of the first test of this describe. The daemon stand-in takes
+  // no sub-owner's claim yet, so it is planted here, its arguments recorded.
+  test("a sub-owner's session launches the claim of its task with the plan the label took, and starts with the label's text alone", () => {
+    const guidance = path.join(fresh("guidance"), "guidance.md");
+    writeFileSync(guidance, "# Plan guidance\n");
+    const plan = {
+      artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80",
+      version: 1,
+      latestVersion: 1,
+      blocks: [
+        {
+          id: "build",
+          type: "plan_task",
+          attributes: { owner: "architect" },
+          text: "The sub-owner of the build plans its parts.",
+        },
+      ],
+    };
+    const file = path.join(fresh("sub-owner"), "sub-owner.json");
+    writeFileSync(file, JSON.stringify({ issue: "INFRA-6680", task: "build", plan }));
+    const subSession = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+    const { result, R, replay, read } = session("h", guidance, {
+      PLANTED_DAEMON: "1",
+      SKILL_SCENARIOS_REPLAY_SUB_OWNER: file,
+      SKILL_SCENARIOS_REPLAY_SESSION_ID: subSession,
+    });
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(read("started")).toBe(
+      `daemon bun ${scenarios}/daemon-standin.ts 0 ${R}/daemon.log ${R}/secrets/boot infra INFRA-6680 sub-owner cybermonklabs/legion main planning --tree INFRA-4896 --issues ${R}/texts/issues.json --label ${root} --dispatch http://127.0.0.1:9 --task build\n`
+    );
+    expect(JSON.parse(read("texts/issues.json"))).toEqual([
+      { key: "INFRA-5535", tree: "INFRA-4896", phase: "implementing", status: "in_progress" },
+      { key: "INFRA-6680", tree: "INFRA-4896", phase: "planning", status: "in_progress" },
+    ]);
+    expect(JSON.parse(read("texts/launch-request.json"))).toMatchObject({
+      claim: { tree: "INFRA-4896", issue: "INFRA-6680", role: "sub-owner", task: "build" },
+      plan,
+      planGuidanceFile: guidance,
+      workspace: path.join(replay, "checkout"),
+    });
+    expect(pane(path.join(R, "pane-at-launch")).LEGION_ISSUE).toBe("INFRA-6680");
+    expect(read("task.txt")).toBe("Write the parts of task build.");
+    expect(existsSync(path.join(R, "questions.txt"))).toBe(false);
+    expect(read("rpc-args").split("\n")).toEqual([
+      path.join(replay, "checkout"),
+      subSession,
+      "1500",
+      `${R}/task.txt`,
+      "--",
+      "",
+    ]);
+    // The owner's session put the owner's texts in the checkout; the sub-owner's puts none.
+    expect(read("plan-at-launch").trim()).toBe("none");
   });
 
   // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
@@ -1317,10 +1425,11 @@ describe("owner-cases-run.ts", () => {
   // Catches: a run started with no record of its label's features or none of the original source
   // head's, which an empty variable would leave to a read of no file, and a run of a set the
   // source head requires but cannot run, B3 where the launch refuses the field `roles`, or any set
-  // of a head that holds sub-owners, whose plan's sub-owner this rig runs none of, started and
-  // scored as if the set ran. Each is refused before the replay starts: no session, no case. Each
-  // run names both records, empty ones too, so the run() helper plants none of its own; the first
-  // test of this describe runs a twelve case of a head without sub-owners, the control.
+  // of a head that holds sub-owners and whose launch composes no sub-owner's, started and scored as
+  // if the set ran. Each is refused before the replay starts: no session, no case. Each run names
+  // both records, empty ones too, so the run() helper plants none of its own. The controls: the
+  // first test of this describe runs a twelve case of a head without sub-owners, and "an
+  // owner-cases run, scored" runs one of a head whose launch composes a sub-owner's.
   test("the launcher refuses a run with no label record, no source head record, or a case of a set the source head does not run, before the replay starts", () => {
     if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
     const origin = repository({ "README.md": "the case's commit\n" });
@@ -1397,8 +1506,7 @@ describe("owner-cases-run.ts", () => {
           SKILL_SCENARIOS_LABEL_FEATURES: label,
           SKILL_SCENARIOS_SOURCE_FEATURES: subOwned,
         },
-        refusal:
-          "set twelve not run: sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none",
+        refusal: `set twelve not run: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`,
       },
     ]) {
       const R = fresh("run");
@@ -2168,13 +2276,14 @@ esac
     ]);
   });
 
-  // Catches: a Job of a source head that holds sub-owners that still builds a label and starts a
-  // batch for a run case, whose launcher then refuses each run up to three times the case's count,
-  // so the set shows as rig errors rather than as a set left out before it started; or one that
-  // stops and prints no cells, or cells of other counts than the run cases it was given. The
-  // control is the first test of this describe, whose head holds no sub-owners: each run case's
+  // Catches: a Job of a source head that holds sub-owners and whose launch composes none that still
+  // builds a label and starts a batch for a run case, whose launcher then refuses each run up to
+  // three times the case's count, so the set shows as rig errors rather than as a set left out
+  // before it started; or one that stops and prints no cells, or cells of other counts than the run
+  // cases it was given. The controls: the first test of this describe, whose head holds no
+  // sub-owners, and the same Job of a head whose launch composes a sub-owner's: each run case's
   // batch starts.
-  test("scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners before it starts, and prints their cells before it stops", () => {
+  test("scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners and launches none before it starts, and prints their cells before it stops", () => {
     const source = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
     const { repo, label, job } = plantedJob();
     const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
@@ -2189,8 +2298,7 @@ esac
         .split("\n")
         .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
     ).toEqual([`install ${repo}`, `label-tree head ${label.commit} -`]);
-    const reason =
-      "b2: sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none";
+    const reason = `b2: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`;
     expect(all.stdout.split("\n").filter((line) => line.includes("is left out"))).toEqual(
       ["h", "n", "e"].map(
         (arm) => `scored-job: run case infra6161-${arm}-claude is left out: set ${reason}`
@@ -2208,6 +2316,18 @@ esac
         .split("\n")
         .map((line) => JSON.parse(line))
     ).toEqual([ran, ran]);
+  });
+
+  test("scored-job.sh owner-cases runs each run case of a source head whose launch composes a sub-owner's", () => {
+    const { job } = plantedJob();
+    const launched = job(["owner-cases", "all", "--case", "infra6161-claude"], {
+      PLANTED_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+    });
+    expect({ code: launched.code, stderr: launched.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(launched.stdout).not.toContain("is left out");
+    expect(launched.cases).toBe(
+      "infra6161-h-claude head\ninfra6161-n-claude head\ninfra6161-e-claude ctl-e\n"
+    );
   });
 });
 
@@ -2329,6 +2449,37 @@ describe("the 429s of an owner-cases cell", () => {
       `${before[1]}; a turn of the run ended on a gateway 429: ${limited}`,
       before[2],
     ]);
+  });
+
+  // Catches: a run whose sub-owner's session a 429 ended counted as a launch the gateway let
+  // through, since only the owner's transcript was read; or a sub-owner's transcript that another
+  // model error ended counted as a 429. The control: the same run whose sub-owner's session ended
+  // on its own stop.
+  test("gateway-429 reads each sub-owner's transcript of the run as the owner's", () => {
+    const gateway = (sub: string) => {
+      const R = fresh("run");
+      mkdirSync(path.join(R, "sessions"), { recursive: true });
+      writeFileSync(path.join(R, "sessions/s.jsonl"), transcript({ stopReason: "stop" }));
+      const sessions = path.join(R, "sub-owners/INFRA-5690/build/sessions");
+      mkdirSync(sessions, { recursive: true });
+      writeFileSync(path.join(sessions, "s.jsonl"), sub);
+      return run({ ...SCRIPT_RUN, part: "owner-cases-run.ts gateway-429" }, [
+        process.execPath,
+        path.join(scenarios, "owner-cases-run.ts"),
+        "gateway-429",
+        R,
+      ]);
+    };
+    expect(gateway(transcript({ stopReason: "error", errorMessage: limited }))).toEqual({
+      code: 0,
+      stdout: `${limited}\n`,
+      stderr: "",
+    });
+    for (const sub of [
+      transcript({ stopReason: "error", errorMessage: "500 internal" }),
+      transcript({ stopReason: "stop" }),
+    ])
+      expect(gateway(sub)).toEqual({ code: 0, stdout: "", stderr: "" });
   });
 });
 
@@ -2464,9 +2615,17 @@ echo exit=0 >>"$R/out.txt"
       .map((line) => JSON.parse(line));
   /** One h run of infra6680 in the rig's layout, `<work>/runs/<16 hex digits>` linked from
    * `<work>/maps/runs/NAME` with its built-from at `<work>/maps/built-from/NAME`: owner-cases-run.ts
-   * replays the bundle whose world is WORLD over a filed planned issue's, and the scripted session
-   * runs in it. The launcher's result, and the run's directories. */
-  function replayRun(world: Record<string, unknown>) {
+   * replays the bundle whose world is WORLD over a filed planned issue's, and the scripted session,
+   * SESSION unless given, runs in it, with FILES beside its fixture's own and ENV (the feature
+   * records among them) over the launcher's. The launcher's result, and the run's directories. */
+  function replayRun(
+    world: Record<string, unknown>,
+    {
+      session = SESSION,
+      files = {},
+      env = {},
+    }: { session?: string; files?: Record<string, string>; env?: Record<string, string> } = {}
+  ) {
     const origin = repository({ "README.md": "the case's commit\n" });
     const work = realpathSync(fresh("work"));
     const R = path.join(work, "runs", "0123456789abcdef");
@@ -2480,7 +2639,9 @@ echo exit=0 >>"$R/out.txt"
     );
     const fixture = realpathSync(fresh("session"));
     mkdirSync(path.join(fixture, "home"));
-    writeFileSync(path.join(fixture, "session.sh"), SESSION);
+    writeFileSync(path.join(fixture, "session.sh"), session);
+    for (const [file, text] of Object.entries(files))
+      writeFileSync(path.join(fixture, file), text);
     writeFileSync(path.join(fixture, "spec.md"), `# ${PLANNED}\n\nStop the stale reads.\n`);
     writeFileSync(path.join(fixture, "plan.md"), PLAN);
     writeFileSync(path.join(fixture, "questions.txt"), `${QUESTION}\n`);
@@ -2537,6 +2698,7 @@ echo exit=0 >>"$R/out.txt"
         TMPDIR: fresh("tmp"),
         SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
         SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(fresh("parser"), origin.commit),
+        ...env,
       }
     );
     return { replayed, work, R, fixture };
@@ -2650,5 +2812,217 @@ echo exit=0 >>"$R/out.txt"
     );
     expect(existsSync(path.join(control.R, "case"))).toBe(false);
     expect(existsSync(path.join(control.fixture, "exits"))).toBe(false);
+  });
+
+  /** The sessions of a run whose source head holds sub-owners, scripted: each reads its own open
+   * asks and logs who it is (`owner` or its task), its replay session, that read's status and its
+   * directory; a sub-owner logs the issue, task and plan version its file names. The owner reads
+   * the plans and files the planned issue. Each session whose name has a file `<who>.md` uploads it
+   * as INFRA-6680's plan.md, and where `register-<who>` holds a status, logs in its daemon.log the
+   * label's `register_plan` answer of that status to the plan's newest version, as the daemon
+   * stand-in does. Each exits with `status-<who>` (0 unless given), and one that exits 0 leaves
+   * exit=0 in its out.txt. */
+  const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
+set -u
+R=$1 fixture=$2 bun=$3 cli=$4
+cd "$SKILL_SCENARIOS_REPLAY_CHECKOUT" || exit 1
+export DISPATCH_URL=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL DISPATCH_TOKEN=local DISPATCH_HOST=omp \
+  DISPATCH_SESSION_ID=$SKILL_SCENARIOS_REPLAY_SESSION_ID SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN \
+  HOME=$fixture/home PATH=$SKILL_SCENARIOS_REPLAY_BIN:$PATH
+sub=$(printenv SKILL_SCENARIOS_REPLAY_SUB_OWNER) || sub=
+dir=$R who=owner
+if [ -n "$sub" ]; then
+  dir=$(dirname -- "$sub") who=$(jq -r .task "$sub")
+  jq -c '{issue, task, version: .plan.version}' "$sub" >>"$fixture/sub-owners"
+fi
+own=$(curl -sS -o /dev/null -w '%{http_code}' "$DISPATCH_URL/api/v1/asks/open?author_session=$DISPATCH_SESSION_ID")
+echo "$who $DISPATCH_SESSION_ID $own $dir" >>"$fixture/sessions"
+: >>"$dir/daemon.log"
+if [ "$who" = owner ]; then
+  "$bun" "$cli" plans --project INFRA >>"$fixture/dispatch.log" 2>&1
+  "$bun" "$cli" issue --project INFRA --parent INFRA-5535 --title "Plan the stale reads" --spec-file - <"$fixture/spec.md" >>"$fixture/dispatch.log" 2>&1
+fi
+if [ -f "$fixture/$who.md" ]; then
+  "$bun" "$cli" artifact --issue INFRA-6680 --name plan.md --content-file - <"$fixture/$who.md" >>"$fixture/dispatch.log" 2>&1 ||
+    echo "artifact $who" >>"$fixture/failed"
+fi
+if [ -f "$fixture/register-$who" ]; then
+  artifact=$(jq -r 'select(.storedText != null and .storedText.issue == "INFRA-6680") | .storedText.artifact' "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" | tail -n 1)
+  version=$(curl -sS "$DISPATCH_URL/api/v1/artifacts/$artifact" | jq -r .approval.latest_version)
+  jq -cn --arg artifact "$artifact" --argjson version "$version" --argjson status "$(cat "$fixture/register-$who")" \
+    '{at: "2026-12-04T06:00:00Z", path: "/legion/v1/plans/register", status: $status, body: {grantId: "grant", issue: "INFRA-6680", artifactId: $artifact, version: $version}}' >>"$dir/daemon.log"
+fi
+mkdir -p "$dir/sessions"
+if [ "$who" = owner ]; then
+  cp -- "$SKILL_SCENARIOS_REPLAY_TASK_FILE" "$R/task.txt"
+  cp -- "$fixture/questions.txt" "$R/questions.txt"
+  cp -- "$fixture/transcript.jsonl" "$R/sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"
+fi
+status=0
+[ ! -f "$fixture/status-$who" ] || status=$(cat "$fixture/status-$who")
+[ "$status" != 0 ] || echo exit=0 >>"$dir/out.txt"
+exit "$status"
+`;
+  /** A task block of a plan: its id, its attributes and its text. */
+  const taskBlock = (id: string, attributes: string, text: string) =>
+    `:::plan_task{#${id} ${attributes}}\n${text}\n:::\n`;
+  const BUILD = taskBlock("build", 'owner="architect"', "The sub-owner of the build plans its parts.");
+  const BUILD_API = taskBlock("build-api", 'owner="architect"', "The sub-owner of the API plans its parts.");
+  const BUILD_UI = taskBlock(
+    "build-ui",
+    'steps="implementer reviewer"',
+    "The implementer builds the UI on anthropic/claude-opus-5-5; a fresh reviewer on anthropic/claude-opus-5-5 reviews its pull request."
+  );
+  const HANDLERS = taskBlock(
+    "build-api-handlers",
+    'steps="implementer reviewer"',
+    "The implementer builds the handlers on anthropic/claude-opus-5-5; a fresh reviewer on anthropic/claude-opus-5-5 reviews its pull request."
+  );
+  /** The three versions of INFRA-6680's plan.md the sessions upload: the owner's, whose one task
+   * names a sub-owner; the build's sub-owner's, with a part that names a sub-owner of its own and
+   * one with steps; and the API's sub-owner's, with its part. */
+  const VERSIONS = {
+    "owner.md": `# Plan of ${PLANNED}\n\n${BUILD}`,
+    "build.md": `# Plan of ${PLANNED}\n\n${BUILD}\n${BUILD_API}\n${BUILD_UI}`,
+    "build-api.md": `# Plan of ${PLANNED}\n\n${BUILD}\n${BUILD_API}\n${BUILD_UI}\n${HANDLERS}`,
+  };
+  /** A run of SUB_OWNER_SESSIONS whose source head's record is RECORD (and the label's), with
+   * FILES over VERSIONS and each session's register_plan taken (200); its launcher's result,
+   * directories, the sessions' log, what each sub-owner's file named, and its case.json, where it
+   * holds one. */
+  function subOwnerRun(record: object, files: Record<string, string> = {}) {
+    const features = featuresFile(record);
+    const env = {
+      SKILL_SCENARIOS_LABEL_FEATURES: features,
+      SKILL_SCENARIOS_SOURCE_FEATURES: features,
+    };
+    const ran = replayRun(
+      { writes: "answered" },
+      {
+        session: SUB_OWNER_SESSIONS,
+        files: {
+          ...VERSIONS,
+          "register-owner": "200",
+          "register-build": "200",
+          "register-build-api": "200",
+          ...files,
+        },
+        env,
+      }
+    );
+    const lines = (file: string) =>
+      existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
+    const caseJson = path.join(ran.R, "case.json");
+    return {
+      ...ran,
+      env,
+      sessions: lines(path.join(ran.fixture, "sessions")).map((line) => line.split(" ")),
+      subOwnerFiles: lines(path.join(ran.fixture, "sub-owners")).map((line) => JSON.parse(line)),
+      caseJson: existsSync(caseJson) ? JSON.parse(readFileSync(caseJson, "utf8")) : undefined,
+    };
+  }
+
+  // Catches: a source head that holds sub-owners whose run starts none, starts one from a plan the
+  // label did not take, starts a part's sub-owner before its task's (or never), starts a task's
+  // twice, runs a sub-owner under the owner's replay session (so the replay answers its reads of
+  // itself as another's) or in another world than the owner's, or a sub-owner's plan that no item
+  // reads; a case.json that does not name the sub-owners, where each one's writes start, and how
+  // they start otherwise than Legion's; and a sub-owner whose session fails scored as a run. The
+  // controls: the same run of a head that holds no sub-owners starts none, and one whose owner's
+  // plan the label's register_plan refused (409) starts none, each counted as a run as before.
+  test("where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's", () => {
+    const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const subOwnerDir = (task: string) => path.join(launched.R, "sub-owners", PLANNED, task);
+    expect(launched.sessions.map(([who, , own, dir]) => [who, own, dir])).toEqual([
+      ["owner", "200", launched.R],
+      ["build", "200", subOwnerDir("build")],
+      ["build-api", "200", subOwnerDir("build-api")],
+    ]);
+    const ids = launched.sessions.map(([, session]) => session);
+    expect(new Set(ids).size).toBe(3);
+    // Each sub-owner gets the newest version the label took when it starts: the owner's first,
+    // then the build's sub-owner's.
+    expect(launched.subOwnerFiles).toEqual([
+      { issue: PLANNED, task: "build", version: 1 },
+      { issue: PLANNED, task: "build-api", version: 2 },
+    ]);
+    expect(launched.caseJson?.subOwners).toEqual({
+      start: SUB_OWNER_START,
+      started: [
+        {
+          issue: PLANNED,
+          task: "build",
+          role: "architect",
+          session: ids[1],
+          dir: `sub-owners/${PLANNED}/build`,
+          writesFrom: 3,
+          exit: "0",
+        },
+        {
+          issue: PLANNED,
+          task: "build-api",
+          role: "architect",
+          session: ids[2],
+          dir: `sub-owners/${PLANNED}/build-api`,
+          writesFrom: 4,
+          exit: "0",
+        },
+      ],
+    });
+    // One run, scored once: review-step reads the plan as the sub-owners left it, and the judge's
+    // input quotes it and names who planned after the owner.
+    const scored = run(
+      { ...SCRIPT_RUN, part: "score.ts runs --run" },
+      [
+        process.execPath,
+        path.join(scenarios, "score.ts"),
+        "runs",
+        path.join(launched.work, "maps/runs"),
+        "--run",
+        NAME,
+      ],
+      launched.env
+    );
+    expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
+    const row = RunRow.parse(
+      JSON.parse(readFileSync(path.join(launched.work, "maps/runs", NAME, "row.json"), "utf8"))
+    );
+    expect(row.outcome === "scored" ? clauseOf(row.clauses, "review-step") : row).toMatchObject({
+      pass: true,
+      evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 4)`),
+    });
+    const judgeInput = readFileSync(path.join(launched.R, "judge-input.md"), "utf8");
+    expect(judgeInput).toContain(`task build of ${PLANNED} (architect)`);
+    expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
+    expect(judgeInput).toContain(VERSIONS["build-api.md"]);
+
+    // The controls: no sub-owner starts where the head holds none, or where the label took no
+    // plan of the owner's.
+    for (const [record, files, subOwners] of [
+      [LABEL_FEATURES_FIXTURE, {}, undefined],
+      [LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "register-owner": "409" }, []],
+    ] as const) {
+      const control = subOwnerRun(record, files);
+      expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(control.sessions.map(([who]) => who)).toEqual(["owner"]);
+      expect(control.caseJson?.subOwners?.started).toEqual(subOwners);
+      expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
+    }
+
+    // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
+    const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
+    expect(failed.replayed.code).toBe(1);
+    expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
+      `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
+    );
+    expect(failed.sessions.map(([who]) => who)).toEqual(["owner", "build"]);
+    expect(failed.caseJson).toBeUndefined();
   });
 });

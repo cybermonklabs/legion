@@ -117,6 +117,7 @@ import { type ZodSafeParseResult, z } from "zod";
 import pkg from "../../package.json";
 import { DAEMON_MODULE, runDaemonPane } from "./daemon-pane";
 import { badRequestPath, goPathSegments } from "./go-request-path";
+import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
   PlanAnswer,
   PlanRequest,
@@ -435,33 +436,6 @@ function resolveGrant(grantId: string): Response | undefined {
   return undefined;
 }
 
-/** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as the stand-in
- * reads it: the issue the document is on, null for a document on no issue, and its latest
- * version. */
-const DispatchDocument = z.object({
-  issue_key: z.string().nullable(),
-  approval: z.object({ latest_version: z.number().int().positive() }),
-});
-
-/** What Dispatch's version read answers (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`):
- * the version's markdown, its number, and each typed block's byte range in that markdown and its
- * attributes. A Dispatch that predates the blocks answers no `blocks`. */
-const DispatchVersion = z.object({
-  markdown: z.string(),
-  number: z.number().int(),
-  blocks: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        type: z.string().min(1),
-        from: z.number().int(),
-        to: z.number().int(),
-        attributes: z.array(z.object({ name: z.string().min(1), value: z.string() })).nullish(),
-      })
-    )
-    .nullish(),
-});
-
 /** One read of the run's Dispatch with its bearer, if it has one, parsed with `schema`, or the 502
  * naming what Dispatch answered, and whether Dispatch answered that it has no such thing (404). */
 async function dispatchRead<T>(
@@ -501,40 +475,6 @@ async function dispatchRead<T>(
     };
   }
   return { data: parsed.data };
-}
-
-/** The blocks of one version as the label's Dispatch client cuts them (`PlanDocument`): each
- * block's text is its body, the bytes of its range without its opening line and its closing
- * fence. */
-function cutBlocks(
-  version: z.infer<typeof DispatchVersion>,
-  asked: number
-): { readonly blocks: PlanRequest["blocks"] } | { readonly error: string } {
-  if (version.number !== asked) return { error: `Dispatch answered version ${version.number}` };
-  if (version.blocks == null) return { error: "Dispatch answered the version without its blocks" };
-  const markdown = Buffer.from(version.markdown, "utf8");
-  const blocks: PlanRequest["blocks"] = [];
-  for (const block of version.blocks) {
-    if (block.from < 0 || block.to < block.from || block.to > markdown.length) {
-      return {
-        error: `block ${block.id} spans ${block.from} to ${block.to} of ${markdown.length} bytes`,
-      };
-    }
-    const rendering = markdown.subarray(block.from, block.to).toString("utf8");
-    const opening = rendering.indexOf("\n");
-    const rest = rendering.slice(opening + 1);
-    const closing = rest.lastIndexOf("\n");
-    if (opening < 0 || closing < 0) return { error: `block ${block.id} is no fenced block` };
-    blocks.push({
-      id: block.id,
-      type: block.type,
-      attributes: Object.fromEntries(
-        (block.attributes ?? []).map((attribute) => [attribute.name, attribute.value])
-      ),
-      text: rest.slice(0, closing),
-    });
-  }
-  return { blocks };
 }
 
 /** `register_plan`'s answer: the version from the run's Dispatch, given to the label's own route

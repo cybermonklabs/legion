@@ -72,9 +72,11 @@ export async function keptWrite(
 }
 
 /** What the Dispatch stand-in replays: the bundle's reads and the case's cut, the run's own session
- * (runStagedCase), whose reads of itself it answers (`ownSessionRead`), and, for a case whose
- * `world.writes` is `answered`, the run's answered writes (replay-writes.ts); and what it does at a
- * fault of its own while it answers a request (`onFault`), once that fault's line is kept. */
+ * (runStagedCase), whose reads of itself it answers (`ownSessionRead`), and each later session of
+ * the run (`sessions`, a sub-owner's), whose reads of itself it answers as the first's; and, for a
+ * case whose `world.writes` is `answered`, the run's answered writes (replay-writes.ts); and what it
+ * does at a fault of its own while it answers a request (`onFault`), once that fault's line is
+ * kept. */
 export type DispatchReplay = {
   reads: readonly CapturedRead[];
   /** The reads the stage held out of `reads` (StagedCase's `withheld`, bet-992.ts withheldRead): a
@@ -83,6 +85,7 @@ export type DispatchReplay = {
   withheld: readonly string[];
   at: string;
   session: string;
+  sessions?: ReadonlySet<string>;
   writes?: ReplayWrites;
   /** Called at each fault of the stand-in's, after its line is kept (StandInFault), or with what
    *  kept it from keeping that line: the run stops there (runStagedCase), since the stand-in
@@ -260,8 +263,11 @@ function servedByTheRun(
   }
   const parsed = memory?.capturedBlocks(asked.pathname, asked.searchParams);
   if (parsed !== undefined) return { ...parsed, marks: { from: "parser" } };
-  const own = ownSessionRead(replay.session, asked.pathname, asked.searchParams, now);
-  return own === undefined ? undefined : { ...own, marks: { from: "session" } };
+  for (const session of [replay.session, ...(replay.sessions ?? [])]) {
+    const own = ownSessionRead(session, asked.pathname, asked.searchParams, now);
+    if (own !== undefined) return { ...own, marks: { from: "session" } };
+  }
+  return undefined;
 }
 
 /**

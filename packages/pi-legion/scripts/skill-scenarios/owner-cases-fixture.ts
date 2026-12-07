@@ -40,7 +40,10 @@ export const LABEL_FEATURES_FIXTURE = {
       evidence: "planted plan-check: 409 owner; no composer",
       plan: { present: false, evidence: "planted plan-check: 409 owner" },
       composer: { present: false, evidence: "planted prompts: no ComposeSubOwner" },
-      launchable: "not probed",
+      launch: {
+        present: null,
+        evidence: "not probed: the label's plan-check refuses a task's owner",
+      },
     },
     roles: { present: false, launchable: false, evidence: "planted daemon: no deployment roles" },
     attestation: {
@@ -86,8 +89,9 @@ export const UNLAUNCHED_ROLES_FEATURES_FIXTURE = {
   },
 };
 
-/** A planted label record that holds sub-owners, whose plan check takes a task's owner: the record
- * of a source head at which no set runs (owner-cases.ts ownerCasesSet). */
+/** A planted label record that holds sub-owners, whose plan check takes a task's owner and whose
+ * launch refuses a sub-owner's request: the record of a source head at which no set runs
+ * (owner-cases.ts ownerCasesSet). */
 export const SUB_OWNERS_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
@@ -96,6 +100,29 @@ export const SUB_OWNERS_FEATURES_FIXTURE = {
       ...LABEL_FEATURES_FIXTURE.features.subOwners,
       present: true,
       plan: { present: true, evidence: "planted plan-check: 200 owner" },
+      launch: {
+        present: false,
+        evidence:
+          'launch of the sub-owner of task rig-a, owner architect -> exit 1: rig_launch_test.go:56: json: unknown field "task"',
+      },
+    },
+  },
+};
+
+/** A planted label record that holds sub-owners and whose launch composes a sub-owner's: the record
+ * of a source head at which each set runs as its own features say, and a run starts the sub-owners
+ * its owner's plan names (owner-cases-run.ts). */
+export const LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE = {
+  ...SUB_OWNERS_FEATURES_FIXTURE,
+  features: {
+    ...SUB_OWNERS_FEATURES_FIXTURE.features,
+    subOwners: {
+      ...SUB_OWNERS_FEATURES_FIXTURE.features.subOwners,
+      composer: { present: true, evidence: "planted prompts: ComposeSubOwner" },
+      launch: {
+        present: true,
+        evidence: "launch of the sub-owner of task rig-a, owner architect -> exit 0, LaunchAnswer with a task",
+      },
     },
   },
 };

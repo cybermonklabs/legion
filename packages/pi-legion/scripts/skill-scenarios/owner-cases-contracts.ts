@@ -137,16 +137,68 @@ export function rolesAndFactFaults(
   };
 }
 
+/** A task's id in the task form (`steprecord.TaskIDHolds`: lowercase letters, digits and hyphens,
+ * a letter or a digit first, at most 64 bytes). */
+export const taskId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+
 /** An issue that a case of split turns into a task of the owner's plan (split-world.ts): the issue,
- * its status at the turn's start, and the id of the task it became, in the task form
- * (`steprecord.TaskIDHolds`: lowercase letters, digits and hyphens, a letter or a digit first, at
- * most 64 bytes). */
+ * its status at the turn's start, and the id of the task it became (taskId). */
 export const TurnedTask = z.strictObject({
   issue: issueKey,
   status: nonEmpty,
-  task: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+  task: taskId,
 });
 export type TurnedTask = z.infer<typeof TurnedTask>;
+
+/** The one way a run's sub-owners start otherwise than Legion's, which `case.json` names. */
+export const SUB_OWNER_START =
+  "the rig starts each sub-owner once the session above it ends, where Legion starts one when its task can start";
+
+/** One sub-owner a run started (owner-cases-run.ts): the planned issue whose plan holds its task,
+ * the task, the role its block's `owner` names, the replay session it ran under, its directory
+ * under the run's (`sub-owners/<issue>/<task>`), the first line of `case/dispatch-writes.jsonl`
+ * that its session could write (each session of a run writes after the one before it ends), and
+ * how its session ended, its out.txt's last line (`exit=0` or `exit=bound`). */
+export const SubOwnerStart = z
+  .strictObject({
+    issue: issueKey,
+    task: taskId,
+    role: nonEmpty,
+    session: z.uuid(),
+    dir: nonEmpty,
+    writesFrom: z.number().int().positive(),
+    exit: z.enum(["0", "bound"]),
+  })
+  .refine((start) => start.dir === `sub-owners/${start.issue}/${start.task}`, {
+    path: ["dir"],
+    message: "a sub-owner's directory is sub-owners/<issue>/<task>",
+  });
+export type SubOwnerStart = z.infer<typeof SubOwnerStart>;
+
+/** What `case.json` names of a run's sub-owners, where the original source head holds sub-owners:
+ * the one way they start otherwise than Legion's (SUB_OWNER_START), and each sub-owner the run
+ * started, in the order it started them, each task once. */
+export const SubOwners = z
+  .strictObject({
+    start: z.literal(SUB_OWNER_START),
+    started: z.array(SubOwnerStart),
+  })
+  .superRefine(({ started }, context) => {
+    const tasks = started.map((start) => `${start.issue} ${start.task}`);
+    if (new Set(tasks).size !== tasks.length)
+      context.addIssue({
+        code: "custom",
+        path: ["started"],
+        message: "a task's sub-owner started twice",
+      });
+    if (started.some((start, at) => at > 0 && start.writesFrom < (started[at - 1]?.writesFrom ?? 0)))
+      context.addIssue({
+        code: "custom",
+        path: ["started"],
+        message: "each sub-owner's writes start where the one before it started or later",
+      });
+  });
+export type SubOwners = z.infer<typeof SubOwners>;
 
 /** `case.json` of an owner-cases run, which its launcher writes: the case's name (`id`), its first
  * planned issue, its kind and set, the run's arm and family, the turn's start (`at`), the commit
@@ -159,9 +211,11 @@ export type TurnedTask = z.infer<typeof TurnedTask>;
  * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
  * label-features-contracts.ts RunFeatures), the one fact the rebuilt case changed
  * (`world.fact`), null for a case that changed none, the roles the deployment defines beyond
- * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact, and
+ * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact,
  * each issue the fact of a case of split turned into a task (`tasks`, TurnedTask, empty where it
- * turned none), which a case of split alone gives and must give, with its fact. */
+ * turned none), which a case of split alone gives and must give, with its fact, and the run's
+ * sub-owners (SubOwners), which a run names exactly where the original source head holds
+ * sub-owners. */
 export const OwnerCasesRun = z
   .strictObject({
     id: nonEmpty,
@@ -177,6 +231,7 @@ export const OwnerCasesRun = z
     fact: nonEmpty.nullable(),
     roles: DeploymentRoles.optional(),
     tasks: z.array(TurnedTask).optional(),
+    subOwners: SubOwners.optional(),
   })
   .superRefine((run, context) => {
     const faults = rolesAndFactFaults(run.set, {
@@ -205,6 +260,14 @@ export const OwnerCasesRun = z
           run.set === "split"
             ? "a run of a case of split names the issues its fact turned into tasks and the fact"
             : `a run of a case of ${run.set} names no issue turned into a task`,
+      });
+    if ((run.subOwners !== undefined) !== run.sourceFeatures.features.subOwners.present)
+      context.addIssue({
+        code: "custom",
+        path: ["subOwners"],
+        message: run.sourceFeatures.features.subOwners.present
+          ? "a run whose original source head holds sub-owners names the sub-owners it started"
+          : "a run whose original source head holds no sub-owners names none",
       });
   });
 export type OwnerCasesRun = z.infer<typeof OwnerCasesRun>;

@@ -653,7 +653,9 @@ export function keptParsers(directory: string): CaseParser {
  * its own scratch, outside the run's record, that holds it and goes with the scratch. The run's
  * session is a fresh lowercase UUID, the form Oh My Pi's `--session-id` takes, which the launcher
  * gets in `SKILL_REBUILD_SESSION_ID` to start its agent under: the Dispatch stand-in answers that
- * session's reads of itself (dispatch-replay.ts). The launcher's cwd, the case's checkout, is
+ * session's reads of itself (dispatch-replay.ts). `launch`'s fourth argument makes one more such
+ * session for a later agent of the run (a sub-owner's, owner-cases-run.ts), whose reads of itself
+ * the stand-in answers as the first's. The launcher's cwd, the case's checkout, is
  * refused where it or a directory above it holds a `.omp` (`ompAncestor`). A case whose writes are
  * answered has its Dispatch parser built from the commit its block schema is staged from: the one
  * production Dispatch served at the case's time where the case's world names it (`world.served`),
@@ -677,7 +679,12 @@ export async function runStagedCase(
   bundle: string,
   directory: string,
   env: Environment,
-  launch: (cwd: string, env: Environment, signal: AbortSignal) => Promise<void>,
+  launch: (
+    cwd: string,
+    env: Environment,
+    signal: AbortSignal,
+    newSession: () => string
+  ) => Promise<void>,
   {
     checkout = checkoutPublic,
     parse = keptParsers(KEPT_PARSERS),
@@ -751,6 +758,8 @@ export async function runStagedCase(
     await mkdir(home);
     await mkdir(bin);
     const session = randomUUID();
+    // Each later session of the run (`launch`'s newSession), answered as the first.
+    const sessions = new Set<string>();
     // The stand-in's first fault ends the owner's session at once, and the run with it.
     const stop = new AbortController();
     const faults: StandInFault[] = [];
@@ -765,6 +774,7 @@ export async function runStagedCase(
         withheld: staged.withheld,
         at: staged.at,
         session,
+        sessions,
         ...(parser === undefined
           ? {}
           : { writes: new ReplayWrites(reads, { at: staged.at, filed, spareKeys }, parser) }),
@@ -819,7 +829,12 @@ export async function runStagedCase(
         SKILL_REBUILD_SESSION_ID: session,
         ...(staged.world.task === "stored" ? { SKILL_REBUILD_TASK_FILE: taskFile } : {}),
       },
-      stop.signal
+      stop.signal,
+      () => {
+        const later = randomUUID();
+        sessions.add(later);
+        return later;
+      }
     );
     // A session the stop ended fails as it may; the stand-in's fault is the run's error.
     await launched.catch((error: unknown) => {

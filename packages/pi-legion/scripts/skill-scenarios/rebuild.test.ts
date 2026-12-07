@@ -2466,7 +2466,12 @@ async function agentDispatch(
  * (`world.served`), in a checkout of its own `caseCheckout` makes, else in the case's checkout at
  * the case's commit. `world` lays its answers over the planning world's (planningDispatch). */
 async function stagePlanningRun(
-  launch: (cwd: string, agent: Environment, requests: readonly string[]) => Promise<void>,
+  launch: (
+    cwd: string,
+    agent: Environment,
+    requests: readonly string[],
+    newSession: () => string
+  ) => Promise<void>,
   {
     capture = captureDispatch,
     input = planningKase,
@@ -2494,7 +2499,7 @@ async function stagePlanningRun(
         stagedObject(objects, object),
         run,
         { PATH: process.env.PATH, ...runEnv },
-        (cwd, agent) => launch(cwd, agent, production.requests),
+        (cwd, agent, _signal, newSession) => launch(cwd, agent, production.requests, newSession),
         {
           checkout: caseCheckout,
           parse: builtByTheRun ? undefined : (_checkout, commit) => parserFor(commit),
@@ -3585,6 +3590,34 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       from: undefined,
     }))
   );
+});
+
+// Catches: a later session of the run (a sub-owner's, owner-cases-run.ts) whose reads of itself
+// the stand-in answers as another session's, uncaptured, so each sub-owner's run meets an
+// uncaptured read; or a later session that is the run's first or another's. The control: a
+// session the launcher never made stays uncaptured.
+test("rebuild answers each later session the launcher makes as it answers the run's own", async () => {
+  const route = (who: string) => `/api/v1/asks/open?author_session=${who}`;
+  const statuses: number[] = [];
+  let first = "";
+  let later: string[] = [];
+  const { run } = await stagePlanningRun(async (_cwd, agent, _requests, newSession) => {
+    first = agent.SKILL_REBUILD_SESSION_ID ?? "";
+    later = [newSession(), newSession()];
+    for (const who of [...later, "ses-other"]) {
+      const response = await fetch(`${agent.DISPATCH_URL}${route(who)}`);
+      await response.text();
+      statuses.push(response.status);
+    }
+  });
+  for (const who of later)
+    expect(who).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(new Set([first, ...later]).size).toBe(3);
+  expect(statuses).toEqual([200, 200, 404]);
+  const rows = (await readRows(run)).map((row) => DispatchReadLine.parse(row));
+  expect(
+    later.map((who) => rows.filter((row) => row.path === route(who)).map((row) => row.from))
+  ).toEqual([["session"], ["session"]]);
 });
 
 /** A planning case that opts into the credentials scan (`world.scan`). */

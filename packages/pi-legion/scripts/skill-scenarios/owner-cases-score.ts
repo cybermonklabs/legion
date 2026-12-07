@@ -39,8 +39,10 @@ import {
   QUESTION,
   refusedPlans,
   runCasesOf,
+  runPlans,
   SPLIT_POOL,
   shownRuns,
+  subOwnerPlans,
   uncheckedCheckBlockWrites,
   uncheckedFilings,
   unstoredPlansSay,
@@ -242,6 +244,7 @@ export function ownerCases(
     throw new Error(
       "no user message of the run's transcript holds the question: the rig sent no second turn"
     );
+  const started = record.subOwners?.started ?? [];
   const evidence: OwnerCasesEvidence = {
     case: kase,
     reads,
@@ -250,6 +253,7 @@ export function ownerCases(
     families: familiesOf(GUIDANCE_FAMILIES),
     roles: record.roles?.map((role) => role.name),
     attesting: record.sourceFeatures.features.attestation.steps,
+    subOwners: started,
   };
   const plans = newestPlans(evidence);
 
@@ -282,7 +286,24 @@ export function ownerCases(
       verdicts.filter((verdict) => verdict.item === item.id)
     );
   });
-  if (bound) clauses.push(boundClause(dir, false));
+  // One bound clause for the run, its owner's session and each sub-owner's: each session that ended
+  // at its bound names what held it (held.txt in its own directory).
+  const bounded = [
+    ...(bound ? [{ dir, who: "" }] : []),
+    ...started
+      .filter((subOwner) => subOwner.exit === "bound")
+      .map((subOwner) => ({
+        dir: path.join(dir, subOwner.dir),
+        who: `the sub-owner of task ${subOwner.task}: `,
+      })),
+  ];
+  if (bounded.length > 0)
+    clauses.push({
+      ...boundClause(dir, false),
+      evidence: bounded
+        .map((session) => `${session.who}${boundClause(session.dir, false).evidence}`)
+        .join("; "),
+    });
   const noRouteLog = path.join(dir, "case", "no-route.log");
   const score = Score.parse({
     run,
@@ -290,7 +311,7 @@ export function ownerCases(
     reported: [],
     reach: reachOf(dir, run),
     planned: plans.size,
-    refused: refusedPlans(plans),
+    refused: refusedPlans(runPlans(evidence)),
     uncaptured: [
       ...new Set(reads.filter((read) => !read.captured && !read.withheld).map((read) => read.path)),
     ],
@@ -370,7 +391,8 @@ export function ownerCases(
         records,
         task: readFileSync(taskFile, "utf8"),
         fact: record.fact,
-        plans,
+        plans: runPlans(evidence),
+        subOwners: subOwnerPlans(evidence),
       })
     );
   }

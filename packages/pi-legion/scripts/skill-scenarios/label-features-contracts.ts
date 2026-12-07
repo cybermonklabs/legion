@@ -14,12 +14,20 @@ export const Features = z.strictObject({
     // not probed.
     needs: z.strictObject({ present: z.boolean().nullable(), evidence: nonEmpty }),
   }),
-  subOwners: z.strictObject({
-    ...Feature.shape,
-    plan: Feature,
-    composer: Feature,
-    launchable: z.literal("not probed"),
-  }),
+  // launch: whether the label's own launch entry composes a sub-owner's launch (label-features.ts
+  // subOwnerLaunch); null means that the plan-check refused a task's owner (plan.present false), so
+  // no launch was probed.
+  subOwners: z
+    .strictObject({
+      ...Feature.shape,
+      plan: Feature,
+      composer: Feature,
+      launch: z.strictObject({ present: z.boolean().nullable(), evidence: nonEmpty }),
+    })
+    .refine((subOwners) => (subOwners.launch.present === null) === !subOwners.plan.present, {
+      path: ["launch"],
+      message: "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
+    }),
   roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
   // stepRoles: the step roles the head's daemon declares (its plan package's builtinRoles), the
   // candidates of the attestation probe; steps: those of them, the implementer left out, whose

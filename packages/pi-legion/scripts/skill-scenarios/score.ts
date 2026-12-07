@@ -3327,8 +3327,10 @@ interface Reach {
   path: string;
   context: string;
 }
-/** One tool call of the run, its own or a subagent's (every transcript under sessions/): its tool,
- * its arguments, and its text by where it sits (transcript.ts RanCall). */
+/** One tool call of the run, its own or a subagent's (every transcript under sessions/), or, in an
+ * owner-cases run, a sub-owner's (every transcript under sub-owners/<issue>/<task>/sessions/, the
+ * sessions it started after its owner's, owner-cases-run.ts): its tool, its arguments, and its
+ * text by where it sits (transcript.ts RanCall). */
 type RunCall = TranscriptCall & RanCall;
 function runCalls(runDir: string, matchCallResults = false): RunCall[] {
   const transcripts = (dir: string): string[] =>
@@ -3350,7 +3352,18 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
           )
         : [];
   const calls: RunCall[] = [];
-  for (const file of transcripts(path.join(runDir, "sessions"))) {
+  const subOwners = path.join(runDir, "sub-owners");
+  const sessionDirs = [
+    path.join(runDir, "sessions"),
+    ...(existsSync(subOwners)
+      ? readdirSync(subOwners).flatMap((issue) =>
+          readdirSync(path.join(subOwners, issue)).map((task) =>
+            path.join(subOwners, issue, task, "sessions")
+          )
+        )
+      : []),
+  ];
+  for (const file of sessionDirs.flatMap(transcripts)) {
     const timing = matchCallResults
       ? new Map<string, { call: RunCall; started: bigint | undefined; resultSeen?: true } | null>()
       : undefined;

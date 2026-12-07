@@ -18,6 +18,7 @@ import {
   keptLabelFeatures,
   labelTree,
   readLabelFeatures,
+  subOwnerPlan,
 } from "./label-features";
 import type { LabelFeatures } from "./label-features-contracts";
 import { ownerCasesSet } from "./owner-cases";
@@ -102,7 +103,11 @@ const planGo = (roles: readonly string[]) =>
  * plan package where `stepRoles` is null), and a test file declares another builtinRoles. Its
  * plan-check takes the attestation probe (attestPlan) of each role of `attests` and refuses every
  * other role's but the implementer's as unattested (UNATTESTED), whichever `on` is: only a composed
- * prompt that names attestation, the one of `on`, has those probes sent. */
+ * prompt that names attestation, the one of `on`, has those probes sent. Its launch refuses a
+ * sub-owner's claim as a field it does not know unless `subOwners` maps roles to prompts; then it
+ * composes the sub-owner of each role the map names with that prompt, and its plan-check takes the
+ * plan of a task that names such a role as its owner (subOwnerPlan) and refuses that of each other
+ * step role. */
 function planted({
   on,
   declaration = on,
@@ -111,6 +116,7 @@ function planted({
   stepRoles = PLAN_ROLES,
   plan,
   attests = ["tester", "reviewer"],
+  subOwners = false,
 }: {
   on: boolean;
   declaration?: boolean;
@@ -119,6 +125,7 @@ function planted({
   stepRoles?: readonly string[] | null;
   plan?: string;
   attests?: readonly string[];
+  subOwners?: false | Record<string, string>;
 }) {
   requireHostTools("go", "bash", "git", "jq");
   const { label, entryDir } = plantLabel(fresh("label"), OWN_CONTRACT);
@@ -180,11 +187,19 @@ function planted({
             request: attestPlan(role),
             answer: attests.includes(role) ? TAKEN : refused([UNATTESTED]),
           })),
+        ...(subOwners === false ? [] : (stepRoles ?? [])).map((role) => ({
+          request: subOwnerPlan(role),
+          answer:
+            subOwners !== false && role in subOwners
+              ? TAKEN
+              : refused([{ task: "rig-a", reason: `task rig-a names the role ${role} as its owner, which this label gives no sub-owner.` }]),
+        })),
       ],
       prompt: on
         ? "The owner must attest each implementation task.\nKeep the plan."
         : "Keep the plan.",
       roles,
+      subOwners,
     })
   );
   // The commit's identity is the fixture's own, as label-texts.test.ts gives it: the git config is
@@ -281,11 +296,100 @@ test("subOwners preserves admission with a missing composer; declarations in com
       present: route,
       plan: { present: route },
       composer: { present: composer },
-      launchable: "not probed",
+      launch: { present: route ? false : null },
     });
     if (route && !composer)
       expect(subOwners.evidence).toContain("incomplete: missing ComposeSubOwner");
   }
+});
+
+/** The owner's attestation sentence of a planted label of `on`. */
+const OWNER_SENTENCE = "The owner must attest each implementation task.";
+/** Each launch request of a sub-owner's claim the planted entry was given: the role its task names
+ * as its owner. */
+const subOwnerLaunches = (entryDir: string) =>
+  requestsSeen(entryDir).flatMap((request) => {
+    const asked = request as {
+      claim?: { role?: string; task?: string };
+      plan?: { blocks: { id: string; attributes: Record<string, string> }[] };
+    };
+    return asked.claim?.role === "sub-owner"
+      ? asked.plan?.blocks
+          .filter((block) => block.id === asked.claim?.task)
+          .map((block) => block.attributes.owner)
+      : [];
+  });
+
+// Catches: a sub-owner's launch recorded without asking the label's own launch, a label that
+// refuses a sub-owner's claim read as one that composes it (or the reverse), a refusal of any
+// other kind read as absence rather than the rig's error, a probe sent where the plan-check
+// refuses a task's owner, and a sub-owner of a role whose plan the label takes that its launch does
+// not compose taken as absent. The control of the first row: the same head whose launch takes no
+// sub-owner's claim records it absent, with the refusal's line.
+test("subOwners.launch reads the label's own launch of a sub-owner's claim, and only where the plan-check takes a task's owner", () => {
+  const composes = planted({
+    on: true,
+    subOwners: { architect: "Write the parts.", tester: "Test the parts." },
+  });
+  const launched = readLabelFeatures(composes.label, composes.env).features.subOwners;
+  expect(launched.launch).toEqual({
+    present: true,
+    evidence: "launch of the sub-owner of task rig-a, owner architect -> exit 0, LaunchAnswer with a task",
+  });
+  // The architect's, then each step role's whose plan the plan-check takes: the tester's alone.
+  expect(subOwnerLaunches(composes.entryDir)).toEqual(["architect", "tester"]);
+
+  const refuses = planted({ on: true });
+  const refused = readLabelFeatures(refuses.label, refuses.env).features.subOwners;
+  expect(refused.launch).toEqual({
+    present: false,
+    evidence:
+      'launch of the sub-owner of task rig-a, owner architect -> exit 1: rig_launch_test.go:56: the launch request: json: unknown field "task"',
+  });
+  expect(refused.evidence).toContain('unknown field "task"');
+
+  const unadmitted = planted({ on: false, subOwners: { architect: "Write the parts." } });
+  expect(readLabelFeatures(unadmitted.label, unadmitted.env).features.subOwners.launch).toEqual({
+    present: null,
+    evidence: "not probed: the label's plan-check refuses a task's owner",
+  });
+  expect(subOwnerLaunches(unadmitted.entryDir)).toEqual([]);
+
+  // A launch that fails otherwise than by refusing the claim's fields is the rig's error: the
+  // architect's, and a tester's whose plan the plan-check takes.
+  for (const [subOwners, takesTester, error] of [
+    [{ tester: "Test the parts." }, false, "the launch of the sub-owner of task rig-a, owner architect exited"],
+    [{ architect: "Write the parts." }, true, "the launch of the sub-owner of task rig-a, owner tester exited"],
+  ] as const) {
+    const broken = planted({ on: true, subOwners: { ...subOwners } });
+    if (takesTester) plantAnswerOf(broken.entryDir, subOwnerPlan("tester"), TAKEN);
+    expect(() => readLabelFeatures(broken.label, broken.env)).toThrow(error);
+  }
+});
+
+// Catches: arm a's sentences read from the owner's prompts alone where the label launches
+// sub-owners, so a sentence that names attestation in a sub-owner's prompt stays in arm a's
+// prompts, or read from a sub-owner whose plan the label refuses, which no run starts. The
+// control: the same head whose launch composes no sub-owner lists the owner's sentence alone.
+test("attestation's sentences are those of the owner's prompts and of each sub-owner's the label launches", () => {
+  const prompts = {
+    architect: "Write the parts. A sub-owner attests nothing it wrote.",
+    tester: "A tester sub-owner's part attests its task.",
+  };
+  const withSubOwners = planted({ on: true, subOwners: prompts });
+  const { attestation } = readLabelFeatures(withSubOwners.label, withSubOwners.env).features;
+  expect(attestation.sentences).toEqual([
+    OWNER_SENTENCE,
+    "A sub-owner attests nothing it wrote.",
+    "A tester sub-owner's part attests its task.",
+  ]);
+  expect(attestation.evidence).toContain(
+    "launch root and child architect and the sub-owner of architect, tester -> exit 0; no sub-owner of planner:"
+  );
+  const owners = planted({ on: true });
+  expect(readLabelFeatures(owners.label, owners.env).features.attestation.sentences).toEqual([
+    OWNER_SENTENCE,
+  ]);
 });
 
 // Catches: attesting steps written by hand (a tester and a reviewer whatever the head says), read
@@ -563,9 +667,11 @@ test("a B3 set with roles present but no launch field is not run and its cell is
 });
 
 // The source head takes every probe but a task's owner, so it holds no sub-owner and runs its sets;
-// the same head that takes a task's owner as well holds sub-owners, and runs none (owner-cases.ts
-// ownerCasesSet), each with the reason, in the cells too.
-test("a control's removed enabling sentences do not disable the source head's sets, and a head that holds sub-owners runs none", () => {
+// the same head that takes a task's owner as well holds sub-owners, and where its launch composes
+// no sub-owner's it runs none (owner-cases.ts ownerCasesSet), each with the reason and the probe's
+// line, in the cells too. The control: the same head whose launch composes a sub-owner's runs each
+// set as its own features say.
+test("a control's removed enabling sentences do not disable the source head's sets, and a head that holds sub-owners and launches none runs none", () => {
   const sourceFixture = planted({ on: true });
   plantAnswer(sourceFixture.entryDir, "subOwners", refused(REFUSALS.subOwners));
   const source = readLabelFeatures(sourceFixture.label, sourceFixture.env);
@@ -613,6 +719,23 @@ test("a control's removed enabling sentences do not disable the source head's se
     ["set:split", "head", "UNKNOWN"],
   ]);
   expect(unrun.every((cell) => cell.notRun?.startsWith("sub-owners present"))).toBe(true);
+  expect(unrun.every((cell) => cell.notRun?.includes('unknown field "task"'))).toBe(true);
+
+  const launchedFixture = planted({
+    on: true,
+    subOwners: { architect: "Write the parts.", tester: "Test the parts." },
+  });
+  const launched = readLabelFeatures(launchedFixture.label, launchedFixture.env);
+  expect(launched.features.subOwners).toMatchObject({ present: true, launch: { present: true } });
+  for (const set of OWNER_CASES_SETS)
+    expect(ownerCasesSet(launched.features, set)).toMatchObject({ required: true, outcome: "run" });
+  const launchedUnrun = ownerCasesCells(fresh("runs"), undefined, launched).filter((cell) =>
+    cell.cell.startsWith("set:")
+  );
+  expect(launchedUnrun.some((cell) => cell.cell === "set:twelve" || cell.cell === "set:b2")).toBe(
+    false
+  );
+  expect(launchedUnrun.some((cell) => cell.notRun?.includes("sub-owners"))).toBe(false);
 });
 
 test("an unrelated 409 or a refusal of needs is a rig error, never an absent feature", () => {

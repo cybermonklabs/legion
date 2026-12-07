@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 /** Reads a built label through its own entry; only the declaration questions use go/ast.
- * Where the composed owner prompts name attestation, it also reads the step roles the label's
- * daemon declares (label-features.go -step-roles) and asks its plan-check which of them attest an
- * implementation task as the step after it (attestPlan).
+ * Where the plan-check takes a task's owner, it also asks the label's launch for a sub-owner's
+ * launch (subOwnerLaunch). Where the composed owner prompts, or the prompts of the sub-owners the
+ * label launches, name attestation, it also reads the step roles the label's daemon declares
+ * (label-features.go -step-roles) and asks its plan-check which of them attest an implementation
+ * task as the step after it (attestPlan).
  * `label-features.ts <checkout> <cache>` prints the cached LabelFeatures file's absolute path.
  * The caller builds label-texts.sh first and supplies RIG_TEXTS_BIN. No case starts here. */
 import {
@@ -21,6 +23,7 @@ import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
 import { LaunchAnswer, LaunchRequest, PlanAnswer, PlanRequest } from "./scored-runs-contracts";
+import { SubOwnerLaunchAnswer, SubOwnerLaunchRequest } from "./sub-owner-launch";
 
 const ENTRY = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
 const ARTIFACT = "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
@@ -30,6 +33,16 @@ const task = (id: string, attributes: Record<string, string> = {}) => ({
   attributes: { steps: "implementer reviewer", ...attributes },
   text: "Build the feature probe's widget.",
 });
+/** A supported one-task plan whose one task, rig-a, names ROLE as its sub-owner (`owner`) and so no
+ * steps: the plan the sub-owner probes give the plan-check and the label's launch. */
+export function subOwnerPlan(role: string): PlanRequest {
+  return PlanRequest.parse({
+    artifactId: ARTIFACT,
+    version: 2,
+    latestVersion: 2,
+    blocks: [{ ...task("rig-a"), attributes: { owner: role } }],
+  });
+}
 /** Each request differs from a supported one-task plan only in the feature being asked about. */
 export const FEATURE_PLANS = {
   stepAgents: PlanRequest.parse({
@@ -50,12 +63,7 @@ export const FEATURE_PLANS = {
     latestVersion: 2,
     blocks: [task("rig-a", { merges: "false" }), task("rig-b", { needs: "rig-a" })],
   }),
-  subOwners: PlanRequest.parse({
-    artifactId: ARTIFACT,
-    version: 2,
-    latestVersion: 2,
-    blocks: [{ ...task("rig-a"), attributes: { owner: "architect" } }],
-  }),
+  subOwners: subOwnerPlan("architect"),
 };
 /** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
  * release carries out for that role (packages/daemon's plan/validate.go stepReasons refuses
@@ -243,14 +251,36 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       const answer = LaunchAnswer.parse(JSON.parse(readFileSync(got.answer, "utf8")));
       return readFileSync(answer.systemPromptFile, "utf8");
     };
-    // Both owner compositions are label code. No deployment instructions or guidance can plant a feature.
-    const prompts = [
-      launch(request),
-      launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
-    ];
-    const sentences = [
+    /** The label's launch of the sub-owner of task rig-a, whose block names ROLE as its owner
+     * (subOwnerPlan): the prompt it composed, where it composes one; where it refuses a field of
+     * the sub-owner's request as unknown, as a label whose launch takes no sub-owner's claim does,
+     * no prompt and that refusal's line; any other answer is an error, never absence. */
+    const subOwnerLaunch = (role: string) => {
+      const asked = `launch of the sub-owner of task rig-a, owner ${role}`;
+      const got = entry(
+        "launch",
+        SubOwnerLaunchRequest.parse({
+          ...request,
+          claim: { tree: "RIG-1", issue: "RIG-1", role: "sub-owner", task: "rig-a" },
+          plan: subOwnerPlan(role),
+        })
+      );
+      if (got.status === 0) {
+        const answer = SubOwnerLaunchAnswer.parse(JSON.parse(readFileSync(got.answer, "utf8")));
+        return {
+          prompt: readFileSync(answer.systemPromptFile, "utf8"),
+          evidence: `${asked} -> exit 0, LaunchAnswer ${answer.task === undefined ? "with no task" : "with a task"}`,
+        };
+      }
+      const refusal = got.log.split("\n").find((line) => /unknown field "(task|plan)"/.test(line));
+      if (refusal === undefined)
+        throw new Error(`the ${asked} exited ${got.status}: ${got.log}`);
+      return { prompt: undefined, evidence: `${asked} -> exit ${got.status}: ${refusal.trim()}` };
+    };
+    /** Each sentence of TEXTS that names attestation, once. */
+    const attestationSentences = (texts: readonly string[]) => [
       ...new Set(
-        prompts.flatMap((text) =>
+        texts.flatMap((text) =>
           text
             .split(/(?<=[.!?])\s+|\n+/)
             .map((sentence) => sentence.trim())
@@ -258,11 +288,23 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         )
       ),
     ];
-    // Which steps attest is probed only where the composed prompts name attestation at all, over
-    // the step roles the head's own code declares, the implementer itself left out. A head whose
-    // roles cannot be read fails the read, naming what is missing.
+    // Both owner compositions are label code. No deployment instructions or guidance can plant a feature.
+    const ownerPrompts = [
+      launch(request),
+      launch({ ...request, claim: { tree: "RIG-1", issue: "RIG-2", role: "architect" } }),
+    ];
+    const subPlan = plan("subOwners"),
+      composer = declared("prompts", "ComposeSubOwner");
+    // A sub-owner's launch is probed only where the plan-check takes a task's owner: first the
+    // architect's, the probe plan's own.
+    const architectSubOwner = subPlan.present ? subOwnerLaunch("architect") : undefined;
+    const subOwnerLaunched = architectSubOwner?.prompt !== undefined;
+    // The step roles the head's own code declares are read where the composed owner prompts name
+    // attestation, for the attestation probes, or where the label launches a sub-owner, whose roles
+    // are the architect and each of them. A head whose roles cannot be read fails the read, naming
+    // what is missing.
     const stepRoles =
-      sentences.length === 0
+      attestationSentences(ownerPrompts).length === 0 && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
             JSON.parse(
@@ -279,7 +321,47 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
               )
             )
           );
-    const attesting = stepRoles?.names.filter((role) => role !== "implementer").map(attests);
+    // The prompt of each sub-owner a run can start: the architect's, then that of each step role
+    // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
+    // plan means no plan of the label names such a sub-owner, so none starts; a taken one that the
+    // launch does not compose is the label's fault, never absence.
+    const subOwnerPrompts: { role: string; prompt: string }[] = [];
+    const refusedSubOwners: string[] = [];
+    if (architectSubOwner?.prompt !== undefined && stepRoles !== undefined) {
+      subOwnerPrompts.push({ role: "architect", prompt: architectSubOwner.prompt });
+      for (const role of stepRoles.names.filter((name) => name !== "architect")) {
+        const checked = planCheck(subOwnerPlan(role));
+        if (!checked.taken) {
+          if (checked.reasons.length === 0)
+            throw new Error(
+              `the label did not answer the plan of a sub-owner of the role ${role}: ${checked.evidence}`
+            );
+          refusedSubOwners.push(`no sub-owner of ${role}: ${checked.evidence}`);
+          continue;
+        }
+        const launched = subOwnerLaunch(role);
+        if (launched.prompt === undefined)
+          throw new Error(
+            `the label launches the sub-owner of the role architect and not the sub-owner of the role ${role}, whose plan it takes: ${launched.evidence}`
+          );
+        subOwnerPrompts.push({ role, prompt: launched.prompt });
+      }
+    }
+    const sentences = attestationSentences([
+      ...ownerPrompts,
+      ...subOwnerPrompts.map(({ prompt }) => prompt),
+    ]);
+    // Which steps attest is probed only where a composed prompt names attestation at all, over the
+    // step roles the head's own code declares, the implementer itself left out.
+    const attesting =
+      sentences.length === 0
+        ? undefined
+        : stepRoles?.names.filter((role) => role !== "implementer").map(attests);
+    const composed = `launch root and child architect${
+      subOwnerPrompts.length === 0
+        ? ""
+        : ` and the sub-owner of ${subOwnerPrompts.map(({ role }) => role).join(", ")}`
+    } -> exit 0${refusedSubOwners.length === 0 ? "" : `; ${refusedSubOwners.join("; ")}`}`;
     const roles = declared("daemon", "DeploymentRolesFragment");
     const offered = entry("launch", { ...request, roles: [] });
     let launchable = false;
@@ -294,8 +376,6 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
       launchEvidence = `launch with "roles": [] -> exit ${offered.status}: ${refusal.trim()}`;
     }
-    const subPlan = plan("subOwners"),
-      composer = declared("prompts", "ComposeSubOwner");
     const manyTasks = plan("manyTasks");
     // A taken task count, even one whose independent tasks are limited, gets the chained probe.
     const needs = manyTasks.present
@@ -314,8 +394,13 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
           present: subPlan.present,
           plan: subPlan,
           composer,
-          launchable: "not probed",
-          evidence: `${subPlan.evidence}; ${composer.evidence}; ${subPlan.present && !composer.present ? "incomplete: missing ComposeSubOwner; " : ""}sub-owner launch not probed in this slice`,
+          launch: {
+            present: architectSubOwner === undefined ? null : subOwnerLaunched,
+            evidence:
+              architectSubOwner?.evidence ??
+              "not probed: the label's plan-check refuses a task's owner",
+          },
+          evidence: `${subPlan.evidence}; ${composer.evidence}; ${subPlan.present && !composer.present ? "incomplete: missing ComposeSubOwner; " : ""}${architectSubOwner?.evidence ?? "sub-owner launch not probed"}`,
         },
         roles: {
           present: roles.present,
@@ -325,9 +410,9 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         attestation: {
           present: sentences.length > 0,
           sentences,
-          stepRoles: stepRoles?.names ?? null,
+          stepRoles: sentences.length === 0 ? null : (stepRoles?.names ?? null),
           steps: attesting?.filter((probe) => probe.attests).map((probe) => probe.role) ?? null,
-          evidence: `launch root and child architect -> exit 0; ${
+          evidence: `${composed}; ${
             stepRoles === undefined || attesting === undefined
               ? "no sentence matches /\\battest/i; the step roles and the attesting steps were not probed"
               : `${sentences.join(" | ")}; ${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}; ${attesting.map((probe) => probe.evidence).join("; ")}`

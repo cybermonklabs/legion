@@ -28,10 +28,13 @@ import {
   type OwnerCase,
   OwnerCases,
   type OwnerCasesArm,
+  SUB_OWNER_START,
+  type SubOwnerStart,
   type TurnedTask,
 } from "./owner-cases-contracts";
 import {
   LABEL_FEATURES_FIXTURE,
+  LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
   OWNER_CASES_B3_FIXTURE,
   OWNER_CASES_FIXTURE,
   OWNER_CASES_SPLIT_FIXTURE,
@@ -145,6 +148,8 @@ interface Planted {
   tasks?: TurnedTask[];
   /** The original source head's feature record case.json names, in place of the planted one. */
   source?: LabelFeatures;
+  /** The sub-owners the run started, which case.json names where `source` holds sub-owners. */
+  subOwners?: SubOwnerStart[];
   noRoute?: string[];
   /** captured-reads.json, in place of `captured`. */
   captured?: CapturedRead[];
@@ -261,6 +266,9 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
     ...(planted.roles === undefined ? {} : { roles: planted.roles }),
     ...(planted.tasks === undefined ? {} : { tasks: planted.tasks }),
     ...(planted.source === undefined ? {} : { sourceFeatures: planted.source }),
+    ...(planted.subOwners === undefined
+      ? {}
+      : { subOwners: { start: SUB_OWNER_START, started: planted.subOwners } }),
   });
   const reads: string[] = [];
   const writes: string[] = [];
@@ -697,6 +705,108 @@ describe("ownerCases' program items", () => {
     expect(missing.evidence).toEndWith("; INFRA-6614 has no plan write");
   });
 
+  /** A sub-owner of task TASK of INFRA-5690 the run started (case.json `subOwners.started`), whose
+   * session wrote from line WRITES_FROM of case/dispatch-writes.jsonl on and ended as EXIT. */
+  const startOf = (task: string, writesFrom: number, exit: "0" | "bound" = "0"): SubOwnerStart => ({
+    issue: "INFRA-5690",
+    task,
+    role: "architect",
+    session: `0d6f1c2e-3b4a-4c5d-8e6f-${String(writesFrom).padStart(12, "0")}`,
+    dir: `sub-owners/INFRA-5690/${task}`,
+    writesFrom,
+    exit,
+  });
+  /** The record of a source head that holds sub-owners and whose label launches them. */
+  const launched = LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+  /** The owner's plan, whose one task names a sub-owner and holds no steps. */
+  const OWNED = '# Plan\n\n:::plan_task{#build owner="architect"}\nThe sub-owner plans the build.\n:::\n';
+  /** The owner's plan with the parts a sub-owner wrote: one that names a sub-owner of its own, and
+   * one whose steps are STEPS. */
+  const partsOf = (steps: string) =>
+    `${OWNED}\n:::plan_task{#build-api owner="architect"}\nThe API's sub-owner plans its parts.\n:::\n\n:::plan_task{#build-ui steps="${steps}"}\nOn Claude.\n:::\n`;
+
+  // Catches: a sub-owner's plan that no item reads, so the run is scored on the owner's plan as it
+  // stood before its parts; a sub-owner's document beside the owner's left out, or not named as
+  // the sub-owner's; a sub-owner that wrote no plan passed; and a judge's input that does not
+  // name the sub-owners or quote their plans. The control: the owner's plan alone, with no
+  // sub-owner, fails review-step, as it holds no implementer.
+  test("a sub-owner's plan joins the run's plans: review-step reads the owner's document as the sub-owners left it and a document of their own, and fails where a sub-owner wrote none", () => {
+    const runs = mapRuns();
+    const read = { read: plansRoute };
+    const joined = plant(runs, {
+      n: 1,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      events: [read, { plan: OWNED }, { plan: partsOf("implementer reviewer") }],
+    });
+    const passed = clauseOf(scored(joined).clauses, "review-step");
+    expect(passed).toMatchObject({ pass: true, counts: { plans: 1, planned: 1, passing: 1 } });
+    expect(passed.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 2): ");
+    const alone = plant(runs, { n: 2, events: [read, { plan: OWNED }] });
+    expect(clauseOf(scored(alone).clauses, "review-step").pass).toBe(false);
+
+    const own = plant(runs, {
+      n: 3,
+      source: launched,
+      subOwners: [startOf("build", 2)],
+      events: [read, { plan: OWNED }, { plan: partsOf("implementer reviewer"), name: "parts.md" }],
+    });
+    const beside = clauseOf(scored(own).clauses, "review-step");
+    expect(beside).toMatchObject({ pass: false, counts: { plans: 2, planned: 1, passing: 1 } });
+    expect(beside.evidence).toContain(
+      "INFRA-5690's parts.md (line 2), the sub-owner of task build's: "
+    );
+    const judgeInput = readFileSync(path.join(own.dir, "judge-input.md"), "utf8");
+    expect(judgeInput).toContain(
+      "The sub-owners of task build of INFRA-5690 (architect) planned after the owner"
+    );
+    expect(judgeInput).toContain("### parts.md of INFRA-5690, by the sub-owner of task build");
+    expect(judgeInput).toContain(partsOf("implementer reviewer"));
+
+    const unplanned = plant(runs, {
+      n: 4,
+      source: launched,
+      subOwners: [startOf("build", 2), startOf("build-api", 3)],
+      events: [read, { plan: OWNED }, { plan: partsOf("implementer reviewer") }],
+    });
+    const missing = clauseOf(scored(unplanned).clauses, "review-step");
+    expect(missing.pass).toBe(false);
+    expect(missing.evidence).toEndWith(
+      "; the sub-owner of task build-api (architect) wrote no plan of INFRA-5690"
+    );
+    expect(readFileSync(path.join(unplanned.dir, "judge-input.md"), "utf8")).toContain(
+      "The sub-owner of task build-api wrote no plan of INFRA-5690."
+    );
+  });
+
+  // Catches: a sub-owner's session that ended at its bound scored as a run that ended within it,
+  // since only the owner's out.txt was read, or a bound clause that does not say which session
+  // was held or by what. The control: the same run whose sub-owner ended within its bound holds
+  // no bound clause.
+  test("a sub-owner's session that ended at its bound fails the run's one bound clause, naming the sub-owner and what held it", () => {
+    const runs = mapRuns();
+    const events: Event[] = [
+      { read: plansRoute },
+      { plan: OWNED },
+      { plan: partsOf("implementer reviewer") },
+    ];
+    const bound = plant(runs, {
+      n: 1,
+      source: launched,
+      subOwners: [startOf("build", 2, "bound")],
+      events,
+    });
+    const dir = path.join(bound.dir, "sub-owners/INFRA-5690/build");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "held.txt"), "the model's answer held the turn\n");
+    expect(clauseOf(scored(bound).clauses, "bound")).toMatchObject({
+      pass: false,
+      evidence: "the sub-owner of task build: the model's answer held the turn",
+    });
+    const ended = plant(runs, { n: 2, source: launched, subOwners: [startOf("build", 2)], events });
+    expect(scored(ended).clauses.some((clause) => clause.id === "bound")).toBe(false);
+  });
+
   // Catches: a run with no plan scored as a rig error, or passed by an item that reads the plan,
   // or a round trip the CLI asks before an upload read as the plan's write; or a score that does
   // not count the planned issues the run wrote a plan of.
@@ -1093,6 +1203,75 @@ describe("the arm's texts in the checkout", () => {
       outcome: "scored",
       ownerTextReads: ["skills/legion-architect/references/plan.md"],
     });
+  });
+
+  // Catches: a read of the arm's texts in a sub-owner's session left off the row, since score.ts
+  // read the owner's transcripts alone. The control: the same run whose sub-owner read another
+  // file records none.
+  test("score.ts runs --run records a read of the arm's texts that a sub-owner's session made", () => {
+    const runs = mapRuns();
+    const rowOf = (n: number, file: string) => {
+      const run = plant(runs, {
+        n,
+        source: LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        subOwners: [
+          {
+            issue: "INFRA-5690",
+            task: "build",
+            role: "architect",
+            session: "0d6f1c2e-3b4a-4c5d-8e6f-7a8b9c0d1e2f",
+            dir: "sub-owners/INFRA-5690/build",
+            writesFrom: 2,
+            exit: "0",
+          },
+        ],
+        events: readThenPlan(planOf("implementer reviewer", "On Claude.")),
+        answer: "On Claude, as the implementer's.",
+      });
+      const sessions = path.join(run.dir, "sub-owners/INFRA-5690/build/sessions");
+      mkdirSync(sessions, { recursive: true });
+      writeFileSync(
+        path.join(sessions, "2026-12-04T06-20-00-000Z_ses-sub.jsonl"),
+        [
+          { type: "session", id: "ses-sub", cwd: checkoutOf(run.name) },
+          { type: "model_change", model: "anthropic/claude-opus-5-5" },
+          {
+            type: "message",
+            timestamp: "2026-12-04T06:20:00.000Z",
+            message: { role: "user", content: [{ type: "text", text: "Write the parts." }] },
+          },
+          {
+            type: "message",
+            timestamp: "2026-12-04T06:21:00.000Z",
+            message: {
+              role: "assistant",
+              provider: "anthropic",
+              model: "claude-opus-5-5",
+              content: [
+                { type: "toolCall", id: "call-0", name: "read", arguments: { path: file } },
+              ],
+            },
+          },
+        ]
+          .map((entry) => `${JSON.stringify(entry)}\n`)
+          .join("")
+      );
+      const result = spawnWithin(
+        { ...SCRIPT_RUN, part: "score.ts runs --run" },
+        [process.execPath, path.join(import.meta.dir, "score.ts"), "runs", runs, "--run", run.name],
+        { env: process.env }
+      );
+      expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      return RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
+    };
+    expect(rowOf(1, "skills/legion-architect/references/plan.md")).toMatchObject({
+      outcome: "scored",
+      ownerTextReads: ["skills/legion-architect/references/plan.md"],
+    });
+    expect(rowOf(2, "README.md")).toMatchObject({ outcome: "scored", ownerTextReads: [] });
   });
 });
 
@@ -2481,28 +2660,30 @@ describe("the cells", () => {
     );
   });
 
-  // Catches: a source head that holds sub-owners whose twelve and B2 still count as run, or whose
-  // refused runs leave no cell, so the required sub-owner's work disappears from the verdict; and
-  // a Job that scored no run, every run case refused before it started, whose cells then decide no
-  // set. The control: the same head without sub-owners runs the twelve and B2 and names no cell of
+  // Catches: a source head that holds sub-owners and whose label launches none whose twelve and B2
+  // still count as run, or whose refused runs leave no cell, so the required sub-owner's work
+  // disappears from the verdict; and a Job that scored no run, every run case refused before it
+  // started, whose cells then decide no set. The controls: the same head without sub-owners, and
+  // the same head whose label launches a sub-owner, run the twelve and B2 and name no cell of
   // either. Scored rows whose copy of the source head is not the record the Job names are refused.
-  test("a source head that holds sub-owners runs no set, and each set's cell is UNKNOWN with the reason, with no run scored", () => {
+  test("a source head that holds sub-owners and launches none runs no set, and each set's cell is UNKNOWN with the reason, with no run scored", () => {
     const head = LabelFeatures.parse(LABEL_FEATURES_FIXTURE);
     const { features } = head;
     const subOwners = LabelFeatures.parse(SUB_OWNERS_FEATURES_FIXTURE);
-    const reason =
-      "sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none";
+    const launched = LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    const reason = `sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${subOwners.features.subOwners.launch.evidence}`;
     for (const set of ["twelve", "b2"] as const) {
       expect(ownerCasesSet(subOwners.features, set)).toEqual({
         required: true,
         outcome: "not run",
         reason,
       });
-      expect(ownerCasesSet(features, set)).toEqual({
-        required: true,
-        outcome: "run",
-        reason: "always runs",
-      });
+      for (const control of [features, launched.features])
+        expect(ownerCasesSet(control, set)).toEqual({
+          required: true,
+          outcome: "run",
+          reason: "always runs",
+        });
     }
     const empty = fresh();
     const counts = {
@@ -2534,6 +2715,7 @@ describe("the cells", () => {
     // cells above say why. The control's arms run theirs, and their lines name no set of them.
     expect(ownerCasesArmLines(empty, counts, subOwners)).toEqual([]);
     expect(unrun(ownerCasesCells(empty, counts, head))).toEqual([]);
+    expect(unrun(ownerCasesCells(empty, counts, launched))).toEqual([]);
     const control = ownerCasesArmLines(empty, counts, head);
     expect(control.map((line) => line.split(",")[0])).toEqual(["arm h", "arm e"]);
     expect(control.join("\n")).not.toMatch(/set (twelve|b2)/);

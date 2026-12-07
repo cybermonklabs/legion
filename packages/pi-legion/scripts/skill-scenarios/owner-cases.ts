@@ -22,10 +22,10 @@
  *     family, and each case of split arms h and a twice on each family.
  *   owner-cases.ts unrun <source features>
  *     Prints each run case whose set the original source head's feature record (the file
- *     <source features>, label-features-contracts.ts LabelFeatures) does not run
- *     (ownerCasesSet: a head that holds sub-owners runs no set), `<case>-<arm>-<family> <set>:
- *     <reason>`, one a line, and nothing where every set of the list's cases runs. scored-job.sh
- *     leaves those run cases out of its Job.
+ *     <source features>, label-features-contracts.ts LabelFeatures) does not run (ownerCasesSet:
+ *     a head that holds sub-owners and whose launch composes none runs no set),
+ *     `<case>-<arm>-<family> <set>: <reason>`, one a line, and nothing where every set of the
+ *     list's cases runs. scored-job.sh leaves those run cases out of its Job.
  *   owner-cases.ts question <arm>
  *     Prints the question that the owner answers after its plan, for arms h and n; prints nothing
  *     for d, e, r and a, which are asked none.
@@ -38,7 +38,7 @@
  *     case's checkout with the label's own copy.
  *   owner-cases.ts parts
  *     Prints each path of OWNER_PROMPT_PARTS, one a line, the files attestation-tree.sh takes arm
- *     a's sentences out of.
+ *     a's sentences out of where the label launches no sub-owner.
  * Each command exits 2 on a usage error, and 1 with the reason on a refused input.
  */
 import { readFileSync } from "node:fs";
@@ -56,6 +56,7 @@ import {
   type OwnerCase,
   type OwnerCasesArm,
   type OwnerCasesSet,
+  type SubOwnerStart,
 } from "./owner-cases-contracts";
 import { storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
@@ -152,7 +153,8 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
  * role parts and the daemon's own parts of a root's and a child's architect
  * (packages/daemon/internal/prompts prompts.go, the architect's composition). The launch composes
  * the owner's prompt of them, which label-features.ts reads attestation's sentences from, and
- * attestation-tree.sh takes arm a's sentences out of them. */
+ * attestation-tree.sh takes arm a's sentences out of them, and where the label launches a
+ * sub-owner, whose prompt has parts of its own, out of every prompt part. */
 export const OWNER_PROMPT_PARTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",
@@ -244,11 +246,12 @@ export function runCasesOf(kase: OwnerCase): { runCase: OwnerCasesCase; runs: nu
   );
 }
 
-/** Why no set runs where the original source head holds sub-owners: the slice's verification (v21)
- * requires that a sub-owner an owner's plan names plans too, in the same run, and this rig launches
- * no sub-owner. */
+/** Why no set runs where the original source head holds sub-owners and its label's launch composes
+ * no sub-owner's: the slice's verification requires that a sub-owner the owner's plan names plans
+ * too, in the same run, which starts from the label's own composition of its launch. The probe's
+ * line follows (label-features.ts subOwnerLaunch). */
 const SUB_OWNERS_NOT_RUN =
-  "sub-owners present: a sub-owner the owner's plan names must plan in the same run, and the rig launches none";
+  "sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run";
 
 /** Whether the original source head's features call for a set (`required`), whether it runs, and
  * why. */
@@ -260,19 +263,21 @@ interface SetDecision {
 
 /** Whether the original source head's features call for `set`, and whether it runs: a set is
  * called for by the head's feature even when the entry cannot launch it yet. Where the head holds
- * sub-owners no set it calls for runs (SUB_OWNERS_NOT_RUN), each refused before its runs start
- * (owner-cases-run.ts, scored-job.sh) and UNKNOWN in its cell (owner-cases-score.ts); a set's own
- * reason not to run, where it has one, follows. */
+ * sub-owners and its label's launch composes no sub-owner's (SUB_OWNERS_NOT_RUN, with the probe's
+ * line), no set it calls for runs, each refused before its runs start (owner-cases-run.ts,
+ * scored-job.sh) and UNKNOWN in its cell (owner-cases-score.ts); a set's own reason not to run,
+ * where it has one, follows. Where that label launches one, each set runs as its own features say,
+ * and a run starts each sub-owner its owner's plan names (owner-cases-run.ts). */
 export function ownerCasesSet(features: Features, set: OwnerCasesSet): SetDecision {
   const decision = featureSet(features, set);
-  if (!features.subOwners.present || !decision.required) return decision;
+  const { subOwners } = features;
+  if (!subOwners.present || subOwners.launch.present === true || !decision.required)
+    return decision;
+  const reason = `${SUB_OWNERS_NOT_RUN}: ${subOwners.launch.evidence}`;
   return {
     required: true,
     outcome: "not run",
-    reason:
-      decision.outcome === "not run"
-        ? `${SUB_OWNERS_NOT_RUN}; ${decision.reason}`
-        : SUB_OWNERS_NOT_RUN,
+    reason: decision.outcome === "not run" ? `${reason}; ${decision.reason}` : reason,
   };
 }
 
@@ -441,9 +446,11 @@ export type PlanWrite = StoredText & { at: string; line: number };
  * log order, each write answered (the launcher runs no case whose writes are not answered,
  * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
  * (familiesOf), the names of the roles the deployment defines beyond Legion's own, which a
- * case of B3 alone gives (case.json `roles`), and the step roles the original source head takes
+ * case of B3 alone gives (case.json `roles`), the step roles the original source head takes
  * as attesting an implementation task (its record's `attestation.steps`, case.json
- * `sourceFeatures`, label-features.ts), null where that head names no attestation. */
+ * `sourceFeatures`, label-features.ts), null where that head names no attestation, and each
+ * sub-owner the run started after the owner's session (case.json `subOwners.started`), whose
+ * session wrote from its `writesFrom` on. */
 export interface OwnerCasesEvidence {
   case: OwnerCase;
   reads: readonly DispatchReadLine[];
@@ -452,6 +459,7 @@ export interface OwnerCasesEvidence {
   families: readonly Family[];
   roles?: readonly string[];
   attesting?: readonly string[] | null;
+  subOwners?: readonly SubOwnerStart[];
 }
 
 /** An upload to a planned issue that the replay stored nothing of, under any document name: its
@@ -587,32 +595,97 @@ export function uncheckedCheckBlockWrites(writes: readonly AnsweredWriteLine[]):
     (write) => isAnsweredWrite(write) && write.uncheckedCheckBlocks !== undefined
   ).length;
 }
-/** The plan of each planned issue, in the order of the case's plans: of the issue's documents whose
- * final stored state, their last in log order (planned), holds a plan task, the one stored last. A
- * document a later write left with no task is no plan any more, and one an edit gave its tasks is
- * one. */
+/** Of the stored states STATES, the document of ISSUE whose last state among them holds a plan
+ * task and was stored last, by its id, or undefined. */
+function newestDocument(states: readonly PlanWrite[], issue: string): string | undefined {
+  const last = new Map<string, PlanWrite>();
+  for (const state of states) if (state.issue === issue) last.set(state.artifact, state);
+  return [...last.values()]
+    .filter((state) => state.planTasks.length > 0)
+    .sort((a, b) => a.line - b.line)
+    .at(-1)?.artifact;
+}
+/** The last stored state of the document DOCUMENT over the whole run, where it still holds a plan
+ * task, or undefined: a document a later write left with no task is no plan any more. */
+function finalPlan(evidence: OwnerCasesEvidence, document: string | undefined) {
+  const final = planned(evidence)
+    .states.filter((state) => state.artifact === document)
+    .at(-1);
+  return final !== undefined && final.planTasks.length > 0 ? final : undefined;
+}
+/** The stored states each session of the run wrote: the owner's, every state before the first
+ * sub-owner's `writesFrom`, and each sub-owner's, from its own up to the next one's. The sessions
+ * run one after another, so each line of case/dispatch-writes.jsonl is one session's. */
+function sessionStates(evidence: OwnerCasesEvidence) {
+  const { states } = planned(evidence);
+  const started = evidence.subOwners ?? [];
+  const from = (at: number) => started[at]?.writesFrom ?? Number.POSITIVE_INFINITY;
+  return {
+    owner: states.filter((state) => state.line < from(0)),
+    subOwners: started.map((subOwner, at) => ({
+      subOwner,
+      states: states.filter((state) => state.line >= from(at) && state.line < from(at + 1)),
+    })),
+  };
+}
+/** The owner's plan of each planned issue, in the order of the case's plans: of the issue's
+ * documents the owner's session wrote whose last state it stored holds a plan task, the one
+ * stored last, as the run left that document (finalPlan). A document a later write left with no
+ * task is no plan any more, and one an edit gave its tasks is one. Where the run started no
+ * sub-owner, every state is the owner's. */
 export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite> {
-  const final = new Map<string, PlanWrite>();
-  for (const state of planned(evidence).states) final.set(state.artifact, state);
+  const { owner } = sessionStates(evidence);
   const plans = new Map<string, PlanWrite>();
   for (const issue of evidence.case.plans) {
-    const newest = [...final.values()]
-      .filter((state) => state.issue === issue && state.planTasks.length > 0)
-      .sort((a, b) => a.line - b.line)
-      .at(-1);
-    if (newest !== undefined) plans.set(issue, newest);
+    const plan = finalPlan(evidence, newestDocument(owner, issue));
+    if (plan !== undefined) plans.set(issue, plan);
   }
   return plans;
 }
-/** Each planned issue of `plans` (newestPlans), in the case's order, whose plan Legion's daemon
- * refuses whole, with the cause it refuses it for: each cause of plan.FromBlocks, the first it
- * meets (plan-refusal.ts storedPlanRefusal). Such a plan never reaches Legion, so an arm's cell
- * counts the run as one that wrote no plan (owner-cases-score.ts countsAsNoPlan). */
-export function refusedPlans(plans: ReadonlyMap<string, PlanWrite>): RefusedPlan[] {
-  return [...plans].flatMap(([issue, plan]) => {
-    const cause = storedPlanRefusal(plan);
-    return cause === undefined ? [] : [{ issue, cause }];
-  });
+/** Each sub-owner the run started, in the order it started, with its plan of the issue whose
+ * plan holds its task: of the documents its own session wrote, chosen as the owner's are
+ * (newestPlans), as the run left it; undefined where it wrote none. A sub-owner writes its parts
+ * into the issue's plan document, so its plan is most often the owner's document with its parts. */
+export function subOwnerPlans(
+  evidence: OwnerCasesEvidence
+): { subOwner: SubOwnerStart; plan: PlanWrite | undefined }[] {
+  return sessionStates(evidence).subOwners.map(({ subOwner, states }) => ({
+    subOwner,
+    plan: finalPlan(evidence, newestDocument(states, subOwner.issue)),
+  }));
+}
+/** The run's plans of each planned issue that has one, in the order of the case's plans: the
+ * owner's (newestPlans), then each sub-owner's plan of that issue (subOwnerPlans) of a document
+ * not already listed. Each item that reads plans reads each of them: a sub-owner's plan joins the
+ * owner's, and where it wrote its parts into the owner's document, that document as the run left
+ * it is the one plan of both. */
+export function runPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite[]> {
+  const plans = new Map<string, PlanWrite[]>();
+  for (const [issue, plan] of newestPlans(evidence)) plans.set(issue, [plan]);
+  for (const { subOwner, plan } of subOwnerPlans(evidence)) {
+    if (plan === undefined) continue;
+    const listed = plans.get(subOwner.issue) ?? [];
+    if (!listed.some((each) => each.artifact === plan.artifact))
+      plans.set(subOwner.issue, [...listed, plan]);
+  }
+  return new Map(
+    evidence.case.plans.flatMap((issue) => {
+      const listed = plans.get(issue);
+      return listed === undefined ? [] : [[issue, listed] as const];
+    })
+  );
+}
+/** Each plan of `plans` (runPlans), in the case's order, that Legion's daemon refuses whole, with
+ * its issue and the cause it refuses it for: each cause of plan.FromBlocks, the first it meets
+ * (plan-refusal.ts storedPlanRefusal). Such a plan never reaches Legion, so an arm's cell counts
+ * the run as one that wrote no plan (owner-cases-score.ts countsAsNoPlan). */
+export function refusedPlans(plans: ReadonlyMap<string, readonly PlanWrite[]>): RefusedPlan[] {
+  return [...plans].flatMap(([issue, each]) =>
+    each.flatMap((plan) => {
+      const cause = storedPlanRefusal(plan);
+      return cause === undefined ? [] : [{ issue, cause }];
+    })
+  );
 }
 
 // The rules of a cell.
