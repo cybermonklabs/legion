@@ -722,7 +722,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
 	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's read, which is not built yet and answers 501 NOT_BUILT",
-	"GET /api/v2/merge-bot/shadow":                             "the merge bot's read, which is not built yet and answers 501 NOT_BUILT",
+	"GET /api/v2/merge-bot/shadow":                             "the merge bot's read, which a server whose Deps hold no merge bot records answers 404 FEATURE_OFF",
 	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",

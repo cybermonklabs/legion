@@ -398,8 +398,8 @@ func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t 
 		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
 	createTestProject(t, handler, "PUB", "PRIV")
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
-	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1"}
+	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0"}
+	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1"}
 
 	for _, row := range []struct {
 		login   string

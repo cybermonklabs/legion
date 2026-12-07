@@ -90,6 +90,10 @@ const searchRecorded = "the id of the search's own record, which each search mak
 // each answers 501 NOT_BUILT from memory.
 const mergeBotNotBuiltRead = "not built yet, it answers 501 NOT_BUILT from memory"
 
+// mergeBotUnconfiguredRead is why the shadow read reads nothing on a server whose Deps hold no
+// merge bot records (Deps.MergeBot nil): it answers 404 FEATURE_OFF from memory.
+const mergeBotUnconfiguredRead = "no merge bot records on this server, it answers 404 FEATURE_OFF from memory"
+
 // postHistoryStatement is the one read of a post's kept bodies (postHistory): the lateral page of
 // post_body_history, in SQL the statement writes itself, which both history rows run on the
 // post the seed corrected once.
@@ -156,7 +160,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v2/merge-bot/groups": {target: "/api/v2/merge-bot/groups?repo=" + driveWindowRepo + "&day=2026-12-07",
 		fromMemory: mergeBotNotBuiltRead, status: http.StatusNotImplemented},
 	"GET /api/v2/merge-bot/shadow": {target: "/api/v2/merge-bot/shadow?repo=" + driveWindowRepo + "&day=2026-12-07",
-		fromMemory: mergeBotNotBuiltRead, status: http.StatusNotImplemented},
+		fromMemory: mergeBotUnconfiguredRead, status: http.StatusNotFound},
 	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
 	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
 	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
