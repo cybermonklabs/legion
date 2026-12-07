@@ -84,6 +84,8 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	type database struct {
 		name  string
 		store *Store
+		// application is every table the comparison reads but versionTable, in name order.
+		application []string
 	}
 	var databases []database
 	for _, history := range []struct {
@@ -124,7 +126,13 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 		for _, mismatch := range appliedChecksumMismatches(t, ctx, store, history.name, applied) {
 			t.Error(mismatch)
 		}
-		databases = append(databases, database{history.name, store})
+		tables, err := comparedTableNames(ctx, store.Pool)
+		if err != nil {
+			t.Fatalf("%s: list compared tables: %v", history.name, err)
+		}
+		requireEveryTable(t, ctx, store.Pool, tables)
+		application := slices.DeleteFunc(tables, func(table string) bool { return table == versionTable })
+		databases = append(databases, database{history.name, store, application})
 	}
 
 	// Judge run-varying columns from two runs of the SAME history, never from
@@ -141,14 +149,8 @@ func TestASupersedingMigrationAgreesOnEveryDatabase(t *testing.T) {
 	for _, pair := range [][2]int{{0, 2}, {1, 2}, {0, 1}} {
 		first, second := databases[pair[0]], databases[pair[1]]
 		for _, side := range []database{first, second} {
-			tables, err := comparedTableNames(ctx, side.store.Pool)
-			if err != nil {
-				t.Fatalf("%s: list compared tables: %v", side.name, err)
-			}
-			requireEveryTable(t, ctx, side.store.Pool, tables)
-			application := slices.DeleteFunc(tables, func(table string) bool { return table == versionTable })
 			t.Logf("%s vs %s: %s application tables compared: %s; %s compared on version, name, checksum",
-				first.name, second.name, side.name, strings.Join(application, ", "), versionTable)
+				first.name, second.name, side.name, strings.Join(side.application, ", "), versionTable)
 		}
 		if difference := applyOrderDifference(t, ctx, first.store, second.store, varying); difference != "" {
 			t.Errorf("%s (deployed side) vs %s (fresh side): %s", first.name, second.name, difference)

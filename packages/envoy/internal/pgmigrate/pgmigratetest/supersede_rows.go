@@ -7,7 +7,7 @@ const SupersedeRowsMarker = "supersede_rows_marker"
 // SupersedeRowsFiles supplies the same SQL fixture to the every-database and
 // two-build rollback tests. Each argument is a forward migration filename, so
 // callers can choose versions above the real set without changing the SQL or rows.
-// Before creates rows with inline keys; L copies the keys into supersede_old_keys.
+// Before creates the table whose rows carry inline keys; L copies the keys into supersede_old_keys.
 // N supersedes L, copies either old form into supersede_new_keys and clears inline keys.
 // Keeping the inline column nullable lets an L-only rollback execute L if its skip
 // row is lost: the marker exposes that mistake without a missing-column boot failure.

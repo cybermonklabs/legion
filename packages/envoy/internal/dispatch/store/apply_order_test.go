@@ -191,13 +191,11 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	}
 	deployedFiles, freshFiles := map[int]appliedFile{}, map[int]appliedFile{}
 	for _, migration := range baseSet {
-		set := baseSet
 		if migration.Version < lowestAdded {
-			set = prefix
-		}
-		deployedFiles[migration.Version] = appliedFileOf(t, base, set, migration)
-		if migration.Version < lowestAdded {
-			freshFiles[migration.Version] = deployedFiles[migration.Version]
+			file := appliedFileOf(t, base, prefix, migration)
+			deployedFiles[migration.Version], freshFiles[migration.Version] = file, file
+		} else {
+			deployedFiles[migration.Version] = appliedFileOf(t, base, baseSet, migration)
 		}
 	}
 	for _, migration := range headSet {
@@ -275,16 +273,8 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d, and it applied no file of that version", which, version))
 		case file.supersededBy != 0:
 			if checksum != nil || supersededBy == nil || *supersededBy != file.supersededBy {
-				recorded := "null"
-				if supersededBy != nil {
-					recorded = strconv.Itoa(*supersededBy)
-				}
-				text := "null"
-				if checksum != nil {
-					text = *checksum
-				}
 				mismatches = append(mismatches, fmt.Sprintf("%s records version %d with applied_checksum %s and superseded_by %s; want %s skipped with a null applied_checksum and superseded_by %d",
-					which, version, text, recorded, file.name, file.supersededBy))
+					which, version, valueOrNull(checksum), valueOrNull(supersededBy), file.name, file.supersededBy))
 			}
 		case checksum == nil:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and the file it applied, %s, has the checksum %s",
@@ -301,6 +291,15 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 		t.Fatalf("read the applied checksums of %s: %v", which, err)
 	}
 	return mismatches
+}
+
+// valueOrNull is *value as fmt prints it, or null where value is nil, as a mismatch names a column
+// it read.
+func valueOrNull[T any](value *T) string {
+	if value == nil {
+		return "null"
+	}
+	return fmt.Sprint(*value)
 }
 
 // seededDatabase makes a fresh database, migrates it through prefix, writes seed's rows on a

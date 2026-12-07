@@ -3045,7 +3045,6 @@ A lock timeout, or a failed read or write of the table, reads `read or record wh
 The runner takes that step only for a migration the judgment above did not read as recorded.
 The prepare transaction accepts recorded rows, whether applied or skipped.
 The runner therefore takes no separate locked transaction or connection for those versions.
-Earlier code took one for every version.
 A boot with every version recorded needs only the prepare transaction.
 A deployment also processes the unrecorded versions its release brings.
 A migration the judgment did not read as recorded still goes through the whole path above, so a version another process records in between is still found there (`TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded` counts the judgments, and `TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion` holds the refusal).

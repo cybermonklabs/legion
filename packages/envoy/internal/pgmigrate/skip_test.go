@@ -271,7 +271,7 @@ func TestCheckVersionsNamesEachSkipAndEachFileTheNextBootSkips(t *testing.T) {
 			}
 			toSkip := make([]string, len(check.ToSkip))
 			for i, skip := range check.ToSkip {
-				toSkip[i] = skip.Migration.Name + " by " + skip.By.Name
+				toSkip[i] = skip.String()
 			}
 			if check.OK() != row.ok || check.Matching != row.matching || !slices.Equal(check.NoFile, row.noFile) || !slices.Equal(skipped, row.skipped) ||
 				!slices.Equal(check.Pending, row.pending) || !slices.Equal(toSkip, row.toSkip) || len(check.Refusals) != 0 {
@@ -341,7 +341,7 @@ func TestCensusLeavesASupersededMigrationOutOfPendingAndNamesItsSkip(t *testing.
 			}
 			skipped := make([]string, len(report.Skipped))
 			for i, skip := range report.Skipped {
-				skipped[i] = skip.Migration.Name + " by " + skip.By.Name
+				skipped[i] = skip.String()
 			}
 			if !slices.Equal(pending, row.pending) || !slices.Equal(skipped, row.skipped) {
 				t.Errorf("the census reads pending %v and skipped %v; want pending %v and skipped %v", pending, skipped, row.pending, row.skipped)

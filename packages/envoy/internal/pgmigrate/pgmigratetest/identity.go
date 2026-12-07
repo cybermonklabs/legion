@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -61,9 +60,8 @@ func identity(name, text string) pgmigrate.Identity {
 // pgmigrate.SupersededByColumn), every row's version and applied_at as they were.
 func earlierRunner(t *testing.T, db Database, table string) {
 	t.Helper()
-	columns := append(slices.Clone(pgmigrate.IdentityColumnNames), pgmigrate.SupersededByColumn)
-	drops := make([]string, len(columns))
-	for i, column := range columns {
+	drops := make([]string, len(pgmigrate.RecordedColumns))
+	for i, column := range pgmigrate.RecordedColumns {
 		drops[i] = "drop column " + column
 	}
 	if _, err := db.Exec(context.Background(), "alter table "+table+" "+strings.Join(drops, ", ")); err != nil {

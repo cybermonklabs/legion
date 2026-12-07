@@ -28,22 +28,20 @@ const unprefixedSupersedesMarker = supersedesDirective + ":"
 // line's first byte, naming a forward migration's file and its sha256 in lower-case hex, as a
 // replaces line names one (replacesForm). A line ending is not part of it: readSupersedes reads the
 // comment without a trailing carriage return.
-var supersedesForm = regexp.MustCompile(`^` + regexp.QuoteMeta(directivePrefix+supersedesDirective) + ` ([^\s/]+\.up\.sql) sha256:([0-9a-f]{64})$`)
+var supersedesForm = regexp.MustCompile(`^` + regexp.QuoteMeta(directivePrefix+supersedesDirective) + ` ` + identityLinePattern)
 
 // isSupersedesComment says whether text, from a -- on, reads as a supersedes line, well formed or
 // not: in any case, with or without space after the dashes and after the directive's colon.
 func isSupersedesComment(text string) bool {
-	if !strings.HasPrefix(text, "--") {
-		return false
-	}
-	rest := strings.TrimLeft(text[2:], " \t\f\v")
-	return hasPrefixFold(rest, directiveWord) && hasPrefixFold(strings.TrimLeft(rest[len(directiveWord):], " \t\f\v"), supersedesDirective)
+	rest, ok := commentBody(text)
+	return ok && hasPrefixFold(rest, directiveWord) && hasPrefixFold(strings.TrimLeft(rest[len(directiveWord):], " \t\f\v"), supersedesDirective)
 }
 
 // isUnprefixedSupersedesComment says whether text, from a -- on, reads as a supersedes line written
 // without directivePrefix (unprefixedSupersedesMarker).
 func isUnprefixedSupersedesComment(text string) bool {
-	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), unprefixedSupersedesMarker)
+	body, ok := commentBody(text)
+	return ok && hasPrefixFold(body, unprefixedSupersedesMarker)
 }
 
 // readSupersedes reads the supersedes line of the forward migration name, of text sql: the --
@@ -80,7 +78,7 @@ func readSupersedes(name, sql string) (*Identity, int, error) {
 			line := lineOf(token.start)
 			match := supersedesForm.FindStringSubmatch(text)
 			switch {
-			case match == nil || token.start > 0 && sql[token.start-1] != '\n':
+			case match == nil || !aloneOnItsLine(sql, token.start):
 				problems = append(problems, fmt.Errorf(
 					"migration %s line %d: %q is not a supersedes line: write it alone on its line, as -- pgmigrate:supersedes <version>_<name>.up.sql sha256:<64 lower-case hex digits>, naming the file and checksum of the landed migration this one supersedes",
 					name, line, text))

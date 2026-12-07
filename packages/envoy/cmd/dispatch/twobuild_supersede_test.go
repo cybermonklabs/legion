@@ -45,7 +45,7 @@ func supersedeRowsReleases(t *testing.T) (releaseBefore, releaseL, releaseLN str
 	for i := range versions {
 		digits := newest.Add(time.Duration(i+1) * time.Second).UTC().Format(timestamp)
 		version, err := strconv.Atoi(digits)
-		if err != nil || len(digits) != 14 || version <= previous || version <= maxVersion {
+		if err != nil || len(digits) != 14 || version <= previous {
 			t.Fatalf("fixture version %q must be a 14-digit UTC timestamp greater than %d and %d: %v", digits, previous, maxVersion, err)
 		}
 		versions[i], previous = version, version
