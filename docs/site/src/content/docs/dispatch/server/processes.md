@@ -475,8 +475,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
   This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-  It reads `decision`, `reading` and `ask`'s `shaped` from manifest version 12 and creates them from version 14, so it refuses a write that adds any of those three to a document not already holding that element.
-  It reads the typed block `plan_role` from version 13 and creates it from version 14, so it refuses a write that adds `plan_role` to a document not already holding it.
+  This build reads and creates `decision`, `reading` and `ask`'s `shaped`, which version 12 reads and version 15 creates.
+  A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
+  It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them (migration `20261126040100`, Database migrations, below).
+  This build reads the typed block `plan_role` from version 13 and creates it from version 16, so it refuses a write that adds `plan_role` to a document not already holding it, as a build of version 13 or 14 does.
+  It reads `check`'s `ci_repo` from version 14 and creates it from version 16, so it refuses a write that adds `ci_repo` to a document that does not already hold it, as a build of version 14 does.
+  Manifest version 14, which adds `ci_repo`, moved the `creatable_since` of the other four from 14 to 15, and manifest version 15, which creates `decision`, `reading` and `ask`'s `shaped`, moved that of `plan_role` and `ci_repo` from 15 to 16 (The type migrations of the block schema, below).
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -543,6 +547,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
+
+- **The keyword table's narrowed issue versions.**
+  Each process registers how it reads the keyword table's issue versions in `server_processes.keyword_spec_vectors` (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`, and a build before it reads the column's default 0 and reads that stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.
+  So while a row at 0 is in the fleet (`processes.EarlierKeywordSpecVectors`, the window of "An earlier build in the fleet", below), the keyword fill's pass narrows no version, and no process of this build narrows again until none is.
+  Before a rollback to a build before this release, run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0` (see the [Dispatch store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md)).
+  A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
