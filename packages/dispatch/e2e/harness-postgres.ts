@@ -160,10 +160,10 @@ const settings = [
   // connection Dispatch's store opens sets `jit=off` (`sessionSettings`,
   // packages/envoy/internal/dispatch/store/store.go), `dispatch-seed` sets it on the shape's
   // template and on each clone (`testdb.WithoutJIT`), and production's Postgres has no JIT; this
-  // sets it for every other session, the harness's psql among them. Compiling an expression costs
-  // a tenth of a second of pure CPU and earns it back only over a long scan, and Dispatch's
-  // statements read a few rows through indexes, so a plan whose estimate passes `jit_above_cost`
-  // is an estimate that is wrong. A real database loses that on its analytics.
+  // sets it for every other session, the harness's own command-line client among them. Compiling
+  // an expression costs a tenth of a second of pure CPU and earns it back only over a long scan,
+  // and Dispatch's statements read a few rows through indexes, so a plan whose estimate passes
+  // `jit_above_cost` is an estimate that is wrong. A real database loses that on its analytics.
   "jit=off",
   // WAL. `minimal` is the least this cluster can write and still recover its own crash, and it
   // writes none at all for a bulk load into a relation the same transaction made or truncated.
