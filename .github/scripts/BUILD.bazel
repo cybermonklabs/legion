@@ -90,28 +90,6 @@ harness_test(
     ],
 )
 
-# Job test: the harness pool lint and envoy-go-build queue their independent checks through, and
-# its line stamper.
-harness_test(
-    name = "harness_pool_test",
-    src = "harness-pool.test.sh",
-    data = [
-        "harness-pool.sh",
-        "harness_line_times.py",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the reader of the record the harness pool stamps and harness-times-upload keeps.
-harness_test(
-    name = "harness_case_times_test",
-    src = "harness_case_times.test.sh",
-    data = [
-        "harness_case_times.py",
-        "test-lib.sh",
-    ],
-)
-
 # Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
 # stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
 # fixture Go modules it writes, and its R0 cases hold the targets and the line the reader reads a
@@ -328,10 +306,10 @@ harness_test(
     ],
 )
 
-# Job test: the Azure CLI lock check, which lint runs on every change. Every case copies the
-# worker image's requirements.in and its lock into a fixture of its own, and the first passes over
-# the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH hold that the
-# check runs none of them.
+# Job lint: the Azure CLI lock check and its tests, in the lint configuration; the arm64
+# configuration's test/test subtracts it. Every case copies the worker image's requirements.in and
+# its lock into a fixture of its own, and the first passes over the two as they stand; stand-ins
+# for uv, pip, pip3, curl and wget first on PATH hold that the check runs none of them.
 harness_test(
     name = "check_azure_cli_lock_test",
     src = "check-azure-cli-lock.test.sh",

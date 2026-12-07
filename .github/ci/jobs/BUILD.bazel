@@ -718,8 +718,7 @@ job_steps_test(
 # formal-models: .github/workflows/ci-job-formal-models.yaml, which ci.yaml's formal-models-deep job
 # calls on a formal-models-deep dispatch alone. The models command its legs run is the targets'
 # of //tests/models, whose data is what the command reads; this holds the steps' own files: the
-# actions, the scripts, setup-go's tools/go.mod and the Lean toolchain pin the elan cache key
-# hashes.
+# actions, the scripts and setup-go's tools/go.mod.
 job_steps_test(
     name = "formal-models_steps",
     data = [
@@ -729,7 +728,6 @@ job_steps_test(
         ":action_setup_bun",
         ":postgres_service_settings",
         "//.github/scripts:identity-out.sh",
-        "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
         "//tools:go.mod",
     ],
 )

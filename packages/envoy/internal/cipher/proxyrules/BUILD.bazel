@@ -31,15 +31,3 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
-
-# The Lean toolchain pin, which the elan cache key of the formal models' deep legs hashes, for its
-# step target (//.github/ci/jobs:formal-models_steps).
-# keep
-exports_files(
-    [
-        "lean/lean-toolchain",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
-)

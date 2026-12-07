@@ -160,9 +160,9 @@ jobs:
   # job runs at both depths. The job has no name: its check run is named by its id,
   # `ci-results / formal-models` on a push run and `formal-models` on a scheduled run, and Dispatch
   # reads that name as the job of each result it writes, from the report of artifact
-  # spec-report--formal-models--${{ github.run_attempt }}. It runs on ubuntu-24.04-arm: the runner
-  # ci-caches.yaml fills the elan home for, and the runner ci.yaml's formal-models job
-  # (ci-job-formal-models.yaml) runs the same checks on, where each model's limit was measured.
+  # spec-report--formal-models--${{ github.run_attempt }}. It runs on ubuntu-24.04-arm, the runner
+  # ci.yaml's formal-models job (ci-job-formal-models.yaml) runs the same checks on, where each
+  # model's limit was measured.
   formal-models:
     runs-on: ubuntu-24.04-arm
     # Twice the time the job took, rounded up to the next 10 minutes (at most 360, GitHub's cap):
@@ -238,18 +238,10 @@ jobs:
             printf '%s\n' "$refused"
             exit 1
           fi
+      # No workflow fills an elan home, so a run with a Lean leg installs elan cold.
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: elan-cache
-        if: steps.select.outputs.lean == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-job-formal-models.yaml's elan-cache step and in ci-caches.yaml's
-        # elan job.
-        with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - if: steps.select.outputs.lean == 'true'
+        timeout-minutes: 2 # 1.5 times its longest cold install, 1 s, rounded up, and at least 2
         uses: ./.github/actions/install-elan
       # The Go fuzz cache, where a model's fuzz run keeps its corpus. At both depths and whether or
       # not a model fuzzes, so step corpus-save has a path at the depth deep: actions/cache/save at

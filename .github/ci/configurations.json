@@ -163,6 +163,7 @@
             "//bazel/bun:tool_row_test",
             "//bazel/dispatch:all",
             "-//.github/scripts:ci_citations_test",
+            "-//.github/scripts:check_azure_cli_lock_test",
             "-//.github/scripts:check_private_names_port_test",
             "-//.github/scripts:release_push_fold_check",
             "-//.github/scripts:check_ci_images_package",
@@ -349,6 +350,7 @@
             "//packages/envoy-client:bun_test_design_gate_advice",
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
+            "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_result_role",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
@@ -1542,6 +1544,7 @@
             "//.github/scripts:check_zod_version",
             "//.github/scripts:check_gh_version",
             "//.github/scripts:check_gitleaks_version",
+            "//.github/scripts:check_azure_cli_lock_test",
             "//.github/scripts:check_image_trigger_paths",
             "//.github/scripts:ci_bazel_jobs_test",
             "//.github/scripts:check_ci_images_tree",

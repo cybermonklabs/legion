@@ -926,8 +926,8 @@ RESULTS_CRON = "23 3 * * *"
 DEPTH_INPUT = "depth"
 DEPTH_KEYS = {"type": "string", "default": "ci"}
 DEPTH = f"(inputs.{DEPTH_INPUT} || 'deep')"
-# The runner of each job, and the one of job formal-models (MODELS_JOB, below), the runner
-# ci-caches.yaml fills the elan home on.
+# The runner of each job, and the one of job formal-models (MODELS_JOB, below), the runner the
+# formal models' deep legs run on.
 RESULTS_RUNNER = "ubuntu-24.04"
 MODELS_RUNNER = "ubuntu-24.04-arm"
 GO_CHECKS = "go-checks"
@@ -992,9 +992,8 @@ RESULTS_WHY = {
     "i": (f"a push run runs the pushed branch's code, and a GitHub-hosted runner ends with its job, so nothing that "
           f"code wrote outlives it into a later run, main's scheduled run among them, and a label that names another "
           f"image, ubuntu-latest among them, can move to one the jobs' steps were never run on; job {MODELS_JOB} runs "
-          f"on {MODELS_RUNNER}, since ci-caches.yaml fills the elan home its Lean models read on that runner alone, "
-          f"and ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks there, where each "
-          f"model's limit was measured, and every other job on {RESULTS_RUNNER}"),
+          f"on {MODELS_RUNNER}, since ci.yaml's {MODELS_JOB} job (ci-job-formal-models.yaml) runs the same checks "
+          f"there, where each model's limit was measured, and every other job on {RESULTS_RUNNER}"),
     "j": (f"GitHub lists a run's artifacts for the run, not for an attempt, so a rerun that uploads nothing would "
           f"leave an earlier attempt's report to be read for it; Dispatch reads each job's report for the attempt "
           f"from the artifact spec-report--<job id>--{REPORT_ATTEMPT} and takes a check's result only from the "

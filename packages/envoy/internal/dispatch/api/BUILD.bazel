@@ -1653,10 +1653,14 @@ go_test(
     ],  # keep
     # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command (`bun
     # packages/envoy-client/bin/dispatch.ts`, runDispatchCLI) with the pinned Bun and @bun_deps'
-    # install in the checkout (bazel/tools/defs.bzl).
+    # install in the checkout, and TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
+    # (api_group2_test) dumps and restores its database with the pg_dump and pg_restore of the
+    # pinned PostgreSQL 18, first on PATH, where requireR3RestoreTools looks first
+    # (bazel/tools/defs.bzl).
     tools = [
         "bun",
         "bun_checkout",
+        "postgresql",
     ],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).

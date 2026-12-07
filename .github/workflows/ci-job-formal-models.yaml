@@ -125,18 +125,10 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # No workflow fills an elan home, so a Lean leg installs elan cold.
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - id: elan-cache
-        if: matrix.model.lean
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-results.yaml's elan-cache step of job formal-models and in
-        # ci-caches.yaml's elan job.
-        with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - if: matrix.model.lean
+        timeout-minutes: 2 # 1.5 times its longest cold install, 1 s, rounded up, and at least 2
         uses: ./.github/actions/install-elan
       - if: matrix.model.bun
         uses: ./.github/actions/setup-bun

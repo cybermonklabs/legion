@@ -347,17 +347,10 @@ that builds code; cache-superseded.sh says how it reads the keys.
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml (the formal models'
-deep legs), and ci-results.yaml's job formal-models, where a program check names a Lean model. Both
-restore the same elan home today. The airlock's `lean-toolchain` names the only Lean toolchain, so
-both restores and ci-caches.yaml's elan job hash that file. If a second model needs another Lean
-toolchain, add its key to both restores and to the elan job.
-The key includes the runner's architecture because elan and the toolchain are its binaries.
-The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
-`lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
-The legs at the depth ci, `//tests/models:airlock_ci_test` among them, read no elan home: their
-lake is the lean_toolchain ci_tool repository's.
+No workflow fills an elan cache, so each job that runs a Lean model installs elan on each run: the Lean legs of ci-job-formal-models.yaml (the formal models' deep legs, on a formal-models-deep dispatch), and ci-results.yaml's job formal-models (push and schedule), where a program check names a Lean model.
+install-elan puts elan under $RUNNER_TEMP/elan, and `lake build` then downloads the toolchain the model's `lean-toolchain` names into it, on every such run.
+None of these runs is on the merge path: the legs at the depth ci, `//tests/models:airlock_ci_test` among them, read no elan home, since their lake is the lean_toolchain ci_tool repository's.
+Each install-elan step's limit is 2 minutes: its longest successful cold install recorded, 1 s (2026-11-24, run 45459828930, job 138684677821, the last miss of the fill job this file had), times 1.5 and rounded up to a whole minute is 1, and R3 of dispatch://INFRA-7800/spec (b-r-step-limit) asks at least 2; neither job's limit rose for it.
 
 ## The two fuzz corpus families
 

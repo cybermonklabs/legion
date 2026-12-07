@@ -17,10 +17,11 @@
 # lock again: the compile command, run in packages/daemon/docker/azure-cli with the uv the worker
 # image pins (ARG UV_VERSION). It reads those two files and nothing else, so it resolves nothing
 # and starts no other program.
-# why: .github/ci-notes/ci-job-lint.md#why-the-azure-cli-lock-check-reads-two-files-on-every-change
+# why: .github/ci-notes/ci.md#why-the-azure-cli-lock-check-reads-two-files
 #
 # Run from anywhere: .github/scripts/check-azure-cli-lock.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it through its tests' target, //.github/scripts:check_azure_cli_lock_test, in ci.yaml's
+# lint job: the tests' first case runs it over the two files as they stand.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

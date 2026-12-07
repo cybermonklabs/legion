@@ -226,7 +226,8 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:ci_bazel_jobs_test` | the inventory cases against the Bazel graph (every configuration's patterns and targets, the reads of the targets that read more than they name, the tree aggregates, the lock and pin inputs, the Go name lists) |
 | `//.github/scripts:check_image_trigger_paths` | Check image triggers cover every image input |
 | `//.github/scripts:check_bun_version`, `:check_playwright_version`, `:check_bun_workspace_manifests`, `:check_zod_version`, `:check_gh_version`, `:check_gitleaks_version` | the Bun, Playwright, zod, gh and gitleaks version checks |
-| `//.github/scripts:check_ci_images_tree`, `:check_ci_tools`, `:check_action_pins` | the image rows, the tool rows and the action pins |
+| `//.github/scripts:check_azure_cli_lock_test` | Check the Azure CLI lock pins requirements.in's versions and records its compile command (#why-the-azure-cli-lock-check-reads-two-files) |
+| `//.github/scripts:check_ci_images_tree`, `:check_ci_tools`, `:check_action_pins` | the image rows, the tool rows and the action pins, every buildx step's `cleanup: false` among them (#why-every-buildx-step-skips-the-builders-teardown) |
 | `//.github/scripts:check_plugin_names`, `:check_kept_for_one_release`, `:check_fireevent_reasons`, `:check_readers_place` | the plugin names, the things kept for one release, the fireEvent reasons and the reader's place |
 | `//.github/scripts:check_release_credentials`, `:release_push_fold_orphans` | the release workflows' credentials and the changelog fragments' packages |
 | `//.github/scripts:gofmt_check` | Check the Go daemon's formatting |
@@ -243,6 +244,49 @@ So the remote cache serves a check's result only for the files it read, and in a
 The step that found main's commit under a merge group left with it: CI_BASE_SHA is that base now.
 `//bazel:test_inventory`, `//.github/scripts:ci_bazel_jobs_test` and `:check_image_trigger_paths` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
+`//.github/scripts:check_azure_cli_lock_test` is no manual target: it is the check's harness, whose first case runs the check over the files it reads, and the arm64 configuration's `test/test` subtracts it from `//.github/scripts:all`, as it subtracts `:ci_citations_test`, so the lint job alone runs it.
+
+## Why the Azure CLI lock check reads two files
+
+`.github/scripts/check-azure-cli-lock.sh` holds `packages/daemon/docker/azure-cli/requirements.txt`, the lock the worker image installs azure-cli from, to `packages/daemon/docker/azure-cli/requirements.in` beside it.
+The lock must pin each requirement at the version requirements.in names, and its header must record the compile command that requirements.in's comment gives.
+The image installs the lock with `--require-hashes`, which proves that the image installs what the lock names, not that the lock matches requirements.in.
+A pin raised in requirements.in with no new lock would still build the old azure-cli, and the hash check alone does not detect that mismatch.
+
+The check compares the pins and the compile command that the two files already hold, as text, and reads no other file.
+It resolves nothing from PyPI and starts no uv, pip or other program.
+The check refuses the ways the two files drift apart: a pin edited in one file and not in the other, a requirement the lock does not pin, and a lock written by another compile command.
+It does not resolve the lock's transitive dependencies again, as the compile command would.
+Whether the lock is still what the compile command would write today is settled when a bump runs the command again.
+
+The two commands are compared with each run of whitespace read as one space.
+uv indents the command it records in the lock's header with spaces of its own (`#    uv pip compile`), and requirements.in's comment indents it with others.
+
+The check was a step of the lint job, which ran it on every change.
+Its target now is its harness's, `//.github/scripts:check_azure_cli_lock_test` (`.github/scripts/check-azure-cli-lock.test.sh`), in the `lint` configuration: the harness's first case runs the check over the two files as they stand, and its other cases hold each refusal.
+The plan requests it in every run that requests the lint configuration's targets, and its inputs are the check, the harness and the two files, so the remote cache serves its result to a change that touches none of them, and a change to either file runs it again.
+The harness runs the check with every proxy and package index pointed at a closed port and with stand-ins for uv, pip, pip3, curl and wget first on `PATH`: none of them is called.
+
+## Why every buildx step skips the builder's teardown
+
+`.github/scripts/check-action-pins.sh`, the lint configuration's `//.github/scripts:check_action_pins`, holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`; the browser image's, the worker image's and the Envoy release's buildx steps carry it today, and their `# why:` lines point here.
+With the default, `cleanup: true`, the action's Post step removes the builder it made (`docker buildx rm`) once every other step of the job has run.
+Every job of this repository runs on a GitHub-hosted runner, which GitHub discards when the job ends, so that teardown spends time on a machine GitHub deletes.
+With `cleanup: false` the builder goes with the runner.
+The worker image's build measured the teardown: [job 145770431233 of run 47550988866](https://github.com/cybermonklabs/legion/actions/runs/47550988866/job/145770431233), a dispatched build on `ubuntu-24.04` with the default, spent 57 s in it, its Post step's `docker buildx rm` running from 18:10:20.68Z to 18:11:18.05Z.
+The check holds every buildx step, so a new image build does not bring the teardown back.
+
+The action reads the input with `core.getBooleanInput('cleanup')` ([its source at the pinned commit](https://github.com/docker/setup-buildx-action/blob/f87e5991a6d7451dcb8d9637bfbc97413f497069/src/context.ts)).
+The check uses YAML 1.2 boolean literals.
+The Actions runner's [YAML reader](https://github.com/actions/runner/blob/59540b3eb0fc69115cf94026fb3e68786b49af02/src/Sdk/DTPipelines/Pipelines/ObjectTemplating/YamlObjectReader.cs) also resolves plain scalars with that schema.
+`getBooleanInput` accepts the strings `false`, `False` and `FALSE`, with surrounding whitespace trimmed.
+The check accepts those quoted strings and their plain YAML 1.2 boolean forms.
+It refuses missing `cleanup`, which takes the action's default `true`, and all other values.
+In particular, `no` and `off` must not become accepted false values through PyYAML's YAML 1.1 resolver.
+
+A refusal in a workflow names the job.
+A step anchored in one job (`&name`) runs again in each job that aliases it (`*name`), so the check reads it once in each.
+`.github/workflows/release-envoy-listener.yaml` runs its one builder step so, in the Envoy image's job and again in the merge-window image's job.
 
 ## The services every shard job starts
 
@@ -939,6 +983,10 @@ the pull request's head.
 These steps are the lint job's only steps that install a tool, and the only checks of the lint job
 that are no target of the lint configuration: whether the report becomes one is still to be
 decided.
+
+The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
+On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
+So the report's steps come after the job's targets, and no target of the job reads what they write.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every
@@ -1698,7 +1746,8 @@ Each leg runs `models run <id> --depth deep --enforce-limit` and times out after
 simulator draws and reports a fresh seed and deep input families use `GITHUB_RUN_NUMBER` to choose
 a shard. One leg's failure does not stop the others.
 Quint legs run simulation and exhaustive TLC where the manifest calls for them. Only a leg that
-needs Java installs the pinned JRE and Apalache. Lean legs restore elan and check their proofs and
+needs Java installs the pinned JRE and Apalache. Lean legs install elan, which no cache holds
+(.github/ci-notes/ci-caches.md#the-elan-home), and check their proofs and
 axioms. The matrix starts PostgreSQL only for Go tests that need it and installs Bun only for a
 generator that needs it. The command prints its summary to the log and to the Actions step
 summary, and the leg uploads the Go test events on failure as well as on success, after the scan
@@ -2327,12 +2376,12 @@ ci-results.yaml's job formal-models runs the checks of model properties: the mod
 check that names it gives as the first word of its selector, run with the models command
 (tools/models/cmd/models) and --enforce-limit at the run's depth, ci on a push and deep on the
 daily schedule, so the schedule runs it at deep. It runs on ubuntu-24.04-arm, the runner
-ci-caches.yaml fills the elan home for and the runner
 [the formal models' legs](#what-formal-models-runs) run the same
 checks on, where each model's limit was measured. Its select step asks the models command for
 the legs of those models before step checks, since rule 19 (j) puts no step between checks,
-tests and upload, and the job installs what a leg needs from that answer: the elan home for a
-Lean model, restored and then installed by .github/actions/install-elan, and Java, which the
+tests and upload, and the job installs what a leg needs from that answer: elan for a Lean model,
+installed on each such run by .github/actions/install-elan, since no workflow fills an elan
+cache (.github/ci-notes/ci-caches.md#the-elan-home), and Java, which the
 models command installs with Apalache when MODELS_JAVA is 1. It refuses a model that needs
 Postgres or Bun, naming it: the job holds no Postgres service, and .github/actions/setup-bun
 saves Bun to the Actions cache on a run of main, while rule 19 (c) admits one save in the file,
