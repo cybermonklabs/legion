@@ -1,0 +1,69 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cleared_before": {
+      "type": "string"
+    },
+    "dismissed": {
+      "type": "boolean"
+    },
+    "dismissed_at": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "issue",
+        "agent",
+        "document",
+        "thread",
+        "message",
+        "ask"
+      ],
+      "type": "string"
+    },
+    "last_read_seq": {
+      "type": "integer"
+    },
+    "pinned": {
+      "type": "boolean"
+    },
+    "pinned_at": {
+      "type": "string"
+    },
+    "pinned_items": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "read_at": {
+      "type": "string"
+    },
+    "read_through": {
+      "type": "string"
+    },
+    "read_version": {
+      "type": "integer"
+    },
+    "seq": {
+      "type": "integer"
+    },
+    "snoozed_until": {
+      "type": "string"
+    },
+    "unread_replies": {
+      "type": "integer"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "kind",
+    "id"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,51 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "body": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "in_reply_to_block": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "occurrence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "quote": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "attempt"
+  ],
+  "type": "object"
+}

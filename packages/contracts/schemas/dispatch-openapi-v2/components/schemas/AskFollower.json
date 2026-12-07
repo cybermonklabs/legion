@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "session_id": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "since"
+  ],
+  "type": "object"
+}

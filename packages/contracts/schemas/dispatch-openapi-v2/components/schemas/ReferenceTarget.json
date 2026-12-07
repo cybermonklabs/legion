@@ -1,0 +1,69 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ambiguous": {
+      "type": "boolean"
+    },
+    "ask_part": {
+      "enum": [
+        "question",
+        "option",
+        "answer"
+      ],
+      "type": "string"
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "document_name": {
+      "type": "string"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "gone": {
+      "type": "boolean"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "status": {
+      "description": "the issue's status, for a member naming an issue that is not gone",
+      "type": "string"
+    },
+    "text_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "ref",
+    "kind",
+    "name",
+    "gone"
+  ],
+  "type": "object"
+}

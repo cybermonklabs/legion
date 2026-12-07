@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/Artifact"
+    },
+    "depth": {
+      "type": "integer"
+    },
+    "via": {
+      "$ref": "#/components/schemas/ReferenceVia"
+    }
+  },
+  "required": [
+    "artifact",
+    "depth",
+    "via"
+  ],
+  "type": "object"
+}

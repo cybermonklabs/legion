@@ -7,7 +7,7 @@ GATE = gate("pi_envoy", "pi-envoy", reads=reads(
     (TEST_FIXTURES_SRC, "packages/pi-envoy's extensions and src tests import @legion/test-fixtures"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     ("packages/envoy-client/test/**", "`packages/pi-envoy/extensions/envoy.test.ts#@legion/envoy-client/test/` imports modules of that directory, keyed-layer, route-answers and nats-server among them, and `packages/pi-envoy/extensions/askgate/decision-record.test.ts#fakeRecordClient` and `packages/pi-envoy/extensions/askgate/decision-record.test.ts#recordNotFound` its fake-dispatch"),
-    ("packages/contracts/schemas/dispatch-openapi.json", "`packages/pi-envoy/extensions/envoy.test.ts#routeAnswer` imports @legion/envoy-client/test/route-answers, whose `packages/envoy-client/test/route-answers.ts#document` reads it"),
+    ("packages/contracts/schemas/dispatch-openapi/**", "`packages/pi-envoy/extensions/envoy.test.ts#routeAnswer` imports route-answers, which reads the aggregate bun install assembles from these entries"),
     ("packages/envoy-client/bin/dispatch.ts", "`packages/pi-envoy/package.json#build-dispatch-cli.sh dist`, its build, and `scripts/pi-plugin-prepack.sh#build-dispatch-cli.sh` run build-dispatch-cli.sh, entry bin/dispatch.ts"),
     ("packages/envoy-client/scripts/build-dispatch-cli.sh", "`packages/pi-envoy/package.json#build-dispatch-cli.sh dist`; `scripts/pi-plugin-prepack.sh#build-dispatch-cli.sh`"),
     (CONTRACTS_SRC, f"{at('pi-envoy', 'Build contracts for pi-envoy')}; tsconfig paths @legion/contracts"),

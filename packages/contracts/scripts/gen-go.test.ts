@@ -6,10 +6,12 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
-const dispatchToolsOutput = resolve(
-  import.meta.dir,
-  "../../envoy/internal/contracts/dispatch_tools_generated.go"
-);
+const dispatchToolsOutput = [
+  ...new Bun.Glob("dispatch_tool_*_generated.go").scanSync(
+    resolve(import.meta.dir, "../../envoy/internal/contracts")
+  ),
+  "dispatch_tools_head_generated.go",
+].map((name) => resolve(import.meta.dir, "../../envoy/internal/contracts", name));
 const blockSchemaOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
@@ -29,11 +31,12 @@ const dispatchFrameOutputs = [
 const generated = [
   output,
   envelopeOutput,
-  dispatchToolsOutput,
+  ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");

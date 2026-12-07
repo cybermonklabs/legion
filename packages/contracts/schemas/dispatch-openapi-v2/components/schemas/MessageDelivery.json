@@ -1,0 +1,88 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "accepted_as": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "accepted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "attempt": {
+      "type": "integer"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "duplicate": {
+      "type": "boolean"
+    },
+    "envelope_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "message_id": {
+      "type": "string"
+    },
+    "reply_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "requested_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id",
+    "attempt",
+    "delivery",
+    "session_id",
+    "envelope_id",
+    "duplicate",
+    "state",
+    "error",
+    "reply_id",
+    "created_at",
+    "requested_by",
+    "accepted_at",
+    "accepted_as"
+  ],
+  "type": "object"
+}

@@ -3,12 +3,16 @@
 package api
 
 import (
+	"archive/tar"
+	"bytes"
 	"encoding/json"
+	"io"
 	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/openapifiles"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -34,7 +38,7 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
 	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
-	base := decodeServedDocument(t, "the fork point's document", []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath)))
+	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
 	now := decodeServedDocument(t, "this build's render", renderOpenAPI(t, apiV1))
 	t.Logf("the fork point is %s: %d paths and %d schemas, against %d paths and %d schemas now",
 		commit, len(base.paths), len(base.schemas), len(now.paths), len(now.schemas))
@@ -102,6 +106,39 @@ func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 			}
 		}
 	}
+}
+
+func baselineOpenAPI(t *testing.T, root, commit string) []byte {
+	t.Helper()
+	// Releases before the entry layout keep a complete document.
+	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
+		return []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath))
+	}
+	directory := openapifiles.Directory(OpenAPIDocumentPath)
+	archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", directory)))
+	files := map[string][]byte{}
+	for {
+		header, err := archive.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if header.Typeflag != tar.TypeReg {
+			continue
+		}
+		data, err := io.ReadAll(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[strings.TrimPrefix(header.Name, directory+"/")] = data
+	}
+	data, err := openapifiles.Assemble(files)
+	if err != nil {
+		t.Fatalf("assemble the fork point's OpenAPI entries: %v", err)
+	}
+	return bytes.TrimSpace(data)
 }
 
 // servedDocument is an OpenAPI document as this test compares two of them: each operation's

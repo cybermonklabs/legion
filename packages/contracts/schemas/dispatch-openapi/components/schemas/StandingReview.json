@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "by": {
+      "type": "string"
+    },
+    "carried_from_version": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "by",
+    "at",
+    "state",
+    "version"
+  ],
+  "type": "object"
+}

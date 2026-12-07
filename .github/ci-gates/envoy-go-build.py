@@ -101,11 +101,11 @@ GATE = gate("envoy_go_build", "envoy-go-build", exact=[
     ("packages/contracts/schemas/**", "packages/contracts/scripts/gen-go.ts's envelopeFile and blockSchemaFile read schemas/, and --check reads schemas/dispatch-frame.schema.json to compare"),
     # The pinned step above compares the emitter's bytes with this file, so an edit of it alone
     # must start this job: the Run stands for what the command compiles, never for what it reads.
-    ("packages/contracts/schemas/dispatch-openapi.json",
+    ("packages/contracts/schemas/dispatch-openapi/**",
      f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
      "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` and `packages/envoy/cmd/dispatch/subcommands.go#committedOpenAPIPath`: the first reads each "
      "committed document to compare it, and the second only builds a candidate path for it"),
-    ("packages/contracts/schemas/dispatch-openapi-v2.json",
+    ("packages/contracts/schemas/dispatch-openapi-v2/**",
      f"{at('envoy-go-build', 'Check the OpenAPI document is generated from the route table')}: "
      "`packages/envoy/cmd/dispatch/subcommands.go#writeOpenAPIDocument` reads the committed /api/v2 document to compare it, as it reads the "
      "/api/v1 one"),

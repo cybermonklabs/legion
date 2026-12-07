@@ -1,0 +1,105 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "changed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "changed_by": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "changed_version": {
+      "type": "integer"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "document": {
+      "type": "string"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "made_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "made_by": {
+      "items": {
+        "$ref": "#/components/schemas/Actor"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GraphNodeParent"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parent_version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "pin": {
+      "$ref": "#/components/schemas/BlockPin"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "made_by",
+    "made_at",
+    "changed_by",
+    "changed_at",
+    "parent",
+    "parent_version"
+  ],
+  "type": "object"
+}

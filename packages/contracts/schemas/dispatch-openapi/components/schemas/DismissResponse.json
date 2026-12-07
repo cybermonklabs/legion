@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "dismissed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "dismissed_by": {
+      "type": "string"
+    },
+    "record_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "record_id",
+    "dismissed_by",
+    "dismissed_at"
+  ],
+  "type": "object"
+}

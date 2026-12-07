@@ -426,8 +426,9 @@ packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 
 packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
 Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit: every
-`bun install` renders each from its document, schemas/dispatch-openapi.json and
-schemas/dispatch-openapi-v2.json, with scripts/gen-api.ts (the root package.json's
+`bun install` assembles each document from the committed per-path and per-component entries
+under schemas/dispatch-openapi/ and schemas/dispatch-openapi-v2/, then renders its types
+with scripts/gen-api.ts and scripts/openapi-files.ts (the root package.json's
 postinstall, which removes both when that render fails), and so does the
 `typecheck` script of each package that compiles one, so two pull requests
 that each add a route never edit one generated file; every CI typecheck runs after
@@ -437,12 +438,12 @@ import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase eac
 A change to what a typecheck compiles there is a change to one of those files, so the gate
 of every job whose tsc program holds the /api/v1 module declares them
 (`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
-a module's document and the generator in the module's place
+a module's committed entries and the assembly/type generators in the module's place
 (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
 gate to them. The contracts package's own program holds the /api/v2 module, and the
 contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
-`openapi --check`, whose gate declares that Go and both documents.
+`openapi --check`, whose gate declares that Go and both entry directories.
 
 ## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 

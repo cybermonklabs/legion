@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "state": {
+      "enum": [
+        "denied",
+        "cancelled",
+        "revoked"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

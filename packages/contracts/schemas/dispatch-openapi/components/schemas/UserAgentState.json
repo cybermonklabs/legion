@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "cleared_before": {
+      "type": "string"
+    },
+    "pinned_at": {
+      "type": "string"
+    },
+    "read_through": {
+      "type": "string"
+    },
+    "unread_replies": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "unread_replies"
+  ],
+  "type": "object"
+}

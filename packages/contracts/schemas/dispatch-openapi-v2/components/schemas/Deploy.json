@@ -1,0 +1,70 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "config_fingerprint": {
+      "type": "string"
+    },
+    "deployed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "generation": {
+      "type": "integer"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "image_digest": {
+      "type": "string"
+    },
+    "program": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "recorded_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "run_attempt": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "run_id": {
+      "type": "integer"
+    },
+    "source": {
+      "enum": [
+        "delivery_run",
+        "route"
+      ],
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "repo",
+    "program",
+    "commit",
+    "deployed_at",
+    "source",
+    "run_attempt",
+    "url",
+    "recorded_at",
+    "recorded_by"
+  ],
+  "type": "object"
+}

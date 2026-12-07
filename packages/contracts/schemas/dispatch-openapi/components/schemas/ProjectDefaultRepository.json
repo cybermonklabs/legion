@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "project",
+    "repo"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/components/schemas/StatusChangeEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "$ref": "#/components/schemas/Issue"
+    }
+  },
+  "required": [
+    "issue",
+    "changed"
+  ],
+  "type": "object"
+}

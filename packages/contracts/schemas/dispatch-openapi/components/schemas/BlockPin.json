@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "ref": {
+      "type": "string"
+    },
+    "removed_version": {
+      "type": "integer"
+    },
+    "state": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "ref",
+    "text",
+    "state"
+  ],
+  "type": "object"
+}

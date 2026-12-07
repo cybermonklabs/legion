@@ -528,15 +528,17 @@ def dispatch_api_types(step):
     /api/v2 document into dispatch-api-v2.generated.ts, and the postinstall removes both modules
     when that render fails, so that document is read too."""
     return reads(
-        ("packages/contracts/schemas/dispatch-openapi.json",
+        ("packages/contracts/schemas/dispatch-openapi/**",
          f"{step} compiles packages/contracts/src/dispatch-api.generated.ts, which the job's bun install renders "
          "from this document (package.json postinstall)"),
-        ("packages/contracts/schemas/dispatch-openapi-v2.json",
+        ("packages/contracts/schemas/dispatch-openapi-v2/**",
          "the job's bun install renders packages/contracts/src/dispatch-api-v2.generated.ts from this document too "
          "(package.json postinstall), and on one it cannot render removes "
          f"packages/contracts/src/dispatch-api.generated.ts, which {step} compiles"),
         ("packages/contracts/scripts/gen-api.ts",
          f"the job's bun install runs it (package.json postinstall) to render the module {step} compiles"),
+        ("packages/contracts/scripts/openapi-files.ts",
+         f"the job's bun install assembles both OpenAPI documents from their committed entries before {step}"),
     )
 
 
@@ -3124,7 +3126,7 @@ def browser_gate(filter, job):
          "read at module load by packages/dispatch/e2e/visual-guard.ts (SHOT_READS_FILE), which "
          f"e2e/visual.e2e.ts and e2e/visual-guard.e2e.ts import: {at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} "
          f"holds each visual row's reads and live views to it, and {at_browser(BROWSER_SHARD_SPECS)} runs the guard's own row"),
-        ("packages/contracts/schemas/dispatch-openapi.json",
+        ("packages/contracts/schemas/dispatch-openapi/**",
          "read at module load by packages/dispatch/e2e/visual-guard.ts (OPENAPI_FILE), which "
          f"e2e/visual.e2e.ts and e2e/visual-guard.e2e.ts import: {at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} "
          "resolves each visual row's read to the route the table serves it by"),

@@ -33,16 +33,28 @@ from ci_filter_coverage import REPO, background_priority, error
 # generation and check-ts-filters.sh hold a program's filter to them, and a listed block lists the
 # sources under its tree, never the file. Each entry is generated file: (source, ...), every path
 # repository-relative.
+def openapi_inputs(name: str) -> tuple[str, ...]:
+    files = tuple(sorted(
+        path.relative_to(REPO).as_posix()
+        for path in (REPO / "packages/contracts/schemas" / name).rglob("*.json")
+    ))
+    if not files:
+        raise RuntimeError(f"UNKNOWN: no committed OpenAPI entries for {name}")
+    return files + ("packages/contracts/scripts/openapi-files.ts",)
+
+
 RENDERED = {
-    "packages/contracts/src/dispatch-api.generated.ts": (
-        "packages/contracts/schemas/dispatch-openapi.json",
+    "packages/contracts/src/dispatch-api.generated.ts": lambda: (
+        *openapi_inputs("dispatch-openapi"),
         "packages/contracts/scripts/gen-api.ts",
     ),
-    "packages/contracts/src/dispatch-api-v2.generated.ts": (
-        "packages/contracts/schemas/dispatch-openapi-v2.json",
+    "packages/contracts/src/dispatch-api-v2.generated.ts": lambda: (
+        *openapi_inputs("dispatch-openapi-v2"),
         "packages/contracts/scripts/gen-api.ts",
     ),
 }
+RENDERED["packages/contracts/schemas/dispatch-openapi.json"] = lambda: openapi_inputs("dispatch-openapi")
+RENDERED["packages/contracts/schemas/dispatch-openapi-v2.json"] = lambda: openapi_inputs("dispatch-openapi-v2")
 
 # The compiler a program is listed with: tsc, the one every typecheck job runs, unless the run says
 # otherwise. The changes job's generation sets tsgo (check-ci-filters.sh, in generate mode);
@@ -154,7 +166,8 @@ def kept(paths) -> list:
             continue
         if "node_modules" in relative.parts:
             continue
-        files.update(RENDERED.get(relative.as_posix(), (relative.as_posix(),)))
+        sources = RENDERED.get(relative.as_posix())
+        files.update(sources() if sources else (relative.as_posix(),))
     return sorted(files)
 
 

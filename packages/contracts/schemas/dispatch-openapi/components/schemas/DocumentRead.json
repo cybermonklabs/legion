@@ -1,0 +1,26 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "artifact_id",
+    "version",
+    "read_at"
+  ],
+  "type": "object"
+}

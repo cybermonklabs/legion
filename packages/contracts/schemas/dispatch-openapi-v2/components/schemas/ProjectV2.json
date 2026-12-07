@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "default_assignee": {
+      "type": "string"
+    },
+    "default_repository": {
+      "type": "string"
+    },
+    "gated_steps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "open_asks": {
+      "type": "integer"
+    },
+    "proven_sessions": {
+      "type": "boolean"
+    },
+    "rank_order": {
+      "enum": [
+        "priority_first",
+        "board_rank_alone"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "name",
+    "open_asks",
+    "gated_steps",
+    "proven_sessions",
+    "created_at"
+  ],
+  "type": "object"
+}

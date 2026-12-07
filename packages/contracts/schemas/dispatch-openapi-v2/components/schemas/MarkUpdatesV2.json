@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "updated": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "updated"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "line": {
+      "type": "string"
+    },
+    "result": {
+      "$ref": "#/components/schemas/CheckResult"
+    },
+    "role_not_taken": {
+      "type": "string"
+    },
+    "role_notice": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "line",
+    "result"
+  ],
+  "type": "object"
+}
