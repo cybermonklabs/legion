@@ -173,9 +173,11 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 
 // padCutTables pads each table in the document-level blocks a splice changed, from before to after
 // (matchedBlocks), to its width (pmdoc.PadTables), as the browser editor's table plugin pads a
-// table after any change, spending budget, the accept's or reject's.
-func padCutTables(after *pmdoc.Node, found matchBlocks, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	return pmdoc.PadTables(after, found.first, found.lastAfter(after), budget)
+// table after any change, spending budget, the accept's or reject's. cut is what the splice made of
+// the rows it took cells from (pmdoc.SpliceCut), which keep the plugin's placement; every other
+// short row takes its cells at its end.
+func padCutTables(after *pmdoc.Node, found matchBlocks, cut pmdoc.CutRows, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+	return pmdoc.PadTables(after, found.first, found.lastAfter(after), cut, budget)
 }
 
 // padsLikeTheBrowser reports whether an accept may pad the tables its splice cut: whether the

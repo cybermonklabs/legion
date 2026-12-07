@@ -395,33 +395,31 @@ func marksInNodes(nodes []*Node) []MarkRef {
 	return marks
 }
 
-// PadTables is doc with each table in its document-level blocks first to last given a full width
-// of cells in every row, as the browser editor's table plugin pads a table at a reader's own edit
-// of it (an edit, a paste, an undo or a redo), not at a load or at another writer's change
-// (prosemirror-tables' fixTables, packages/proof-editor/src/table-editing.ts): a Splice, like
-// ProseMirror's own replace, can leave a row short,
-// which would be written narrower than the table and read back so. The rows that need cells get
-// empty ones of their row's kind, a header row header cells; the last such row takes them at its
-// start when it is the table's first row, or follows the first such row, and every other row takes
-// them at its end, as fixTables places them. A new cell takes its column's alignment from the
-// widest row, none where that row's cell has none (a cell read from the live document carries no
-// null attribute), where fixTables gives it left: the renderer writes one alignment per column, so
-// the column reads back as it was.
-// The cells it adds spend budget, the caller write's, which refuses (ErrTablePadding) before they
-// are allocated once they pass its limit.
-func PadTables(doc *Node, first, last int, budget *WriteBudget) (*Node, error) {
+// PadTables returns a copy of doc with every table in document-level blocks first through last
+// padded to its widest row. cut records the rows the splice that made doc cut, as it built them
+// (SpliceCut): the remainders of its boundary rows, and the empty header row standing for a header
+// row it removed. Only such a row that now has fewer cells uses prosemirror-tables' bite
+// placement: among those rows that need padding, the last is padded at its start if it is the
+// header or immediately follows the first. All other short rows are padded at their end,
+// including rows already short in the live document, newly inserted rows, and rows moved by
+// removal of a block. This matches the browser editor's repair after an edit, paste, undo or redo
+// (packages/proof-editor/src/table-editing.ts).
+//
+// New cells use their row's cell kind and their column's alignment from the widest row. A missing
+// alignment stays absent, rather than taking fixTables' default left alignment, so rendering the
+// table keeps each column's alignment. The shared write budget refuses excessive padding before
+// any empty cells are allocated. Blocks outside first through last are not walked or cloned.
+func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
+	rows := cutRows{cut.start.shortened(), cut.end.shortened(), cut.header.shortened()}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
 	for index := first; index <= last && index < len(out.Children); index++ {
-		block := cloneNode(out.Children[index])
+		block := cloneFollowing(out.Children[index], &rows)
 		var paddingErr error
 		Walk(block, func(node *Node) bool {
-			if node.Type != "table" {
-				return true
+			if node.Type == "table" {
+				paddingErr = padTable(node, rows, budget)
 			}
-			if err := padTable(node, budget); err != nil {
-				paddingErr = err
-			}
-			return false
+			return paddingErr == nil
 		})
 		if paddingErr != nil {
 			return nil, paddingErr
@@ -431,7 +429,52 @@ func PadTables(doc *Node, first, last int, budget *WriteBudget) (*Node, error) {
 	return out, nil
 }
 
-func padTable(table *Node, budget *WriteBudget) error {
+// shortened is the row the splice built, where it holds fewer cells than the row it was built
+// from held, and nil otherwise.
+func (c cutRow) shortened() *Node {
+	if c.row == nil || len(c.row.Children) >= c.cells {
+		return nil
+	}
+	return c.row
+}
+
+// cloneFollowing is cloneNode of node, pointing each of rows it copies at its copy.
+func cloneFollowing(node *Node, rows *cutRows) *Node {
+	if *rows == (cutRows{}) {
+		return cloneNode(node)
+	}
+	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks)}
+	for index, row := range rows {
+		if row == node {
+			rows[index] = out
+		}
+	}
+	for _, child := range node.Children {
+		out.Children = append(out.Children, cloneFollowing(child, rows))
+	}
+	return out
+}
+
+func isTableRow(node *Node) bool {
+	return node.Type == "table_row" || node.Type == "table_header_row"
+}
+
+// cutRows is the rows of a table a splice cut and shortened (PadTables), nil for each it did not.
+type cutRows [3]*Node
+
+func (rows cutRows) hold(row *Node) bool {
+	for _, cut := range rows {
+		if cut == row {
+			return true
+		}
+	}
+	return false
+}
+
+// padTable pads table's short rows in place (PadTables). Of the rows cut holds that need cells,
+// the last takes them at its start when it is the table's first row or follows the first of them,
+// as fixTables places a row it cut; every other row takes its cells at its end.
+func padTable(table *Node, cut cutRows, budget *WriteBudget) error {
 	widths := make([]int, len(table.Children))
 	width := 0
 	var widest *Node
@@ -450,13 +493,13 @@ func padTable(table *Node, budget *WriteBudget) error {
 	if err := budget.add(padding); err != nil {
 		return err
 	}
-	firstShort, lastShort := -1, -1
-	for index := range table.Children {
-		if widths[index] < width {
-			if firstShort < 0 {
-				firstShort = index
+	firstCut, lastCut := -1, -1
+	for index, row := range table.Children {
+		if widths[index] < width && cut.hold(row) {
+			if firstCut < 0 {
+				firstCut = index
 			}
-			lastShort = index
+			lastCut = index
 		}
 	}
 	for index, row := range table.Children {
@@ -467,7 +510,7 @@ func padTable(table *Node, budget *WriteBudget) error {
 		if row.Type == "table_header_row" {
 			kind = "table_header"
 		}
-		atStart := (index == 0 || firstShort == index-1) && lastShort == index
+		atStart := (index == 0 || firstCut == index-1) && lastCut == index
 		column := len(row.Children)
 		if atStart {
 			column = 0

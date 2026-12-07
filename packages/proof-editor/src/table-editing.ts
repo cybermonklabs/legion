@@ -58,13 +58,16 @@
  * (`repairChangedTables`). A row the edit made shorter than it was keeps prosemirror-tables'
  * placement, which puts the last such row's cells at its start where it is the table's first row
  * or follows the first such row: a deletion from the block before a table into its first cell
- * leaves each cell it kept over its own column. Every other short row takes its missing cells at
- * its end, as Markdown reads a short row and Go's parse pads it: a row that was short before the
- * edit, as a load keeps one, and a row the edit brought in whole, as a pasted Markdown table's.
- * prosemirror-tables' own `fixTables` reads every short row as one the edit cut, so the repair
- * runs its `fixTable`, which the same patch exports, told which rows the edit cut. y-prosemirror
- * applies another writer's change, and a shared undo, as one replacement of the whole document,
- * so each row such a change brings counts as brought in whole.
+ * leaves each cell it kept over its own column. The header row a deletion removed, which
+ * ProseMirror's fitting puts back empty because a table must open with one, is such a row too: it
+ * is the table's header with its cells cut away, so a deletion from the block before a table into
+ * a body row keeps that row's remaining cells over their columns. Every other short row takes its
+ * missing cells at its end, as Markdown reads a short row and Go's parse pads it: a row that was
+ * short before the edit, as a load keeps one, and a row the edit brought in whole, as a pasted
+ * Markdown table's. prosemirror-tables' own `fixTables` reads every short row as one the edit
+ * cut, so the repair runs its `fixTable`, which the same patch exports, told which rows the edit
+ * cut. y-prosemirror applies another writer's change, and a shared undo, as one replacement of the
+ * whole document, so each row such a change brings counts as brought in whole.
  */
 
 import { $prose } from "@milkdown/kit/utils";
@@ -233,32 +236,32 @@ function mappingBack(transactions: readonly Transaction[]): Mapping {
 }
 
 /**
- * Whether the edit that `back` maps back from made `row`, at `pos` in its document, shorter than
- * it was in `before`. The row was in `before` where the edit kept the token that opens it or the
- * one that closes it, which `back` then maps without deleting it: a deletion from the block before
- * a table into its first cell replaces the first row's opening and keeps its closing, and one
- * across two rows keeps the first row's opening and the second row's closing. A row the edit
- * brought in whole kept neither, so the edit did not make it shorter.
+ * The node of `role` (prosemirror-tables' `tableRole`) that `before` held where the edit that
+ * `back` maps back from kept the token that opens `node`, at `pos` in its document, or the one that
+ * closes it, which `back` then maps without deleting it: a deletion from the block before a table
+ * into its first cell replaces the first row's opening and keeps its closing, and one across two
+ * rows keeps the first row's opening and the second row's closing. A node the edit brought in
+ * whole kept neither, and has none.
  */
-function editShortened(
-  row: ProseMirrorNode,
+function keptFrom(
+  node: ProseMirrorNode,
   pos: number,
   back: Mapping,
-  before: ProseMirrorNode
-): boolean {
+  before: ProseMirrorNode,
+  role: "row" | "table"
+): ProseMirrorNode | null {
   const opening = back.mapResult(pos, 1);
-  let old = opening.deleted ? null : before.nodeAt(opening.pos);
-  if (old?.type.spec.tableRole !== "row") {
-    const closing = back.mapResult(pos + row.nodeSize, -1);
-    old = closing.deleted ? null : before.resolve(closing.pos).nodeBefore;
-  }
-  return old !== null && old.type.spec.tableRole === "row" && old.childCount > row.childCount;
+  const atOpening = opening.deleted ? null : before.nodeAt(opening.pos);
+  if (atOpening?.type.spec.tableRole === role) return atOpening;
+  const closing = back.mapResult(pos + node.nodeSize, -1);
+  const atClosing = closing.deleted ? null : before.resolve(closing.pos).nodeBefore;
+  return atClosing?.type.spec.tableRole === role ? atClosing : null;
 }
 
 /**
  * prosemirror-tables' `fixTables` for the tables that `transactions`, which took `before` to
  * `state`'s document, changed (`eachTableOfChangedDescendants`, its walk), each repaired by its
- * `fixTable` with the rows the edit made shorter (`editShortened`): those keep prosemirror-tables'
+ * `fixTable` with the rows the edit made shorter (`keptFrom`): those keep prosemirror-tables'
  * placement, and every other short row takes its missing cells at its end.
  */
 function repairChangedTables(
@@ -272,10 +275,17 @@ function repairChangedTables(
   eachTableOfChangedDescendants(before, state.doc, 0, (table, pos) => {
     if (TableMap.get(table).problems === null) return true;
     back ??= mappingBack(transactions);
+    const oldTable = keptFrom(table, pos, back, before, "table");
     const cut: boolean[] = [];
     for (let index = 0, at = pos + 1; index < table.childCount; index++) {
       const row = table.child(index);
-      cut.push(editShortened(row, at, back, before));
+      // A table's header row has one place, its first. Where the edit kept neither token of that
+      // row but kept the table, it deleted the old header row, and ProseMirror's fitting put an
+      // empty one in its place: the old header is what the edit left of it.
+      const old =
+        keptFrom(row, at, back, before, "row") ??
+        (index === 0 ? (oldTable?.firstChild ?? null) : null);
+      cut.push(old !== null && old.childCount > row.childCount);
       at += row.nodeSize;
     }
     tr = __fixTable(state, table, pos, tr, (index) => cut[index]);

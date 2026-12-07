@@ -23,7 +23,9 @@
  * edit made shorter keeps prosemirror-tables' placement: a deletion from the paragraph before a
  * table into its first header cell puts the header row's missing cell at its start, as Go's
  * reject of the same cut does (`TestRejectSuggestionDeletesTheInsertsText`), so `b` stays over
- * its column.
+ * its column. A deletion from that paragraph into the first body row removes the header row, and
+ * the empty header row ProseMirror's fitting puts back is that header with its cells cut away, so
+ * the body row it cut keeps `D` over its column.
  */
 
 import { expect, test } from "bun:test";
@@ -422,3 +424,38 @@ for (const cut of CUT_TABLES) {
     );
   });
 }
+
+test("a deletion from before the table into a body cell keeps D in its original column", async () => {
+  await withMarksEditor(
+    "Intro QQ\n\n| H1 | H2 |\n| --- | --- |\n| ZZC | D |\n| E | F |\n",
+    ({ view }) => {
+      const { doc } = view.state;
+      const from = endOfText(doc, "Intro QQ") - "QQ".length;
+      const to = endOfText(doc, "ZZC") - "C".length;
+      view.dispatch(view.state.tr.delete(from, to));
+      expect(tablesOf(view.state.doc)).toEqual([[header("", ""), row("", "D"), row("E", "F")]]);
+    },
+    EDITING
+  );
+});
+
+test("the same deletion above a row the table held short: the cut body row keeps D in its column and the short row's missing cell goes at its end", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown("Intro QQ\n\n| H1 | H2 |\n| --- | --- |\n| ZZC | D |\n| E | F |\n| G |\n");
+      expect(
+        tablesOf(view.state.doc).map((rows) => rows.map((cells) => cells.length)),
+        "the load did not leave the table's rows as written"
+      ).toEqual([[2, 2, 2, 1]]);
+      const { doc } = view.state;
+      const from = endOfText(doc, "Intro QQ") - "QQ".length;
+      const to = endOfText(doc, "ZZC") - "C".length;
+      view.dispatch(view.state.tr.delete(from, to));
+      expect(tablesOf(view.state.doc)).toEqual([
+        [header("", ""), row("", "D"), row("E", "F"), row("G", "")],
+      ]);
+    },
+    EDITING
+  );
+});
