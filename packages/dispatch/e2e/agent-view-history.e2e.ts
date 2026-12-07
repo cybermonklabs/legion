@@ -94,6 +94,7 @@ function offsetInThread(turn: Locator): Promise<number> {
 }
 
 // The phone case exercises the same prepend and scroll limit in a 390 px viewport.
+// SLOW(>=2s): two page reads and two smaller replays, with a pixel check of the kept turns after each.
 test("earlier turns load one page at a time and stay on screen after a smaller replay @phone", async ({
   browser,
 }, testInfo) => {
@@ -201,6 +202,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
   }
 });
 
+// SLOW(>=2s): two replays, a failed page read and its retry, each drawn before the next step.
 test("a disjoint replay fills its gap and retries a failed page at that gap @phone", async ({
   browser,
 }, testInfo) => {
@@ -336,6 +338,7 @@ test("a disjoint replay fills its gap and retries a failed page at that gap @pho
 });
 
 // At 390 px the top button must fit in the thread viewport when scrolled to the top.
+// SLOW(>=2s): a held first page, a reconnect replay and the six history reads that follow it.
 test("earlier turns load after reconnect when the view saw its first live turn before any replay @phone", async ({
   browser,
 }, testInfo) => {
@@ -419,6 +422,7 @@ test("earlier turns load after reconnect when the view saw its first live turn b
   }
 });
 
+// SLOW(>=2s): two page reads, a Send, and a branch notice that rebuilds the whole transcript.
 test("a live branch notice replaces the transcript and its cursor without losing Send or draft @phone", async ({
   browser,
 }, testInfo) => {
@@ -520,6 +524,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
   }
 });
 
+// SLOW(>=2s): the refused history probe, then a real Send read back from the stored messages.
 test("a session without earlier turns support still accepts Send @phone", async ({
   browser,
 }, testInfo) => {
@@ -549,6 +554,7 @@ test("a session without earlier turns support still accepts Send @phone", async 
   }
 });
 
+// SLOW(>=2s): a reconnect whose cursorless replay is drawn beside the kept turns, the reader's place held.
 test("a cursorless reconnect marks an unavailable gap between retained and replayed turns @phone", async ({
   browser,
 }, testInfo) => {
@@ -602,6 +608,7 @@ test("a cursorless reconnect marks an unavailable gap between retained and repla
   }
 });
 
+// SLOW(>=2s): a reconnect with an empty replay, then a live turn drawn after the gap line.
 test("a cursorless reconnect with no replayed turns marks the gap before the first live turn @phone", async ({
   browser,
 }, testInfo) => {
@@ -667,6 +674,7 @@ test("a cursorless reconnect with no replayed turns marks the gap before the fir
 });
 
 // The top control must remain usable after both inline attempts fail, even on the phone.
+// SLOW(>=2s): two failed inline reads at the reconnect gap, then the top page that closes it.
 test("a top history page proves adjacency before the reconnect gap @phone", async ({
   browser,
 }, testInfo) => {
