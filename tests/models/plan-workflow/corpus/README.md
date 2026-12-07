@@ -43,7 +43,10 @@ Each plan's depth is its `depth` in the manifest entry (`tests/models/manifest.j
 time, so the time of each plan's last measured run is here. The run is `gen/report.ts` at the head the row names, one
 Job for each plan, with one failed report for each step and every other bound 0: TLC's run of the hold invariants for each
 text, within 1,800 s, and where it does not end, Quint's simulator (500 samples of 200 steps, seed 0x6542) on each
-invariant. `report.md` (README.md, "Results") gives every row and trace. A plan at `deep` is in the deeper run's simulator (`sim_deep.qnt`):
+invariant. `report.md` (README.md, "Results") gives every row and trace. The build Job of each row at `be044c86` is
+`rp2-<plan>`, with the plan's name as in the first column; the two rows at `997cc243` ran in the Jobs
+`infra6542-quint-mwqwf` and `infra6542-quint-gthcz`, one Job for each of the two plans (dispatch://INFRA-6542/artifact/report-md@v3,
+"The runs of this document"). A plan at `deep` is in the deeper run's simulator (`sim_deep.qnt`):
 the deeper run's TLC stage (`deep.qnt`) holds only INFRA-1232 normal of the corpus, and README.md, "Corpus plans that
 the deeper run's TLC stage does not hold", says why for each other plan.
 
