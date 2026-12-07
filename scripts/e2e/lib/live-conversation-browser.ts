@@ -1,6 +1,10 @@
 import { createRequire } from "node:module";
-import { type AgentStreamTurnFrame, isAgentStreamTurnFrame } from "@legion/contracts";
-import type { BrowserType, Page } from "@playwright/test";
+import {
+  AGENT_STREAM_HISTORY_PROBE,
+  type AgentStreamTurnFrame,
+  isAgentStreamTurnFrame,
+} from "@legion/contracts";
+import type { BrowserType, ConsoleMessage, Page } from "@playwright/test";
 import {
   type Budget,
   blocks,
@@ -13,6 +17,24 @@ import {
 
 const require = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url));
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
+
+/** Whether a console error is the browser's own report of the 409 that answers the page's history
+ *  probe on a session with no earlier turns to page (`AGENT_HISTORY_NO_ANSWER`). The page reads
+ *  that answer as "nothing to load" (`finishHistoryProbe` in `agent-history.ts`), so it is no
+ *  fault of the page; any other failed request still counts. */
+function isHistoryProbeRefusal(message: ConsoleMessage): boolean {
+  if (!message.text().includes("status of 409")) return false;
+  let url: URL;
+  try {
+    url = new URL(message.location().url);
+  } catch {
+    return false;
+  }
+  return (
+    /^\/api\/v1\/agents\/[^/]+\/stream\/history$/.test(url.pathname) &&
+    url.searchParams.get("before") === AGENT_STREAM_HISTORY_PROBE
+  );
+}
 
 export type Wire = { frame: Fields; mode: "frame" | "replay" };
 /**
@@ -105,7 +127,9 @@ export class ConversationPage {
     this.url = url;
     page.on("pageerror", () => this.errors.push("pageerror"));
     page.on("console", (message) => {
-      if (message.type() === "error") this.errors.push("browser console error");
+      if (message.type() === "error" && !isHistoryProbeRefusal(message)) {
+        this.errors.push("browser console error");
+      }
     });
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/live") return;
