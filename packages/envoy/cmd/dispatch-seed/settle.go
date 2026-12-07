@@ -87,10 +87,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // minutes, so a measurement taken then read a database the server was still writing. It is a step
 // of its own, after every step that writes an event and before the settle step's checks, so that
 // settleOwedWork's check (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than
-// fill it again.
+// fill it again. The fill uses seedRun.form, including when --no-migrate leaves the database
+// without the version-form columns.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)

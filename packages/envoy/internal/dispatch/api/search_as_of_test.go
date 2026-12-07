@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ const searchAtCutQuery = "wibbleflorp"
 // (textversions.FillToHorizon): every event committed before the call has its rows after it.
 func fillTextVersions(t *testing.T, database *store.Store) {
 	t.Helper()
-	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 }

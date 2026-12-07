@@ -281,8 +281,10 @@ type BlockIndexing struct {
 	versionAt     time.Time
 	firstIndexing bool
 	won           bool
-	// form is the database's form, as PlanBlocks took it, which every read of a stored version
-	// the pass makes goes through (textSince, respelledBlocks).
+	// form is the database's form, which every read of a stored version the pass makes goes
+	// through (textSince, respelledBlocks): as PlanBlocks took it, and versions.HeadForm for the
+	// typed-node pass's share of an index (planTies, PlanOpenedAskTies), which only the server,
+	// on a migrated database, plans.
 	form versions.Form
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand

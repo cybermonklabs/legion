@@ -298,9 +298,11 @@ func (s *SpecVectorSweep) add(r sweepResult) {
 // the sweep with ErrSpecVectorsHeld, and one that finds the event log reset under the cursor ends
 // it with an error, both having written nothing; a fill batch then empties the table. A sweep that
 // reaches the last issue row logs the rows whose spec vector changed, as the pass does
-// (filler.reportChanged), to the default logger, where FillToHorizon logs too.
+// (filler.reportChanged), to the default logger, where FillToHorizon logs too. The pass reads the
+// spec versions' vectors in the head schema's form (specVectorParts), so it runs on a migrated
+// database, and its filler takes versions.HeadForm.
 func SweepToEnd(ctx context.Context, db *store.Store) (SpecVectorSweep, error) {
-	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin)
+	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm)
 	var swept SpecVectorSweep
 	var changed []changedSpecVector
 	var after sweepKey

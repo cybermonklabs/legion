@@ -479,6 +479,88 @@ func TestInsertAndCopyRowRefuseSchemaVersionBelowOne(t *testing.T) {
 	}
 }
 
+// countingQuerier is a Querier that counts the statements sent through it.
+type countingQuerier struct {
+	versions.Querier
+	statements int
+}
+
+func (q *countingQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.statements++
+	return q.Querier.Query(ctx, sql, args...)
+}
+
+func (q *countingQuerier) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	q.statements++
+	return q.Querier.QueryRow(ctx, sql, args...)
+}
+
+// panicked reports whether operation panicked.
+func panicked(operation func()) (did bool) {
+	defer func() { did = recover() != nil }()
+	operation()
+	return false
+}
+
+// The zero Form names no schema, so every operation of it is refused rather than read as the
+// schema before the version form, which reads a delta row, whose markdown is null, as a file
+// version with no text: each SQL fragment, HasTextForm and CopyColumns panic, and Texts, of no
+// version number and of some, and CopyRow answer an error, Texts sending no statement. The same
+// read in HeadForm answers both versions' text, so the refusal is the form's, and ReadForm and
+// ReadFormIn answer HeadForm and BaseForm themselves.
+func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "ZER", "ZER-1", 1, "spec")
+	insertWholeVersion(t, db, artifactID, 1, "first\n", 1)
+	insertWholeVersion(t, db, artifactID, 2, "second\n", 1)
+	convertToDelta(t, db, artifactID, 1, "second\n", "first\n")
+
+	var unset versions.Form
+	for name, operation := range map[string]func(){
+		"HasTextForm":     func() { unset.HasTextForm() },
+		"TextOf":          func() { unset.TextOf("v") },
+		"SizeOf":          func() { unset.SizeOf("v") },
+		"DocumentSizeOf":  func() { unset.DocumentSizeOf("v") },
+		"SearchOf":        func() { unset.SearchOf("v") },
+		"SchemaVersionOf": func() { unset.SchemaVersionOf("v") },
+		"IsDocument":      func() { unset.IsDocument("v") },
+		"CopyColumns":     func() { unset.CopyColumns() },
+	} {
+		if !panicked(operation) {
+			t.Errorf("the zero Form's %s answered, want a panic", name)
+		}
+	}
+	if row, err := unset.CopyRow(
+		"00000000-0000-4000-8000-000000000002",
+		"00000000-0000-4000-8000-000000000001",
+		1, "hi\n", "[]", false, time.Now(), 1,
+	); err == nil {
+		t.Errorf("the zero Form's CopyRow = %v, want an error", row)
+	}
+	counted := &countingQuerier{Querier: db.Pool}
+	for _, numbers := range [][]int{nil, {1, 2}} {
+		if stored, err := unset.Texts(ctx, counted, artifactID, numbers); err == nil {
+			t.Errorf("the zero Form's Texts of versions %v = %+v, want an error", numbers, stored)
+		}
+	}
+	if counted.statements != 0 {
+		t.Errorf("the zero Form's Texts sent %d statements, want none", counted.statements)
+	}
+
+	stored, err := versions.HeadForm.Texts(ctx, db.Pool, artifactID, []int{1, 2})
+	if err != nil || stored[1].Text != "first\n" || stored[1].File || stored[2].Text != "second\n" || stored[2].File {
+		t.Errorf("HeadForm.Texts = (%+v, %v), want the delta's text first and the whole version's second", stored, err)
+	}
+	if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.HeadForm {
+		t.Errorf("ReadForm on a migrated database = (%+v, %v), want HeadForm", form, err)
+	}
+	if form, err := versions.ReadFormIn(ctx, db.Pool, "no such schema"); err != nil || form != versions.BaseForm {
+		t.Errorf("ReadFormIn of a schema that does not exist = (%+v, %v), want BaseForm", form, err)
+	}
+}
+
 func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

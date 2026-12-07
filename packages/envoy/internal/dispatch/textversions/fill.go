@@ -80,8 +80,12 @@ const (
 //
 // An event whose payload the rules cannot read stops it, with the rows of the events before that
 // one written and an error that names it.
-func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
-	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
+//
+// form selects the database schema for every document-version read (versionReadsOf).
+// Migrated callers use versions.HeadForm. The seed passes the form it read from the catalogue
+// (versions.ReadForm), including a database that predates the version-form migrations.
+func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon, form versions.Form) error {
+	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin, form).toHorizon(ctx)
 }
 
 // txBeginner is what the fill needs of a pool: transactions. *store.Pool, the shared pool
@@ -119,6 +123,9 @@ type filler struct {
 	// rules is the rules the fill decides by: this build's (currentRules), or in a test a lower
 	// version's, standing for a fill of an earlier build.
 	rules *ruleSet
+	// reads is the statements of the fill that read a document version's text or size, written
+	// for the form of the database the fill writes (versionReadsOf).
+	reads *versionReads
 	// reread is where the re-read under way stands (rereadBatch): the cursor it reads up to and
 	// the last event its committed batches read. It is the zero value while none is under way.
 	reread rereadProgress
@@ -148,8 +155,8 @@ type progress struct {
 
 // newFiller is a fill on pool, up to horizon, with this build's rules, no hold, no pause and the
 // production bounds, whose waits run on c and whose batches compute the reach with reachMargin
-// (zero is the store's 1 s).
-func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration) *filler {
+// (zero is the store's 1 s) and read document versions in form, the database's (versionReadsOf).
+func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMargin time.Duration, form versions.Form) *filler {
 	return &filler{
 		pool:          pool,
 		horizon:       horizon,
@@ -160,6 +167,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		maxBytes:      batchBytes,
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
+		reads:         versionReadsOf(form),
 		maxSweepRows:  sweepRows,
 		maxStaleMarks: sweepStaleMarks,
 	}
@@ -475,7 +483,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, read, f.maxBytes)
+	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.maxBytes)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
@@ -500,7 +508,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 		last := read[len(read)-1]
 		result.first, result.cursor, eventAt = read[0].ID, last.ID, &last.CreatedAt
 	}
-	if err := insertVersions(ctx, tx, got.Versions, false); err != nil {
+	if err := insertVersions(ctx, tx, f.reads, got.Versions, false); err != nil {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
 	reach, computed, err := store.ComputeTextVersionsReach(ctx, tx, result.cursor, f.reachMargin)
@@ -533,15 +541,17 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	return result, nil
 }
 
-// insertVersionsQuery writes the rows of decided versions, given as parallel arrays, in one
-// statement. Each row's body is its version's Body, and its vector is made with the functions the
-// items' own search triggers call, so the vector of a version of an unchanged item equals the
-// item's search column: an issue's from its key, its title and the text of the version of its
-// primary document the row names (issue_search_vector, 20261105145242; versions.TextOf), and a
-// comment's, a message's or an ask's from its body (search_vector over search_text, 0087), an
-// ask's body being the question, a space and ask_search_suffix of the options and the answer that
-// the ask's trigger reads too, as readEventsQuery made it (askBodySQL).
-var insertVersionsQuery = `
+// insertVersionsQuery is the statement that writes the rows of decided versions, given as
+// parallel arrays, on a database of form. Each row's body is its version's Body, and its vector is
+// made with the functions the items' own search triggers call, so the vector of a version of an
+// unchanged item equals the item's search column: an issue's from its key, its title and the text
+// of the version of its primary document the row names (issue_search_vector, 20261105145242;
+// versions.Form.TextOf), and a comment's, a message's or an ask's from its body (search_vector
+// over search_text, 0087), an ask's body being the question, a space and ask_search_suffix of the
+// options and the answer that the ask's trigger reads too, as readEventsQuery made it
+// (askBodySQL).
+func insertVersionsQuery(form versions.Form) string {
+	return `
 	insert into public.search_text_versions
 	       (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
 	        spec_artifact_id, spec_version, search)
@@ -549,7 +559,7 @@ var insertVersionsQuery = `
 	       r.body_from, r.spec_artifact_id::uuid, r.spec_version,
 	       case r.kind
 	         when 'issue' then issue_search_vector(r.id, r.body,
-	           (select ` + versions.TextOf("a") + ` from public.artifact_versions a
+	           (select ` + form.TextOf("a") + ` from public.artifact_versions a
 	             where a.artifact_id = r.spec_artifact_id::uuid and a.number = r.spec_version))
 	         else search_vector('', search_text(r.body))
 	       end
@@ -557,17 +567,52 @@ var insertVersionsQuery = `
 	              $7::timestamptz[], $8::text[], $9::text[], $10::text[], $11::integer[])
 	       as r (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
 	             spec_artifact_id, spec_version)`
+}
 
 // insertAgainSQL ends insertVersionsQuery for a re-read batch, whose versions the table can hold
 // already: those an earlier re-read wrote, of a pass a later rules version 1 batch made run again.
 const insertAgainSQL = `
 	    on conflict (kind, id, event_seq) do nothing`
 
-// insertVersions writes versions as rows of the keyword table in tx, in one statement
+// versionReads are the fill's statements that read a document version's text or its size, on a
+// database of one form: the read of an issue's rows (issueRowsQuery), the measure of the primary
+// document versions a batch's rows name (specVersionsQuery), and the insert of a batch's versions,
+// whose issue vectors read that text (insertVersionsQuery), with the re-read's own end of it
+// (insertAgainSQL). No other statement of a batch or of a re-read batch reads artifact_versions.
+type versionReads struct {
+	issueRows, specVersions, insert, insertAgain string
+}
+
+func newVersionReads(form versions.Form) versionReads {
+	insert := insertVersionsQuery(form)
+	return versionReads{
+		issueRows:    issueRowsQuery(form),
+		specVersions: specVersionsQuery(form),
+		insert:       insert,
+		insertAgain:  insert + insertAgainSQL,
+	}
+}
+
+// headVersionReads and baseVersionReads hold the statements for versions.HeadForm and
+// versions.BaseForm. Both are built once, so a batch builds no SQL.
+var (
+	headVersionReads = newVersionReads(versions.HeadForm)
+	baseVersionReads = newVersionReads(versions.BaseForm)
+)
+
+// versionReadsOf is the statements over a database of form.
+func versionReadsOf(form versions.Form) *versionReads {
+	if form.HasTextForm() {
+		return &headVersionReads
+	}
+	return &baseVersionReads
+}
+
+// insertVersions writes versions as rows of the keyword table in tx, in one statement of reads
 // (insertVersionsQuery), and writes nothing for none. Each row's body is its version's Body. A
 // batch's row is never written twice: a version whose (kind, id, event_seq) the table holds fails
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
-func insertVersions(ctx context.Context, tx pgx.Tx, versions []version, again bool) error {
+func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
 	if len(versions) == 0 {
 		return nil
 	}
@@ -582,9 +627,9 @@ func insertVersions(ctx context.Context, tx pgx.Tx, versions []version, again bo
 		bodies[index], bodyFroms[index] = v.Body, v.BodyFrom
 		specArtifacts[index], specVersions[index] = v.SpecArtifactID, v.SpecVersion
 	}
-	query := insertVersionsQuery
+	query := reads.insert
 	if again {
-		query += insertAgainSQL
+		query = reads.insertAgain
 	}
 	tag, err := tx.Exec(ctx, query, kinds, ids, issueKeys, projects, eventIDs, seqs, startedAts, bodies,
 		bodyFroms, specArtifacts, specVersions)

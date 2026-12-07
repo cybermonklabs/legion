@@ -53,7 +53,7 @@ func assertKeywordFillCaughtUp(t *testing.T, run *seedRun) {
 	if _, err := database.Pool.Exec(ctx, `delete from search_text_versions; delete from search_text_versions_fill`); err != nil {
 		t.Fatalf("empty the keyword table and its cursor: %v", err)
 	}
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), run.form); err != nil {
 		t.Fatalf("the keyword fill refused the seeded log: %v", err)
 	}
 	if cursor := textversionstest.Cursor(t, database); cursor != newest {

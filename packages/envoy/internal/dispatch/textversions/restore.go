@@ -137,9 +137,11 @@ type SpecVectorRestore struct {
 // fleet and writes nothing while a process of this build would narrow again
 // (*RestoreRefusedError, with what it did before). A run stopped anywhere leaves each row whole
 // and unmarked or narrowed and marked, so it can be run again at any time, and a run over a table
-// with no mark writes nothing.
+// with no mark writes nothing. It reads the spec versions' vectors in the head schema's form
+// (restoreQuery), on the migrated database keyword-versions-restore opens, so its filler takes
+// versions.HeadForm.
 func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore, error) {
-	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin)
+	f := newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm)
 	var restore SpecVectorRestore
 	var after sweepKey
 	for {

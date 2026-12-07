@@ -50,23 +50,52 @@ var ErrInvalidSchemaVersion = errors.New("document version schema_version must b
 // dispatch-seed --no-migrate and the store fills it invokes) call ReadForm once and emit SQL
 // through its methods; callers targeting the head schema alone use the package-level fragments or
 // HeadForm directly.
+//
+// The zero Form names neither schema, so a caller that leaves a Form unset is refused rather than
+// read as either: Texts and CopyRow answer an error, and every other method panics with it.
 type Form struct {
-	hasTextForm bool
+	schema formSchema
 }
+
+// formSchema is the schema a Form names. Its zero value, noSchema, is the zero Form's, which names
+// none.
+type formSchema uint8
+
+const (
+	noSchema formSchema = iota
+	baseSchema
+	headSchema
+)
+
+// errUnsetForm is how every operation of the zero Form refuses it.
+var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm, BaseForm or the Form ReadForm answers")
 
 // HeadForm is the Form of a database carrying the version-form migrations. It requires no
 // database read.
-var HeadForm = Form{hasTextForm: true}
+var HeadForm = Form{schema: headSchema}
 
 // BaseForm is the Form of a database before the version-form migrations, where every document
 // version is stored whole in markdown and no text_form or schema_version column exists.
-var BaseForm = Form{hasTextForm: false}
+var BaseForm = Form{schema: baseSchema}
+
+// head reports whether f is HeadForm rather than BaseForm, and panics with errUnsetForm for the
+// zero Form.
+func (f Form) head() bool {
+	switch f.schema {
+	case headSchema:
+		return true
+	case baseSchema:
+		return false
+	}
+	panic(errUnsetForm)
+}
 
 // HasTextForm reports whether the database holds the version-form columns and SQL functions.
-func (f Form) HasTextForm() bool { return f.hasTextForm }
+func (f Form) HasTextForm() bool { return f.head() }
 
 // ReadForm inspects PostgreSQL's catalog to determine whether artifact_versions, as the
-// session's search_path resolves the name, has the text_form column.
+// session's search_path resolves the name, has the text_form column. Beside an error it answers
+// the zero Form.
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
 	return readForm(ctx, q, "artifact_versions")
 }
@@ -93,7 +122,10 @@ func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	if err != nil {
 		return Form{}, fmt.Errorf("read artifact_versions form from catalog: %w", err)
 	}
-	return Form{hasTextForm: has}, nil
+	if has {
+		return HeadForm, nil
+	}
+	return BaseForm, nil
 }
 
 func colPrefix(alias string) string {
@@ -165,7 +197,7 @@ func SchemaVersionOf(alias string) string {
 
 // TextOf returns the text expression matching f's schema.
 func (f Form) TextOf(alias string) string {
-	if f.hasTextForm {
+	if f.head() {
 		return TextOf(alias)
 	}
 	return colPrefix(alias) + "markdown"
@@ -173,7 +205,7 @@ func (f Form) TextOf(alias string) string {
 
 // SizeOf returns the size expression matching f's schema.
 func (f Form) SizeOf(alias string) string {
-	if f.hasTextForm {
+	if f.head() {
 		return SizeOf(alias)
 	}
 	p := colPrefix(alias)
@@ -182,7 +214,7 @@ func (f Form) SizeOf(alias string) string {
 
 // DocumentSizeOf returns the document byte-length expression matching f's schema.
 func (f Form) DocumentSizeOf(alias string) string {
-	if f.hasTextForm {
+	if f.head() {
 		return DocumentSizeOf(alias)
 	}
 	return "octet_length(" + colPrefix(alias) + "markdown)"
@@ -190,7 +222,7 @@ func (f Form) DocumentSizeOf(alias string) string {
 
 // SearchOf returns the search-vector expression matching f's schema.
 func (f Form) SearchOf(alias string) string {
-	if f.hasTextForm {
+	if f.head() {
 		return SearchOf(alias)
 	}
 	return colPrefix(alias) + "search"
@@ -199,7 +231,7 @@ func (f Form) SearchOf(alias string) string {
 // SchemaVersionOf returns the expression of the row's declared schema version matching f's
 // schema: the schema_version column, or null on a schema that has none, where no row declares one.
 func (f Form) SchemaVersionOf(alias string) string {
-	if f.hasTextForm {
+	if f.head() {
 		return SchemaVersionOf(alias)
 	}
 	return "null::integer"
@@ -207,7 +239,7 @@ func (f Form) SchemaVersionOf(alias string) string {
 
 // IsDocument returns the document-row predicate matching f's schema.
 func (f Form) IsDocument(alias string) string {
-	if f.hasTextForm {
+	if f.head() {
 		return IsDocument(alias)
 	}
 	return "(" + colPrefix(alias) + "markdown is not null)"
@@ -216,7 +248,7 @@ func (f Form) IsDocument(alias string) string {
 // CopyColumns returns the artifact_versions column list for bulk COPY of whole document versions
 // on f's schema (used by dispatch-seed).
 func (f Form) CopyColumns() []string {
-	if f.hasTextForm {
+	if f.head() {
 		return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version"}
 	}
 	return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"}
@@ -225,7 +257,10 @@ func (f Form) CopyColumns() []string {
 // CopyRow builds one bulk COPY row matching f.CopyColumns(). On a schema holding schema_version,
 // schemaVersion must be at least 1.
 func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int) ([]any, error) {
-	if f.hasTextForm {
+	if f.schema == noSchema {
+		return nil, errUnsetForm
+	}
+	if f.head() {
 		if schemaVersion < 1 {
 			return nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, schemaVersion)
 		}
@@ -383,13 +418,17 @@ func Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (ma
 
 // Texts reads the requested version numbers of artifactID in one query, keyed by version number,
 // with the statement of f's schema (headTextsQuery or baseTextsQuery), so it reads a database of
-// either schema. Missing version numbers are omitted from the returned map.
+// either schema. Missing version numbers are omitted from the returned map. The zero Form is
+// refused before any read, even of no version number.
 func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers []int) (map[int]Stored, error) {
+	if f.schema == noSchema {
+		return nil, errUnsetForm
+	}
 	if len(numbers) == 0 {
 		return map[int]Stored{}, nil
 	}
 	query := baseTextsQuery
-	if f.hasTextForm {
+	if f.head() {
 		query = headTextsQuery
 	}
 	rows, err := q.Query(ctx, query, artifactID, numbers)

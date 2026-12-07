@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,7 +72,7 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 	ctx := t.Context()
 	shape := textversionstest.WriteProductionShape(t, database, broker, sizeScale)
 	written := time.Since(began)
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the fixture's %d events: %v", shape.Events, err)
 	}
 	filled := time.Since(began)
@@ -145,7 +146,7 @@ func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 	broker := events.NewBroker()
 	ctx := t.Context()
 	shape := textversionstest.WriteProductionShape(t, database, broker, 8)
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the fixture: %v", err)
 	}
 	swept, err := SweepToEnd(ctx, database)
@@ -223,7 +224,7 @@ func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 			textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, number, issue.Markdown+"\n\nThe audit confirms each rotation."))
 		})
 	}
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the new spec versions: %v", err)
 	}
 	fill := testFiller(database, nil, io.Discard)
@@ -286,7 +287,7 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 	broker := events.NewBroker()
 	ctx := t.Context()
 	shape := textversionstest.WriteProductionShape(t, database, broker, sizeScale)
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the fixture's %d events: %v", shape.Events, err)
 	}
 	if marks := countMarks(t, database); marks != 0 {
@@ -730,7 +731,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 		textversionstest.WriteIssue(t, database, broker, n)
 	}
 	ctx := t.Context()
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the issues' events: %v", err)
 	}
 	holder := uuid.New()
@@ -944,7 +945,7 @@ func staleMarks(t *testing.T) *store.Store {
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
 		textversionstest.AppendEvents(t, tx, broker, keptWhole.Event("issue.updated", title+" again"))
 	})
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the issues' events: %v", err)
 	}
 	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed != staleIssues*(len(staleWords)-1) || swept.KeptWhole != 1 {
@@ -994,7 +995,7 @@ func staleMarks(t *testing.T) *store.Store {
 			t.Fatalf("write the cursor row again as an earlier build's fill does: %v", err)
 		}
 	})
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the issues' events again: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select token::text from search_text_versions_fill where id = 1`).Scan(&after); err != nil {
@@ -1091,7 +1092,7 @@ func TestTheSpecVectorSweepNamesAVectorThatChanged(t *testing.T) {
 		textversionstest.WriteIssue(t, database, broker, n)
 	}
 	ctx := t.Context()
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("fill the issues' events: %v", err)
 	}
 	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed == 0 || swept.Changed != 0 {

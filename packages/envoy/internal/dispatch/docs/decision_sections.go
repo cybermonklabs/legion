@@ -291,24 +291,20 @@ func tiesOf(section decisionSection, ties map[string][]string) []string {
 // outside the Proof schema, or one that declares a schema version this build does not read
 // (versions.Stored.Tree), is counted as one unconverted section, since the step cannot read it.
 //
-// A deployment takes the census before it rolls, on the database the release before left, which
-// this build's migrations have not reached. So the form its document versions are stored in is
-// read from the catalogue (versions.ReadForm), and the newest version's text (versions.Form.TextOf)
-// and the schema version it declares (versions.Form.SchemaVersionOf, 0 for none) are read in that
-// form: on a database without the version form's columns, its markdown and no declaration.
+// The census of `census --store` reads it only where the store census found the store present
+// (graphcensus.StoreReport.Absent false), which graphcensus' storeAbsence allows only over a
+// database that records every migration this build embeds. So the newest version's text
+// (versions.TextOf) and the schema version it declares (versions.SchemaVersionOf, 0 for none) are
+// read as this build's schema stores them.
 //
 // kept for one release: decisions-documents-fn
 func ReadDecisionsCensus(ctx context.Context, q graphstore.Queryer) (graphcensus.DecisionsCensus, error) {
 	var census graphcensus.DecisionsCensus
-	form, err := versions.ReadForm(ctx, q)
-	if err != nil {
-		return census, err
-	}
 	rows, err := q.Query(ctx, `
 		select coalesce(newest.text, ''), coalesce(newest.declared, 0)
 		from decisions_documents() d
 		left join lateral (
-			select `+form.TextOf("v")+` as text, `+form.SchemaVersionOf("v")+` as declared
+			select `+versions.TextOf("v")+` as text, `+versions.SchemaVersionOf("v")+` as declared
 			from artifact_versions v where v.artifact_id = d.id order by v.number desc limit 1
 		) newest on true
 		order by d.issue_key, d.id

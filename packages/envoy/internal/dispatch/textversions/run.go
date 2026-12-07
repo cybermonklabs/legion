@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // holdRenew is how often the fill's hold is renewed (holdOptions.Renew), and the bound on the
@@ -202,8 +203,10 @@ func newRunner(cfg Config) (*runner, error) {
 	}
 	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
 	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
-	// testFiller passes the store's TextVersionsReachMargin to newFiller.
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0)
+	// testFiller passes the store's TextVersionsReachMargin to newFiller. The fill reads document
+	// versions in the head schema's form (versions.HeadForm): only a serving process runs it, and a
+	// serving process serves a migrated database.
+	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
 	fill.pause = newPauser(cfg.Latency, logger, c).waitUntilFast
