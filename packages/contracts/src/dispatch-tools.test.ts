@@ -175,12 +175,7 @@ const validCalls = {
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
-  dispatch_architecture_source: {
-    action: "add",
-    project: "CORE",
-    repo: "acme/infra",
-    branch: "main",
-  },
+  dispatch_architecture_source: specFor("dispatch_architecture_source").example,
   dispatch_spec_source: specFor("dispatch_spec_source").example,
   dispatch_open_asks: {},
   dispatch_answers: {},
