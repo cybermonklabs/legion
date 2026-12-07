@@ -1,6 +1,7 @@
 ---
 title: Go coordinator
 parent: legion
+depends_on: [pi-envoy]
 paths: [packages/daemon, scripts/e2e]
 ---
 The Go coordinator is Legion's deterministic half: admission, workflow, the issue record, process supervision across tmux and Agent Sandbox, and credentials. It is the Legion daemon. `packages/daemon` holds it and the `legion` CLI, and the repository holds no TypeScript daemon (commit `ed00df8b25`, "Legion runs on the Go daemon alone", deleted it). `scripts/e2e` holds the scripts of the live proofs. Some of them are the gate of a stage of the Go coordinator: `stage1-skeleton.sh` boots the daemon on a real Postgres. Others prove one capability end to end. A live proof that runs a Go test passes only on what the test itself leaves, never on its driver's exit status alone, since a skipped test and a `-run` that matches no test exit 0: a proof that reads its driver's output passes only on the `--- PASS` line of each test it runs, which `go_tests_passed` (`scripts/e2e/lib/go-tests-passed.sh`) reads as the exact `--- PASS: <name> (` line of a top-level test and `hook-prompt-two-builds.sh` reads for each subtest, and the kind proofs whose test writes a result file read that file. A proof that runs Dispatch on `LEGION_TEST_PG_DSN`, such as `handoff-records.sh`, starts no Postgres: the run creates Dispatch's database on the loopback server that the DSN names, and that server must offer `pgvector`. Some proofs take Dispatch's database from another variable that names a loopback server, such as `DATABASE_URL` in `dispatch-two-builds.sh`.
@@ -54,10 +55,7 @@ Admission orders its waiting line by Dispatch's delivery rank decision, never by
 The reader loop in `internal/daemon/delivery_rank.go` reads outside any transaction and applies the answer as `intake.RankDecisionRead`.
 Under the fact lock, the pass takes the answer only when it covers the current line, holders and issues that wait for a slot, and no rank input it saw while the read was out moved.
 The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
-Without a current decision it starts nothing from the line, but for one unread state.
-A read Dispatch answers 404 (`dispatch.ErrNoDeliveryRankRoute`) stores `record.RankReasonNoRoute`, and the reader logs `delivery rank fallback` once for that read.
-While that state stands, `blockers.JudgeLine` orders the line by `record.LineBeforeRank`, the order before the reader release, and sets `record.LineFacts.RankFallback`, so the pass promotes from the line, treats it as able to move, and still asks for a decision.
-`legion state` then gives each waiting issue the reason that Dispatch serves no delivery-rank route, so the line takes the order before the reader release (`projection`'s `fallbackLineReason`).
+Without a current decision it starts nothing from the line.
 The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
 Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
 `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
