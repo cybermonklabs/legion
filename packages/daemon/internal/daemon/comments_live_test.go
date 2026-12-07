@@ -328,7 +328,7 @@ func (w *roleScratch) commentsPlay(m *scratchMember) {
 		}},
 	}
 	write := fmt.Sprintf("cat > %s <<'PYEOF'\n%sPYEOF\npython3 -m unittest tests.test_stock", commentsFile, clean)
-	w.play(claim.RoleImplementer, w.asked(marker), bash(write), csSay(written+": inventory/stock.py has low_stock and a total of real stock."))
+	w.play(claim.RoleImplementer, w.asked(w.subagent, marker), bash(write), csSay(written+": inventory/stock.py has low_stock and a total of real stock."))
 	push := fmt.Sprintf("git checkout -q -B %[1]s && git add -- %[2]s && git commit -q -m 'Report low stock' && git push -q origin %[1]s", m.branch(), commentsFile)
 	w.play(claim.RoleImplementer, w.woken(written),
 		bash(push),

@@ -282,9 +282,8 @@ func (w *roleScratch) fastLoopSkills(m *scratchMember, s roleSession, planner bo
 	writeProofFile(w.t, filepath.Join(w.evidence, "commands-"+string(m.token)+".txt"), roleCallLedger(s.main))
 }
 
-// fastLoopLensAgent is the agent legion-plan-review starts its feedback-loop lens as: the rebuilt
-// profile's fresh reader on the deployment's review model role
-// (packages/pi-legion/profiles/rebuilt/agents/fresh-reader.md).
+// fastLoopLensAgent is the agent legion-plan-review starts its feedback-loop lens as: the fresh
+// reader on the deployment's review model role (packages/pi-legion/agents/fresh-reader.md).
 const fastLoopLensAgent = "fresh-reader"
 
 // fastLoopLens reads, in m's session s, each subagent that ran as fastLoopLensAgent and whose brief
@@ -352,7 +351,7 @@ func (w *roleScratch) fastLoopPlay(planner, planted, impl, tester *scratchMember
 		if bad && w.arm != "review-passes-planted" {
 			answer = "Finding: the plan runs the hour-long full pipeline after every edit. Use the smallest changed-job fixture for iteration and reserve one full final confirmation."
 		}
-		w.play(claim.RolePlanner, func(got *csRequest) bool { return strings.Contains(got.system, fresh) && got.carrying(marker) }, readSkill("legion-fast-feedback"), csSay(answer))
+		w.play(claim.RolePlanner, w.asked(fresh, marker), readSkill("legion-fast-feedback"), csSay(answer))
 		acts := []func(*csRequest) csAnswer{}
 		if w.arm != "planner-no-skill" {
 			acts = append(acts, readSkill("legion-fast-feedback"))

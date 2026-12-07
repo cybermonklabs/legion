@@ -976,9 +976,10 @@ func (w *roleScratch) settled(m *scratchMember, stop func(roleSession) bool) str
 }
 
 // runsBackground is whether held's session may still run background work of its own, a `task`
-// subagent or a backgrounded command, which runs on after the turn that started it ends: the last
-// activity report of held's launch names running work, or none was read since its last turn began,
-// as the daemon's update round reads a claim (internal/daemon's backgroundClaims,
+// subagent or a backgrounded command, which runs on after the turn that started it ends. A gone
+// claim, failed, retired or suspended (supervise.IsGone), runs none. For any other, the last
+// activity report of held's launch names running work, or none was read since its last turn
+// began, as the daemon's update round reads a claim (internal/daemon's backgroundClaims,
 // claim.ReadSessionWork). pi-legion sends that report at each turn's end and on each change of the
 // session's jobs (reportActivity in packages/pi-legion/extensions/legion.ts), through
 // POST /legion/v1/claims/activity onto the claim's row (store.Store.PutClaimActivity). No route
@@ -992,6 +993,9 @@ func (w *roleScratch) settled(m *scratchMember, stop func(roleSession) bool) str
 // after the turn's end and long before roleScratchSettle passes.
 func (w *roleScratch) runsBackground(held api.OperatorClaim) bool {
 	w.t.Helper()
+	if supervise.IsGone(supervise.ClaimState(held.State)) {
+		return false
+	}
 	report, _, err := w.st.ClaimActivity(context.Background(), held.Token, held.Generation)
 	if err != nil {
 		w.t.Fatalf("read the activity report of %s: %v", held.Token, err)
@@ -1399,12 +1403,12 @@ func (w *roleScratch) prompted(marker string) func(*csRequest) bool {
 	}
 }
 
-// asked takes a deep-worker subagent's request whose brief carries marker: in its task, which the
-// subagent's assignment message carries, or in the task call's context, which Oh My Pi puts in
-// the subagent's system prompt and in no message.
-func (w *roleScratch) asked(marker string) func(*csRequest) bool {
+// asked takes a request of the subagent whose system prompt holds mark (agentMark) and whose brief
+// carries marker: in its task, which the subagent's assignment message carries, or in the task
+// call's context, which Oh My Pi puts in the subagent's system prompt and in no message.
+func (w *roleScratch) asked(mark, marker string) func(*csRequest) bool {
 	return func(got *csRequest) bool {
-		return strings.Contains(got.system, w.subagent) && (strings.Contains(got.system, marker) || got.carrying(marker))
+		return strings.Contains(got.system, mark) && (strings.Contains(got.system, marker) || got.carrying(marker))
 	}
 }
 
@@ -1422,16 +1426,19 @@ func (w *roleScratch) woken(marker string) func(*csRequest) bool {
 // below its frontmatter, that is no heading, since a heading such as "## Principles" opens the
 // rebuilt role prompts too. A rebuilt launch adds the rebuilt agent catalog first, whose
 // definition of a name wins over the plugin's own (omplaunch.AgentCatalogRoot,
-// packages/pi-legion/README.md); a legacy launch runs the plugin's own. It is read from the
-// checkout, as deepWorkerSystemLine reads the plugin's own deep-worker, so the world holds no word
-// of it.
+// packages/pi-legion/README.md); a legacy launch, and a rebuilt one for a name that catalog does
+// not define, runs the plugin's own. It is read from the checkout, as deepWorkerSystemLine reads
+// the plugin's own deep-worker, so the world holds no word of it.
 func agentMark(t *testing.T, root, profile, agent string) string {
 	t.Helper()
 	dir := filepath.Join(root, "packages", "pi-legion")
-	if catalog := omplaunch.AgentCatalogRoot(dir, profile); catalog != "" {
-		dir = catalog
-	}
 	file := filepath.Join(dir, "agents", agent+".md")
+	if catalog := omplaunch.AgentCatalogRoot(dir, profile); catalog != "" {
+		own := filepath.Join(catalog, "agents", agent+".md")
+		if _, err := os.Stat(own); err == nil {
+			file = own
+		}
+	}
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)

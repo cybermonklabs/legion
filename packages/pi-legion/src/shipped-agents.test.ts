@@ -20,6 +20,13 @@ function definition(file: string): { fields: Record<string, unknown>; body: stri
   };
 }
 
+// The tools that an agent's frontmatter lists, in its order.
+function toolsOf(fields: Record<string, unknown>): string[] {
+  return String(fields.tools)
+    .split(",")
+    .map((tool) => tool.trim());
+}
+
 // A prompt dispatches an agent by the name its frontmatter declares, and Oh My Pi finds it by that
 // name, not by its file's.
 test.each(agents)("%s declares the name of its file", (file) => {
@@ -95,9 +102,7 @@ test.each([
     todo: true,
     bash: true,
   };
-  const tools = String(fields.tools)
-    .split(",")
-    .map((tool) => tool.trim());
+  const tools = toolsOf(fields);
   expect(
     tools.filter((tool) => allowed[tool] !== true),
     `${file} lists a mutation tool`
@@ -107,12 +112,8 @@ test.each([
 
 // The fresh reader a role starts for a cross-check runs on the deployment's review model role. It
 // answers from its brief and the files that the brief names, so it holds only tools that read files.
-test("profiles/rebuilt/agents/fresh-reader.md reads on @review with file tools alone", () => {
-  const { fields } = definition("profiles/rebuilt/agents/fresh-reader.md");
+test("agents/fresh-reader.md reads on @review with file tools alone", () => {
+  const { fields } = definition("agents/fresh-reader.md");
   expect(fields.model).toEqual(["@review"]);
-  expect(
-    String(fields.tools)
-      .split(",")
-      .map((tool) => tool.trim())
-  ).toEqual(["read", "glob", "grep"]);
+  expect(toolsOf(fields)).toEqual(["read", "glob", "grep"]);
 });

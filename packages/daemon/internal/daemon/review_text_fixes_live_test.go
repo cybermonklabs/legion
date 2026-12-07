@@ -108,6 +108,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -354,10 +355,9 @@ type rtfCase struct {
 	base    string
 	head    string
 	earlier string
-	// reviewer is the session of the fixture's own that sends the invalidated case's reviewer
-	// message in the held reviewer's place (reviewerSession), and leave ends that session.
-	reviewer string
-	leave    func()
+	// leave ends the session of the fixture's own that sends the invalidated case's reviewer
+	// message in the held reviewer's place (reviewerSession).
+	leave func()
 }
 
 type rtfWorld struct {
@@ -625,12 +625,12 @@ func (x *rtfWorld) sendReviewersMessage(c *rtfCase) {
 	if !x.awaitStarted(c.impl, 10*time.Minute) {
 		t.Fatalf("the daemon did not launch the implementer of %s within 10 minutes", c.m.key)
 	}
-	title := x.reviewerSession(c)
+	session, title := x.reviewerSession(c)
 	message := fmt.Sprintf("Text fix of %s: I pushed %s to %s. It corrects README.md: --shout prints the greeting in upper case, and the "+
 		"example now uses Grace, as the rest of the README does. I left no thread, and the pull request body holds no finding. "+
 		"I recorded no pass at %s.", c.m.key, c.head, c.m.branch(), c.head)
 	status, answer, err := x.listenerCall(http.MethodPost, "/v1/messages/publish", map[string]any{"topic": x.topic(c.m.key, claim.RoleImplementer),
-		"message": message, "source": "agent", "source_session": c.reviewer, "idempotency_key": "review-text-fix-" + c.m.key})
+		"message": message, "source": "agent", "source_session": session, "idempotency_key": "review-text-fix-" + c.m.key})
 	if err != nil {
 		t.Fatalf("publish the reviewer's message of %s: %v", c.m.key, err)
 	}
@@ -638,25 +638,21 @@ func (x *rtfWorld) sendReviewersMessage(c *rtfCase) {
 		t.Fatalf("publish the reviewer's message of %s = %d %s", c.m.key, status, answer)
 	}
 	var published struct {
-		Sender *struct {
-			SessionID string   `json:"session_id"`
-			Title     string   `json:"title"`
-			Roles     []string `json:"roles"`
-		} `json:"sender"`
+		Sender *listenerwire.EnvelopeSender `json:"sender"`
 	}
-	if err := json.Unmarshal(answer, &published); err != nil || published.Sender == nil || published.Sender.SessionID != c.reviewer ||
+	if err := json.Unmarshal(answer, &published); err != nil || published.Sender == nil || published.Sender.SessionID != session ||
 		published.Sender.Title != title || !slices.Contains(published.Sender.Roles, string(c.m.token)) {
 		t.Fatalf("the listener's answer to the reviewer's message of %s stamps no sender of session %s titled %q holding the role %s: %s",
-			c.m.key, c.reviewer, title, c.m.token, answer)
+			c.m.key, session, title, c.m.token, answer)
 	}
 	writeProofFile(t, filepath.Join(x.evidence, "reviewer-message-"+c.m.key+".txt"), message+"\n")
-	x.note("published the reviewer's message of %s to %s through the listener as %s: %d %s", c.m.key, x.topic(c.m.key, claim.RoleImplementer), c.reviewer, status, answer)
+	x.note("published the reviewer's message of %s to %s through the listener as %s: %d %s", c.m.key, x.topic(c.m.key, claim.RoleImplementer), session, status, answer)
 }
 
 // reviewerSession registers a session of the fixture's own with the Envoy listener in the place of
-// the invalidated case's reviewer, whose claim is held and never launched, and answers its title.
-// It registers as a pane's pi-envoy does (POST /v1/interests/subscribe, asking for its own
-// consumer), from the reviewer's workspace, under the title a Legion reviewer's session gives
+// the invalidated case's reviewer, whose claim is held and never launched, and answers its id and
+// its title. It registers as a pane's pi-envoy does (POST /v1/interests/subscribe, asking for its
+// own consumer), from the reviewer's workspace, under the title a Legion reviewer's session gives
 // itself (pi-legion's legionSessionTitle: `Legion reviewer · <issue>`), and claims the reviewer's
 // role topic, the token the daemon's addressing names for the issue's reviewer (POST
 // /v1/roles/set). The listener stamps each message a session sends with its session id, its title,
@@ -667,10 +663,10 @@ func (x *rtfWorld) sendReviewersMessage(c *rtfCase) {
 // with that title and role, which the stamp reads from the same registry. The session registers
 // again every 30 seconds, inside the listener's live window, so it stays live as a pane does, until
 // the case ends it (leave), which deregisters it as a pane's stop does (DELETE /v1/sessions/<id>).
-func (x *rtfWorld) reviewerSession(c *rtfCase) string {
+func (x *rtfWorld) reviewerSession(c *rtfCase) (session, title string) {
 	t := x.t
 	session, instance := "rtf-reviewer-"+randomSuffix(t), "rtf-reviewer-instance-"+randomSuffix(t)
-	title := fmt.Sprintf("Legion %s · %s", claim.RoleReviewer, c.m.key)
+	title = fmt.Sprintf("Legion %s · %s", claim.RoleReviewer, c.m.key)
 	host, _ := os.Hostname()
 	registration := map[string]any{
 		"session_id": session, "dir": x.rt.workDir(c.m.key), "topics": []string{}, "title": title, "self_subscribed": true,
@@ -718,7 +714,6 @@ func (x *rtfWorld) reviewerSession(c *rtfCase) string {
 		}
 	}()
 	var once sync.Once
-	c.reviewer = session
 	c.leave = func() {
 		once.Do(func() {
 			close(done)
@@ -730,7 +725,7 @@ func (x *rtfWorld) reviewerSession(c *rtfCase) string {
 	t.Cleanup(c.leave)
 	x.note("the fixture's own session %s stands for the reviewer of %s at the listener: registered titled %q from %s and holding the role %s",
 		session, c.m.key, title, x.rt.workDir(c.m.key), c.m.token)
-	return title
+	return session, title
 }
 
 // listenerCall is one call of the Envoy listener's API under the listener's own bearer, with body

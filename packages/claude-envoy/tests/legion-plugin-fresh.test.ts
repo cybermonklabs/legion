@@ -33,9 +33,12 @@ test("legacy and rebuilt generated plugins expose only their selected catalogs",
   const legacyAgents = await readdir(join(scratch, "agents"))
   expect(legacyAgents).toContain("plan-gap-analyst.md")
   expect(legacyAgents).not.toContain("spec-reviewer.md")
+  // legion-retro, which both catalogs ship, starts task(agent="fresh-reader").
+  expect(legacyAgents).toContain("fresh-reader.md")
   for (const row of ROLE_SKILL_ROWS) {
     const rebuiltAgents = await readdir(join(scratch, "roles", row, "legion", "agents"))
     expect(rebuiltAgents).toContain("spec-reviewer.md")
+    expect(rebuiltAgents).toContain("fresh-reader.md")
     expect(rebuiltAgents).not.toContain("plan-gap-analyst.md")
     expect(rebuiltAgents).not.toContain("oracle.md")
     // The one skill both catalogs ship is legion-retro, which the implementer's row offers for

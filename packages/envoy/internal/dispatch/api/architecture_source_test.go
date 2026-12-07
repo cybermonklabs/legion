@@ -278,7 +278,7 @@ type architectureSourceResponse struct {
 // other field of it too.
 type architectureSourceWrite struct {
 	architectureSourceResponse
-	WriteRecipients *model.WriteRecipients `json:"write_recipients"`
+	writeRecipientFields
 }
 
 // String is the row without its timestamps and author, for comparing whole rows.

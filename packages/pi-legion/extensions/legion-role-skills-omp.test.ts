@@ -161,6 +161,8 @@ test.skipIf(guard.skip)(
     expect(theirs(person)).toContain("dispatch-first");
     expect(taskCatalog(person)).toContain("plan-gap-analyst");
     expect(taskCatalog(person)).not.toContain("spec-reviewer");
+    // legion-retro, which both catalogs ship, starts task(agent="fresh-reader").
+    expect(taskCatalog(person)).toContain("fresh-reader");
 
     for (const role of ["architect", "tester"] as const) {
       const turn = firstTurn(await pane(binary, nats, role));

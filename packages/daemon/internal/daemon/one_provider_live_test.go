@@ -24,9 +24,10 @@
 //
 // The default model roles: deploy/kubernetes/operator-route/overlay.yml's modelRoles, the
 // settings Legion ships for an operator to copy, and the model role each rebuilt agent definition
-// names. The cross-check roles are the roles of the rebuilt agents that read another's work (every
-// one but deep-worker, which writes code), `review` among them: the role of fresh-reader, the agent
-// that prompts/roles/pod.md gives a fresh reader with no named agent. The roles that write are
+// and fresh-reader name. The cross-check roles are the roles of those agents that read another's
+// work (every one but deep-worker, which writes code), `review` among them: the role of
+// fresh-reader, the agent that prompts/roles/pod.md gives a fresh reader with no named agent, which
+// both profiles ship in pi-legion's own agents/. The roles that write are
 // `default`, `plan` and deep-worker's. Each cross-check role must name a model of another family
 // than every role that writes. A model's family is its name with its version taken off
 // (claude-opus-5 is opus).
@@ -529,8 +530,8 @@ func modelFamily(model string) string {
 	return strings.Join(kept, "-")
 }
 
-// defaultRoles reads the model roles Legion ships and the role each rebuilt agent names, and holds
-// each cross-check role to another family than every role that writes.
+// defaultRoles reads the model roles Legion ships and the role each rebuilt agent and fresh-reader
+// name, and holds each cross-check role to another family than every role that writes.
 func (o *oneProvider) defaultRoles() {
 	overlay := filepath.Join(o.root, "deploy", "kubernetes", "operator-route", "overlay.yml")
 	body, err := os.ReadFile(overlay)
@@ -551,6 +552,7 @@ func (o *oneProvider) defaultRoles() {
 		}
 	}
 	agents, _ := filepath.Glob(filepath.Join(o.root, "packages", "pi-legion", "profiles", "rebuilt", "agents", "*.md"))
+	agents = append(agents, filepath.Join(o.root, "packages", "pi-legion", "agents", "fresh-reader.md"))
 	cross, writers := map[string]bool{}, map[string]bool{"default": true, "plan": true}
 	agentRoles := map[string]string{}
 	for _, file := range agents {

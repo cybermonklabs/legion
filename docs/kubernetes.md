@@ -752,7 +752,9 @@ The Legion plugin ships these in `agents/`:
 
 - the architect's `goal-red-team`
 
-Under `role_profile: rebuilt`, its `profiles/rebuilt/agents/` holds that profile's `deep-worker`, `design-outsider` and `plan-reviewer`, the architect's `spec-reviewer`, and `fresh-reader`, the fresh reader each role starts for a cross-check, and the rebuilt profile hides `oracle` and `plan-gap-analyst` (`LEGACY_ONLY_AGENTS` in `packages/pi-shared/src/role-profile.ts`).
+- `fresh-reader`, the fresh reader each role starts for a cross-check
+
+Under `role_profile: rebuilt`, its `profiles/rebuilt/agents/` holds that profile's `deep-worker`, `design-outsider`, `plan-reviewer` and the architect's `spec-reviewer`, and the rebuilt profile hides `oracle` and `plan-gap-analyst` (`LEGACY_ONLY_AGENTS` in `packages/pi-shared/src/role-profile.ts`).
 
 It ships the skills of both profiles in its `dist/skills`:
 
@@ -14128,7 +14130,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **Model roles.**
   Legion's shipped agents dispatch by role alias:
   `oracle`, the architect's `design-outsider`, the planner's `plan-gap-analyst` under `legacy` and the architect's `spec-reviewer` under `role_profile: rebuilt` as `@oracle`;
-  both review agents, the planner's `plan-reviewer`, the architect's `goal-red-team` and, under `role_profile: rebuilt`, `fresh-reader`, the fresh reader each role starts for a cross-check, as `@review`; and `deep-worker`, which writes the implementer's code, as `@deep`.
+  both review agents, the planner's `plan-reviewer`, the architect's `goal-red-team` and `fresh-reader`, the fresh reader each role starts for a cross-check, as `@review`; and `deep-worker`, which writes the implementer's code, as `@deep`.
   The boot gate refuses, by agent, any whose role the operator's settings (`modelRoles`, or `task.agentModelOverrides`) leave unconfigured, or whose model's key does not work, because Oh My Pi's task tool would quietly run it on the parent session's model.
   The bundled agents Legion's prompts also dispatch use Oh My Pi's built-in roles: `scout` is `@smol` and `reviewer` is `@slow`.
   `smol` and `slow`, left unset in every layer, inherit the default role's model, which the gate accepts.

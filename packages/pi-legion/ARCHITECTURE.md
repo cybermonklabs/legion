@@ -10,7 +10,7 @@ outside a Legion pane or the operator's controller its entry does nothing.
 
 - `src/`: the entry's lifecycle modules, among them the claim (`claim-session.ts`), the controller's claim (`controller-session.ts`) and the turn outcomes it reports to the daemon (`turn-outcome.ts`).
 
-- `agents/`: the task agents Legion's prompts dispatch; `profiles/rebuilt/agents/` holds the agents of the rebuilt role profile.
+- `agents/`: the task agents Legion's prompts dispatch, which both role profiles load; `profiles/rebuilt/agents/` holds the rebuilt role profile's own, whose definition of a name replaces the one in `agents/`.
 
 ## Dependencies
 
