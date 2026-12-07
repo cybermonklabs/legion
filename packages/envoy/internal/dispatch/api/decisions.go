@@ -300,7 +300,7 @@ func (s *server) writeDecisionKeep(
 
 // keepDecisionHeading is the Keep of decision, a section of the issue's decisions document opened
 // by its heading block, in tx: the decision_keeps row of that block, which no node projects, and
-// the decision.kept that records it. It takes the issue's owner row first, as keepDecisionNode does
+// the decision.kept that records it. It takes the issue's owner lock first, as keepDecisionNode does
 // and as the decisions step takes it for the whole of its write of the issue, and reads the
 // heading's section again under it, as keptDecision read it (docs' DecisionHeading): a Keep that
 // waited behind the step's conversion of the section, or of the whole document and its

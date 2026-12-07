@@ -107,7 +107,7 @@ var retirementEvents = events.NewBroker()
 // document's newest review where it approves the latest version; one a later version already left
 // behind was superseded by that version, and an open request for changes holds no approval.
 //
-// It takes the document's owner row first (lockArtifactOwner), then writes the store's lock order
+// It takes the document's owner lock first (lockArtifactOwner), then writes the store's lock order
 // as a create writes it: the node, its projection row, the event, and the node's facts under that
 // event (graphstore.PlanUncaused and QueueNodes, then graphstore.Caused). A document already
 // retired is refused with ErrDocumentRetired, and a reason that is blank with errRetirementReason.
