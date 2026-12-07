@@ -3,6 +3,9 @@ package cistore
 import (
 	"context"
 	"encoding/json"
+	"slices"
+	"sort"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,14 +18,29 @@ import (
 // The order TestARecreatedBucketForgetsTheOldBucketsRecords met on a loaded runner, held here so
 // it runs the same way every time: the cache is read while the recreated bucket's read has not
 // completed. The read cannot complete while the stream's leader refuses its reads of the old
-// bucket's records: the connection's grant leaves out the stream's message get (STREAM.MSG.GET),
-// which those reads send, and the read fails and is read again later. So the cache keeps the old
-// bucket's three records beside the new bucket's one. The new bucket's record is stored before
-// the rewatch, so the read's scan delivers it and the leader is asked only about the old three.
-// The grant then allows the message get, the read after the refused one completes, and the
-// cache then holds only the new bucket's record.
+// bucket's records. Once its consumer has passed its barrier and its key list (a STREAM.INFO,
+// which the grant holds) has named only the new bucket's key, the read asks the leader, with the
+// stream's message get (STREAM.MSG.GET), for each row of the copy it delivered nothing for: the old
+// bucket's three (kvwatch's verifyUnmarked). The grant leaves the message get out then, so the
+// server refuses those reads, which get no answer and wait out their bound (bus.RequestTimeout),
+// and the read fails, removes nothing and is read again later. So the cache keeps the old bucket's
+// three rows beside the new bucket's one. The new bucket's record is stored before the rewatch, so
+// the read's scan delivers it and the leader is asked only about the old three. The grant then
+// allows the message get, the read after the refused one completes, and the copy then holds only
+// the new bucket's row.
+//
+// The grant holds the message get through the setup and loses it only before the bucket is
+// deleted: a test reads a cached record from the stream's leader with it (List and waitCached,
+// through storedAt), since the copy keeps no record whole, so the setup's waits for the old
+// bucket's records send it. While the read is refused, the test reads the copy's rows themselves
+// (copyKeys), which reads nothing of the bucket, once the server has refused a message get: that
+// refusal is the read at its leader reads, past its scan, its barrier and its key list. The copy's
+// rows are what the test counts once the read completes too: List leaves out a row whose revision
+// holds no record of its key, as an old row's revision does in the recreated bucket, so it would
+// not show an old row the read kept.
 func TestTheCacheOfARecreatedBucketHoldsOnlyItsRecordsOnceItsReadCompletes(t *testing.T) {
 	stream := "KV_" + bus.CIStateBucket
+	messageGet := "$JS.API.STREAM.MSG.GET." + stream
 	granted := []string{
 		"_INBOX.>",
 		"$JS.API.INFO",
@@ -40,10 +58,11 @@ func TestTheCacheOfARecreatedBucketHoldsOnlyItsRecordsOnceItsReadCompletes(t *te
 		"$KV." + bus.CIStateBucket + ".>",
 	}
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, granted...)
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
+	grant := testnats.StartNkeyGranted(t, public, append(granted, messageGet)...)
+	var refusals refusedPublishes
+	conn, err := testnats.ConnectSeed(t, grant.URL, seed, natsgo.ErrorHandler(refusals.note))
 	if err != nil {
-		t.Fatalf("connect as the user whose grant leaves out the message get: %v", err)
+		t.Fatalf("connect as the user whose grant holds the message get until the bucket is recreated: %v", err)
 	}
 	t.Cleanup(conn.Close)
 	store := openStore(t, conn)
@@ -56,6 +75,7 @@ func TestTheCacheOfARecreatedBucketHoldsOnlyItsRecordsOnceItsReadCompletes(t *te
 		putHeadGatedRecord(t, store, old, past, nil)
 	}
 
+	grant.Grant(t, granted...)
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -75,17 +95,68 @@ func TestTheCacheOfARecreatedBucketHoldsOnlyItsRecordsOnceItsReadCompletes(t *te
 	if err := store.Rewatch(context.Background(), conn); err != nil {
 		t.Fatalf("rewatch: %v", err)
 	}
-	waitCached(t, store, fresh.key(), func(State) bool { return true })
+	testwait.Until(t, "the copy to hold the new bucket's row and the server to refuse a message get of the recreated bucket's read, or that read to complete", func() (recreatedRead, bool) {
+		read := recreatedRead{Rows: copyKeys(store), Refused: refusals.subjects(), Following: store.watcher.Following()}
+		return read, slices.Contains(read.Rows, fresh.key()) && (slices.Contains(read.Refused, messageGet) || read.Following)
+	})
 	if store.watcher.Following() {
 		t.Fatal("the recreated bucket's read completed while the leader's reads were refused, so this row did not hold the order it names")
 	}
-	if cached := store.List(); len(cached) != 4 {
-		t.Fatalf("the cache during the recreated bucket's read holds %d records, want the old bucket's 3 kept beside the new one", len(cached))
+	if rows := copyKeys(store); len(rows) != 4 {
+		t.Fatalf("the copy during the recreated bucket's read holds %d rows %v, want the old bucket's 3 kept beside the new one", len(rows), rows)
 	}
 
-	grant.Grant(t, append(granted, "$JS.API.STREAM.MSG.GET."+stream)...)
+	grant.Grant(t, append(granted, messageGet)...)
 	testwait.Eventually(t, "the recreated bucket's read to complete", func() bool { return store.watcher.Following() })
-	if cached := store.List(); len(cached) != 1 {
-		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
+	if rows := copyKeys(store); len(rows) != 1 || rows[0] != fresh.key() {
+		t.Fatalf("the copy after the recreate holds %d rows %v, want only the new bucket's %s", len(rows), rows, fresh.key())
 	}
+}
+
+// recreatedRead is what TestTheCacheOfARecreatedBucketHoldsOnlyItsRecordsOnceItsReadCompletes
+// reads while the recreated bucket's read is refused: the keys the copy holds a row of, the
+// subjects the server has refused the connection a publish to, and whether the copy follows its
+// bucket, which only a completed read sets.
+type recreatedRead struct {
+	Rows      []string
+	Refused   []string
+	Following bool
+}
+
+// copyKeys is the keys s's copy holds a row of, sorted: the rows themselves, read with no read of
+// the bucket, where List reads each row's record from the stream's leader (cachedState).
+func copyKeys(s *Store) []string {
+	s.mu.RLock()
+	keys := make([]string, 0, s.cache.Len())
+	for key := range s.cache.All() {
+		keys = append(keys, key)
+	}
+	s.mu.RUnlock()
+	sort.Strings(keys)
+	return keys
+}
+
+// refusedPublishes records the subject of each publish the server refused a connection, which it
+// reports on the connection alone (bus.RefusedPublishSubject), in the order the refusals arrived.
+// note is the connection's error handler.
+type refusedPublishes struct {
+	mu      sync.Mutex
+	refused []string
+}
+
+func (r *refusedPublishes) note(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+	subject, ok := bus.RefusedPublishSubject(err)
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refused = append(r.refused, subject)
+}
+
+// subjects is every subject recorded so far, in the order the refusals arrived.
+func (r *refusedPublishes) subjects() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.refused)
 }

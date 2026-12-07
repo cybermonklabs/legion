@@ -304,8 +304,13 @@ func TestALateWritePlannedBeforeADeleteStaysRefusedWhileTheMarkerIsYoungerThanTh
 	if _, err := kv.Put("ses_newer", []byte(`{"session_id":"ses_newer","machine_id":"m1"}`)); err != nil {
 		t.Fatalf("put ses_newer: %v", err)
 	}
-	if purged, err := collector.pass(js, nil); err != nil || purged != 1 {
-		t.Fatalf("a pass whose oldest live key was written %s before the newest purged %d messages (%v), want the one marker", 2*collector.purgeAge, purged, err)
+	// The pass also purges the read barrier the registry's first read wrote (bus.BarrierKey): a
+	// delete marker below the floor and older than the purge age, as the key's marker is.
+	if purged, err := collector.pass(js, nil); err != nil || purged != 2 {
+		t.Fatalf("a pass whose oldest live key was written %s before the newest purged %d messages (%v), want the key's marker and the read barrier", 2*collector.purgeAge, purged, err)
+	}
+	if op, ok := bucketOps(t, kv)[bus.BarrierKey]; ok {
+		t.Fatalf("the read barrier still has a message (%v) after the pass, want it purged with the key's marker", op)
 	}
 	if op, ok := bucketOps(t, kv)[key]; ok {
 		t.Fatalf("%s still has a message (%v) after the pass, want its marker purged", key, op)
