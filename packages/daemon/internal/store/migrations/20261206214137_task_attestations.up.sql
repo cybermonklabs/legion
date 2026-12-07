@@ -49,12 +49,18 @@
 alter table run_retros add column task_attestations boolean not null default false;
 alter table run_retros alter column task_attestations set default true;
 
-alter table plan_tasks drop constraint plan_tasks_state_check;
+alter table plan_tasks drop constraint if exists plan_tasks_state_check;
 alter table plan_tasks add constraint plan_tasks_state_check
   check (state in ('waiting', 'running', 'held', 'passed', 'done', 'stopped', 'left'));
-alter table plan_tasks drop constraint plan_tasks_step_wait_check;
-alter table plan_tasks add constraint plan_tasks_step_wait_check
-  check (step_wait in ('', 'join', 'agent', 'attestation'));
+-- A roll forward after a way back that dropped plan_tasks and left step_wait's migration recorded
+-- meets plan_tasks with no step_wait column: then there is no wait to widen.
+do $$ begin
+  if exists (select 1 from pg_attribute where attrelid = 'plan_tasks'::regclass and attname = 'step_wait' and not attisdropped) then
+    alter table plan_tasks drop constraint if exists plan_tasks_step_wait_check;
+    alter table plan_tasks add constraint plan_tasks_step_wait_check
+      check (step_wait in ('', 'join', 'agent', 'attestation'));
+  end if;
+end $$;
 alter table plan_tasks
   add column passed_head text not null default '',
   add column joined_head text not null default '',

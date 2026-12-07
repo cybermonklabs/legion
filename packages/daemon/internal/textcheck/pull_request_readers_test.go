@@ -117,6 +117,17 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 	// (TestTheIdleViewReadsTheMergingTasksPullRequest holds that read).
 	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {reads: []string{"TaskPullRequestRows", "MergePullRequestRow"}, class: itsAgent,
 		test: "TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask"},
+	// An attestation reads the pull request of the task it judges: the task whose join or ancestry
+	// read ended, the task whose last own-step pass must still be its head, the failed input a
+	// return sends back, and each task a settlement promotes or rejoins (workflow/attestation.go).
+	{file: "internal/workflow/attestation.go", fn: "Engine.attestationJoined"}: {reads: []string{"scopePullRequestRow"}, class: itsScope,
+		test: "TestAttestingJoinUsesThePassedCommitNotAMovingBranch"},
+	{file: "internal/workflow/attestation.go", fn: "Engine.passedHeadCurrent"}: {reads: []string{"scopePullRequestRow"}, class: itsScope,
+		test: "TestAnEarlyDependentWaitsUntilItsOwnHeadContainsItsInputsAttestationHead"},
+	{file: "internal/workflow/attestation.go", fn: "Engine.returnAttested"}: {reads: []string{"scopePullRequestRow"}, class: itsScope,
+		test: "TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins"},
+	{file: "internal/workflow/attestation.go", fn: "Engine.settleAttestations"}: {reads: []string{"scopePullRequestRow"}, class: itsScope,
+		test: "TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingTaskStart"}: {reads: []string{"scopePullRequest"}, class: itsScope,
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.StopForChildren"}: {reads: []string{"TaskPullRequestRows"}, class: itsScope,

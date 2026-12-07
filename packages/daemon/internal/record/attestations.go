@@ -148,12 +148,14 @@ type Attestation struct {
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs.
+// the heads at which its inputs were attested, not merely their implementation SHAs. Only an
+// attester that does not read task counts: task's own step, and a task that needs task directly or
+// through another task, read task's head itself, so task's head can never hold theirs.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
 	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" {
+		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
@@ -163,6 +165,25 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead
 	}
 	return heads
+}
+
+// reads is whether task from reads the head of task to: from is to, or from needs to directly or
+// through another task.
+func (p *StoredPlan) reads(from, to string) bool {
+	seen := map[string]bool{}
+	var visit func(string) bool
+	visit = func(id string) bool {
+		if id == to {
+			return true
+		}
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+		row, ok := p.TaskOf(id)
+		return ok && slices.ContainsFunc(row.Needs, visit)
+	}
+	return visit(from)
 }
 
 // SetPassedHead records the implementation pass before a phase-row clear can erase its SHA.

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // branchClient is the client a write of one of issue's branches is made with, and the repository
@@ -113,7 +114,9 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		var ready bool
 		inputs, ready = stored.JoinInputs(task.Task)
 		if !ready {
-			return fmt.Errorf("join task %s of %s: its inputs have not passed at recorded heads", task.Task, issue.Key)
+			// An input went back to its implementer: the join waits for it to pass again
+			// (workflow's taskJoined queues this attempt for that), which is no failure.
+			return wait.Errorf("join task %s of %s: its inputs have not passed at recorded heads", task.Task, issue.Key)
 		}
 	}
 	sourceHeads = maps.Clone(inputs)

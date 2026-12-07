@@ -3825,10 +3825,17 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
 		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, record.PlacedAt(issue), stepSite{}, handoff))
 	}
-	if w.TaskAttestations && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
-		step, _ := record.StepAt(w.Steps, w.Place)
+	// A step's pass is the task's implementation pass only at its last step of the type
+	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
+	// A step of that type before it, such as a deployment's coder before the implementer, passes
+	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
+	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
+	// into done, whose place is no step, rewrites neither head.
+	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
+		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
-		if step.Type == plan.TypeImplementation || lastPassed {
+		if implemented || lastPassed {
 			head := handoff.HandoffCommit
 			if trigger == TriggerReviewApproved && handoff.Decision != nil {
 				head = handoff.Decision.Head
@@ -3836,12 +3843,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
-			if step.Type == plan.TypeImplementation || !s.plan.Implements(w.Task) {
+			if implemented || !s.plan.Implements(w.Task) {
 				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
 					return err
 				}
 			}
-			if step.Type == plan.TypeImplementation || lastPassed {
+			if implemented || lastPassed {
 				task, _ := s.plan.TaskOf(w.Task)
 				if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 					return err

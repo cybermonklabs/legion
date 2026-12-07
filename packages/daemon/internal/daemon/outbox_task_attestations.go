@@ -13,11 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
 // this operation in the outbox makes GitHub outages and a head not yet repaired durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch.
+// without making network calls under SerializeFacts or resetting any agent's branch. An input
+// still at work and a head that does not yet hold every attestation head are waits
+// (wait.ErrWaiting), not failures: each ends once that input passes or the task's agent merges.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
@@ -25,7 +28,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	}
 	inputs, ready := stored.JoinInputs(task.Task)
 	if !ready {
-		return fmt.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
+		return wait.Errorf("read attestation ancestry of task %s: an input is running", task.Task)
 	}
 	var evidence []record.Attestation
 	var entry int64
@@ -102,7 +105,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		return fmt.Errorf("the ancestry result of task %s was refused: %s", task.Task, result.Refusal.Message)
 	}
 	if len(covered) != len(inputs)+1 {
-		return fmt.Errorf("task %s head %s does not yet contain every attestation head; merge the attested input heads into its branch and keep its own commits", task.Task, head)
+		return wait.Errorf("task %s head %s does not yet contain every attestation head; merge the attested input heads into its branch and keep its own commits", task.Task, head)
 	}
 	return nil
 }

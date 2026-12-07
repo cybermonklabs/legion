@@ -144,3 +144,39 @@ func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *tes
 		t.Fatalf("the return target was not the last recorded implementation step: %+v", last)
 	}
 }
+
+// The ancestry fence of a task that needs another holds the heads at which an attester beside or
+// above it passed that input, and never the head of an attester that reads the task itself: in the
+// plan c(a, b) tester, d(a) implementer reviewer, e(c, d) tester, d holds c's pass of a, neither c
+// nor d can hold e's head, which is their own join, and e holds c's passes and d's own review.
+func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
+	t.Parallel()
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}},
+		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"c": {{Position: 1, Role: "tester", Type: "testing"}},
+		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
+		"e": {{Position: 1, Role: "tester", Type: "testing"}},
+	}}
+	evidence := []Attestation{
+		{Task: "a", Attester: "c", Position: 1, SourceHead: "a2", ReadHead: "c2", Verdict: "pass"},
+		{Task: "b", Attester: "c", Position: 1, SourceHead: "b1", ReadHead: "c2", Verdict: "pass"},
+		{Task: "d", Attester: "d", Position: 2, SourceHead: "d1", ReadHead: "d1", Verdict: "pass"},
+		{Task: "a", Attester: "e", Position: 1, SourceHead: "a2", ReadHead: "e1", Verdict: "pass"},
+		{Task: "b", Attester: "e", Position: 1, SourceHead: "b1", ReadHead: "e1", Verdict: "pass"},
+		{Task: "d", Attester: "e", Position: 1, SourceHead: "d1", ReadHead: "e1", Verdict: "pass"},
+	}
+	if got, want := p.NeededAttestationHeads("d", evidence), map[string]string{"attestation:a:c:1": "c2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("d's fence = %v, want %v: c's pass of a alone", got, want)
+	}
+	if got := p.NeededAttestationHeads("c", evidence); len(got) != 0 {
+		t.Fatalf("c's fence = %v, want none: c and e both read c's head", got)
+	}
+	want := map[string]string{"attestation:a:c:1": "c2", "attestation:b:c:1": "c2", "attestation:d:d:2": "d1"}
+	if got := p.NeededAttestationHeads("e", evidence); !reflect.DeepEqual(got, want) {
+		t.Fatalf("e's fence = %v, want %v: c's passes and d's own review, never e's own", got, want)
+	}
+}

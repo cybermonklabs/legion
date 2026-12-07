@@ -305,16 +305,16 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// Undo the concurrent-task additions before #6947's claim-token migrations, then main's
-	// claim launch failure times, starting time, cap prompt and release holds. The pod releases'
-	// index and admission rank carry no way back, so they remain applied. The cap prompt's way
-	// back deletes each queued cap_prompt row, then the kind's row of outbox_kinds and its version
-	// row, so the roll forward inserts the kind again once rollBackOwnersPlans has dropped that
-	// table. The release holds' way back deletes only its version row. The stacked snapshot/tree-run
-	// rollback restores the witness read by the step-record release. Delivery and held-task
-	// rollbacks strip queued start keys, so read the outbox after them; the phase-key and step-record
-	// rollbacks must preserve it.
-	for _, suffix := range []string{"_plan_added.up.sql", "_task_pull_request_kinds.up.sql", "_join_wait.up.sql",
+	// Undo the task attestations, then the concurrent-task additions before #6947's claim-token
+	// migrations, then main's claim launch failure times, starting time, cap prompt and release
+	// holds. The pod releases' index and admission rank carry no way back, so they remain applied.
+	// The cap prompt's way back deletes each queued cap_prompt row, then the kind's row of
+	// outbox_kinds and its version row, so the roll forward inserts the kind again once
+	// rollBackOwnersPlans has dropped that table. The release holds' way back deletes only its
+	// version row. The stacked snapshot/tree-run rollback restores the witness read by the
+	// step-record release. Delivery and held-task rollbacks strip queued start keys, so read the
+	// outbox after them; the phase-key and step-record rollbacks must preserve it.
+	for _, suffix := range []string{"_task_attestations.up.sql", "_plan_added.up.sql", "_task_pull_request_kinds.up.sql", "_join_wait.up.sql",
 		"_idle_decline_claim.up.sql", "_pod_wake_backstop_claim.up.sql"} {
 		r.exec(r.wayBackEnding(suffix))
 	}

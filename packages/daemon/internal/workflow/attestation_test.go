@@ -20,7 +20,7 @@ import (
 
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
 	t.Parallel()
-	pool, engine := migratedPool(t), returnEngine()
+	pool, engine := attestationPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskPassed, place: stepPlace(2)},
@@ -58,6 +58,7 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 		}
 		return records.SetStepWait(ctx, tx, root.Key, 1, "c", record.StepWaitNone, nil)
 	})
+	assertAttestationRun(t, pool, root.Key, root.Generation)
 	seedTaskPRs(t, pool, root.Key, "a", "b", "c")
 	pulls := pullRequestsOf(t, pool, root.Key)
 	cPull := pulls[46]
@@ -327,7 +328,7 @@ type attestationFixture struct {
 
 func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture {
 	t.Helper()
-	f := &attestationFixture{t: t, pool: migratedPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
+	f := &attestationFixture{t: t, pool: attestationPool(t), engine: returnEngine(), pulls: map[string]record.PullRequest{}}
 	f.issue = stepRoot(t, f.pool, phase.Testing)
 	seedTasks(t, f.pool, f.issue.Key, 1, tasks...)
 	ids := make([]string, len(tasks))
@@ -374,6 +375,7 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 		}
 		return nil
 	})
+	assertAttestationRun(t, f.pool, f.issue.Key, 1)
 	for _, task := range tasks {
 		if task.state == record.TaskRunning {
 			onTask(t, f.pool, f.engine, f.issue.Key, task.id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -382,6 +384,21 @@ func newAttestationFixture(t *testing.T, tasks ...planTask) *attestationFixture 
 		}
 	}
 	return f
+}
+
+// assertAttestationRun fails unless run generation of key selects task attestation
+// (record.RunRetro.TaskAttestations), so a test on attestationPool cannot walk a legacy-mode run
+// unseen.
+func assertAttestationRun(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	var run *record.RunRetro
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		run, err = record.NewStore().RunRetro(t.Context(), tx, key, generation)
+		return err
+	})
+	if run == nil || !run.TaskAttestations {
+		t.Fatalf("run %d of %s is a legacy-mode run (%+v), want one that selects task attestation", generation, key, run)
+	}
 }
 
 func (f *attestationFixture) complete(id string, role claim.Role, agent claim.Agent, verdict, report string, failed ...string) intake.Result {
@@ -820,5 +837,56 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	if d.JoinedHead != "head-d" || d.PassedHead != "head-d" || d.State == record.TaskDone ||
 		len(startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "d")) != 0 {
 		t.Fatalf("a gate recheck manufactured an own-step pass at the branch tip: %+v", d)
+	}
+}
+
+// A step of the type implementation before the implementer passes with no commit. LEGION-208's
+// one task a, which needs none, walks `coder implementer` (a plan plan/validate.go accepts) under a
+// deployment that defines the coder as a role of the type implementation, on a run that selects
+// task attestation, and no pull request exists yet. The coder's pass carries no commit, as
+// api/handoff.go asks one of the implementer and the merger alone: it moves task a to the
+// implementer's step and starts the implementer, nothing errors, and it records no passed head,
+// since the coder's step is not the task's last step of the type implementation
+// (record.StepOfPlace of the retro). The implementer's pass, with its commit and its open pull
+// request, records that commit as the passed head.
+//
+// The fault it catches is the pass of every step of the type implementation read as the task's
+// implementation pass (its control: transition's attestation pass testing `step.Type ==
+// plan.TypeImplementation`, under which the coder's pass errors with "record the passed head of
+// task a of LEGION-208: no commit" and the task never leaves the coder's step).
+func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testing.T) {
+	t.Parallel()
+	pool := attestationPool(t)
+	engine := returnEngine()
+	coder := deploymentRoles()
+	coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
+	engine.cfg.Deployment = coder
+	// stepRoot's pull request #42 would give the coder's pass a head; this root has none yet.
+	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, root.Key)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"coder": string(plan.TypeImplementation)}, "coder", "implementer")
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock)
+	})
+	assertAttestationRun(t, pool, root.Key, root.Generation)
+
+	coded := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "coder", Claim: wakeTokenOf(t, root.Key, "coder"),
+		Summary: "The parts are in place.", Verdict: "pass", HandoffVersion: 1}
+	mustTake(t, "the coder's pass with no commit", applyFacts(t, pool, engine)("coder-pass", coded))
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
+		t.Fatalf("the implementer's starts = %+v, want one", starts)
+	}
+	if passed := taskOf(t, pool, engine, root.Key).PassedHead; passed != "" {
+		t.Fatalf("the coder's pass recorded the passed head %q, want none", passed)
+	}
+
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: stepHead, Failing: []string{}})
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	if passed := taskOf(t, pool, engine, root.Key).PassedHead; passed != stepHead {
+		t.Fatalf("the implementer's pass recorded the passed head %q, want its commit %s", passed, stepHead)
 	}
 }
