@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -401,10 +402,10 @@ func diagnosticLines(mode string, proxyID int, p *proxy) []string {
 		encoded, err := json.Marshal(d)
 		c.mu.Unlock()
 		if err != nil {
-			lines = append(lines, "setunset diag connection: mode="+mode+" proxy="+strconv.Itoa(proxyID)+" class=metadata_encoding_unknown")
+			lines = append(lines, fmt.Sprintf("setunset diag connection: mode=%s proxy=%d class=metadata_encoding_unknown", mode, proxyID))
 			continue
 		}
-		lines = append(lines, "setunset diag connection: mode="+mode+" proxy="+strconv.Itoa(proxyID)+" "+string(encoded))
+		lines = append(lines, fmt.Sprintf("setunset diag connection: mode=%s proxy=%d %s", mode, proxyID, encoded))
 	}
 	return lines
 }
