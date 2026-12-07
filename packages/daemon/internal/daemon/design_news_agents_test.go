@@ -205,7 +205,7 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
-	r.member(reconcileRoot, "", phase.Implementing)
+	r.member(reconcileRoot, "", phase.Admitted)
 
 	implToken := r.stepToken(claim.RoleImplementer)
 	revToken := r.stepToken(claim.RoleReviewer)

@@ -3232,6 +3232,8 @@ func runStatements(where, phases string) []string {
 		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes
 		// again on the run it starts.
 		"update step_starts set entry_task = '', given_task = '' where " + where + " and (entry_task <> '' or given_task <> '')",
+		"update plan_tasks set rounds = 0, conflict_rounds = 0, backward_moves = '{}'::jsonb, cap_told = 0 where " + where +
+			" and (rounds <> 0 or conflict_rounds <> 0 or backward_moves <> '{}'::jsonb or cap_told <> 0)",
 		// The architect's row keeps its own entry the same way: its task goes, and so does the wait
 		// a resume kept on the entry, with the task it was about, and the step each row ran
 		// (step_task, step_place), a step of the last generation's plan, whose task ids the new

@@ -470,13 +470,18 @@ type cutoverMergerRow struct {
 func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRow {
 	t.Helper()
 	var row cutoverMergerRow
-	if err := r.pool.QueryRow(context.Background(), `select handoff_commit, verdict, summary, completed_at::text
+	var legacyEntry int64
+	var legacyTask string
+	if err := r.pool.QueryRow(context.Background(), `select handoff_commit, verdict, summary, completed_at::text, entry, entry_task
 		from phases where issue = $1 and role = $2`, issue.key, string(claim.RoleMerger)).Scan(
-		&row.handoff, &row.verdict, &row.summary, &row.completed); err != nil {
+		&row.handoff, &row.verdict, &row.summary, &row.completed, &legacyEntry, &legacyTask); err != nil {
 		t.Fatalf("read %s's merger phases row: %v", issue.key, err)
 	}
-	run := roleEntryRun(t, r.pool, issue.key, claim.RoleMerger)
-	row.entry, row.task = run.Entry.Entry, run.Entry.Task
+	if run := roleEntryRun(t, r.pool, issue.key, claim.RoleMerger); run.Ref.Kind() != "" {
+		row.entry, row.task = run.Entry.Entry, run.Entry.Task
+	} else {
+		row.entry, row.task = legacyEntry, legacyTask
+	}
 	return row
 }
 
